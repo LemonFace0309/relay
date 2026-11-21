@@ -11,6 +11,7 @@ import fcntl
 import json
 import sys
 import time
+import traceback
 from pathlib import Path
 
 
@@ -107,7 +108,18 @@ def decide(events: Path, data: dict, poll: float = 0.2, limit: float = 1700.0) -
     return None
 
 
+def _log_error(events: Path, kind: str) -> None:
+    try:
+        events.mkdir(parents=True, exist_ok=True)
+        with open(events / "recorder-errors.log", "a") as f:
+            f.write(f"[{time.time()}] {kind}\n{traceback.format_exc()}\n")
+    except Exception:
+        pass
+
+
 def main(argv: list, stdin=sys.stdin, stdout=sys.stdout, now=time.time) -> int:
+    kind = "unknown"
+    events = None
     try:
         kind = argv[0]
         events = Path(argv[argv.index("--events") + 1])
@@ -129,7 +141,8 @@ def main(argv: list, stdin=sys.stdin, stdout=sys.stdout, now=time.time) -> int:
             stdout.write(f"relay-contracts · {name}\n" if name else "relay-contracts\n")
         stdout.flush()
     except Exception:
-        pass
+        if events is not None:
+            _log_error(events, kind)
     return 0
 
 

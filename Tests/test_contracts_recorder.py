@@ -6,6 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -65,6 +66,14 @@ class RecorderTests(unittest.TestCase):
     def test_main_survives_bad_json(self):
         self.assertEqual(recorder.main(["hook", "--events", str(self.ev)], io.StringIO("not json"), io.StringIO()), 0)
         self.assertIn("raw", json.loads((self.ev / "unknown.jsonl").read_text())["data"])
+
+    def test_main_logs_swallowed_errors(self):
+        with mock.patch.object(recorder, "record", side_effect=RuntimeError("boom")):
+            rc = recorder.main(["hook", "--events", str(self.ev)], io.StringIO("{\"session_id\": \"s\"}"), io.StringIO())
+        self.assertEqual(rc, 0)
+        log = (self.ev / "recorder-errors.log").read_text()
+        self.assertIn("RuntimeError", log)
+        self.assertIn("boom", log)
 
     def test_statusline_prints_one_line(self):
         out = io.StringIO()
