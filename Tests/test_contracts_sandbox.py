@@ -1,8 +1,10 @@
 import json
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -12,8 +14,17 @@ from Contracts import sandbox
 
 class SandboxTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.sb = sandbox.make_sandbox(self.tmp / "root")
+
+    def fake_home(self):
+        """A stand-in home with its own Claude folders, so a guard regression can't write into the real ones."""
+        home = self.tmp / "home"
+        (home / ".claude").mkdir(parents=True)
+        (home / "Library/Application Support/Claude Relay").mkdir(parents=True)
+        (home / ".claude.json").write_text("{}")
+        return home, mock.patch.object(Path, "home", return_value=home)
 
     def test_make_sandbox_creates_layout(self):
         for p in (self.sb.home, self.sb.relay_home, self.sb.project, self.sb.events / "control"):
@@ -21,9 +32,39 @@ class SandboxTests(unittest.TestCase):
         self.assertEqual((self.sb.home / "settings.json").read_text(), "{}")
 
     def test_sandbox_refuses_real_claude_home(self):
-        for bad in (Path.home() / ".claude" / "x", Path.home() / "Library/Application Support/Claude Relay" / "x"):
-            with self.assertRaises(sandbox.SandboxError):
-                sandbox.make_sandbox(bad)
+        home, patch = self.fake_home()
+        bad = [home / ".claude" / "x", home / ".claude", home / "Library/Application Support/Claude Relay" / "x",
+               # the home volume can be case-insensitive
+               home / ".CLAUDE" / "x", home / "Library/Application Support/claude relay" / "x",
+               # the home folder itself and anything that contains a Claude folder
+               home, home / "Library", home / "Library/Application Support", self.tmp, Path("/")]
+        with patch:
+            for path in bad:
+                with self.subTest(path=path), self.assertRaises(sandbox.SandboxError):
+                    sandbox.make_sandbox(path)
+            sandbox.make_sandbox(home / "elsewhere")  # a plain folder in the home is fine
+        self.assertEqual(list((home / ".claude").iterdir()), [])
+        self.assertEqual(list((home / "Library/Application Support/Claude Relay").iterdir()), [])
+
+    def test_sandbox_refuses_symlinked_folders(self):
+        home, patch = self.fake_home()
+        for name in ("home", "events", "project", "home/projects", "overlay.json"):
+            root = self.tmp / f"linked-{name.replace('/', '-')}"
+            link = root / name
+            link.parent.mkdir(parents=True)
+            link.symlink_to(home / ".claude", target_is_directory=True)
+            with self.subTest(name=name), patch, self.assertRaises(sandbox.SandboxError):
+                sandbox.make_sandbox(root)
+        self.assertEqual(list((home / ".claude").iterdir()), [])
+
+    def test_make_plan_refuses_a_symlinked_plan_folder(self):
+        elsewhere = self.tmp / "elsewhere"
+        elsewhere.mkdir()
+        (self.sb.relay_home / "profiles").mkdir(parents=True)
+        (self.sb.relay_home / "profiles" / "a").symlink_to(elsewhere, target_is_directory=True)
+        with self.assertRaises(sandbox.SandboxError):
+            sandbox.make_plan(self.sb, "a")
+        self.assertEqual(list(elsewhere.iterdir()), [])
 
     def test_make_plan_links_into_sandbox_home(self):
         plan = sandbox.make_plan(self.sb, "a")

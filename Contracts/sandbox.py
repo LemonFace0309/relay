@@ -33,17 +33,57 @@ class Sandbox:
     overlay: Path
 
 
-def _inside(path: Path, parent: Path) -> bool:
-    parent = parent.resolve()
-    return path == parent or parent in path.parents
+def _forbidden() -> list[Path]:
+    home = Path.home()
+    return [home / ".claude", home / ".claude.json", home / "Library/Application Support/Claude Relay"]
+
+
+def _identity(path: Path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino
+
+
+def _within(path: Path, parent: Path) -> bool:
+    """Whether path is parent or inside it.
+
+    The home volume can be case-insensitive, so the text comparison is casefolded, and
+    every existing ancestor of path is also compared with parent by device and inode.
+    """
+    text, top = os.path.normpath(str(path)).casefold(), os.path.normpath(str(parent)).casefold()
+    if text == top or text.startswith(top.rstrip(os.sep) + os.sep):
+        return True
+    target = _identity(parent)
+    return target is not None and any(_identity(p) == target for p in (path, *path.parents))
+
+
+def _derived(root: Path) -> list[Path]:
+    home = root / "home"
+    shared = [home / name for name in Store.shared_directories + Store.shared_files]
+    return [home, root / "relay", root / "project", root / "events", root / "events" / "control",
+            root / "bg", root / "overlay.json", *shared]
+
+
+def check_root(root: Path) -> Path:
+    """Refuse a sandbox root that could reach the real Claude home. Nothing is written."""
+    resolved = Path(os.path.realpath(os.path.expanduser(str(root))))
+    for forbidden in _forbidden():
+        for place in {forbidden, Path(os.path.realpath(forbidden))}:
+            if _within(resolved, place):
+                raise SandboxError("Refusing to use %s: it is inside %s." % (resolved, forbidden))
+            if _within(place, resolved):
+                raise SandboxError("Refusing to use %s: it contains %s." % (resolved, forbidden))
+    for path in _derived(resolved):
+        if path.is_symlink():
+            raise SandboxError("Refusing to use %s: %s is a symbolic link." % (resolved, path))
+    return resolved
 
 
 def make_sandbox(root: Path | None = None) -> Sandbox:
     chosen = Path(root) if root is not None else Path(os.environ.get(ROOT_ENV) or DEFAULT_ROOT)
-    resolved = chosen.expanduser().resolve()
-    for forbidden in (Path.home() / ".claude", Path.home() / "Library/Application Support/Claude Relay"):
-        if _inside(resolved, forbidden):
-            raise SandboxError("Refusing to use %s: it is inside %s." % (resolved, forbidden))
+    resolved = check_root(chosen)
     sb = Sandbox(root=resolved, home=resolved / "home", relay_home=resolved / "relay",
                  project=resolved / "project", events=resolved / "events", overlay=resolved / "overlay.json")
     for directory in (sb.home, sb.relay_home, sb.project, sb.events / "control"):
@@ -62,6 +102,9 @@ def store(sb: Sandbox) -> Store:
 
 
 def make_plan(sb: Sandbox, plan_id: str) -> Path:
+    for path in (sb.relay_home / "profiles", sb.relay_home / "profiles" / plan_id):
+        if path.is_symlink():
+            raise SandboxError("Refusing to use %s: it is a symbolic link." % path)
     return store(sb).prepare_profile(plan_id)
 
 
