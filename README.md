@@ -48,7 +48,7 @@ Live processes, prompt caches and unsent drafts cannot migrate as files. Shared 
 
 Artifact links and saved monitor checkpoints can remain in history even when Claude cannot restart their automatic comment-reply workers in the other account. Those live workers are not portable conversation state. Relay does not republish artifacts or enable automatic replies during a move.
 
-The adapter is guarded to inspected Claude versions **5.11492.5** and **6.6395.1**. New versions require validation.
+The adapter is guarded to inspected Claude versions **5.11492.5**, **6.6395.1** and **6.28899.2**. New versions require validation. For 6.28899.2 (added in 0.3.3), the View → Reload menu was inspected, and the first live move is the final check. Remote Control handling stays limited to 6.6395.1.
 
 Each extra account uses an unmodified, signature-verified local copy of the official Claude app. APFS initially shares its disk blocks. Private profiles pin their own updater configuration because Claude’s native updater can drop the profile argument on relaunch. The original app keeps its normal update behavior. Relay also closes a Relay-owned app copy that relaunches outside its expected profile.
 

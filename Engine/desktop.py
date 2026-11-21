@@ -17,7 +17,7 @@ import uuid
 from storage import (Store, RelayError, account_environment, atomic_json, identifier, locked,
                      process_alive, read_json, remaining)
 
-SUPPORTED_DESKTOP_VERSIONS = {"5.11492.5", "6.6395.1"}
+SUPPORTED_DESKTOP_VERSIONS = {"5.11492.5", "6.6395.1", "6.28899.2"}
 APP = Path("/Applications/Claude.app")
 EXECUTABLE = APP / "Contents/MacOS/Claude"
 

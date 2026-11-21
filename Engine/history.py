@@ -136,7 +136,7 @@ def synchronize(store):
         catalogs, inventories, sources = {}, {}, {}
         unreadable = 0
         for account in state["accounts"]:
-            if account.get("desktopVersion") not in {None, "5.11492.5", "6.6395.1"}:
+            if account.get("desktopVersion") not in {None, "5.11492.5", "6.6395.1", "6.28899.2"}:
                 continue
             directory = _catalog(account)
             if directory is None:
