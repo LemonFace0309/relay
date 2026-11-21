@@ -109,26 +109,37 @@ def run(ctx: Context) -> ContractResult:
         def covers(rs: list[dict]) -> bool:
             return len(rs) == 2 and all(any(m in command(r) for r in rs) for m in MARKERS)
 
-        lags = []
+        prompt_idx = next((i for i, (t, line) in enumerate(tail.lines)
+                           if '"type":"user"' in line.replace(" ", "") and MARKERS[0] in line), -1)
+        after_prompt = tail.lines[prompt_idx + 1:] if prompt_idx >= 0 else []
+        observed["prompt_line_found"] = prompt_idx >= 0
+        tool_use_lags, result_lags = [], []
         for r in post:
             tool_use_id = r.get("data", {}).get("tool_use_id")
-            marker = next((m for m in MARKERS if m in command(r)), None)
-            hit = None
-            for needle in (tool_use_id, marker):
-                if needle:
-                    hit = next((t for t, line in tail.lines if needle in line), None)
-                    if hit is not None:
-                        break
-            lags.append(None if hit is None else round(hit - r["t"], 3))
-        observed["lags"] = lags
+            use_t = res_t = None
+            if tool_use_id:
+                hits = [t for t, line in after_prompt if tool_use_id in line]
+                if hits:
+                    use_t = hits[0]
+                if len(hits) > 1:
+                    res_t = hits[1]
+            tool_use_lags.append(None if use_t is None else round(use_t - r["t"], 3))
+            result_lags.append(None if res_t is None else round(res_t - r["t"], 3))
+        final_t = next((t for t, line in reversed(after_prompt)
+                        if "FINISHED" in line and '"type":"assistant"' in line.replace(" ", "")), None)
+        final_lag = None if final_t is None else round(final_t - stop["t"], 3)
+        observed["tool_use_lags"] = tool_use_lags
+        observed["result_lags"] = result_lags
+        observed["final_lag"] = final_lag
+        all_lags = result_lags + [final_lag]
 
         hooks_ok = covers(pre) and covers(post) and "FINISHED" in final
-        lags_ok = len(lags) > 0 and all(l is not None for l in lags) and max(lags) <= MAX_LAG
+        lags_ok = len(result_lags) == 2 and all(l is not None for l in all_lags) and max(all_lags) <= MAX_LAG
         notes = []
         if not hooks_ok:
             notes.append("hook coverage incomplete")
         if not lags_ok:
-            notes.append("transcript lag over 1s or line not found")
+            notes.append("tool_result/final transcript line missing or over 1s after its hook")
         return ContractResult(ID, "PASS" if hooks_ok and lags_ok else "FAIL", observed, "; ".join(notes))
     finally:
         if tail is not None:

@@ -61,7 +61,6 @@ def run(ctx: Context) -> ContractResult:
             received = ups.get("data", {}).get("prompt", "")
             entry["latency"] = round(ups["t"] - t0, 3)
             entry["exact"] = received == prompt
-            entry["submits"] = count(events, "UserPromptSubmit", after=t0)
             entry["received_head"] = received[:80]
             entry["received_chars"] = len(received)
             if index == len(PROMPTS) - 1:
@@ -71,6 +70,7 @@ def run(ctx: Context) -> ContractResult:
             except TimeoutError:
                 observed["pane"] = _pane_tail(ctx)
                 return ContractResult(ID, "ERROR", observed, f"prompt {index + 1}: Stop not seen within 180s")
+            entry["submits"] = count(events, "UserPromptSubmit", after=t0)
             ok = ok and entry["exact"] and entry["latency"] <= MAX_LATENCY and entry["submits"] == 1
         notes = "" if ok else "a prompt was inexact, late (>2s) or submitted more than once"
         return ContractResult(ID, "PASS" if ok else "FAIL", observed, notes)

@@ -123,7 +123,10 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(argv[:2], ["/usr/bin/env", "-i"])
         keys = [a.split("=", 1)[0] for a in argv[2:] if "=" in a and not a.startswith("/")]
         self.assertTrue(keys)
-        self.assertTrue(set(keys) <= set(claude.ENV_KEEP) | {"TERM"})
+        self.assertTrue(set(keys) <= set(claude.ENV_KEEP) | {"TERM", "DISABLE_AUTOUPDATER"})
+
+    def test_base_env_disables_autoupdater(self):
+        self.assertEqual(claude.base_env()["DISABLE_AUTOUPDATER"], "1")
 
     def test_runner_clears_previous_server(self):
         calls = []

@@ -22,6 +22,7 @@ def claude_bin() -> str:
 def base_env() -> dict[str, str]:
     env = {key: os.environ[key] for key in ENV_KEEP if key in os.environ}
     env["TERM"] = "xterm-256color"
+    env["DISABLE_AUTOUPDATER"] = "1"
     return env
 
 
