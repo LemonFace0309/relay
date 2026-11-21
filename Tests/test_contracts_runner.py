@@ -1,8 +1,10 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import shutil
+import signal
 import sys
 import tempfile
 import types
@@ -31,6 +33,8 @@ class RunnerTests(unittest.TestCase):
     @contextlib.contextmanager
     def signed_in(self):
         with mock.patch.object(claude, "auth_status", return_value={"loggedIn": True}), \
+             mock.patch.object(run, "tmux_version", return_value=(3, 5)), \
+             mock.patch.object(claude, "claude_bin", return_value="/usr/bin/true"), \
              mock.patch.object(claude, "claude_version", return_value="9.9.9"), \
              mock.patch.object(run, "write_results", return_value=self.out / "9.9.9.json"), \
              contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -53,10 +57,73 @@ class RunnerTests(unittest.TestCase):
         with mock.patch.object(run.importlib, "import_module", return_value=types.SimpleNamespace(run=lambda ctx: fail)):
             self.assertEqual(run.run_one("C1", self.ctx).status, "FAIL")
 
+    def _assert_cleanup_after_run(self, calls):
+        self.assertEqual(len(calls), 5)  # 2 initial kills, run attempt, 2 final kills
+        run_at = calls.index(("run", None))
+        after = calls[run_at + 1:]
+        self.assertEqual(sorted(after), [("kill", "relay-contracts"), ("kill", "relay-contracts-bg")])
+        self.assertEqual(len([c for c in calls if c[0] == "kill"]), 4)
+
+    def _recording(self, calls, run_one):
+        def fake_run(cid, ctx):
+            calls.append(("run", None))
+            return run_one(cid, ctx)
+        return mock.patch.object(run, "run_one", side_effect=fake_run), mock.patch.object(
+            Tmux, "kill_server", autospec=True, side_effect=lambda t: calls.append(("kill", t.socket)))
+
     def test_runner_kills_servers_on_keyboard_interrupt(self):
-        with self.signed_in(), mock.patch.object(run, "run_one", side_effect=KeyboardInterrupt), mock.patch.object(Tmux, "kill_server", autospec=True) as kill:
+        calls = []
+        def boom(cid, ctx):
+            raise KeyboardInterrupt
+        p1, p2 = self._recording(calls, boom)
+        with self.signed_in(), p1, p2:
             self.assertEqual(run.main(["C1", "--root", str(self.root)]), 130)
-        self.assertEqual({c.args[0].socket for c in kill.call_args_list[-2:]}, {"relay-contracts", "relay-contracts-bg"})
+        self._assert_cleanup_after_run(calls)
+
+    def test_runner_kills_servers_on_sigterm(self):
+        calls = []
+        def term(cid, ctx):
+            os.kill(os.getpid(), signal.SIGTERM)
+        before = signal.getsignal(signal.SIGTERM)
+        p1, p2 = self._recording(calls, term)
+        with self.signed_in(), p1, p2:
+            self.assertEqual(run.main(["C1", "--root", str(self.root)]), 143)
+        self._assert_cleanup_after_run(calls)
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
+
+    def test_main_stops_before_contracts_when_not_signed_in(self):
+        out = io.StringIO()
+        with self.signed_in(), \
+             mock.patch.object(claude, "auth_status", side_effect=lambda p: {"loggedIn": p.name != "b"}), \
+             mock.patch.object(Tmux, "kill_server", autospec=True), \
+             mock.patch.object(run, "run_one") as run_one, contextlib.redirect_stdout(out):
+            self.assertEqual(run.main(["C1", "--root", str(self.root)]), 2)
+        line = [l for l in out.getvalue().splitlines() if "Plan b isn't signed in. Run: CLAUDE_CONFIG_DIR=" in l]
+        self.assertEqual(len(line), 1)
+        self.assertTrue(line[0].endswith("auth login --claudeai"))
+        run_one.assert_not_called()
+
+    def test_check_prints_ready(self):
+        out = io.StringIO()
+        with self.signed_in(), mock.patch.object(Tmux, "kill_server", autospec=True), \
+             mock.patch.object(run, "run_one") as run_one, contextlib.redirect_stdout(out):
+            self.assertEqual(run.main(["--check", "--root", str(self.root)]), 0)
+        self.assertIn("Ready", out.getvalue())
+        run_one.assert_not_called()
+
+    def test_claude_version_runs_under_env_i(self):
+        seen = []
+        def fake(argv, **kw):
+            seen.append(argv)
+            return types.SimpleNamespace(stdout="2.1.319 (Claude Code)\n")
+        with mock.patch.object(claude.subprocess, "run", side_effect=fake):
+            version = claude.claude_version("/usr/bin/true")
+        self.assertEqual(version, "2.1.319")
+        argv = seen[0]
+        self.assertEqual(argv[:2], ["/usr/bin/env", "-i"])
+        keys = [a.split("=", 1)[0] for a in argv[2:] if "=" in a and not a.startswith("/")]
+        self.assertTrue(keys)
+        self.assertTrue(set(keys) <= set(claude.ENV_KEEP) | {"TERM"})
 
     def test_runner_clears_previous_server(self):
         calls = []

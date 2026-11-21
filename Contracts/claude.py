@@ -19,22 +19,30 @@ def claude_bin() -> str:
     return storage.find_claude()
 
 
-def claude_version(binary: str | None = None) -> str:
-    out = subprocess.run([binary or claude_bin(), "--version"], check=True, text=True,
-                         capture_output=True, timeout=20).stdout
-    return out.split()[0]
+def base_env() -> dict[str, str]:
+    env = {key: os.environ[key] for key in ENV_KEEP if key in os.environ}
+    env["TERM"] = "xterm-256color"
+    return env
 
 
 def plan_env(plan_dir: Path) -> dict[str, str]:
-    env = {key: os.environ[key] for key in ENV_KEEP if key in os.environ}
-    env["TERM"] = "xterm-256color"
+    env = base_env()
     env["CLAUDE_CONFIG_DIR"] = str(plan_dir)
     return env
 
 
+def _env_i(env: dict[str, str], argv: list[str]) -> list[str]:
+    return ["/usr/bin/env", "-i", *[f"{k}={v}" for k, v in env.items()], *argv]
+
+
+def claude_version(binary: str | None = None) -> str:
+    out = subprocess.run(_env_i(base_env(), [binary or claude_bin(), "--version"]), check=True,
+                         text=True, capture_output=True, timeout=20).stdout
+    return out.split()[0]
+
+
 def plan_command(plan_dir: Path, args: list[str]) -> list[str]:
-    return ["/usr/bin/env", "-i", *[f"{k}={v}" for k, v in plan_env(plan_dir).items()],
-            claude_bin(), *args]
+    return _env_i(plan_env(plan_dir), [claude_bin(), *args])
 
 
 def session_args(session_id: str, overlay: Path, resume: bool, model: str = "haiku",

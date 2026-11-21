@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import signal
 from pathlib import Path
 import sys
 
@@ -47,6 +48,16 @@ def run_one(contract_id: str, ctx: Context) -> ContractResult:
         return ContractResult(contract_id, "ERROR", {}, f"harness error: {type(e).__name__}: {e}")
 
 
+class _Terminated(BaseException):
+    def __init__(self, code: int):
+        super().__init__(code)
+        self.code = code
+
+
+def _raise_terminated(signum, frame):
+    raise _Terminated(128 + signum)
+
+
 def _kill_servers(tmuxes: list[Tmux]) -> None:
     for t in tmuxes:
         try:
@@ -86,6 +97,7 @@ def main(argv: list[str] | None = None) -> int:
 
     ctx = Context(sandbox=sb, tmux=tmuxes[0], plans=plans, long=args.long)
     results: list[ContractResult] = []
+    previous = {sig: signal.signal(sig, _raise_terminated) for sig in (signal.SIGTERM, signal.SIGHUP)}
     try:
         version = claude.claude_version()
         for contract_id in ids:
@@ -93,7 +105,12 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("Interrupted.", file=sys.stderr)
         return 130
+    except _Terminated as e:
+        print("Terminated.", file=sys.stderr)
+        return e.code
     finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
         _kill_servers(tmuxes)
     path = write_results(results, version, REPO / "Contracts" / "results")
     print(render_table(results))
