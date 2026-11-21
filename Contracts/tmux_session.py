@@ -12,10 +12,12 @@ SOCKET = "relay-contracts"
 BG_SOCKET = "relay-contracts-bg"
 SESSION = "contracts"
 TMUX_FLOOR = (3, 3)
+CALL_TIMEOUT = 15
 
 
 def tmux_version(binary: str = "tmux") -> tuple[int, int]:
-    out = subprocess.run([binary, "-V"], check=True, text=True, capture_output=True).stdout
+    out = subprocess.run([binary, "-V"], check=True, text=True, capture_output=True,
+                         timeout=CALL_TIMEOUT).stdout
     match = re.search(r"(\d+)\.(\d+)", out)
     if not match:
         raise ValueError(f"unrecognised tmux version: {out!r}")
@@ -24,7 +26,7 @@ def tmux_version(binary: str = "tmux") -> tuple[int, int]:
 
 def process_start_time(pid: int) -> str | None:
     result = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)],
-                            text=True, capture_output=True)
+                            text=True, capture_output=True, timeout=CALL_TIMEOUT)
     value = result.stdout.strip()
     return value if result.returncode == 0 and value else None
 
@@ -37,7 +39,8 @@ class Tmux:
     def _run(self, *args: str, input: str | None = None,
              check: bool = True) -> subprocess.CompletedProcess:
         return subprocess.run([self.binary, "-L", self.socket, *args], check=check,
-                              text=True, capture_output=True, input=input)
+                              text=True, capture_output=True, input=input,
+                              timeout=CALL_TIMEOUT)
 
     def _target(self, name: str) -> str:
         return f"{SESSION}:{name}"
@@ -82,28 +85,40 @@ class Tmux:
 
     def stop(self, name: str, timeout: float = 10.0) -> bool:
         pid = self.pane_pid(name)
-        if pid is None:
+        if pid is None or self.pane_dead(name):
+            # A dead pane keeps reporting its old PID, which may have been reused.
             return True
         started = process_start_time(pid)
 
-        def gone() -> bool:
+        def leader_gone() -> bool:
             now = process_start_time(pid)
             return now is None or now != started
 
-        if gone():
-            return True
+        def wait(done, limit: float) -> bool:
+            deadline = time.monotonic() + limit
+            while True:
+                if done():
+                    return True
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(0.05)
+
         self._signal_group(pid, signal.SIGTERM)
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if gone():
-                return True
-            time.sleep(0.05)
+        if not wait(leader_gone, timeout):
+            self._signal_group(pid, signal.SIGKILL)
+            if not wait(leader_gone, 5.0):
+                return False
+        # The leader is gone; anything it left in the group (a child that
+        # ignored SIGTERM) must not survive.
         self._signal_group(pid, signal.SIGKILL)
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline:
-            if gone():
-                return True
-            time.sleep(0.05)
+        return wait(lambda: self._group_gone(pid), timeout)
+
+    @staticmethod
+    def _group_gone(pgid: int) -> bool:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return True
         return False
 
     @staticmethod

@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -18,6 +19,7 @@ out = sys.argv[1]
 fd = sys.stdin.fileno()
 tty.setraw(fd)
 os.write(1, b"\x1b[?2004h")
+open(out + ".ready", "w").close()
 buf = b""
 while not buf.endswith(b"\x1b[201~"):
     chunk = os.read(fd, 1024)
@@ -63,6 +65,36 @@ class TmuxTests(unittest.TestCase):
             time.sleep(0.05)
         self.fail(f"{path} never appeared")
 
+    def wait_capture(self, name, text, timeout=5.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if text in self.tmux.capture(name):
+                return
+            time.sleep(0.05)
+        self.fail(f"{text!r} never appeared on screen")
+
+    def wait_until(self, condition, timeout=5.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if condition():
+                return
+            time.sleep(0.05)
+        self.fail("condition never became true")
+
+    def assert_process_gone(self, pid, timeout=2.0):
+        def gone():
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+            return False
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if gone():
+                return
+            time.sleep(0.05)
+        self.fail(f"process {pid} still alive after {timeout}s")
+
     def write_events(self, rows):
         self.file.write_text("".join(
             json.dumps({"t": t, "kind": "hook", "event": ev, "data": data}) + "\n"
@@ -70,7 +102,7 @@ class TmuxTests(unittest.TestCase):
 
     def test_paste_delivers_multiline_text_intact(self):
         self.tmux.start("w", ["/usr/bin/python3", str(self.fake_tui), str(self.out)], self.tmp)
-        time.sleep(0.5)
+        self.wait_until(lambda: Path(str(self.out) + ".ready").exists())
         self.tmux.paste("w", "line one\nline two")
         data = self.wait_file(self.out)
         self.assertTrue(data.startswith("\x1b[200~") and data.endswith("\x1b[201~"))
@@ -78,24 +110,44 @@ class TmuxTests(unittest.TestCase):
 
     def test_capture_returns_screen_text(self):
         self.tmux.start("w", ["sh", "-c", "printf 'hello-capture\\n'; sleep 5"], self.tmp)
-        time.sleep(0.5)
-        self.assertIn("hello-capture", self.tmux.capture("w"))
+        self.wait_capture("w", "hello-capture")
 
     def test_stop_kills_process_group_and_confirms_exit(self):
         self.tmux.start("w", ["sh", "-c", f"sleep 300 & echo $! > {self.pidfile}; wait"], self.tmp)
         child = int(self.wait_file(self.pidfile))
         self.assertTrue(self.tmux.stop("w"))
         self.assertTrue(self.tmux.pane_dead("w"))
-        with self.assertRaises(ProcessLookupError):
-            os.kill(child, 0)
+        self.assert_process_gone(child)
+
+    def test_stop_on_dead_pane_does_not_signal(self):
+        self.tmux.start("w", ["true"], self.tmp)
+        self.wait_until(lambda: self.tmux.pane_dead("w"))
+        with mock.patch("os.killpg") as killpg:
+            self.assertTrue(self.tmux.stop("w"))
+        killpg.assert_not_called()
+
+    def test_stop_escalates_to_sigkill(self):
+        self.tmux.start("w", ["sh", "-c", "trap '' TERM; sleep 300"], self.tmp)
+        time.sleep(0.3)
+        began = time.monotonic()
+        self.assertTrue(self.tmux.stop("w", timeout=1.0))
+        self.assertGreaterEqual(time.monotonic() - began, 1.0)
+        self.assertTrue(self.tmux.pane_dead("w"))
+
+    def test_stop_kills_term_ignoring_child(self):
+        self.tmux.start("w", ["sh", "-c",
+                              f"(trap '' TERM; sleep 300) & echo $! > {self.pidfile}; wait"],
+                        self.tmp)
+        child = int(self.wait_file(self.pidfile))
+        self.assertTrue(self.tmux.stop("w"))
+        self.assert_process_gone(child)
 
     def test_respawn_reuses_window(self):
         first = self.tmux.start("w", ["sleep", "300"], self.tmp)
         self.tmux.stop("w")
         second = self.tmux.respawn("w", ["sh", "-c", "printf 'second\\n'; sleep 5"], self.tmp)
-        time.sleep(0.5)
         self.assertNotEqual(first, second)
-        self.assertIn("second", self.tmux.capture("w"))
+        self.wait_capture("w", "second")
 
     def test_kill_server_is_idempotent(self):
         self.tmux.kill_server()
