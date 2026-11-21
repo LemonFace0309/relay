@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import threading
 import time
 import uuid
@@ -109,28 +110,66 @@ def run(ctx: Context) -> ContractResult:
         def covers(rs: list[dict]) -> bool:
             return len(rs) == 2 and all(any(m in command(r) for r in rs) for m in MARKERS)
 
-        prompt_idx = next((i for i, (t, line) in enumerate(tail.lines)
-                           if '"type":"user"' in line.replace(" ", "") and MARKERS[0] in line), -1)
-        after_prompt = tail.lines[prompt_idx + 1:] if prompt_idx >= 0 else []
+        parsed = []
+        for t, line in tail.lines:
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(obj, dict):
+                parsed.append((t, obj))
+
+        def blocks(obj: dict) -> list:
+            message = obj.get("message")
+            content = message.get("content") if isinstance(message, dict) else None
+            return content if isinstance(content, list) else []
+
+        def prompt_line(obj: dict) -> bool:
+            message = obj.get("message")
+            content = message.get("content") if isinstance(message, dict) else None
+            return obj.get("type") == "user" and isinstance(content, str) and MARKERS[0] in content
+
+        prompt_idx = next((i for i, (_, obj) in enumerate(parsed) if prompt_line(obj)), -1)
         observed["prompt_line_found"] = prompt_idx >= 0
-        tool_use_lags, result_lags = [], []
+        after_prompt = parsed[prompt_idx + 1:] if prompt_idx >= 0 else []
+        offset = prompt_idx + 1
+
+        tool_use_lags, result_lags, evidence = [], [], []
         for r in post:
             tool_use_id = r.get("data", {}).get("tool_use_id")
             use_t = res_t = None
+            ev = {"tool_use_id": tool_use_id, "result_line_index": None, "block_type": None}
             if tool_use_id:
-                hits = [t for t, line in after_prompt if tool_use_id in line]
-                if hits:
-                    use_t = hits[0]
-                if len(hits) > 1:
-                    res_t = hits[1]
+                for i, (t, obj) in enumerate(after_prompt):
+                    for block in blocks(obj):
+                        if not isinstance(block, dict):
+                            continue
+                        if (use_t is None and obj.get("type") == "assistant" and block.get("type") == "tool_use"
+                                and block.get("id") == tool_use_id):
+                            use_t = t
+                        if (res_t is None and obj.get("type") == "user" and block.get("type") == "tool_result"
+                                and block.get("tool_use_id") == tool_use_id):
+                            res_t = t
+                            ev["result_line_index"] = offset + i
+                            ev["block_type"] = block.get("type")
             tool_use_lags.append(None if use_t is None else round(use_t - r["t"], 3))
             result_lags.append(None if res_t is None else round(res_t - r["t"], 3))
-        final_t = next((t for t, line in reversed(after_prompt)
-                        if "FINISHED" in line and '"type":"assistant"' in line.replace(" ", "")), None)
+            evidence.append(ev)
+
+        final_t, final_index = None, None
+        for i in range(len(after_prompt) - 1, -1, -1):
+            t, obj = after_prompt[i]
+            if obj.get("type") == "assistant" and any(
+                    isinstance(b, dict) and b.get("type") == "text" and "FINISHED" in str(b.get("text", ""))
+                    for b in blocks(obj)):
+                final_t, final_index = t, offset + i
+                break
         final_lag = None if final_t is None else round(final_t - stop["t"], 3)
         observed["tool_use_lags"] = tool_use_lags
         observed["result_lags"] = result_lags
+        observed["result_evidence"] = evidence
         observed["final_lag"] = final_lag
+        observed["final_line_index"] = final_index
         all_lags = result_lags + [final_lag]
 
         hooks_ok = covers(pre) and covers(post) and "FINISHED" in final
