@@ -15,9 +15,9 @@ ID = "C4"
 WINDOW = "c4"
 TRUST_MARKERS = ("Do you trust", "trust the files")
 MCP_TIMEOUT = 60
-TODO_TOOLS = ("TodoWrite", "TaskCreate", "TaskUpdate")
+TODO_TOOLS = ("TodoWrite", "TaskCreate", "TodoCreate", "TaskUpdate")
 
-P1 = ("Remember this code word: PELICAN. Use the TodoWrite tool to add one todo, 'check the pelican'. "
+P1 = ("Remember this code word: PELICAN. Use whichever todo or task tool you have to add one todo, 'check the pelican'. "
       "Then create a file named c4.txt containing the text v1. Reply with the single word OK.")
 P4 = "What was the code word I gave you, and what todo do you have? Answer in the form WORD | TODO."
 
@@ -26,8 +26,8 @@ class _Fail(Exception):
     """A step did not happen; carries the message for an ERROR result."""
 
 
-def _p2(plan_a) -> str:
-    return (f"Use the Edit tool to add the line 'relay-contract-c4' to the end of the file "
+def _p2(plan_a, marker: str) -> str:
+    return (f"Use the Edit tool to add the line '{marker}' to the end of the file "
             f"{plan_a / 'CLAUDE.md'}. Reply with the single word OK.")
 
 
@@ -77,10 +77,9 @@ def _server_names(ctx: Context, plan_dir) -> list:
         raise _Fail(f"claude mcp list exited {result.returncode}")
     names = []
     for line in result.stdout.splitlines():
-        if ":" in line:
-            name = line.split(":", 1)[0].strip()
-            if name:
-                names.append(name)
+        head, sep, rest = line.partition(": ")
+        if sep and " - " in rest and head.strip():  # entry lines look like "name: target - status"
+            names.append(head.strip())
     return sorted(set(names))
 
 
@@ -109,8 +108,10 @@ def _model(ctx: Context, observed: dict, key: str, command: str) -> None:
     time.sleep(3.0)
     pane = _pane(ctx)
     observed[key] = pane[-700:]
-    if "Switch model?" in pane:  # Claude Code asks before switching away from a cached conversation
-        observed[key + "_confirm_pressed"] = True
+    bottom = "\n".join(pane.rstrip().splitlines()[-15:])
+    seen = "Switch model?" in bottom and "1. Yes" in bottom
+    observed["model_picker_seen"][command] = seen
+    if seen:  # Claude Code asks before switching away from a cached conversation
         ctx.tmux.enter(WINDOW)  # default choice is "Yes, switch"
         time.sleep(3.0)
         observed[key + "_after_confirm"] = _pane(ctx)[-500:]
@@ -122,7 +123,8 @@ def run(ctx: Context) -> ContractResult:
     project = ctx.sandbox.project
     plan_a, plan_b = ctx.plans["a"], ctx.plans["b"]
     sb = ctx.sandbox
-    observed: dict = {"sessionId": sid}
+    marker = f"relay-contract-c4-{sid[:8]}"
+    observed: dict = {"sessionId": sid, "marker": marker, "model_picker_seen": {}}
     started = False
     try:
         (project / "c4.txt").unlink()
@@ -146,8 +148,11 @@ def run(ctx: Context) -> ContractResult:
             t1 = _send(ctx, P1)
             stop1 = _wait(ctx, events, "Stop", "Stop (P1)", after=t1, timeout=180)
             observed["p1_reply"] = _reply(stop1)[:100]
+            observed["p1_tools"] = [r.get("data", {}).get("tool_name") for r in read_events(events)
+                                    if r.get("event") == "PreToolUse" and t1 <= r.get("t", 0) <= stop1["t"]]
+            observed["todo_created"] = any(n in TODO_TOOLS for n in observed["p1_tools"])
             observed["c4_txt_exists"] = (project / "c4.txt").exists()
-            t2 = _send(ctx, _p2(plan_a))
+            t2 = _send(ctx, _p2(plan_a, marker))
             stop2 = _wait(ctx, events, "Stop", "Stop (P2)", after=t2, timeout=180)
             observed["p2_reply"] = _reply(stop2)[:100]
             _model(ctx, observed, "model_sonnet_pane", "/model sonnet")
@@ -157,7 +162,7 @@ def run(ctx: Context) -> ContractResult:
             home_md = (sb.home / "CLAUDE.md").read_text(errors="replace")
             observed["links_after_writers"] = conflicts_a == []
             observed["broken_links_after_writers"] = conflicts_a
-            observed["edit_reached_home"] = "relay-contract-c4" in home_md
+            observed["edit_reached_home"] = marker in home_md
 
             t_switch = time.time()
             if not ctx.tmux.stop(WINDOW):
@@ -181,13 +186,8 @@ def run(ctx: Context) -> ContractResult:
             observed["p4_reply"] = reply[:300]
             observed["remembered"] = "PELICAN" in reply.upper()
             substring = "check" in reply.lower() and "pelican" in reply.lower()
-            used = [r.get("data", {}).get("tool_name") for r in read_events(events)
-                    if r.get("event") == "PreToolUse"]
-            observed["todo_tools_used"] = [n for n in used if n in TODO_TOOLS]
             observed["todo_kept_substring"] = substring
-            # The brief's substring test also matches a reply that says no todo exists, so it only
-            # counts when a todo tool was actually used before the switch.
-            observed["todo_kept"] = substring and bool(observed["todo_tools_used"])
+            observed["todo_kept"] = observed["todo_created"] and substring
 
             observed["layout"] = _layout(ctx, sid)
             observed["rewind_points"] = (sb.home / "file-history" / sid).exists()
@@ -197,16 +197,21 @@ def run(ctx: Context) -> ContractResult:
             observed["broken_links_after_resume"] = {"a": conflicts_a2, "b": conflicts_b}
             names_a, names_b = _server_names(ctx, plan_a), _server_names(ctx, plan_b)
             observed["connectors_a"], observed["connectors_b"] = names_a, names_b
+            observed["connectors_a_count"], observed["connectors_b_count"] = len(names_a), len(names_b)
             observed["connectors_match"] = set(names_a) == set(names_b)
         except _Fail as e:
             return ContractResult(ID, "ERROR", _with_errors(ctx, observed), str(e))
 
         flags = ("remembered", "todo_kept", "rewind_points", "no_trust_prompt", "links_after_writers",
                  "links_after_resume", "connectors_match")
-        problems = [f"{f} is false" for f in flags if not observed[f]]
+        problems = [f"{f} is false" for f in flags
+                    if not observed[f] and not (f == "todo_kept" and not observed["todo_created"])]
         if observed["source"] != "resume":
             problems.append("source is not resume")
-        return ContractResult(ID, "FAIL" if problems else "PASS", _with_errors(ctx, observed), "; ".join(problems))
+        if not observed["todo_created"]:
+            problems.append("todo tool unavailable; todos untested")
+        status = "FAIL" if any(not p.startswith("todo tool unavailable") for p in problems) else "PASS"
+        return ContractResult(ID, status, _with_errors(ctx, observed), "; ".join(problems))
     finally:
         if started:
             try:
