@@ -13,9 +13,13 @@ if str(REPO / "Engine") not in sys.path:
 import storage  # noqa: E402
 
 ENV_KEEP = ("HOME", "USER", "LOGNAME", "PATH", "SHELL", "TMPDIR", "LANG", "LC_ALL")
+# The runner resolves the binary once and exports it here, so every launch in a run,
+# the background probe's included, uses the same Claude Code.
+BIN_ENV = "RELAY_CLAUDE_BIN"
 
 
 def claude_bin() -> str:
+    """$RELAY_CLAUDE_BIN when set, else the installed claude, with symbolic links resolved."""
     return storage.find_claude()
 
 

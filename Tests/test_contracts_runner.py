@@ -3,6 +3,7 @@ import io
 import json
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import signal
 import sys
@@ -14,7 +15,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "Engine"))
-from Contracts import claude, report, run
+from Contracts import c6_background_signin, claude, report, run
 from Contracts.sandbox import make_plan, make_sandbox
 from Contracts.tmux_session import Tmux
 
@@ -31,14 +32,20 @@ class RunnerTests(unittest.TestCase):
         self.ctx = report.Context(sandbox=sb, tmux=Tmux(), plans={"a": self.plan_a, "b": self.plan_b})
 
     @contextlib.contextmanager
-    def signed_in(self):
+    def signed_in(self, versions=("9.9.9",)):
+        """Signed-in plans and a fake claude whose --version reports each of versions in turn, then the last."""
+        remaining = list(versions)
+
+        def version(*args):
+            return remaining.pop(0) if len(remaining) > 1 else remaining[0]
         with mock.patch.object(claude, "auth_status", return_value={"loggedIn": True}), \
              mock.patch.object(run, "tmux_version", return_value=(3, 5)), \
              mock.patch.object(claude, "claude_bin", return_value="/usr/bin/true"), \
-             mock.patch.object(claude, "claude_version", return_value="9.9.9"), \
-             mock.patch.object(run, "write_results", return_value=self.out / "9.9.9.json"), \
+             mock.patch.object(claude, "claude_version", side_effect=version), \
+             mock.patch.object(run, "write_results", return_value=(self.out / "9.9.9.json", [])) as write, \
+             mock.patch.object(run, "cleanup_agent") as agent, \
              contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            yield
+            yield types.SimpleNamespace(write=write, agent=agent)
 
     def test_preflight_reports_signin_commands(self):
         with mock.patch.object(claude, "auth_status", side_effect=lambda p: {"loggedIn": p == self.plan_a}):
@@ -57,6 +64,29 @@ class RunnerTests(unittest.TestCase):
         with mock.patch.object(run.importlib, "import_module", return_value=types.SimpleNamespace(run=lambda ctx: fail)):
             self.assertEqual(run.run_one("C1", self.ctx).status, "FAIL")
 
+    def test_recorder_errors_during_a_contract_make_it_error_with_only_new_bytes(self):
+        log = self.ctx.sandbox.events / "recorder-errors.log"
+        log.write_text("[1.0] hook\nold traceback from an earlier run\n")
+
+        def contract(ctx):
+            with open(log, "a") as f:
+                f.write("[2.0] hook\nTraceback: KeyError 'questions'\n")
+            return report.ContractResult("C1", "FAIL", {"latency": 0.1}, "prompt 1 lost")
+        with mock.patch.object(run.importlib, "import_module", return_value=types.SimpleNamespace(run=contract)):
+            result = run.run_one("C1", self.ctx)
+        self.assertEqual(result.status, "ERROR")
+        self.assertEqual(result.observed["recorder_errors"], "[2.0] hook\nTraceback: KeyError 'questions'\n")
+        self.assertEqual(result.observed["latency"], 0.1)
+        self.assertIn("was FAIL: prompt 1 lost", result.notes)
+
+    def test_old_recorder_errors_do_not_touch_a_later_contract(self):
+        (self.ctx.sandbox.events / "recorder-errors.log").write_text("[1.0] hook\nold traceback\n")
+        ok = report.ContractResult("C1", "PASS", {})
+        with mock.patch.object(run.importlib, "import_module", return_value=types.SimpleNamespace(run=lambda ctx: ok)):
+            result = run.run_one("C1", self.ctx)
+        self.assertEqual(result.status, "PASS")
+        self.assertNotIn("recorder_errors", result.observed)
+
     def _assert_cleanup_after_run(self, calls):
         self.assertEqual(len(calls), 5)  # 2 initial kills, run attempt, 2 final kills
         run_at = calls.index(("run", None))
@@ -64,12 +94,17 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(sorted(after), [("kill", "relay-contracts"), ("kill", "relay-contracts-bg")])
         self.assertEqual(len([c for c in calls if c[0] == "kill"]), 4)
 
-    def _recording(self, calls, run_one):
+    def _recording(self, calls, run_one, on_kill=None):
         def fake_run(cid, ctx):
             calls.append(("run", None))
             return run_one(cid, ctx)
+
+        def fake_kill(t):
+            calls.append(("kill", t.socket))
+            if on_kill:
+                on_kill(calls)
         return mock.patch.object(run, "run_one", side_effect=fake_run), mock.patch.object(
-            Tmux, "kill_server", autospec=True, side_effect=lambda t: calls.append(("kill", t.socket)))
+            Tmux, "kill_server", autospec=True, side_effect=fake_kill)
 
     def test_runner_kills_servers_on_keyboard_interrupt(self):
         calls = []
@@ -91,6 +126,32 @@ class RunnerTests(unittest.TestCase):
         self._assert_cleanup_after_run(calls)
         self.assertIs(signal.getsignal(signal.SIGTERM), before)
 
+    def test_second_signal_during_cleanup_does_not_skip_the_kills(self):
+        calls = []
+        def boom(cid, ctx):
+            raise KeyboardInterrupt
+
+        def second_signals(calls):
+            if calls.count(("run", None)) and len([c for c in calls if c[0] == "kill"]) == 3:
+                os.kill(os.getpid(), signal.SIGINT)
+                os.kill(os.getpid(), signal.SIGTERM)
+                os.kill(os.getpid(), signal.SIGHUP)
+        before = {sig: signal.getsignal(sig) for sig in run.CLEANUP_SIGNALS}
+        p1, p2 = self._recording(calls, boom, on_kill=second_signals)
+        with self.signed_in(), p1, p2:
+            self.assertEqual(run.main(["C1", "--root", str(self.root)]), 130)
+        self._assert_cleanup_after_run(calls)
+        self.assertEqual({sig: signal.getsignal(sig) for sig in run.CLEANUP_SIGNALS}, before)
+
+    def test_signals_are_ignored_while_the_final_kills_run(self):
+        seen = []
+        def record(t):
+            seen.append({sig: signal.getsignal(sig) for sig in run.CLEANUP_SIGNALS})
+        with self.signed_in(), mock.patch.object(Tmux, "kill_server", autospec=True, side_effect=record), \
+             mock.patch.object(run, "run_one", return_value=report.ContractResult("C1", "PASS", {})):
+            run.main(["C1", "--root", str(self.root)])
+        self.assertEqual(seen[-2:], [{sig: signal.SIG_IGN for sig in run.CLEANUP_SIGNALS}] * 2)
+
     def test_main_stops_before_contracts_when_not_signed_in(self):
         out = io.StringIO()
         with self.signed_in(), \
@@ -110,6 +171,45 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(run.main(["--check", "--root", str(self.root)]), 0)
         self.assertIn("Ready", out.getvalue())
         run_one.assert_not_called()
+
+    def test_main_pins_the_claude_binary_for_the_run(self):
+        seen = []
+        def contract(cid, ctx):
+            seen.append((os.environ.get(claude.BIN_ENV), ctx.claude_bin, ctx.claude_version))
+            return report.ContractResult(cid, "PASS", {})
+        with mock.patch.dict(os.environ, {claude.BIN_ENV: "/somewhere/else"}), self.signed_in(), \
+             mock.patch.object(Tmux, "kill_server", autospec=True), mock.patch.object(run, "run_one", side_effect=contract):
+            self.assertEqual(run.main(["C1", "C3", "--root", str(self.root)]), 0)
+            self.assertEqual(os.environ[claude.BIN_ENV], "/somewhere/else")
+        self.assertEqual(seen, [("/usr/bin/true", "/usr/bin/true", "9.9.9")] * 2)
+
+    def test_version_change_during_the_run_makes_every_result_error(self):
+        with self.signed_in(versions=("9.9.9", "9.9.10")) as m, mock.patch.object(Tmux, "kill_server", autospec=True), \
+             mock.patch.object(run, "run_one", side_effect=lambda cid, ctx: report.ContractResult(cid, "PASS", {})):
+            self.assertEqual(run.main(["C1", "C3", "--root", str(self.root)]), 1)
+        results, version = m.write.call_args[0][:2]
+        self.assertEqual(version, "9.9.9")
+        self.assertEqual([r.status for r in results], ["ERROR", "ERROR"])
+        self.assertIn("changed from 9.9.9 to 9.9.10", results[0].notes)
+        self.assertEqual(results[0].observed["status_before_version_check"], "PASS")
+
+    def test_incomplete_is_shown_and_counts_as_not_passing(self):
+        out = io.StringIO()
+        with self.signed_in(), mock.patch.object(Tmux, "kill_server", autospec=True), \
+             mock.patch.object(run, "run_one", return_value=report.ContractResult("C2", "INCOMPLETE", {}, "held 30s")), \
+             contextlib.redirect_stdout(out):
+            self.assertEqual(run.main(["C2", "--root", str(self.root)]), 1)
+        self.assertIn("C2   INCOMPLETE held 30s", out.getvalue())
+
+    def test_launch_agent_is_cleared_at_start_and_on_exit(self):
+        calls = []
+        with self.signed_in() as m, \
+             mock.patch.object(Tmux, "kill_server", autospec=True, side_effect=lambda t: calls.append("kill")), \
+             mock.patch.object(run, "run_one", side_effect=lambda cid, ctx: calls.append("run") or report.ContractResult(cid, "PASS", {})):
+            m.agent.side_effect = lambda root: calls.append(("agent", root))
+            run.main(["C1", "--root", str(self.root)])
+        agent = ("agent", self.root)
+        self.assertEqual(calls, ["kill", "kill", agent, "run", "kill", "kill", agent])
 
     def test_claude_version_runs_under_env_i(self):
         seen = []
@@ -138,17 +238,66 @@ class RunnerTests(unittest.TestCase):
     def test_write_results_merges_by_id(self):
         report.write_results([report.ContractResult("C1", "PASS", {})], "9.9.9", self.out)
         report.write_results([report.ContractResult("C2", "FAIL", {})], "9.9.9", self.out)
-        path = report.write_results([report.ContractResult("C1", "FAIL", {})], "9.9.9", self.out)
-        data = json.loads(path.read_text())["results"]
-        self.assertEqual({k: v["status"] for k, v in data.items()}, {"C1": "FAIL", "C2": "FAIL"})
+        path, kept = report.write_results([report.ContractResult("C1", "FAIL", {})], "9.9.9", self.out)
+        data = json.loads(path.read_text())
+        self.assertEqual({k: v["status"] for k, v in data["results"].items()}, {"C1": "FAIL", "C2": "FAIL"})
+        self.assertEqual(kept, [])
+        self.assertTrue(all(v["ranAt"] for v in data["results"].values()))
+
+    def test_undecided_result_never_replaces_a_decided_one(self):
+        report.write_results([report.ContractResult("C2", "PASS", {"hold_target": 600})], "9.9.9", self.out)
+        path, kept = report.write_results([report.ContractResult("C2", "INCOMPLETE", {"hold_target": 30}),
+                                           report.ContractResult("C4", "ERROR", {})], "9.9.9", self.out)
+        data = json.loads(path.read_text())
+        self.assertEqual(data["results"]["C2"]["observed"], {"hold_target": 600})
+        self.assertEqual(data["undecided"]["C2"]["observed"], {"hold_target": 30})
+        self.assertEqual(data["results"]["C4"]["status"], "ERROR")  # nothing decided to protect
+        self.assertEqual(len(kept), 1)
+        self.assertTrue(kept[0].startswith("C2: this run's INCOMPLETE"))
+        path, kept = report.write_results([report.ContractResult("C2", "ERROR", {})], "9.9.9", self.out)
+        self.assertEqual(json.loads(path.read_text())["results"]["C2"]["status"], "PASS")
+        path, kept = report.write_results([report.ContractResult("C2", "FAIL", {"hold_target": 600})], "9.9.9", self.out)
+        data = json.loads(path.read_text())
+        self.assertEqual(data["results"]["C2"]["status"], "FAIL")
+        self.assertNotIn("undecided", data)
 
     def test_write_results_redacts_emails(self):
         report.write_results([report.ContractResult("C1", "PASS", {"who": ["x", {"e": "mail someone@example.com now"}]},
                                                     "note someone@example.com")], "9.9.9", self.out)
-        path = report.write_results([report.ContractResult("C2", "PASS", {})], "9.9.9", self.out)
+        path, _ = report.write_results([report.ContractResult("C2", "INCOMPLETE", {"e": "someone@example.com"})],
+                                       "9.9.9", self.out)
         text = path.read_text()
         self.assertIn("[email]", text)
         self.assertNotIn("someone@example.com", text)
+
+
+class LaunchAgentTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="relay-agent-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        (self.tmp / "bg").mkdir()
+
+    def test_plist_lives_in_the_sandbox_and_pins_the_binary(self):
+        path = c6_background_signin.plist_path(self.tmp)
+        self.assertEqual(path.parent, self.tmp / "bg")
+        self.assertNotIn("LaunchAgents", str(path))
+        data = c6_background_signin._plist(self.tmp, self.tmp / "bg", "/pinned/claude")
+        self.assertEqual(data["EnvironmentVariables"][claude.BIN_ENV], "/pinned/claude")
+        self.assertEqual(plistlib.loads(plistlib.dumps(data))["ProgramArguments"][-1], str(self.tmp))
+
+    def test_cleanup_boots_out_and_removes_both_plists(self):
+        legacy = self.tmp / "LaunchAgents" / "dev.relay.contracts.plist"
+        legacy.parent.mkdir()
+        legacy.write_text("old")
+        current = c6_background_signin.plist_path(self.tmp)
+        current.write_text("new")
+        with mock.patch.object(c6_background_signin, "LEGACY_PLIST", legacy), \
+             mock.patch.object(c6_background_signin, "_launchctl") as launchctl:
+            c6_background_signin.cleanup_agent(self.tmp)
+            c6_background_signin.cleanup_agent(self.tmp)  # nothing left: still fine
+        self.assertFalse(legacy.exists() or current.exists())
+        self.assertEqual(launchctl.call_args[0][0], "bootout")
+        self.assertTrue(launchctl.call_args[0][1].endswith("/dev.relay.contracts"))
 
 
 if __name__ == "__main__":

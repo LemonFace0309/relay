@@ -18,6 +18,11 @@ from Contracts.tmux_session import Tmux  # noqa: E402
 
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
+PASS, FAIL, INCOMPLETE, ERROR = "PASS", "FAIL", "INCOMPLETE", "ERROR"
+# PASS and FAIL decide a contract. INCOMPLETE (a criterion wasn't exercised) and
+# ERROR (the harness broke) don't, so they never replace a decided result on file.
+DECIDED = (PASS, FAIL)
+
 
 def _redact(value):
     if isinstance(value, str):
@@ -32,7 +37,7 @@ def _redact(value):
 @dataclass
 class ContractResult:
     id: str
-    status: str  # "PASS", "FAIL" or "ERROR"
+    status: str  # PASS, FAIL, INCOMPLETE or ERROR
     observed: dict
     notes: str = ""
 
@@ -43,21 +48,49 @@ class Context:
     tmux: Tmux
     plans: dict[str, Path]
     long: bool = False
+    claude_bin: str = ""
+    claude_version: str = ""
 
 
-def write_results(results: list[ContractResult], version: str, out_dir: Path) -> Path:
+def outcome(problems: list[str], untested: list[str]) -> tuple[str, str]:
+    """A missed criterion is FAIL; otherwise one that wasn't exercised is INCOMPLETE."""
+    status = FAIL if problems else INCOMPLETE if untested else PASS
+    return status, "; ".join(problems + untested)
+
+
+def write_results(results: list[ContractResult], version: str, out_dir: Path) -> tuple[Path, list[str]]:
+    """Merge this run into <version>.json by contract ID.
+
+    An INCOMPLETE or ERROR result never replaces a PASS or FAIL already on file: it is
+    kept under "undecided" instead, and the returned messages say so.
+    """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{version}.json"
     existing = read_json(path, {})
-    merged = dict(existing.get("results", {})) if isinstance(existing, dict) else {}
+    if not isinstance(existing, dict):
+        existing = {}
+    merged = dict(existing.get("results") or {})
+    undecided = dict(existing.get("undecided") or {})
+    ran_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    kept = []
     for r in results:
-        merged[r.id] = asdict(r)
-    atomic_json(path, {"claudeVersion": version,
-                       "ranAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                       "results": _redact(merged)})
-    return path
+        entry = {**asdict(r), "ranAt": ran_at}
+        old = merged.get(r.id)
+        if r.status not in DECIDED and isinstance(old, dict) and old.get("status") in DECIDED:
+            undecided[r.id] = entry
+            when = old.get("ranAt") or existing.get("ranAt") or "an earlier run"
+            kept.append(f"{r.id}: this run's {r.status} is filed under \"undecided\"; "
+                        f"the {old['status']} from {when} stays the result.")
+        else:
+            merged[r.id] = entry
+            undecided.pop(r.id, None)
+    data = {"claudeVersion": version, "ranAt": ran_at, "results": merged}
+    if undecided:
+        data["undecided"] = undecided
+    atomic_json(path, _redact(data))
+    return path, kept
 
 
 def render_table(results: list[ContractResult]) -> str:
-    return "\n".join(f"{r.id:<4} {r.status:<6} {r.notes}".rstrip() for r in results)
+    return "\n".join(f"{r.id:<4} {r.status:<10} {r.notes}".rstrip() for r in results)
