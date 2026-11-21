@@ -4,11 +4,17 @@ Claude Code runs this for every hook event and for the status line. It appends
 each event to events/<session_id>.jsonl and, when a contract has left control
 files under events/control/, answers permission requests, questions and plan
 approvals. Standard library only: it runs under `python3 -I`.
+
+The permission mode "allow" is scoped: it approves a file tool only when every path
+it names resolves inside the sandbox root (the events folder's parent), and a Bash
+command only when it is on that session's own "bash" list. It denies anything else
+with a message.
 """
 from __future__ import annotations
 
 import fcntl
 import json
+import os
 import sys
 import time
 import traceback
@@ -34,6 +40,58 @@ def record(events: Path, kind: str, data: dict, now: float) -> Path:
         finally:
             fcntl.flock(f, fcntl.LOCK_UN)
     return path
+
+
+# Each file tool and the input fields that name its paths.
+FILE_TOOLS = {"Read": ("file_path",), "Write": ("file_path",), "Edit": ("file_path",),
+              "MultiEdit": ("file_path",), "NotebookEdit": ("notebook_path",),
+              "NotebookRead": ("notebook_path",), "Glob": ("path",), "Grep": ("path",), "LS": ("path",)}
+SEARCH_TOOLS = ("Glob", "Grep", "LS")  # these default to the working directory
+
+
+def _inside(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _tool_paths(tool: str, tool_input: dict, cwd) -> list:
+    paths = [str(tool_input[f]) for f in FILE_TOOLS[tool] if tool_input.get(f)]
+    pattern = str(tool_input.get("pattern") or "")
+    if tool == "Glob" and pattern.startswith(("/", "~")):
+        paths.append(pattern.split("*", 1)[0].split("?", 1)[0].split("[", 1)[0].split("{", 1)[0] or "/")
+    if not paths and tool in SEARCH_TOOLS and cwd:
+        paths.append(str(cwd))
+    return paths
+
+
+def scoped_allow(events: Path, data: dict, config: dict) -> dict:
+    """The decision for mode "allow": sandbox paths and the session's own Bash commands only."""
+    root = os.path.realpath(str(Path(events).parent))
+    tool = data.get("tool_name")
+    tool_input = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
+    if tool == "Bash":
+        allowed = config.get("bash") if isinstance(config.get("bash"), list) else []
+        if tool_input.get("command") in allowed:
+            return permission_output("allow")
+        return permission_output("deny", "Relay contracts: this Bash command is not on this session's "
+                                         "allow list. Use the file tools on paths inside %s." % root)
+    if tool not in FILE_TOOLS:
+        return permission_output("deny", "Relay contracts: %s is not allowed in this session. "
+                                         "Only file tools on paths inside %s are." % (tool, root))
+    cwd = data.get("cwd")
+    paths = _tool_paths(tool, tool_input, cwd)
+    if not paths:
+        return permission_output("deny", "Relay contracts: %s named no path." % tool)
+    for path in paths:
+        path = os.path.expanduser(path)
+        if not os.path.isabs(path):
+            if not cwd:
+                return permission_output("deny", "Relay contracts: %s used a relative path with no "
+                                                 "working directory." % tool)
+            path = os.path.join(str(cwd), path)
+        if not _inside(os.path.realpath(path), root):
+            return permission_output("deny", "Relay contracts: %s resolves outside %s, so %s was denied."
+                                             % (path, root, tool))
+    return permission_output("allow")
 
 
 def permission_output(behavior: str, message: str | None = None) -> dict:
@@ -83,7 +141,9 @@ def decide(events: Path, data: dict, poll: float = 0.2, limit: float = 1700.0) -
         if not isinstance(config, dict):
             return None
         mode = config.get("mode")
-        if mode in ("allow", "deny"):
+        if mode == "allow":
+            return scoped_allow(events, data, config)
+        if mode == "deny":
             return permission_output(mode, config.get("message"))
         if mode == "hold":
             deadline = time.time() + limit
@@ -133,11 +193,17 @@ def main(argv: list, stdin=sys.stdin, stdout=sys.stdout, now=time.time) -> int:
                 data = {"raw": text}
         except ValueError:
             data = {"raw": text}
-        record(events, kind, data, now())
+        received = now()
+        record(events, kind, data, received)
         if kind == "hook":
             out = decide(events, data)
             if out is not None:
                 stdout.write(json.dumps(out) + "\n")
+                stdout.flush()  # the answer goes out before the decision is logged
+                if data.get("hook_event_name") == "PermissionRequest":
+                    decision = out["hookSpecificOutput"]["decision"]
+                    record(events, "decision", {"session_id": data.get("session_id"), "request_t": received,
+                                                "tool_name": data.get("tool_name"), **decision}, now())
         elif kind == "statusline":
             model = data.get("model")
             name = model.get("display_name") if isinstance(model, dict) else None

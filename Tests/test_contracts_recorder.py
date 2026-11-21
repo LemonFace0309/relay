@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import threading
@@ -12,16 +13,27 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "Engine"))
-from Contracts import recorder
+from Contracts import events, recorder
 
 
 class RecorderTests(unittest.TestCase):
     def setUp(self):
-        self.ev = Path(tempfile.mkdtemp()) / "events"
+        self.root = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.ev = self.root / "events"
         (self.ev / "control").mkdir(parents=True)
+        self.project = self.root / "project"
+        self.project.mkdir()
 
     def write(self, name, obj):
         (self.ev / "control" / name).write_text(json.dumps(obj))
+
+    def request(self, tool, **tool_input):
+        return {"session_id": "s", "hook_event_name": "PermissionRequest", "cwd": str(self.project),
+                "tool_name": tool, "tool_input": tool_input}
+
+    def behavior(self, data):
+        return recorder.decide(self.ev, data)["hookSpecificOutput"]["decision"]
 
     def test_record_appends_one_line_per_event(self):
         recorder.record(self.ev, "hook", {"session_id": "s", "hook_event_name": "Stop"}, 1.0)
@@ -31,9 +43,65 @@ class RecorderTests(unittest.TestCase):
 
     def test_control_files_are_per_session(self):
         self.write("s1.permission.json", {"mode": "allow"})
-        self.assertIsNone(recorder.decide(self.ev, {"session_id": "s2", "hook_event_name": "PermissionRequest"}))
-        out = recorder.decide(self.ev, {"session_id": "s1", "hook_event_name": "PermissionRequest"})
+        inside = str(self.project / "a.txt")
+        self.assertIsNone(recorder.decide(self.ev, {**self.request("Write", file_path=inside), "session_id": "s2"}))
+        out = recorder.decide(self.ev, {**self.request("Write", file_path=inside), "session_id": "s1"})
         self.assertEqual(out["hookSpecificOutput"]["decision"]["behavior"], "allow")
+
+    def test_allow_approves_file_tools_inside_the_sandbox_root(self):
+        self.write("s.permission.json", {"mode": "allow"})
+        (self.root / "home").mkdir()
+        (self.root / "plan").mkdir()
+        (self.root / "plan" / "CLAUDE.md").symlink_to(self.root / "home" / "CLAUDE.md")
+        for data in (self.request("Write", file_path=str(self.project / "new.txt")),
+                     self.request("Edit", file_path=str(self.root / "plan" / "CLAUDE.md")),
+                     self.request("Read", file_path="relative.txt"),
+                     self.request("Glob", pattern="**/*.md"),
+                     self.request("NotebookEdit", notebook_path=str(self.project / "n.ipynb"))):
+            with self.subTest(tool=data["tool_name"]):
+                self.assertEqual(self.behavior(data), {"behavior": "allow"})
+
+    def test_allow_denies_paths_outside_the_sandbox_root(self):
+        self.write("s.permission.json", {"mode": "allow"})
+        outside = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, outside, True)
+        (self.project / "escape").symlink_to(outside, target_is_directory=True)
+        for data in (self.request("Read", file_path=str(outside / "CLAUDE.md")),
+                     self.request("Edit", file_path=str(self.project / "escape" / "settings.json")),
+                     self.request("Write", file_path=str(self.project / ".." / ".." / "x")),
+                     self.request("Grep", pattern="token", path=str(outside)),
+                     self.request("Glob", pattern=str(outside) + "/**/*.json"),
+                     self.request("Write", content="no path")):
+            with self.subTest(data=data["tool_input"]):
+                decision = self.behavior(data)
+                self.assertEqual(decision["behavior"], "deny")
+                self.assertTrue(decision["message"].startswith("Relay contracts:"))
+
+    def test_allow_denies_bash_unless_on_the_sessions_list(self):
+        self.write("s.permission.json", {"mode": "allow", "bash": ["touch relay-ok.txt"]})
+        self.assertEqual(self.behavior(self.request("Bash", command="touch relay-ok.txt")), {"behavior": "allow"})
+        for command in ("touch relay-ok.txt; rm -rf ~", "rm -rf ~/.claude", ""):
+            with self.subTest(command=command):
+                self.assertEqual(self.behavior(self.request("Bash", command=command))["behavior"], "deny")
+        self.write("s.permission.json", {"mode": "allow"})
+        self.assertEqual(self.behavior(self.request("Bash", command="touch relay-ok.txt"))["behavior"], "deny")
+
+    def test_allow_denies_other_tools(self):
+        self.write("s.permission.json", {"mode": "allow", "bash": []})
+        for tool in ("ExitPlanMode", "AskUserQuestion", "WebFetch", "mcp__x__y"):
+            with self.subTest(tool=tool):
+                self.assertEqual(self.behavior(self.request(tool, url="https://example.com"))["behavior"], "deny")
+
+    def test_main_records_each_permission_decision(self):
+        self.write("s.permission.json", {"mode": "allow", "bash": []})
+        out = io.StringIO()
+        data = self.request("Bash", command="ls")
+        recorder.main(["hook", "--events", str(self.ev)], io.StringIO(json.dumps(data)), out, now=lambda: 5.0)
+        self.assertEqual(json.loads(out.getvalue())["hookSpecificOutput"]["decision"]["behavior"], "deny")
+        requests = events.permission_requests(self.ev / "s.jsonl")
+        self.assertEqual(len(requests), 1)
+        self.assertEqual((requests[0]["tool"], requests[0]["target"], requests[0]["decision"]), ("Bash", "ls", "deny"))
+        self.assertTrue(requests[0]["message"].startswith("Relay contracts:"))
 
     def test_hold_waits_for_decision(self):
         self.write("s.permission.json", {"mode": "hold"})
