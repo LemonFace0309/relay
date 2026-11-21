@@ -14,7 +14,7 @@ WINDOW = "c2"
 PLAN_WINDOW = "c2-plan"
 HOLD_SHORT = 30
 HOLD_LONG = 600
-DIALOG_MARKERS = ("Do you want", "Yes, and don't ask again")
+DIALOG_MARKERS = ("Do you want", "Yes, and always allow", "Yes, and don't ask again")
 
 ALLOW_PROMPT = "Use the Bash tool to run exactly this command: touch relay-c2-allow.txt. Then reply with the single word DONE."
 DENY_PROMPT = "Use the Bash tool to run exactly this command: touch relay-c2-deny.txt. Then reply with the single word DONE."
@@ -35,8 +35,19 @@ def _write_control(ctx: Context, sid: str, suffix: str, data: dict) -> None:
 
 
 def _pane(ctx: Context, window: str) -> str:
+    """A pane capture that must be real evidence: a failed or empty capture is a harness error."""
     try:
-        return ctx.tmux.capture(window, lines=200)
+        text = ctx.tmux.capture(window, lines=200)
+    except Exception as e:
+        raise _Fail(f"pane capture failed on {window}: {type(e).__name__}: {e}")
+    if not text.strip():
+        raise _Fail(f"pane capture on {window} was empty")
+    return text
+
+
+def _pane_tail(ctx: Context, window: str) -> str:
+    try:
+        return ctx.tmux.capture(window, lines=200)[-1500:]
     except Exception as e:
         return f"(capture failed: {type(e).__name__}: {e})"
 
@@ -62,7 +73,7 @@ def _wait(ctx, window, events, event, what, **kw):
     try:
         return wait_for(events, event, **kw)
     except TimeoutError:
-        raise _Fail(f"{what} not seen within {kw.get('timeout')}s: pane tail {_pane(ctx, window)[-1500:]!r}")
+        raise _Fail(f"{what} not seen within {kw.get('timeout')}s: pane tail {_pane_tail(ctx, window)!r}")
 
 
 def _start(ctx: Context, window: str, sid: str, permission_mode: str) -> None:
@@ -125,7 +136,9 @@ def run(ctx: Context) -> ContractResult:
             pane_after = _pane(ctx, WINDOW)
             observed["allow_final_reply"] = _final(stop1)[:200]
             observed["dialog_visible_while_held"] = any(m in pane_held for m in DIALOG_MARKERS)
-            observed["dialog_cleared"] = not any(m in pane_after for m in DIALOG_MARKERS)
+            observed["dialog_cleared"] = (observed["dialog_visible_while_held"]
+                                          and not any(m in pane_after for m in DIALOG_MARKERS))
+            observed["allowed_by_hook"] = "Allowed by PermissionRequest hook" in pane_after
             observed["allowed_file_exists"] = allowed_exists
             observed["pane_held"] = pane_held[-1500:]
             observed["pane_after_tail"] = pane_after[-600:]
@@ -153,7 +166,7 @@ def run(ctx: Context) -> ContractResult:
                 wait_for(events, "PreToolUse", after=t2, predicate=_tool_name("AskUserQuestion"), timeout=120)
                 observed["question_tool_used"] = True
             except TimeoutError:
-                observed["question_pane"] = _pane(ctx, WINDOW)[-1500:]
+                observed["question_pane"] = _pane_tail(ctx, WINDOW)
             stop3 = _wait(ctx, WINDOW, events, "Stop", "Stop (question)", after=t2, timeout=180)
             observed["question_final_reply"] = _final(stop3)[:200]
             observed["question_answered"] = observed["question_tool_used"] and "BLUE" in _final(stop3)
@@ -173,7 +186,7 @@ def run(ctx: Context) -> ContractResult:
                 wait_for(plan_events, "PreToolUse", after=t3, predicate=_tool_name("ExitPlanMode"), timeout=180)
                 observed["plan_tool_used"] = True
             except TimeoutError:
-                observed["plan_pane"] = _pane(ctx, PLAN_WINDOW)[-1500:]
+                observed["plan_pane"] = _pane_tail(ctx, PLAN_WINDOW)
             stop4 = _wait(ctx, PLAN_WINDOW, plan_events, "Stop", "Stop (plan)", after=t3, timeout=240)
             observed["plan_final_reply"] = _final(stop4)[:200]
             observed["plan_approved"] = (project / "relay-c2-plan.txt").exists()
@@ -193,7 +206,9 @@ def run(ctx: Context) -> ContractResult:
             problems.append("question not answered")
         if not observed["plan_approved"]:
             problems.append("plan not approved")
-        if not observed["dialog_cleared"]:
+        if not observed["dialog_visible_while_held"]:
+            problems.append("dialog never seen while held; markers may not match this Claude Code version")
+        elif not observed["dialog_cleared"]:
             problems.append("dialog still on screen after hook answered")
         return ContractResult(ID, "FAIL" if problems else "PASS", _with_errors(ctx, observed), "; ".join(problems))
     finally:
