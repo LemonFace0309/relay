@@ -1,0 +1,270 @@
+{
+  "date": "2026-11-20",
+  "version": "0.3.2",
+  "python": {
+    "tests": 259,
+    "passed": 259,
+    "seconds": 83.857,
+    "command": "/usr/bin/python3 -m unittest discover -s Tests -v"
+  },
+  "swift": {
+    "tests": 54,
+    "passed": 54,
+    "command": "swift test --build-system native --scratch-path ../../work/swift-native",
+    "seconds": 0.032
+  },
+  "releaseBuild": "passed",
+  "installedSignature": "passed after native handoff and final launcher execution",
+  "history": {
+    "originalRecords": 470,
+    "secondaryRecordsBefore": 1,
+    "secondaryRecordsAfter": 470,
+    "missingEntries": 0,
+    "savedTitles": 465,
+    "worktreeRecords": 9,
+    "olderConversationOpened": "passed",
+    "reloadRestoresSelectedConversation": "passed",
+    "warmSyncSeconds": 0.06,
+    "unavailableOlderTranscripts": 75,
+    "olderRecovery": "deferred by user",
+    "archivedRecordsAtInitialSync": 3,
+    "initialCatalogAuditVersion": "0.1.1",
+    "deletionTracking": "One identity marked deleted in second profile is not recreated",
+    "removedIdentityHasNativeAlias": false
+  },
+  "liveDesktop": {
+    "manualReturnAfterCatalogSync": "passed",
+    "automaticReturnAfterCatalogSync": "passed",
+    "sameSessionUUID": true,
+    "automaticSwitchingEnabled": true,
+    "initialCatalogSyncVerificationVersion": "0.1.1",
+    "currentBrowserReturn": "passed: manual move and automatic return; both original SDKs exited",
+    "guiPidsDuring031": {
+      "default": 4472,
+      "second": 19937
+    },
+    "guiPidsDuring032": {
+      "default": 4472,
+      "876df93cb94f": 19937
+    }
+  },
+  "desktopVersions": [
+    "5.11492.5",
+    "6.6395.1"
+  ],
+  "focusUI": {
+    "neutralOnOpen": "verified live",
+    "tabNavigation": "verified live",
+    "nativeSettings031": "inspected;9 tools configured2/2,disclosure and labels verified"
+  },
+  "totalTestsPassed": 313,
+  "scheduledHistory": {
+    "scheduledTaskIdPreserved": true,
+    "legacyCacheInvalidated": true,
+    "archivedCalendarCheckIns": {
+      "personal": 48,
+      "second": 48
+    },
+    "calendarScheduleEnabled": false
+  },
+  "promptGuard": {
+    "idleCopyDeadlock": "fixed",
+    "foreignBusyWriter": "blocked",
+    "pidReuse": "verified",
+    "existingIdleDestination": "supported",
+    "liveSecondAccountPrompt": "accepted"
+  },
+  "editingJob": {
+    "conversation": "Duolingo app store screenshots",
+    "account": "second",
+    "submittedOnceAfterRecovery": true,
+    "modelResponded": true,
+    "readOnlyCalendarCheck": "allowed once",
+    "reschedulingRequiresApproval": true
+  },
+  "artifactWorkers": {
+    "savedLinks": 10,
+    "monitorCheckpointsRetained": true,
+    "automaticRepliesResumed": false,
+    "republished": false,
+    "genericRestartCause": "not conclusively established"
+  },
+  "workspace": {
+    "persistedForegroundTarget": true,
+    "ownerRedirect": true,
+    "launchQueue": "coalesced; waits for initialization and handoff",
+    "launchPalette": "Right Command + C -> Claude Workspace.app",
+    "launcherAction": "native activation verified",
+    "launcherExits": false,
+    "physicalHotkey": "Charles confirmed Quick and correct",
+    "unchangedClaudePIDs": true,
+    "noModelPromptsSubmittedForLauncherTests": true,
+    "loginBackgroundPolicy": "unit tested",
+    "fiveAccountRouting": "passed with isolated fixtures",
+    "fiveAccountNativeHistory": "passed with isolated fixtures",
+    "failedDestinationCooldownSeconds": 120,
+    "busyWork": "typed retryable wait",
+    "unreadableWindowPreservesPointer": true,
+    "sameAccountSavedDraftRestoresNatively": true,
+    "launcherResident": true,
+    "leftCommand": "Charles confirmed Copy/paste works again",
+    "leftCommandFix": "Launch Palette restart and modifier reset; no binding changes",
+    "routingBenchmark": {
+      "samples": 200,
+      "p50Ms": 0.82,
+      "p95Ms": 1.14,
+      "firstMaxMs": 4.42
+    },
+    "installedHelperFocusMs": 5.9,
+    "openAction": "Always activates; Reload shared history is a separate options action",
+    "finalInstalledHelperFocusMs": 8.21
+  },
+  "memory": {
+    "liveAccounts": 2,
+    "sharedProjectMemoryDirectories": 35,
+    "sameFileIdentity": true,
+    "projectMemoryRoundTrip": "passed",
+    "agentMemoryRoundTrip": "passed",
+    "localAgentMemoryRoundTrip": "passed",
+    "temporaryFilesRemoved": true,
+    "conflictingExistingData": "preserved and reported; regression tested",
+    "cloudChatMemoryMerged": false
+  },
+  "releaseApps": [
+    "Claude Relay.app",
+    "Claude Workspace.app"
+  ],
+  "fiveAccountPreview": "captured and inspected",
+  "build": "8",
+  "sharedTools": {
+    "configuredTools": 9,
+    "realAccounts": 2,
+    "conflicts": 0,
+    "registryImportsFromAnyAccount": true,
+    "futureAccountProvisioning": "tested",
+    "providerAuthentication": "remains provider/account specific",
+    "configWriteLock": "native empty-directory protocol; fresh narrow merge",
+    "nativeCliLockInteroperability": "passed",
+    "nativeMcpRemoveUsedForReplacement": false
+  },
+  "browser": {
+    "nativeFreshSonnetRequest": "passed: Example Domain, background tab, saved page handle",
+    "portableContext": true,
+    "ownedTestTabs": 0,
+    "firstNativeMove": "complete; source SDK exited, same worker and tab survived",
+    "destinationNativeAside": "Connected · 3 tools",
+    "persistentWorkerTests": 24,
+    "proxyRegressionTests": 30,
+    "automaticReturn": "passed at actual 100% weekly limit",
+    "pageHandleAfterReturn": "passed: original page handle and JavaScript marker; no recreate or reattach",
+    "testTabCleanup": "passed: exact tab closed and claim released; both owned test workers released",
+    "publicRelayServer": false,
+    "firstMoveNativeSettings": {
+      "model": "Sonnet 5.5",
+      "effort": "Medium",
+      "remoteControl": true,
+      "aside": "Connected · 3 tools"
+    },
+    "sessionLossRegressions": 3,
+    "freshNativeRoundTrip": {
+      "sameWorker": true,
+      "sourceSdkExitedBothDirections": true,
+      "sameTabSurvivedBothDirections": true,
+      "titleThroughOriginalHandle": "Example Domain",
+      "originalMarkerRetained": true,
+      "nativeRemoteControlOn": true,
+      "model": "Sonnet 5.5 Medium"
+    },
+    "earlierProviderSessionLoss": {
+      "error": "REPL session not found",
+      "lostBeforeReturn": true,
+      "nextCallReconnected": true,
+      "previousHandleLost": true,
+      "cause": "not established",
+      "stateLossSignal": "upstreamSessionResets; exact provider transport error only",
+      "failedCodeAutomaticallyReplayed": false
+    },
+    "scratchArchives": {
+      "conversations": 5,
+      "accounts": 2,
+      "nativeRecords": 10,
+      "recoverable": true
+    }
+  },
+  "remoteControl": {
+    "cliAndDesktopDefaults": "verified in both real profiles",
+    "nativeSourceDisconnect": "verified",
+    "nativeDestinationReconnect": "verified in both accounts; final returned conversation ON",
+    "failureSourceReconnect": "verified",
+    "preservesExplicitOff": "regression tested",
+    "crashRecoveryChoiceJournaled": true,
+    "phone": "Charles will test later",
+    "phoneMessageReceiptVerified": false,
+    "phonePromptSubmissionVerified": false
+  },
+  "safety": {
+    "nativeReloadReplacementBarrier": "verified live",
+    "effortMediumRestoration": "verified live and saved",
+    "originalTranscriptPrefixUnchanged": "verified live",
+    "shutdownMetadata": "strict observed schema; normal execution mode and exact captured permission mode",
+    "checkpointLeafValidation": "main transcript references only; source branch checked before/after retirement",
+    "completedOwnershipRecovery": "reviewed and regression tested",
+    "destinationDraft": "protected; Charles explicitly continued after sending or clearing it",
+    "oldSonnetRefusal": "vendor safeguards retained; fresh benign same-model request succeeded"
+  },
+  "managedCatalogs": [
+    {
+      "accountId": "default",
+      "records": 477,
+      "indexedIdentities": 477,
+      "deletedIdentitiesRetained": 0,
+      "cliIds": 476
+    },
+    {
+      "accountId": "876df93cb94f",
+      "records": 476,
+      "indexedIdentities": 476,
+      "deletedIdentitiesRetained": 1,
+      "cliIds": 475
+    }
+  ],
+  "allAccountOrgCatalogs": [
+    {
+      "accountId": "default",
+      "records": 477,
+      "cliSessionIds": 476,
+      "calendarChecks": 48,
+      "archivedCalendarChecks": 48
+    },
+    {
+      "accountId": "876df93cb94f",
+      "records": 476,
+      "cliSessionIds": 475,
+      "calendarChecks": 48,
+      "archivedCalendarChecks": 48
+    }
+  ],
+  "releaseState": {
+    "version": "0.3.2",
+    "build": "8",
+    "automaticSwitchingEnabled": true,
+    "workspaceAccount": "876df93cb94f",
+    "preparingTransaction": false,
+    "desktopFinalReturn": "passed",
+    "testTabCleanup": "passed",
+    "nativeCurrentConversation": "Animation styles for video content; available account; original Artifact view retained; work running",
+    "phone": "deferred by Charles",
+    "launcherResident": true,
+    "relayBackground": true,
+    "installedMatchesSignedArchive": true,
+    "testWorkersReleased": true,
+    "testClaimsRemaining": 0
+  },
+  "observedTestInstability": {
+    "isolatedWorkerRun": "one timeout initializing second fake client in test_unused_disconnected_workers_expire_but_used_repl_state_never_expires",
+    "standaloneRetry": "passed unchanged",
+    "fullSuite": "259 passed unchanged",
+    "timeoutIncreased": false,
+    "testExcluded": false
+  }
+}

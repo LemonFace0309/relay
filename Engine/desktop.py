@@ -1,0 +1,822 @@
+"""Official Claude Desktop profiles and a guarded, reversible conversation handoff.
+
+Never reads cookies, OAuth caches, or Keychain items. Native UI/Apple Events live in Swift.
+"""
+from __future__ import annotations
+import json
+import hashlib
+import os
+from pathlib import Path
+import plistlib
+import shutil
+import signal
+import subprocess
+import time
+import uuid
+
+from storage import (Store, RelayError, account_environment, atomic_json, identifier, locked,
+                     process_alive, read_json, remaining)
+
+SUPPORTED_DESKTOP_VERSIONS = {"5.11492.5", "6.6395.1"}
+APP = Path("/Applications/Claude.app")
+EXECUTABLE = APP / "Contents/MacOS/Claude"
+
+
+def desktop_version(bundle=APP):
+    try:
+        return plistlib.loads((bundle / "Contents/Info.plist").read_bytes())["CFBundleShortVersionString"]
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def transcript_fingerprint(path):
+    # Official Desktop imports may touch mtime without changing any history.
+    # Verify the file itself and its contents, rather than its timestamp alone.
+    if path.is_symlink():
+        raise RelayError("The saved transcript changed location. The source conversation was kept open.")
+    before = path.stat()
+    if not path.is_file() or before.st_nlink != 1 or before.st_size == 0:
+        raise RelayError("The saved transcript could not be verified. The source conversation was kept open.")
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        opened = os.fstat(stream.fileno())
+        if (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
+            raise RelayError("The saved transcript changed during verification. Try again after Claude finishes.")
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+        after = os.fstat(stream.fileno())
+    if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+        raise RelayError("The conversation changed during verification. Try again after Claude finishes.")
+    current = path.stat()
+    if path.is_symlink() or (current.st_dev, current.st_ino) != (after.st_dev, after.st_ino):
+        raise RelayError("The saved transcript changed location. The source conversation was kept open.")
+    return {"device": before.st_dev, "inode": before.st_ino, "size": before.st_size, "sha256": digest.hexdigest()}
+
+
+def verify_handoff_transcript(transaction):
+    path = Path(transaction["transcriptPath"])
+    actual = transcript_fingerprint(path)
+    expected = transaction.get("transcriptFingerprint", {})
+    if actual == expected:
+        return
+    if ((actual["device"], actual["inode"]) != (expected.get("device"), expected.get("inode")) or
+            actual["size"] < expected.get("size", 0)):
+        raise RelayError("The source conversation changed during handoff. Try again after Claude finishes.")
+    with path.open("rb") as stream:
+        prefix = hashlib.sha256()
+        remaining_bytes = expected["size"]
+        while remaining_bytes:
+            block = stream.read(min(1024 * 1024, remaining_bytes))
+            if not block:
+                break
+            prefix.update(block)
+            remaining_bytes -= len(block)
+        # Idle engines save counters and flush native session metadata on exit.
+        # The original message bytes must still be an unchanged complete prefix.
+        appended = stream.read(1024 * 1024 + 1)
+    if remaining_bytes or prefix.hexdigest() != expected.get("sha256") or len(appended) > 1024 * 1024:
+        raise RelayError("The source conversation changed during handoff. Try again after Claude finishes.")
+    try:
+        rows = [json.loads(line) for line in appended.splitlines() if line.strip()]
+        valid = bool(rows) and all(_idle_transcript_metadata(row, transaction) for row in rows)
+        leaves = {row['leafUuid'] for row in rows if isinstance(row, dict) and
+            row.get('type') == 'last-prompt' and 'leafUuid' in row} if valid else set()
+        if valid and leaves:
+            valid = _prefix_has_checkpoint_leaves(path, expected['size'], transaction['sessionId'], leaves)
+    except (ValueError, AttributeError, TypeError, RecursionError):
+        valid = False
+    if not valid:
+        raise RelayError("The source conversation changed during handoff. Try again after Claude finishes.")
+
+
+def _idle_transcript_metadata(row, transaction):
+    """Only inspected native metadata can extend an idle handoff transcript."""
+    if not isinstance(row, dict) or row.get("sessionId") != transaction["sessionId"]:
+        return False
+    kind = row.get("type")
+    if not isinstance(kind, str):
+        return False
+    fields = {
+        "last-prompt": {"lastPrompt", "leafUuid"},
+        "custom-title": {"customTitle"},
+        "cost-state": {"totalCostUSD", "totalAPIDuration", "totalAPIDurationWithoutRetries",
+            "totalToolDuration", "totalLinesAdded", "totalLinesRemoved", "totalDuration",
+            "startTime", "modelUsage", "hasUnknownModelCost"},
+        "relocated": {"relocatedCwd"},
+        "agent-name": {"agentName"},
+        "atis-latch": {"atis"},
+        "mode": {"mode"},
+        "permission-mode": {"permissionMode"},
+        "bridge-session": {"bridgeSessionId", "lastSequenceNum", "ownerAccountUuid", "ownerOrganizationUuid"},
+    }.get(kind)
+    if fields is None or set(row) - fields - {"type", "sessionId"}:
+        return False
+    if kind == 'mode':
+        # This is the SDK's coordinator execution flag, not edit permissions.
+        return row.get('mode') == 'normal'
+    if kind == 'permission-mode':
+        expected = transaction.get('permissionMode')
+        return isinstance(expected, str) and bool(expected) and row.get('permissionMode') == expected
+    if kind == "relocated":
+        directory = row.get("relocatedCwd")
+        return (isinstance(directory, str) and Path(directory).is_absolute() and
+            Path(directory).resolve() == Path(transaction["cwd"]).resolve())
+    if kind != "cost-state":
+        return all(isinstance(value, str) if key != "lastSequenceNum" else type(value) is int
+            for key, value in row.items() if key not in {"type", "sessionId"})
+    return True
+
+
+def _prefix_has_checkpoint_leaves(path, size, session_id, leaves):
+    # last-prompt.leafUuid participates in native resume checkpoint selection.
+    # It must refer to actual main-conversation history already verified above.
+    if len(leaves) > 256 or any(str(uuid.UUID(leaf)) != leaf for leaf in leaves):
+        return False
+    needles, found = [leaf.encode() for leaf in leaves], set()
+    with path.open('rb') as stream:
+        remaining_bytes = size
+        while remaining_bytes:
+            line = stream.readline(remaining_bytes)
+            if not line:
+                return False
+            remaining_bytes -= len(line)
+            if not any(needle in line for needle in needles):
+                continue
+            row = json.loads(line)
+            if (isinstance(row, dict) and row.get('sessionId') == session_id and
+                    row.get('isSidechain') is not True and row.get('type') != 'progress' and
+                    isinstance(row.get('uuid'), str) and
+                    row.get('uuid') in leaves):
+                found.add(row['uuid'])
+    return found == leaves
+
+
+def _verify_source_branch(transaction):
+    if 'sourceLastAssistantUuidPresent' not in transaction:
+        return
+    record = read_json(Path(transaction['sourceRecordPath']), {})
+    if (not isinstance(record, dict) or record.get('sessionId') != transaction['sourceNativeSessionId'] or
+            record.get('cliSessionId') != transaction['sessionId'] or
+            ('lastAssistantUuid' in record) != transaction['sourceLastAssistantUuidPresent'] or
+            record.get('lastAssistantUuid') != transaction.get('sourceLastAssistantUuid')):
+        raise RelayError('The selected source conversation branch changed during handoff. Its saved history was kept.')
+
+
+def desktop_processes():
+    output = subprocess.run(["/bin/ps", "-axo", "pid=,args="], capture_output=True, text=True, timeout=5).stdout
+    processes = []
+    for line in output.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) != 2:
+            continue
+        # Do not return arbitrary command lines to the app or diagnostics.
+        command = parts[1]
+        executable_end = command.find("/Contents/MacOS/Claude")
+        if executable_end < 0:
+            continue
+        executable_end += len("/Contents/MacOS/Claude")
+        if executable_end < len(command) and command[executable_end] != " ":
+            continue
+        executable = command[:executable_end]
+        marker = "--user-data-dir="
+        directory = command.split(marker, 1)[1].split(" --", 1)[0].split(" claude:", 1)[0].strip() if marker in command else None
+        processes.append({"pid": int(parts[0]), "directory": directory, "executable": executable})
+    return processes
+
+
+class DesktopStore(Store):
+    def __init__(self, root=None, default=None, original_desktop=None):
+        parent = Path(os.environ.get("RELAY_HOME") or Path.home() / "Library/Application Support/Claude Relay")
+        super().__init__(root or parent / "Desktop", default)
+        self.original_desktop = Path(original_desktop or os.environ.get("RELAY_DESKTOP_ORIGINAL") or
+                                     Path.home() / "Library/Application Support/Claude").resolve()
+        self.guard_path = self.root / "handoff.json"
+
+    def initialize_desktop(self):
+        state = self.initialize()
+        if "desktop" not in state:
+            self.mutate(lambda s: s.update(desktop={"version": desktop_version(), "accessibilityEnabled": False,
+                "handoffVerified": False, "integrationInstalled": False}, automaticSwitching=False))
+        if not self.state()["accounts"] and not self.state().get("initialized"):
+            config = read_json(self.original_desktop / "config.json", {})
+            account_uuid = config.get("lastKnownAccountUuid")
+            cli = read_json(self.default.parent / ".claude.json", {}).get("oauthAccount", {})
+            email = cli.get("emailAddress") if cli.get("accountUuid") == account_uuid else None
+            account = {"id": "default", "label": "Personal", "configDir": str(self.default), "isDefault": True,
+                "desktopProfileDir": str(self.original_desktop), "desktopAccountUuid": account_uuid,
+                "email": email, "loggedIn": bool(account_uuid), "subscriptionType": None,
+                "plan": cli.get("planDisplayName") if email else None, "createdAt": time.time()}
+            self.mutate(lambda s: s.update(accounts=[account], preferredAccountId="default", initialized=True))
+        self.refresh_desktop()
+        self.reconcile_guard()
+        self.audit_continuity()
+        from shared_tools import refresh_status
+        refresh_status(self)
+        return self.snapshot()
+
+    def audit_continuity(self):
+        issues = {}
+        for account in self.state()["accounts"]:
+            if account.get("isDefault"):
+                issues[account["id"]] = []
+                continue
+            path = Path(account["configDir"])
+            if path.resolve() != (self.profiles / identifier(account["id"])).resolve():
+                issues[account["id"]] = ["profile location"]
+                continue
+            conflicts = self.portable_conflicts(path)
+            if not conflicts:
+                try:
+                    self.prepare_profile(account["id"])
+                except (RelayError, OSError):
+                    conflicts = self.portable_conflicts(path) or ["shared folders"]
+            issues[account["id"]] = conflicts
+        projects = self.default / "projects"
+        count = sum((p / "memory").is_dir() for p in projects.iterdir()) if projects.is_dir() else 0
+        def update(state):
+            for account in state["accounts"]:
+                account["continuityIssues"] = issues.get(account["id"], [])
+            state["desktop"]["sharedProjectMemoryCount"] = count
+        self.mutate(update)
+
+    def workspace_target(self):
+        from workspace import resolve_account
+        return resolve_account(self)
+
+    def open_workspace(self):
+        account = self.workspace_target()
+        pointer = self.state().get("workspace", {})
+        cold = not process_alive(account.get("desktopPid"))
+        resume = pointer.get("cliSessionId") if account.get("resumeCurrentWorkspace") and (cold or pointer.get("accountId") != account["id"]) else None
+        if resume:
+            try:
+                resume = str(uuid.UUID(resume))
+            except (ValueError, TypeError, AttributeError):
+                resume = None
+        if resume and account.get("unsentDraft"):
+            if pointer.get("accountId") != account["id"]:
+                raise RelayError("Your conversation is in %s, which has an unsent draft. Open that account in Relay to keep both drafts intact." % account["label"])
+            # Let the same profile restore its saved composer without navigating away.
+            resume = None
+        self.open_profile(account["id"])
+        return dict(self.snapshot(), launchAccountId=account["id"], launchSessionId=resume, launchNeedsReady=cold)
+
+    def reconcile_guard(self):
+        with locked(self.root / "handoff.lock"):
+            current = read_json(self.guard_path, {})
+            if current.get("sessionId") and current.get("phase") in {"preparing", "complete", "cancelled"}:
+                self.save_session_guard(current)
+
+    def refresh_desktop(self):
+        processes = desktop_processes()
+        def update(state):
+            for account in state["accounts"]:
+                directory = Path(account["desktopProfileDir"])
+                config = read_json(directory / "config.json", {})
+                identity = config.get("lastKnownAccountUuid")
+                if identity and identity != account.get("desktopAccountUuid"):
+                    account["desktopAccountUuid"] = identity
+                    account["desktopObserved"] = False
+                    (self.usage / (account["id"] + ".json")).unlink(missing_ok=True)
+                    account["loggedIn"] = True
+                executable = account.get("desktopExecutable", str(EXECUTABLE))
+                # Squirrel can drop Chromium's profile argument when it relaunches.
+                # A Relay-owned app copy must never silently become the default app.
+                misplaced = [p for p in processes if not account.get("isDefault") and
+                    p.get("executable") == executable and p["directory"] != str(directory)]
+                for process in misplaced:
+                    try:
+                        os.kill(process["pid"], signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                account["desktopIsolationError"] = bool(misplaced)
+                matches = [p["pid"] for p in processes
+                    if p.get("executable", executable) == executable and
+                       ((p["directory"] is None and account.get("isDefault")) or p["directory"] == str(directory))]
+                previous_pid = account.get("desktopPid")
+                account["desktopPid"] = matches[0] if len(matches) == 1 and not misplaced else None
+                account["desktopAmbiguous"] = len(matches) > 1
+                if account["desktopPid"] is None or account["desktopPid"] != previous_pid:
+                    account["desktopObserved"] = False
+                if account["desktopPid"] != previous_pid:
+                    account["historyPendingReload"] = False
+                bundle = Path(executable).parents[2]
+                account["desktopVersion"] = desktop_version(bundle)
+            state["desktop"]["version"] = desktop_version()
+        self.mutate(update)
+
+    def synchronize_history(self):
+        from history import synchronize
+        if self.state()["desktop"].get("version") in SUPPORTED_DESKTOP_VERSIONS:
+            synchronize(self)
+
+    def snapshot(self):
+        snapshot = super().snapshot()
+        snapshot["claudeInstalled"] = APP.exists()
+        handoff = read_json(self.guard_path, None)
+        if handoff:
+            snapshot["handoff"] = handoff
+        return snapshot
+
+    def add_desktop_account(self):
+        account = self.add_account("Account " + str(len(self.state()["accounts"]) + 1))
+        directory = self.root / "desktop-profiles" / account["id"]
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.mutate(lambda s: [a.update(desktopProfileDir=str(directory), desktopObserved=False)
+                              for a in s["accounts"] if a["id"] == account["id"]])
+        from shared_tools import provision_account
+        from remote_access import provision_account as provision_remote
+        # Return the created identity even if optional workspace provisioning
+        # needs repair; retrying Add must never create a duplicate profile.
+        try:
+            provision_account(self, account["id"])
+        except (RelayError, OSError):
+            self.mutate(lambda s: [a.update(toolSetupIssue='Sync shared tools in Relay Settings to finish setup.')
+                for a in s['accounts'] if a['id'] == account['id']])
+        try:
+            provision_remote(self, account["id"])
+        except (RelayError, OSError):
+            self.mutate(lambda s: [a.update(remoteSetupIssue='Review Remote Control in Relay Settings to finish setup.')
+                for a in s['accounts'] if a['id'] == account['id']])
+        return self.account(account["id"])
+
+    def open_profile(self, account_id):
+        account = self.account(account_id)
+        if not account:
+            raise RelayError("This account is no longer connected.")
+        self.refresh_desktop()
+        self.synchronize_history()
+        account = self.account(account_id)
+        if account.get("desktopAmbiguous"):
+            raise RelayError("More than one Claude process is using this app profile. Close the extra instance before opening it again.")
+        if account.get("desktopPid"):
+            return account["desktopPid"]
+        if not EXECUTABLE.exists():
+            raise RelayError("Install the Claude desktop app to connect this account.")
+        executable = EXECUTABLE
+        if not account.get("isDefault"):
+            self.pin_profile_updates(account)
+            # Keep a distinct OS application URL without patching the vendor bundle.
+            # APFS clones share the installed application's disk blocks.
+            bundle = self.root / "app-bundles" / identifier(account_id) / "Claude.app"
+            bundle.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if not bundle.exists():
+                subprocess.run(["/bin/cp", "-cR", str(APP), str(bundle)], check=True, timeout=60)
+            subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(bundle)],
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+            executable = bundle / "Contents/MacOS/Claude"
+            self.mutate(lambda s: [a.update(desktopExecutable=str(executable)) for a in s["accounts"] if a["id"] == account_id])
+        args = [str(executable)]
+        if not account.get("isDefault"):
+            args.append("--user-data-dir=" + account["desktopProfileDir"])
+        child = subprocess.Popen(args, env=account_environment(account), stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.mutate(lambda s: [a.update(desktopPid=child.pid) for a in s["accounts"] if a["id"] == account_id])
+        return child.pid
+
+    def pin_profile_updates(self, account):
+        # This vendor-recognized 1p configuration is scoped to our private profile.
+        # It prevents native update relaunches from discarding --user-data-dir.
+        # Updating the original /Applications app remains the user's normal workflow.
+        library = Path(account["desktopProfileDir"] + "-3p") / "configLibrary"
+        meta = read_json(library / "_meta.json", {})
+        if meta.get("hybridPointer"):
+            raise RelayError("This profile has its own managed configuration. Relay could not pin its app version safely.")
+        applied = meta.get("appliedId") or str(uuid.uuid5(uuid.NAMESPACE_URL, "com.charles.clauderelay/" + account["id"]))
+        try:
+            applied = str(uuid.UUID(applied))
+        except (ValueError, TypeError, AttributeError):
+            raise RelayError("This profile’s update configuration could not be verified.")
+        path = library / (applied + ".json")
+        config = read_json(path, {})
+        config["disableAutoUpdates"] = True
+        atomic_json(path, config)
+        atomic_json(library / "_meta.json", dict(meta, appliedId=applied))
+
+    def observe(self, payload):
+        def update(state):
+            state["desktop"]["accessibilityEnabled"] = payload.get("accessibilityEnabled") is True
+            seen_identities = {}
+            for account in state["accounts"]:
+                observation = next((o for o in payload.get("profiles", []) if o.get("id") == account["id"]), None)
+                if observation:
+                    if isinstance(observation.get("signedIn"), bool):
+                        confirmed = observation["signedIn"] and bool(account.get("desktopAccountUuid"))
+                        account["desktopObserved"] = confirmed
+                        account["loggedIn"] = confirmed
+                    account["selectedSessionId"] = observation.get("sessionId")
+                    account["backgroundWork"] = observation.get("backgroundWork") is True
+                    account["unsentDraft"] = observation.get("hasDraft") is True
+                    if isinstance(observation.get("usage"), dict):
+                        self.write_usage(account, {"rate_limits": observation["usage"]})
+                    if observation.get("plan") in {"Pro", "Max", "Ultra", "Team", "Enterprise"}:
+                        account["plan"] = observation["plan"]
+                identity = account.get("desktopAccountUuid")
+                account.pop("duplicateOf", None)
+                if identity and account.get("loggedIn"):
+                    if identity in seen_identities:
+                        account["duplicateOf"] = seen_identities[identity]
+                    else:
+                        seen_identities[identity] = account["id"]
+        self.mutate(update)
+        from remote_access import record_observation
+        for observation in payload.get("profiles", []):
+            account = self.account(observation.get("id"))
+            if account and account.get("desktopObserved"):
+                record_observation(self, account, session_id=account.get("selectedSessionId"),
+                    pid=observation.get("pid"), enabled=observation.get("remoteControlEnabled"),
+                    connecting=observation.get("remoteControlConnecting") is True)
+        self.synchronize_history()
+        foreground = payload.get("activeAccountId")
+        if foreground and any(o.get("id") == foreground and o.get("signedIn") is True
+                              for o in payload.get("profiles", [])):
+            from workspace import record_focus
+            record_focus(self, foreground)
+
+    def selected_record(self, account):
+        session_id = account.get("selectedSessionId")
+        if not session_id or not session_id.startswith("local_"):
+            raise RelayError("Open a local Claude Code conversation first. Cloud and SSH sessions are not supported by this adapter.")
+        uuid.UUID(session_id.removeprefix("local_"))
+        account_uuid = account.get("desktopAccountUuid")
+        if not account_uuid:
+            raise RelayError("This desktop account has not finished signing in.")
+        root = Path(account["desktopProfileDir"]) / "claude-code-sessions" / account_uuid
+        paths = list(root.glob("*/" + session_id + ".json"))
+        if len(paths) != 1:
+            raise RelayError("Relay could not identify the current account’s saved conversation.")
+        record = read_json(paths[0], {})
+        cli_id = record.get("cliSessionId")
+        if not cli_id:
+            raise RelayError("This conversation has no saved local Claude Code session yet.")
+        uuid.UUID(cli_id)
+        # Worktrees and linked side sessions need a richer lifecycle contract.
+        if any(record.get(k) for k in ("sshConfig", "wslConfig", "sshRemoteProcessId", "sshReattach", "remoteControlSpawn")):
+            raise RelayError("This conversation runs on another machine. Relay currently moves local Code conversations only.")
+        if any(record.get(k) for k in ("worktreePath", "worktreeLazy", "parentSessionId", "sideSessionNotes",
+                                      "spawnedFrom", "displayParentSessionId", "forkedFromSessionId")):
+            raise RelayError("Automatic desktop handoff currently supports independent local folders. This conversation has a worktree or linked sessions.")
+        if account.get("backgroundWork"):
+            raise RelayError("Finish or stop background work before moving this conversation.", retryable=True)
+        return paths[0], record
+
+    def live_cli(self, account, cli_id, allowed_target=None):
+        records = []
+        targets = []
+        roots = {self.default} | {Path(a["configDir"]) for a in self.state()["accounts"]}
+        for root in roots:
+            for path in (root / "sessions").glob("*.json"):
+                record = read_json(path, {})
+                if record.get("sessionId") != cli_id or not process_alive(record.get("pid")):
+                    continue
+                expected = record.get("procStart")
+                actual = subprocess.run(["/bin/ps", "-p", str(record["pid"]), "-o", "lstart="],
+                    env=dict(os.environ, TZ="UTC", LC_ALL="C"), capture_output=True, text=True, timeout=3).stdout.strip()
+                if not expected or " ".join(actual.split()) != " ".join(str(expected).split()):
+                    raise RelayError("The session process changed since Claude recorded it. No process will be stopped.")
+                if record.get("entrypoint") != "claude-desktop":
+                    raise RelayError("This conversation is also open in another profile or terminal. Close that copy first.")
+                if record.get("status") != "idle":
+                    raise RelayError("Claude is still working. Relay will wait until the turn finishes.", retryable=True)
+                if root == Path(account["configDir"]):
+                    records.append(record)
+                elif root == allowed_target:
+                    targets.append(record)
+                # Other managed Desktop copies may have preloaded the same
+                # history. Verified idle observers are protected by the
+                # preparing/completed prompt guard; never retire their process.
+        if len(targets) > 1:
+            raise RelayError("More than one process is using the destination conversation. Close the extra copy first.")
+        if len(records) > 1:
+            raise RelayError("More than one process is using this conversation. Close the extra one first.")
+        if records and records[0].get("status") != "idle":
+            raise RelayError("Claude is still working. Relay will wait until the turn finishes.", retryable=True)
+        return records[0] if records else None
+
+    def preflight_handoff(self, source_id, target_id):
+        """Readiness before temporarily disconnecting a native Remote Control lease."""
+        source, target = self.account(source_id), self.account(target_id)
+        if not source or not target or source_id == target_id or not target.get('loggedIn') or target.get('duplicateOf'):
+            raise RelayError('Connect a different Claude subscription before switching.')
+        for account in (source, target):
+            if account.get('unsentDraft') or account.get('backgroundWork'):
+                raise RelayError('Claude has a draft or background work. Relay will wait before moving this conversation.', retryable=True)
+        _, record = self.selected_record(source)
+        self.live_cli(source, record['cliSessionId'], allowed_target=Path(target['configDir']))
+        return self.snapshot()
+
+    def prepare_handoff(self, source_id, target_id, source_remote_enabled=None):
+        if source_remote_enabled is not None and type(source_remote_enabled) is not bool:
+            raise RelayError('The original Remote Control setting could not be verified. No session was stopped.')
+        self.reconcile_guard()
+        if desktop_version() not in SUPPORTED_DESKTOP_VERSIONS:
+            raise RelayError("This Claude app version has not been validated for desktop handoff. Automatic switching is off.")
+        source, target = self.account(source_id), self.account(target_id)
+        if not source or not target or source_id == target_id or not target.get("loggedIn") or target.get("duplicateOf"):
+            raise RelayError("Connect a different Claude subscription before switching.")
+        if self.state().get("remoteAccess", {}).get("version") == 1:
+            from remote_access import assert_handoff_safe
+            assert_handoff_safe(self, source)
+        for account in (source, target):
+            if account.get('toolSetupIssue') or account.get('remoteSetupIssue'):
+                raise RelayError('Finish workspace setup for %s in Relay Settings before switching.' % account['label'])
+            if account.get("continuityIssues"):
+                raise RelayError("Review the shared memory folders for %s in Relay before switching." % account["label"])
+            if account.get("unsentDraft"):
+                raise RelayError("Send or clear the draft in %s before switching accounts." % account["label"], retryable=True)
+            bundle = Path(account.get("desktopExecutable", str(EXECUTABLE))).parents[2]
+            if desktop_version(bundle) not in SUPPORTED_DESKTOP_VERSIONS:
+                raise RelayError("One Claude profile has an unvalidated app version. Its conversation was kept open.")
+            environment = read_json(Path(account["desktopProfileDir"]) / "ccd-environment-config.json", {})
+            if environment.get("envVars") or environment.get("scopedEnvVars"):
+                raise RelayError("This Claude profile has saved Code environment overrides. Relay cannot verify its conversation storage without reading encrypted settings; use a profile without those overrides for handoff.")
+        if not target.get("desktopPid") or not process_alive(target["desktopPid"]):
+            raise RelayError("Open the other Claude account before moving this conversation.")
+        if not self.state()["desktop"].get("integrationInstalled"):
+            raise RelayError("Finish desktop setup before moving a conversation.")
+        path, record = self.selected_record(source)
+        cli_id = record["cliSessionId"]
+        existing_guard = read_json(self.root / "conversation-guards" / (cli_id + ".json"), {})
+        if existing_guard.get("phase") in {"complete", "cancelled"} and existing_guard.get("permittedConfig") != source["configDir"]:
+            raise RelayError("This conversation has already continued in the other account. Open its current copy from Relay.")
+        # Browsing mirrored history can preload an idle destination engine
+        # before a handoff journal exists. It is reusable after identity/status
+        # checks; active work, terminal writers and duplicate engines still fail.
+        process = self.live_cli(source, cli_id, allowed_target=Path(target["configDir"]))
+        transcripts = list((self.default / "projects").glob("*/" + cli_id + ".jsonl"))
+        if len(transcripts) != 1 or transcripts[0].is_symlink() or transcripts[0].stat().st_nlink != 1:
+            raise RelayError("The saved transcript could not be verified. The source conversation was kept open.")
+        transcript = transcripts[0]
+        stat = transcript.stat()
+        if stat.st_size == 0:
+            raise RelayError("Wait for Claude to save this conversation before switching.")
+        target_records = Path(target["desktopProfileDir"]) / "claude-code-sessions" / str(target.get("desktopAccountUuid", ""))
+        existing = [read_json(p, {}) for p in target_records.glob("*/local_*.json")]
+        existing = [r for r in existing if r.get("cliSessionId") == cli_id and not r.get("isArchived")]
+        if len(existing) > 1:
+            raise RelayError("More than one destination view uses this conversation. Close the extra copy first.")
+        native_target = existing[0].get("sessionId") if existing else "local_" + cli_id
+        try:
+            uuid.UUID(native_target.removeprefix("local_"))
+        except (ValueError, TypeError, AttributeError):
+            raise RelayError("The destination’s saved conversation identity could not be verified.")
+        # The user-facing native import verifies the transcript again; Relay never changes it.
+        transaction = {"id": uuid.uuid4().hex, "phase": "preparing", "sessionId": cli_id,
+            "source": source_id, "target": target_id, "sourcePid": process.get("pid") if process else None,
+            "sourceProcStart": process.get("procStart") if process else None,
+            "sourceRecordPath": str(path), "transcriptPath": str(transcript), "transcriptSize": stat.st_size,
+            "transcriptMtime": stat.st_mtime_ns, "cwd": record["cwd"], "model": record.get("model"),
+            "transcriptFingerprint": transcript_fingerprint(transcript),
+            "effort": record.get("effort"), "nativeSessionId": native_target,
+            "permissionMode": record.get("permissionMode"),
+            "sourceNativeSessionId": record["sessionId"], "startedAt": time.time(),
+            "sourceLastAssistantUuidPresent": 'lastAssistantUuid' in record,
+            "sourceLastAssistantUuid": record.get('lastAssistantUuid'),
+            "sourceRemoteWasEnabled": source_remote_enabled,
+            "targetAccountUuid": target.get("desktopAccountUuid")}
+        from session_tools import needs_refresh
+        transaction['targetToolsConfiguredAt'] = target.get('toolsConfiguredAt')
+        transaction['targetToolsConfigurationGeneration'] = target.get('toolsConfigurationGeneration')
+        transaction['targetToolsNeedRefresh'] = needs_refresh(self, transaction)
+        recovery = self.root / "history-backups" / cli_id / (transaction["transcriptFingerprint"]["sha256"] + ".jsonl")
+        recovery.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not recovery.exists():
+            with recovery.open("xb") as output, transcript.open("rb") as source_stream:
+                os.fchmod(output.fileno(), 0o600)
+                shutil.copyfileobj(source_stream, output)
+                output.flush()
+                os.fsync(output.fileno())
+        if transcript_fingerprint(recovery)["sha256"] != transaction["transcriptFingerprint"]["sha256"]:
+            raise RelayError("The conversation changed while its recovery copy was saved. Try again after Claude finishes.")
+        transaction["recoveryPath"] = str(recovery)
+        with locked(self.root / "handoff.lock", blocking=False):
+            previous = read_json(self.guard_path, {})
+            if previous.get("phase") == "preparing":
+                raise RelayError("Another handoff is already in progress.")
+            atomic_json(self.guard_path, transaction)
+            self.save_session_guard(transaction)
+        return dict(self.snapshot(), handoff=transaction)
+
+    def commit_handoff(self, transaction_id):
+        with locked(self.root / "handoff.lock"), locked(self.root / 'shared-tools.lock'):
+            transaction = read_json(self.guard_path, {})
+            if transaction.get("id") != transaction_id or transaction.get("phase") != "preparing":
+                raise RelayError("This handoff is no longer current.")
+            source, target = self.account(transaction["source"]), self.account(transaction["target"])
+            if not source or not target or target.get("desktopAccountUuid") != transaction.get("targetAccountUuid"):
+                raise RelayError("The target account changed during handoff. Your source conversation is still available.")
+            if any(a.get('unsentDraft') or a.get('backgroundWork') for a in (source, target)):
+                raise RelayError('A draft or background task appeared during the switch. Both accounts were kept open.', retryable=True)
+            if self.state().get('remoteAccess', {}).get('version') == 1:
+                if not source or source.get('selectedSessionId') != transaction.get('sourceNativeSessionId'):
+                    raise RelayError('The source conversation changed during handoff. No process was stopped.', retryable=True)
+                from remote_access import assert_handoff_safe
+                assert_handoff_safe(self, source)
+            records = Path(target["desktopProfileDir"]) / "claude-code-sessions" / target["desktopAccountUuid"]
+            imported = [read_json(p, {}) for p in records.glob("*/" + transaction["nativeSessionId"] + ".json")]
+            imported = [r for r in imported if r.get("cliSessionId") == transaction["sessionId"]]
+            if len(imported) != 1:
+                raise RelayError("Claude has not confirmed the imported conversation yet. The source session was kept open.")
+            destination = imported[0]
+            if Path(destination.get("cwd", "/")).resolve() != Path(transaction["cwd"]).resolve():
+                raise RelayError("The destination opened a different project folder. The original session was kept open.")
+            for key, label in (("model", "model"), ("effort", "effort level"), ("permissionMode", "permission mode")):
+                if transaction.get(key) and destination.get(key) != transaction[key]:
+                    raise RelayError("Select the same %s in the destination Claude window, then retry the handoff. The original session was kept open." % label)
+            process = self.live_cli(source, transaction["sessionId"], allowed_target=Path(target["configDir"]))
+            _verify_source_branch(transaction)
+            from session_tools import assert_target_fresh
+            assert_target_fresh(self, transaction)
+            transcript = Path(transaction["transcriptPath"])
+            verify_handoff_transcript(transaction)
+            if process:
+                if process.get("pid") != transaction.get("sourcePid"):
+                    raise RelayError("Claude restarted this session during handoff. No process was stopped.")
+                if process.get("procStart") != transaction.get("sourceProcStart"):
+                    raise RelayError("Claude restarted this session during handoff. No process was stopped.")
+                command = subprocess.run(["/bin/ps", "-p", str(process["pid"]), "-o", "comm="],
+                    capture_output=True, text=True, timeout=3).stdout.strip()
+                if not command.lower().endswith("/claude"):
+                    raise RelayError("The source process identity could not be verified. No process was stopped.")
+                if self.state().get('remoteAccess', {}).get('version') == 1:
+                    assert_handoff_safe(self, source)
+                os.kill(process["pid"], signal.SIGTERM)
+                deadline = time.monotonic() + 8
+                while process_alive(process["pid"]) and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                if process_alive(process["pid"]):
+                    raise RelayError("Claude is still closing the source session. Relay will not enable a second writer.")
+            _verify_source_branch(transaction)
+            verify_handoff_transcript(transaction)
+            transaction.update(phase="complete", completedAt=time.time(), permittedConfig=target["configDir"])
+            atomic_json(self.guard_path, transaction)
+            self.save_session_guard(transaction)
+            self.mutate(lambda s: s.update(preferredAccountId=target["id"], workspace={
+                "accountId": target["id"], "nativeSessionId": transaction["nativeSessionId"],
+                "cliSessionId": transaction["sessionId"], "updatedAt": time.time()}))
+        return dict(self.snapshot(), handoff=transaction)
+
+    def import_status(self, transaction_id):
+        transaction = read_json(self.guard_path, {})
+        if transaction.get("id") != transaction_id or transaction.get("phase") != "preparing":
+            raise RelayError("This handoff is no longer current.")
+        target = self.account(transaction["target"])
+        ready = False
+        settings_ready = False
+        if target and target.get("desktopAccountUuid") == transaction.get("targetAccountUuid"):
+            root = Path(target["desktopProfileDir"]) / "claude-code-sessions" / target["desktopAccountUuid"]
+            imported = [read_json(p, {}) for p in root.glob("*/" + transaction["nativeSessionId"] + ".json")]
+            matching = [r for r in imported if r.get("cliSessionId") == transaction["sessionId"]]
+            ready = len(matching) == 1
+            settings_ready = ready and all(not transaction.get(key) or matching[0].get(key) == transaction[key]
+                for key in ('model', 'effort', 'permissionMode'))
+        return dict(self.snapshot(), handoff=dict(transaction, importReady=ready, settingsReady=settings_ready))
+
+    def cancel_handoff(self, transaction_id):
+        with locked(self.root / "handoff.lock"):
+            transaction = read_json(self.guard_path, {})
+            if transaction.get("id") == transaction_id and transaction.get("phase") == "preparing":
+                transaction["phase"] = "cancelled"
+                source = self.account(transaction["source"])
+                transaction["permittedConfig"] = source["configDir"] if source else str(self.default)
+                atomic_json(self.guard_path, transaction)
+                self.save_session_guard(transaction)
+                if source:
+                    self.mutate(lambda s: s.update(workspace={"accountId": source["id"],
+                        "nativeSessionId": transaction.get("sourceNativeSessionId", source.get("selectedSessionId")),
+                        "cliSessionId": transaction["sessionId"], "updatedAt": time.time()}))
+
+    def save_session_guard(self, transaction):
+        path = self.root / "conversation-guards" / (transaction["sessionId"] + ".json")
+        atomic_json(path, {k: transaction[k] for k in
+            ("phase", "permittedConfig", "source", "target") if k in transaction})
+
+    def install_guard(self):
+        import shlex
+        from integration import stage
+        integration = stage(self)
+        command = shlex.join(["/usr/bin/python3", str(integration / "relay.py"), "desktop-guard"])
+        path = self.default / "settings.json"
+        with locked(self.root / "settings-install.lock"):
+            settings = read_json(path, {})
+            hooks = settings.get("hooks", {}).get("UserPromptSubmit", [])
+            current = any(h.get("command") == command for group in hooks for h in group.get("hooks", []))
+            if not current:
+                backup = self.root / ("settings-before-relay-" + str(int(time.time())) + ".json")
+                atomic_json(backup, settings)
+                hooks = settings.setdefault("hooks", {}).setdefault("UserPromptSubmit", [])
+                for group in hooks:
+                    retained = []
+                    for hook in group.get("hooks", []):
+                        try:
+                            args = shlex.split(hook.get("command", ""))
+                        except ValueError:
+                            args = []
+                        owned = len(args) == 3 and args[0] == "/usr/bin/python3" and args[2] == "desktop-guard" and (
+                            str(self.root / "integration") in args[1] or "/Claude Relay.app/Contents/Resources/Engine/relay.py" in args[1])
+                        if not owned:
+                            retained.append(hook)
+                    group["hooks"] = retained
+                hooks[:] = [group for group in hooks if group.get("hooks")]
+                hooks.append({"hooks": [{"type": "command", "command": command, "timeout": 5}]})
+                atomic_json(path, settings)
+        self.mutate(lambda s: s["desktop"].update(integrationInstalled=True))
+
+
+def guard_prompt(store, data):
+    try:
+        session_id = str(uuid.UUID(data.get("session_id", "")))
+    except (ValueError, TypeError, AttributeError):
+        return None
+    path = store.root / "conversation-guards" / (session_id + ".json")
+    try:
+        transaction = read_json(path, {})
+    except RelayError:
+        return "Relay couldn’t verify this conversation’s handoff. Open Relay and recover the interrupted handoff before continuing."
+    # One atomic journal is authoritative for the current handoff; the per-session
+    # file retains previous handoffs when the journal advances to another chat.
+    try:
+        current = read_json(store.guard_path, {})
+    except RelayError:
+        return "Relay couldn’t verify this conversation’s handoff. Open Relay to recover it." if transaction else None
+    if current.get("sessionId") == session_id:
+        transaction = current
+    config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or store.default).expanduser().resolve()
+    if not transaction:
+        from history import conflicting_writer
+        try:
+            return conflicting_writer(store, session_id, config)
+        except RelayError:
+            return "Relay couldn’t verify the shared history. Open Relay and refresh before continuing."
+    if transaction.get("phase") == "preparing":
+        return "Relay is moving this conversation. Wait a moment before sending another prompt."
+    if transaction.get("phase") in {"complete", "cancelled"} and str(config) != transaction.get("permittedConfig"):
+        return "This conversation continued in your other Claude account. Open that account from Relay to keep the history together."
+    return None
+
+
+def desktop_api(action, payload):
+    store = DesktopStore()
+    store.initialize_desktop()
+    if action == "initialize" and store.state()["desktop"].get("integrationInstalled"):
+        store.install_guard()
+    if action == "initialize":
+        from shared_tools import upgrade_helpers
+        upgrade_helpers(store)
+        store.synchronize_history()
+    if action == "add":
+        account = store.add_desktop_account()
+        return dict(store.snapshot(), createdAccountId=account["id"])
+    if action == "open":
+        store.open_profile(payload["id"])
+    elif action == "workspace-open":
+        return store.open_workspace()
+    elif action == "observe":
+        store.observe(payload)
+    elif action == "configure":
+        store.install_guard()
+    elif action == "shared-tools":
+        from shared_tools import setup
+        setup(store, payload.get("asideAccount", "u0"), payload.get("sourceAccountId"))
+    elif action == "shared-tool-enabled":
+        from shared_tools import set_enabled, provision_all
+        set_enabled(store, payload.get("id"), payload.get("enabled") is True)
+        provision_all(store)
+    elif action == "remote-access":
+        from remote_access import configure
+        configure(store, payload.get("enabled"))
+    elif action == "prepare":
+        return store.prepare_handoff(payload["source"], payload["target"], payload.get('sourceRemoteWasEnabled'))
+    elif action == "handoff-preflight":
+        return store.preflight_handoff(payload["source"], payload["target"])
+    elif action == "refresh-target-tools":
+        from session_tools import refresh_target
+        refresh_target(store, payload['id'])
+    elif action == "commit":
+        return store.commit_handoff(payload["id"])
+    elif action == "import-status":
+        return store.import_status(payload["id"])
+    elif action == "cancel":
+        store.cancel_handoff(payload["id"])
+    elif action == "verified":
+        transaction = read_json(store.guard_path, {})
+        if transaction.get("phase") != "complete":
+            raise RelayError("Complete and inspect a desktop handoff before enabling automatic switching.")
+        store.mutate(lambda s: s["desktop"].update(handoffVerified=True))
+    elif action == "automatic":
+        if payload.get("enabled") and not store.state()["desktop"].get("handoffVerified"):
+            raise RelayError("Connect both accounts and complete the first handoff before enabling automatic switching.")
+        store.mutate(lambda s: s.update(automaticSwitching=payload.get("enabled") is True))
+    elif action == "rename":
+        label = str(payload.get("label", "")).strip()[:40]
+        if label:
+            store.mutate(lambda s: [a.update(label=label) for a in s["accounts"] if a["id"] == payload.get("id")])
+    elif action == "select":
+        if not store.account(payload["id"]):
+            raise RelayError("This account is no longer in Relay.")
+        store.mutate(lambda s: s.update(preferredAccountId=payload["id"]))
+    elif action == "remove":
+        store.remove_account(payload["id"])
+    elif action not in {"initialize", "refresh", "snapshot", "add"}:
+        raise RelayError("Unknown desktop action.")
+    return store.snapshot()

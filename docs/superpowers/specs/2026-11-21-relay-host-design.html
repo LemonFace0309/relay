@@ -1,0 +1,956 @@
+<title>Relay Host design</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* Layout: one reading column (~44rem) beside a sticky contents rail on wide screens; figures run wider and scroll sideways on phones */
+:root{
+  --bg:#f5f6f8; --surface:#ffffff; --surface-2:#eceef2; --fg:#1b1e23; --muted:#59616e; --line:#b4bbc6; --hair:#dfe2e8;
+  --accent:#0a62d0; --accent-soft:#e2ecfa; --ok:#1d7a4c; --ok-soft:#e0f1e7; --warn:#935700; --warn-soft:#faeed8; --bad:#b4261f; --bad-soft:#fae4e2;
+  --font-ui:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Helvetica,Arial,sans-serif;
+  --font-display:-apple-system,BlinkMacSystemFont,"SF Pro Display","Helvetica Neue",Helvetica,Arial,sans-serif;
+  --font-mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#111317; --surface:#191c21; --surface-2:#23272e; --fg:#e6e8ec; --muted:#9ca4b1; --line:#4f5764; --hair:#2b3038;
+  --accent:#5ea3ff; --accent-soft:#16273f; --ok:#5dc990; --ok-soft:#12291d; --warn:#eeb14e; --warn-soft:#2e2412; --bad:#ff7d74; --bad-soft:#351b19;
+  color-scheme:dark}}
+:root[data-theme="dark"]{
+  --bg:#111317; --surface:#191c21; --surface-2:#23272e; --fg:#e6e8ec; --muted:#9ca4b1; --line:#4f5764; --hair:#2b3038;
+  --accent:#5ea3ff; --accent-soft:#16273f; --ok:#5dc990; --ok-soft:#12291d; --warn:#eeb14e; --warn-soft:#2e2412; --bad:#ff7d74; --bad-soft:#351b19;
+  color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font:16px/1.6 var(--font-ui);-webkit-font-smoothing:antialiased;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px));padding-block:40px 120px}
+.page{max-width:76rem;margin:0 auto;display:grid;grid-template-columns:minmax(0,1fr);gap:40px}
+@media (min-width:1100px){.page{grid-template-columns:13rem minmax(0,1fr);gap:56px}
+  .toc{position:sticky;top:calc(env(safe-area-inset-top,0px) + 32px);align-self:start;max-height:calc(100vh - 64px);overflow-y:auto}}
+main{min-width:0}
+main section>*:not(figure):not(.table-wrap),header>*{max-width:44rem}
+a{color:var(--accent);text-underline-offset:2px}
+a:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:2px}
+h1,h2,h3{font-family:var(--font-display);text-wrap:balance;line-height:1.2;margin:0}
+h1{font-size:2.6rem;font-weight:700;letter-spacing:-0.022em}
+h2{font-size:1.6rem;font-weight:650;letter-spacing:-0.012em;margin-top:80px;padding-top:28px;border-top:1px solid var(--hair)}
+h3{font-size:1.18rem;font-weight:650;margin-top:44px}
+h2+p,h3+p{margin-top:12px}
+p{margin:14px 0}
+ul,ol{margin:14px 0;padding-left:1.3em}
+li{margin:6px 0}
+li::marker{color:var(--muted)}
+strong{font-weight:650}
+.eyebrow{font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0 0 14px}
+.lede{font-size:1.22rem;line-height:1.55;margin:18px 0 0}
+.meta{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 20px;margin-top:28px;font-size:14px;color:var(--muted)}
+.meta dt{font-weight:600;color:var(--fg)}
+.meta dd{margin:0}
+.toc{font-size:13.5px;line-height:1.45}
+.toc p{margin:0 0 10px;font-size:12px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.toc ol{list-style:none;margin:0;padding:0;display:grid;gap:2px}
+.toc a{display:block;padding:4px 0;color:var(--fg);text-decoration:none}
+.toc a:hover{color:var(--accent)}
+.toc .n{display:inline-block;width:1.8em;color:var(--muted);font-variant-numeric:tabular-nums}
+.toc ol ol{padding-left:1.8em}
+.toc ol ol a{color:var(--muted)}
+code{font-family:var(--font-mono);font-size:.86em;background:var(--surface-2);padding:.08em .32em;border-radius:4px;overflow-wrap:anywhere}
+pre{background:var(--surface-2);border-radius:8px;padding:14px 16px;overflow-x:auto;font:13px/1.6 var(--font-mono);margin:18px 0}
+pre code{background:none;padding:0;font-size:inherit;overflow-wrap:normal}
+.table-wrap{overflow-x:auto;margin:22px 0;max-width:60rem}
+table{border-collapse:collapse;width:100%;font-size:14.5px;line-height:1.5}
+.table-wrap.wide table{min-width:40rem}
+th{text-align:left;font-weight:600;color:var(--muted);font-size:13px;padding:8px 14px 8px 0;border-bottom:1px solid var(--line);vertical-align:bottom}
+td{padding:10px 14px 10px 0;border-bottom:1px solid var(--hair);vertical-align:top}
+td:first-child{font-weight:600}
+tr.pick td{background:var(--accent-soft)}
+tr.pick td:first-child{box-shadow:inset 3px 0 0 var(--accent);padding-left:10px}
+.tag{display:inline-block;font-size:12px;font-weight:600;line-height:1.5;padding:0 6px;border-radius:4px;white-space:nowrap}
+.tag.ok{color:var(--ok);background:var(--ok-soft)} .tag.warn{color:var(--warn);background:var(--warn-soft)}
+.tag.bad{color:var(--bad);background:var(--bad-soft)} .tag.acc{color:var(--accent);background:var(--accent-soft)}
+.tag.neu{color:var(--muted);background:var(--surface-2)}
+.call{font-size:12px;font-weight:600;color:var(--muted);letter-spacing:.04em;text-transform:uppercase;margin-left:6px}
+figure.fig{margin:34px 0;max-width:60rem}
+.fig-scroll{overflow-x:auto;background:var(--surface);border:1px solid var(--hair);border-radius:12px;padding:12px}
+.fig-scroll svg{display:block;width:100%;min-width:720px;height:auto}
+figcaption{font-size:14px;line-height:1.55;color:var(--muted);margin-top:12px;max-width:44rem}
+figcaption strong{color:var(--fg)}
+svg text{font-family:var(--font-ui);fill:var(--fg);font-size:12px}
+svg .t-title{font-weight:600;font-size:13px}
+svg .t-big{font-weight:650;font-size:15px}
+svg .t-small{font-size:11px}
+svg .t-muted{fill:var(--muted)}
+svg .t-mono{font-family:var(--font-mono);font-size:11.5px}
+svg .t-accent{fill:var(--accent)}
+svg .t-ok{fill:var(--ok)} svg .t-warn{fill:var(--warn)} svg .t-bad{fill:var(--bad)}
+svg .b{fill:var(--surface);stroke:var(--line);stroke-width:1}
+svg .b-zone{fill:var(--surface-2);stroke:var(--line);stroke-width:1}
+svg .b-accent{fill:var(--accent-soft);stroke:var(--accent);stroke-width:1.5}
+svg .b-ok{fill:var(--ok-soft);stroke:var(--ok);stroke-width:1.2}
+svg .b-warn{fill:var(--warn-soft);stroke:var(--warn);stroke-width:1.2}
+svg .b-bad{fill:var(--bad-soft);stroke:var(--bad);stroke-width:1.2}
+svg .b-dash{fill:none;stroke:var(--line);stroke-width:1;stroke-dasharray:4 4}
+svg .band{fill:var(--surface-2);stroke:var(--line);stroke-width:1;stroke-dasharray:3 5}
+svg .ln{stroke:var(--muted);stroke-width:1.3;fill:none}
+svg .ln-accent{stroke:var(--accent);stroke-width:1.8;fill:none}
+svg .ln-bad{stroke:var(--bad);stroke-width:1.5;fill:none}
+svg .ln-dash{stroke-dasharray:5 4}
+svg .ah{fill:var(--muted)} svg .ah-accent{fill:var(--accent)}
+@media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+html{scroll-behavior:smooth}
+section{scroll-margin-top:24px}
+</style>
+
+<div class="page">
+<nav class="toc" aria-label="Contents">
+  <p>Contents</p>
+  <ol>
+    <li><a href="#short"><span class="n">1</span>The short version</a></li>
+    <li><a href="#goals"><span class="n">2</span>What it has to do</a></li>
+    <li><a href="#approaches"><span class="n">3</span>Ways to build it</a></li>
+    <li><a href="#how"><span class="n">4</span>How it works</a>
+      <ol>
+        <li><a href="#home"><span class="n">4.1</span>One home, many logins</a></li>
+        <li><a href="#sessions"><span class="n">4.2</span>Sessions in tmux</a></li>
+        <li><a href="#switch"><span class="n">4.3</span>Moving to the next plan</a></li>
+        <li><a href="#api"><span class="n">4.4</span>One API for every screen</a></li>
+        <li><a href="#mac-app"><span class="n">4.5</span>Relay for Mac</a></li>
+        <li><a href="#visual"><span class="n">4.6</span>Seeing visual work</a></li>
+        <li><a href="#mini"><span class="n">4.7</span>The Mac mini</a></li>
+      </ol>
+    </li>
+    <li><a href="#failures"><span class="n">5</span>When things go wrong</a></li>
+    <li><a href="#debug"><span class="n">6</span>Easy to debug</a></li>
+    <li><a href="#security"><span class="n">7</span>Security and policy</a></li>
+    <li><a href="#from-03"><span class="n">8</span>From 0.3 to Relay Host</a></li>
+    <li><a href="#phases"><span class="n">9</span>Build order</a></li>
+    <li><a href="#contracts"><span class="n">10</span>Prove these first</a></li>
+    <li><a href="#decisions"><span class="n">11</span>Decisions</a></li>
+  </ol>
+</nav>
+
+<main>
+<header>
+  <p class="eyebrow">Design draft · 21 November 2026 · awaiting your approval</p>
+  <h1>Relay Host</h1>
+  <p class="lede">Relay moves onto the Mac mini. The mini runs your Claude Code sessions around the clock, and moves each one to your next plan when the current plan runs out. Your MacBook only shows and steers them, over a connection built for bad wifi.</p>
+  <dl class="meta">
+    <dt>Status</dt><dd>Not built. Read once by a reviewer as a builder would; Phase 0 tests come first (section 10).</dd>
+    <dt>Replaces</dt><dd>Relay 0.3's Desktop mode: app copies, Accessibility automation, history mirroring</dd>
+    <dt>Keeps</dt><dd>0.3's routing rules, journals, shared-home links, shared tools and Aside workers</dd>
+    <dt>Runs on</dt><dd><code>pookie-mini</code>, reached from the MacBook over Tailscale</dd>
+  </dl>
+</header>
+
+<section id="short">
+<h2>1. The short version</h2>
+<figure class="fig">
+<div class="fig-scroll">
+<svg viewBox="0 0 980 520" role="img" aria-label="The MacBook and the phone only show and steer. Relay Host, tmux, the shared Claude home and every plan login live on the Mac mini, which talks to Anthropic.">
+<defs>
+<marker id="f1m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" class="ah"/></marker>
+<marker id="f1a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" class="ah-accent"/></marker>
+</defs>
+<rect x="276" y="16" width="60" height="460" rx="8" class="band"/>
+<text x="306" y="468" text-anchor="middle" class="t-small t-muted">Tailscale</text>
+<rect x="16" y="16" width="240" height="284" rx="12" class="b-zone"/>
+<text x="36" y="42" class="t-big">MacBook Pro</text>
+<text x="36" y="60" class="t-small t-muted">shows and steers</text>
+<rect x="36" y="76" width="200" height="60" rx="8" class="b"/>
+<text x="52" y="101" class="t-title">Relay for Mac</text>
+<text x="52" y="119" class="t-small t-muted">sessions · approvals · usage</text>
+<rect x="36" y="176" width="200" height="50" rx="8" class="b"/>
+<text x="52" y="197" class="t-title">Terminal</text>
+<text x="52" y="214" class="t-small t-muted">fallback, any time</text>
+<rect x="36" y="240" width="200" height="50" rx="8" class="b"/>
+<text x="52" y="261" class="t-title">Browser</text>
+<text x="52" y="278" class="t-small t-muted">web app previews</text>
+<rect x="16" y="330" width="240" height="146" rx="12" class="b-zone"/>
+<text x="36" y="356" class="t-big">iPhone</text>
+<rect x="36" y="370" width="200" height="50" rx="8" class="b"/>
+<text x="52" y="391" class="t-title">Claude app</text>
+<text x="52" y="408" class="t-small t-muted">Remote Control, per plan</text>
+<rect x="36" y="430" width="200" height="34" rx="8" class="b-dash"/>
+<text x="52" y="452" class="t-small t-muted">Relay for iPhone (later)</text>
+<rect x="356" y="16" width="440" height="460" rx="12" class="b-zone"/>
+<text x="376" y="42" class="t-big">Mac mini · pookie-mini</text>
+<text x="376" y="60" class="t-small t-muted">does the work around the clock</text>
+<rect x="376" y="76" width="400" height="60" rx="8" class="b-accent"/>
+<text x="392" y="101" class="t-title">Relay Host</text>
+<text x="392" y="119" class="t-small t-muted">picks the plan · keeps the event log · serves the API</text>
+<rect x="376" y="176" width="400" height="120" rx="8" class="b"/>
+<text x="392" y="198" class="t-title">tmux</text>
+<text x="428" y="198" class="t-small t-muted">keeps every session running</text>
+<rect x="392" y="212" width="120" height="68" rx="6" class="b-zone"/>
+<text x="404" y="234" class="t-mono">claude</text>
+<text x="404" y="252" class="t-small">session 1</text>
+<text x="404" y="269" class="t-small t-muted">on Plan A</text>
+<rect x="520" y="212" width="120" height="68" rx="6" class="b-zone"/>
+<text x="532" y="234" class="t-mono">claude</text>
+<text x="532" y="252" class="t-small">session 2</text>
+<text x="532" y="269" class="t-small t-muted">on Plan B</text>
+<rect x="648" y="212" width="120" height="68" rx="6" class="b-zone"/>
+<text x="660" y="234" class="t-mono">claude</text>
+<text x="660" y="252" class="t-small">session 3</text>
+<text x="660" y="269" class="t-small t-muted">on Plan A</text>
+<rect x="376" y="320" width="224" height="100" rx="8" class="b"/>
+<text x="392" y="344" class="t-title">One Claude home</text>
+<text x="392" y="364" class="t-small t-muted">conversations · memory</text>
+<text x="392" y="382" class="t-small t-muted">skills · plugins · settings</text>
+<rect x="612" y="320" width="164" height="100" rx="8" class="b"/>
+<text x="628" y="344" class="t-title">Plan logins</text>
+<text x="628" y="364" class="t-small t-muted">A · B · C …</text>
+<text x="628" y="382" class="t-small t-muted">kept in the Keychain</text>
+<rect x="376" y="432" width="400" height="32" rx="8" class="b-dash"/>
+<text x="392" y="452" class="t-small t-muted">also here: Xcode · Simulator · browsers · dev servers · ffmpeg</text>
+<rect x="836" y="176" width="128" height="120" rx="12" class="b-zone"/>
+<text x="852" y="204" class="t-big">Anthropic</text>
+<text x="852" y="224" class="t-small t-muted">your Claude plans</text>
+<line x1="236" y1="98" x2="374" y2="98" class="ln-accent" marker-end="url(#f1a)"/>
+<text x="306" y="91" text-anchor="middle" class="t-small t-accent">prompts · approvals</text>
+<line x1="376" y1="116" x2="238" y2="116" class="ln-accent" marker-end="url(#f1a)"/>
+<text x="306" y="132" text-anchor="middle" class="t-small t-accent">live events</text>
+<line x1="236" y1="201" x2="374" y2="201" class="ln" marker-end="url(#f1m)"/>
+<text x="306" y="194" text-anchor="middle" class="t-small t-muted">mosh</text>
+<polyline points="236,265 316,265 316,448 374,448" class="ln" marker-end="url(#f1m)"/>
+<text x="292" y="258" text-anchor="middle" class="t-small t-muted">previews</text>
+<polyline points="236,395 266,395 266,500 900,500 900,298" class="ln ln-dash" marker-end="url(#f1m)"/>
+<text x="580" y="494" text-anchor="middle" class="t-small t-muted">Remote Control goes through Anthropic</text>
+<line x1="456" y1="174" x2="456" y2="138" class="ln" marker-end="url(#f1m)"/>
+<text x="464" y="160" class="t-small t-muted">hooks · status line</text>
+<line x1="660" y1="138" x2="660" y2="174" class="ln-accent" marker-end="url(#f1a)"/>
+<text x="668" y="160" class="t-small t-accent">start · stop · resume</text>
+<line x1="776" y1="236" x2="834" y2="236" class="ln" marker-end="url(#f1m)"/>
+<text x="805" y="228" text-anchor="middle" class="t-small t-muted">requests</text>
+<line x1="452" y1="296" x2="452" y2="318" class="ln" marker-end="url(#f1m)"/>
+<text x="460" y="312" class="t-small t-muted">same files</text>
+<line x1="694" y1="296" x2="694" y2="318" class="ln" marker-end="url(#f1m)"/>
+<text x="702" y="312" class="t-small t-muted">signs in as</text>
+</svg>
+</div>
+<figcaption><strong>Everything runs on the mini.</strong> The MacBook and the phone only show and steer. Relay Host makes the decisions, tmux keeps the sessions alive, and every session uses the same Claude home under one of your plan logins.</figcaption>
+</figure>
+<ul>
+  <li><strong>One Claude home, many logins.</strong> On the mini, every plan sees the same conversations, memory, skills and settings. Only the sign-in differs, so the plans are identical by construction rather than kept in sync.</li>
+  <li><strong>Sessions run in tmux.</strong> Each conversation is the official <code>claude</code> program in its own tmux window. It keeps running whether or not anything is watching, and whether or not Relay Host is running.</li>
+  <li><strong>Relay Host decides.</strong> A small background service watches every session through Claude Code's hooks and status line. It picks the plan for each turn, and moves a session to the next plan by resuming the same session ID under another login.</li>
+  <li><strong>One API for every screen.</strong> The Mac app comes first. An iPhone, iPad or web app can follow later without changing anything on the mini, and a terminal works at any time.</li>
+  <li><strong>Built for bad wifi.</strong> Screens receive small numbered text events and pick up exactly where they stopped. A prompt typed offline waits on the Mac and is sent once.</li>
+</ul>
+</section>
+<section id="goals">
+<h2>2. What it has to do</h2>
+<p>These come from your own requests. Relay Host is measured against them.</p>
+<ol>
+  <li>Runs keep going when the MacBook sleeps or drops wifi.</li>
+  <li>The work uses none of the MacBook's resources.</li>
+  <li>You prompt and watch live progress from the MacBook.</li>
+  <li>The mini switches plans on its own, across any number of plans.</li>
+  <li>Switching is seamless. The conversation carries over, and every plan is effectively the same account: memory, sessions, skills and settings.</li>
+  <li>It stays snappy on bad wifi, so no screen streaming.</li>
+  <li>It handles iOS apps, web apps, video editing and browser automation, with project files kept on the mini.</li>
+  <li>It's a strong foundation. Few bugs, problems that are easy to trace, no breakage from Claude Code or Desktop updates, and room for other devices later.</li>
+</ol>
+
+<h3>What success looks like</h3>
+<div class="table-wrap wide"><table>
+<thead><tr><th>When this happens</th><th>You see</th></tr></thead>
+<tbody>
+<tr><td>You close the lid mid-task and open it two hours later on café wifi</td><td>The session finished, everything is in the timeline, and nothing ran twice.</td></tr>
+<tr><td>Plan A hits its 5-hour limit halfway through a task</td><td>Within seconds the same conversation continues on Plan B. A thin line in the timeline says “Moved to Plan B · A resets 3:40 PM”.</td></tr>
+<tr><td>You type a prompt with no signal</td><td>It shows <span class="tag neu">Queued</span>, then sends exactly once when the connection comes back.</td></tr>
+<tr><td>Claude needs permission to run a command</td><td>A notification on the Mac. You allow or deny it there.</td></tr>
+<tr><td>You add a fifth plan</td><td>Choose Add plan and sign in once in your MacBook's browser. Relay starts using it.</td></tr>
+<tr><td>Claude Code ships an update</td><td>Nothing changes until the new version passes Relay's checks.</td></tr>
+<tr><td>Relay Host crashes, or you upgrade it mid-run</td><td>Claude keeps working. The app reconnects and catches up.</td></tr>
+</tbody></table></div>
+
+<h3>Not in scope</h3>
+<ul>
+  <li>Relay doesn't run its own agent or call Anthropic's API. It runs the official <code>claude</code> program.</li>
+  <li>Relay never reads or moves sign-in tokens.</li>
+  <li>No Claude Desktop on the mini.</li>
+  <li>No phone app in the first version. Remote Control covers the phone, one plan at a time, which you said is fine.</li>
+  <li>No syncing project files back to the MacBook.</li>
+  <li>Personal use only. No team accounts and no public release.</li>
+</ul>
+
+<h3>Counts as failure, even if it technically works</h3>
+<ul>
+  <li>A switch that loses work or runs a prompt twice.</li>
+  <li>Two programs writing the same conversation at once. Claude Code's docs warn that messages go missing when this happens.</li>
+  <li>A session that stalls with no visible reason.</li>
+  <li>A screen that shows old state as if it were live.</li>
+  <li>Routine fixes that need screen sharing.</li>
+  <li>Anything that looks like sharing or proxying credentials.</li>
+  <li>Silent breakage after a Claude Code update.</li>
+</ul>
+</section>
+
+<section id="approaches">
+<h2>3. Ways to build it</h2>
+<p>Six ways were compared in the earlier research. Five fail at least one of the goals above.</p>
+<div class="table-wrap wide"><table>
+<thead><tr><th>Approach</th><th>Survives MacBook sleep</th><th>Seamless plan switching</th><th>Snappy on bad wifi</th><th>Verdict</th></tr></thead>
+<tbody>
+<tr><td>Jump Desktop into Claude Desktop on the mini</td><td>Yes</td><td>Only through 0.3's app copies and automation, which a headless mini makes harder</td><td>No, it streams pixels</td><td>Break-glass only</td></tr>
+<tr><td>Claude Desktop's SSH sessions</td><td>No. They run on the MacBook's sign-in and can stop minutes after it sleeps</td><td>No</td><td>Yes</td><td>Not yet</td></tr>
+<tr><td>Remote Control as the main window</td><td>Yes</td><td>No. Each session is walled to one plan (figure 2)</td><td>Yes</td><td>Phone only</td></tr>
+<tr><td>A third-party app (Paseo, Happy)</td><td>Yes</td><td>No Relay routing. Built on the Agent SDK, whose subscription billing is changing</td><td>Yes</td><td>No</td></tr>
+<tr><td>Terminal only: mosh, tmux and the <code>relay</code> command</td><td>Yes</td><td>Yes</td><td>Yes, but text only, with no approval buttons or images</td><td>Phase 1, then the fallback</td></tr>
+<tr class="pick"><td>Relay Host with the Relay app</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Chosen</td></tr>
+</tbody></table></div>
+
+<figure class="fig">
+<div class="fig-scroll">
+<svg viewBox="0 0 960 290" role="img" aria-label="With Remote Control, a session that moves to Plan B disappears from a screen signed in to Plan A. With Relay Host, the screen talks to Relay Host, which shows the same session whichever login it runs under.">
+<defs>
+<marker id="f2m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" class="ah"/></marker>
+<marker id="f2a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" class="ah-accent"/></marker>
+</defs>
+<text x="16" y="22" class="t-big">Remote Control as the main window</text>
+<rect x="16" y="56" width="140" height="60" rx="8" class="b"/>
+<text x="32" y="82" class="t-title">Your screen</text>
+<text x="32" y="100" class="t-small t-muted">signed in as Plan A</text>
+<rect x="236" y="40" width="208" height="90" rx="10" class="b-zone"/>
+<text x="252" y="62" class="t-title">Plan A's sessions</text>
+<rect x="252" y="76" width="176" height="36" rx="6" class="b-dash"/>
+<text x="266" y="99" class="t-small t-muted">Session S, before the move</text>
+<line x1="236" y1="150" x2="444" y2="150" class="ln-bad" stroke-width="3"/>
+<text x="340" y="166" text-anchor="middle" class="t-small t-bad">account wall</text>
+<rect x="236" y="176" width="208" height="90" rx="10" class="b-zone"/>
+<text x="252" y="198" class="t-title">Plan B's sessions</text>
+<rect x="252" y="212" width="176" height="36" rx="6" class="b-accent"/>
+<text x="266" y="235" class="t-small">Session S, after the move</text>
+<line x1="156" y1="86" x2="234" y2="86" class="ln" marker-end="url(#f2m)"/>
+<text x="195" y="79" text-anchor="middle" class="t-small t-muted">sees</text>
+<line x1="156" y1="102" x2="234" y2="222" class="ln-bad ln-dash"/>
+<line x1="188" y1="154" x2="202" y2="168" class="ln-bad"/>
+<line x1="202" y1="154" x2="188" y2="168" class="ln-bad"/>
+<text x="112" y="196" text-anchor="middle" class="t-small t-bad">can't see it</text>
+<text x="516" y="22" class="t-big">Relay Host</text>
+<rect x="516" y="48" width="140" height="60" rx="8" class="b"/>
+<text x="532" y="74" class="t-title">Your screen</text>
+<text x="532" y="92" class="t-small t-muted">talks to Relay Host</text>
+<rect x="736" y="40" width="208" height="56" rx="8" class="b-accent"/>
+<text x="752" y="64" class="t-title">Relay Host</text>
+<text x="752" y="82" class="t-small t-muted">lists sessions, not plans</text>
+<rect x="736" y="120" width="208" height="44" rx="8" class="b"/>
+<text x="752" y="147" class="t-title">Session S</text>
+<text x="822" y="147" class="t-small t-muted">one conversation</text>
+<rect x="736" y="210" width="96" height="44" rx="8" class="b-dash"/>
+<text x="784" y="237" text-anchor="middle" class="t-small t-muted">Login A</text>
+<rect x="848" y="210" width="96" height="44" rx="8" class="b-accent"/>
+<text x="896" y="237" text-anchor="middle" class="t-title">Login B</text>
+<text x="784" y="274" text-anchor="middle" class="t-small t-muted">before</text>
+<text x="896" y="274" text-anchor="middle" class="t-small t-accent">after the move</text>
+<line x1="656" y1="72" x2="734" y2="72" class="ln-accent" marker-end="url(#f2a)"/>
+<text x="695" y="65" text-anchor="middle" class="t-small t-accent">shows</text>
+<line x1="840" y1="96" x2="840" y2="118" class="ln" marker-end="url(#f2m)"/>
+<text x="848" y="112" class="t-small t-muted">runs</text>
+<line x1="800" y1="164" x2="786" y2="208" class="ln ln-dash"/>
+<line x1="880" y1="164" x2="894" y2="206" class="ln-accent" marker-end="url(#f2a)"/>
+</svg>
+</div>
+<figcaption><strong>Why Remote Control can't be the main window.</strong> Remote Control shows only the sessions of the plan your screen is signed in to, so a moved session disappears from view. Relay Host puts the session above the plans. Your screen follows the conversation while the login underneath changes.</figcaption>
+</figure>
+
+<h3>Why this holds up when Claude changes</h3>
+<div class="table-wrap wide"><table>
+<thead><tr><th></th><th>Relay 0.3 (Desktop mode)</th><th>Relay Host</th></tr></thead>
+<tbody>
+<tr><td>Depends on</td><td>Claude Desktop's menus, controls, history catalog, updater and Remote Control setting, reached through Accessibility</td><td><code>claude</code>'s flags, <code>CLAUDE_CONFIG_DIR</code>, hooks and the status line, all documented</td></tr>
+<tr><td>Breaks when</td><td>Desktop changes its interface. Desktop went from version 2 to version 6 between 15 October and 17 November.</td><td>A documented contract changes. Relay's checks catch it before the mini upgrades.</td></tr>
+<tr><td>Undocumented parts</td><td>Most of it</td><td>One: reading transcript files for full history. Claude Code's docs say that format is internal and can change in any release, so it lives in one small adapter that is tested against each version.</td></tr>
+</tbody></table></div>
+
+<h3>Which Claude Code engine</h3>
+<ul>
+  <li><strong>Interactive <code>claude</code> in tmux</strong> <span class="tag acc">chosen</span>. Subscription use through the official interactive program is the most durable path. It keeps a real terminal view and Remote Control available.</li>
+  <li><strong>Agent SDK or <code>claude -p</code>.</strong> Cleaner messages, but a billing change for SDK use on subscriptions is pending, and the terminal view would be lost.</li>
+  <li><strong>Claude Code's own background sessions (agent view).</strong> A supervisor runs each session as its own process. <code>claude agents --json</code> reads their state, and <code>claude attach</code> opens one in a terminal. The docs offer no way for another program to send a prompt, or to start a session under a chosen login, and plan switching needs both. The part of Relay Host that starts sessions sits behind one interface, so it can move to this if Claude Code adds them.</li>
+</ul>
+</section>
+<section id="how">
+<h2>4. How it works</h2>
+<p>Three layers on the mini, each with one job: the accounts layer makes every plan identical, the session layer keeps Claude running, and the access layer lets any screen watch and steer.</p>
+</section>
+
+<section id="home">
+<h3>4.1 One home, many logins</h3>
+<figure class="fig">
+<div class="fig-scroll">
+<svg viewBox="0 0 960 372" role="img" aria-label="Each plan has its own folder with a private sign-in file and Keychain entry. Every other folder and file in it links to the one shared Claude home.">
+<defs>
+<marker id="f3m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" class="ah"/></marker>
+</defs>
+<rect x="240" y="16" width="480" height="160" rx="10" class="b-zone"/>
+<text x="260" y="42" class="t-title t-mono">~/.claude</text>
+<text x="336" y="42" class="t-small t-muted">the one Claude home</text>
+<text x="260" y="70" class="t-mono">projects/</text>
+<text x="350" y="70" class="t-small t-muted">conversations and project memory</text>
+<text x="260" y="92" class="t-mono">skills/ agents/ plugins/ rules/ commands/ hooks/</text>
+<text x="260" y="114" class="t-mono">todos/ plans/ tasks/ file-history/ agent-memory/</text>
+<text x="260" y="136" class="t-mono">CLAUDE.md  settings.json  mcp.json</text>
+<text x="260" y="158" class="t-mono">history.jsonl  keybindings.json  …</text>
+<rect x="16" y="240" width="288" height="116" rx="10" class="b"/>
+<text x="32" y="266" class="t-title">Plan A</text>
+<text x="288" y="266" text-anchor="end" class="t-mono t-muted">profiles/a1</text>
+<rect x="28" y="278" width="264" height="48" rx="6" class="b-accent"/>
+<text x="40" y="297" class="t-mono">.claude.json</text>
+<text x="144" y="297" class="t-small t-muted">who is signed in</text>
+<text x="280" y="297" text-anchor="end" class="t-small t-accent">private</text>
+<text x="40" y="317" class="t-mono">Keychain</text>
+<text x="144" y="317" class="t-small t-muted">named for this folder</text>
+<text x="40" y="344" class="t-small t-muted">everything else links to ~/.claude</text>
+<rect x="336" y="240" width="288" height="116" rx="10" class="b"/>
+<text x="352" y="266" class="t-title">Plan B</text>
+<text x="608" y="266" text-anchor="end" class="t-mono t-muted">profiles/b2</text>
+<rect x="348" y="278" width="264" height="48" rx="6" class="b-accent"/>
+<text x="360" y="297" class="t-mono">.claude.json</text>
+<text x="464" y="297" class="t-small t-muted">who is signed in</text>
+<text x="600" y="297" text-anchor="end" class="t-small t-accent">private</text>
+<text x="360" y="317" class="t-mono">Keychain</text>
+<text x="464" y="317" class="t-small t-muted">named for this folder</text>
+<text x="360" y="344" class="t-small t-muted">everything else links to ~/.claude</text>
+<rect x="656" y="240" width="288" height="116" rx="10" class="b"/>
+<text x="672" y="266" class="t-title">Plan C</text>
+<text x="928" y="266" text-anchor="end" class="t-mono t-muted">profiles/c3</text>
+<rect x="668" y="278" width="264" height="48" rx="6" class="b-accent"/>
+<text x="680" y="297" class="t-mono">.claude.json</text>
+<text x="784" y="297" class="t-small t-muted">who is signed in</text>
+<text x="920" y="297" text-anchor="end" class="t-small t-accent">private</text>
+<text x="680" y="317" class="t-mono">Keychain</text>
+<text x="784" y="317" class="t-small t-muted">named for this folder</text>
+<text x="680" y="344" class="t-small t-muted">everything else links to ~/.claude</text>
+<line x1="160" y1="240" x2="358" y2="178" class="ln" marker-end="url(#f3m)"/>
+<line x1="480" y1="240" x2="480" y2="178" class="ln" marker-end="url(#f3m)"/>
+<text x="488" y="214" class="t-small t-muted">links</text>
+<line x1="800" y1="240" x2="602" y2="178" class="ln" marker-end="url(#f3m)"/>
+</svg>
+</div>
+<figcaption><strong>Everything is shared except identity.</strong> A conversation written under Plan A is already on Plan B's disk, because both folders point at the same <code>projects/</code>. Only the sign-in and its caches stay private. The list of linked entries comes straight from 0.3's code.</figcaption>
+</figure>
+<ul>
+  <li><strong>The shared home</strong> is <code>~/.claude</code> on the mini.</li>
+  <li><strong>Each plan</strong> gets a folder under <code>~/Library/Application Support/Claude Relay/profiles/</code>, used as that plan's <code>CLAUDE_CONFIG_DIR</code>. 0.3's <code>Store.prepare_profile</code> already creates these folders and their links for terminal mode.</li>
+  <li><strong>Linked to the home:</strong> the folders <code>projects</code>, <code>file-history</code>, <code>tasks</code>, <code>todos</code>, <code>plans</code>, <code>skills</code>, <code>agents</code>, <code>rules</code>, <code>commands</code>, <code>plugins</code>, <code>hooks</code>, <code>output-styles</code>, <code>shell-snapshots</code>, <code>agent-memory</code> and <code>agent-memory-local</code>, and the files <code>history.jsonl</code>, <code>CLAUDE.md</code>, <code>settings.json</code>, <code>keybindings.json</code> and <code>mcp.json</code>.</li>
+  <li><strong>Private to each plan:</strong> <code>.claude.json</code>, which holds who is signed in plus caches, and the Keychain entry, which Claude Code names after the folder's path.</li>
+  <li><strong>Kept the same in the private files:</strong> before starting a session under a plan, Relay copies that project folder's trust into the plan's <code>.claude.json</code>, using Claude Code's own config lock as 0.3's shared-tools code does. That way no plan stops at a trust prompt. MCP tools come from 0.3's shared-tools registry and are passed at launch with <code>--mcp-config</code>.</li>
+  <li><strong>Tied to each Claude account:</strong> claude.ai connectors, published artifacts, and cloud or scheduled runs. You connect the same claude.ai connectors on every plan once <span class="call">your choice</span>, and <code>relay doctor</code> warns when the plans differ. An artifact stays editable only by the plan that published it, as in 0.3.</li>
+</ul>
+<p>Four rules keep this safe:</p>
+<ol>
+  <li>A plan's folder path never changes, because its Keychain entry is named after the path.</li>
+  <li>Every plan signs in with a full <code>claude auth login</code>. A <code>setup-token</code> can't report usage limits or run Remote Control.</li>
+  <li>Anything a future Claude Code version adds to a plan folder stays private until <code>relay doctor</code> flags it and you decide.</li>
+  <li>Relay checks every link before each launch, using 0.3's <code>portable_conflicts</code>. Phase 0 also tests whether any Claude Code command replaces a linked file instead of writing through it. If one does, that file becomes a copy that Relay keeps in sync.</li>
+</ol>
+</section>
+
+<section id="sessions">
+<h3>4.2 Sessions live in tmux</h3>
+<p>Relay Host starts one tmux server on its own socket (<code>tmux -L relay</code>) inside your logged-in Mac session. That placement matters. Programs started there can use the Keychain, the Simulator, browsers and screen capture, and programs started from an SSH login can't do so reliably.</p>
+<p>Each live session is one tmux window, named after its session ID, running:</p>
+<pre><code>CLAUDE_CONFIG_DIR=…/profiles/b2 \
+claude --resume 7f3c9a1e-… \
+  --settings …/Claude Relay/host/overlay.json \
+  --mcp-config …/Claude Relay/host/shared-tools.json \
+  --model opus --effort high --permission-mode acceptEdits</code></pre>
+<p>A new session uses <code>--session-id &lt;uuid&gt;</code> instead of <code>--resume</code>. The overlay is passed with <code>--settings</code>, so your own <code>settings.json</code> stays untouched. It adds three things:</p>
+<ul>
+  <li>Relay's hook command on the events it needs: <code>SessionStart</code>, <code>UserPromptSubmit</code>, <code>PreToolUse</code>, <code>PermissionRequest</code>, <code>PostToolUse</code>, <code>Notification</code>, <code>Stop</code>, <code>StopFailure</code>, <code>SubagentStop</code>, <code>PreCompact</code> and <code>SessionEnd</code>.</li>
+  <li>Relay's status line. It forwards <code>rate_limits.five_hour</code> and <code>rate_limits.seven_day</code> (<code>used_percentage</code> and <code>resets_at</code>) to Relay Host, and still prints a normal status line in the terminal.</li>
+  <li><code>autoContinueAtUsageLimit: false</code>, so Relay is the only thing that reacts to a limit.</li>
+</ul>
+<p>Hooks hand their JSON to Relay Host over a local socket and return at once. If Relay Host is down, they append it to a spool file, which Relay Host reads when it comes back. Two kinds of hook wait for an answer: permission requests and Claude's questions (section 4.4). The prompt guard from 0.3 reads its journal file directly, so it still works while Relay Host is down.</p>
+<p>Claude Code is installed once, at a pinned version, with its auto-updater off. Because tmux owns the sessions, restarting or upgrading Relay Host never stops one.</p>
+<p><strong>Several sessions in one project</strong> <span class="call">my call</span>. When you start a session, you choose the project folder itself (the default, as in Claude Desktop) or a new git worktree of it. Relay records which folder each session uses, groups worktrees under their repository in the sidebar, and gives each session's jobs their own ports and preview links. It removes a worktree only when you archive its session and the worktree has no uncommitted changes.</p>
+
+<figure class="fig">
+<div class="fig-scroll">
+<svg viewBox="0 0 960 290" role="img" aria-label="A session moves between Parked, Starting, Idle, Running, Needs you, Switching plan and Stopped. A plan limit sends it through Switching plan and back to Starting under the next plan.">
+<defs>
+<marker id="f4m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" class="ah"/></marker>
+<marker id="f4a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" class="ah-accent"/></marker>
+</defs>
+<rect x="20" y="40" width="120" height="40" rx="8" class="b"/>
+<text x="80" y="65" text-anchor="middle" class="t-title">Parked</text>
+<rect x="200" y="40" width="120" height="40" rx="8" class="b"/>
+<text x="260" y="65" text-anchor="middle" class="t-title">Starting</text>
+<rect x="380" y="40" width="120" height="40" rx="8" class="b-ok"/>
+<text x="440" y="65" text-anchor="middle" class="t-title t-ok">Idle</text>
+<rect x="580" y="40" width="120" height="40" rx="8" class="b-accent"/>
+<text x="640" y="65" text-anchor="middle" class="t-title t-accent">Running</text>
+<rect x="800" y="40" width="140" height="40" rx="8" class="b-warn"/>
+<text x="870" y="65" text-anchor="middle" class="t-title t-warn">Needs you</text>
+<rect x="400" y="200" width="160" height="40" rx="8" class="b-accent"/>
+<text x="480" y="225" text-anchor="middle" class="t-title t-accent">Switching plan</text>
+<rect x="20" y="200" width="120" height="40" rx="8" class="b-bad"/>
+<text x="80" y="225" text-anchor="middle" class="t-title t-bad">Stopped</text>
+<polyline points="440,40 440,18 80,18 80,38" class="ln" marker-end="url(#f4m)"/>
+<text x="260" y="12" text-anchor="middle" class="t-small t-muted">mini restarts</text>
+<line x1="140" y1="60" x2="198" y2="60" class="ln" marker-end="url(#f4m)"/>
+<text x="170" y="52" text-anchor="middle" class="t-small t-muted">prompt</text>
+<line x1="320" y1="60" x2="378" y2="60" class="ln" marker-end="url(#f4m)"/>
+<text x="350" y="52" text-anchor="middle" class="t-small t-muted">ready</text>
+<line x1="500" y1="52" x2="578" y2="52" class="ln" marker-end="url(#f4m)"/>
+<text x="540" y="44" text-anchor="middle" class="t-small t-muted">prompt sent</text>
+<line x1="580" y1="70" x2="502" y2="70" class="ln" marker-end="url(#f4m)"/>
+<text x="540" y="88" text-anchor="middle" class="t-small t-muted">turn done</text>
+<line x1="700" y1="52" x2="798" y2="52" class="ln" marker-end="url(#f4m)"/>
+<text x="750" y="44" text-anchor="middle" class="t-small t-muted">asks you</text>
+<line x1="800" y1="70" x2="702" y2="70" class="ln" marker-end="url(#f4m)"/>
+<text x="750" y="88" text-anchor="middle" class="t-small t-muted">you answer</text>
+<line x1="450" y1="80" x2="450" y2="198" class="ln-accent" marker-end="url(#f4a)"/>
+<text x="442" y="150" text-anchor="end" class="t-small t-accent">prompt, plan used up</text>
+<line x1="620" y1="80" x2="542" y2="198" class="ln-accent" marker-end="url(#f4a)"/>
+<text x="596" y="150" class="t-small t-accent">plan limit hit</text>
+<polyline points="400,220 260,220 260,82" class="ln-accent" marker-end="url(#f4a)"/>
+<text x="330" y="212" text-anchor="middle" class="t-small t-accent">resume on next plan</text>
+<polyline points="680,80 680,266 80,266 80,242" class="ln" marker-end="url(#f4m)"/>
+<text x="380" y="260" text-anchor="middle" class="t-small t-muted">program exits, or mini restarts mid-turn</text>
+<line x1="130" y1="200" x2="214" y2="82" class="ln" marker-end="url(#f4m)"/>
+<text x="150" y="140" text-anchor="end" class="t-small t-muted">you choose Resume</text>
+</svg>
+</div>
+<figcaption><strong>The states a session moves through.</strong> Each arrow is driven by a hook or by a Relay decision. After a mini restart, idle sessions come back Parked and start again on their next prompt. A session that was mid-turn comes back Stopped, and nothing is resent until you choose Resume.</figcaption>
+</figure>
+</section>
+<section id="switch">
+<h3>4.3 Moving to the next plan</h3>
+<figure class="fig">
+<div class="fig-scroll">
+<svg viewBox="0 0 960 462" role="img" aria-label="Plan A's turn fails with rate_limit. Relay Host picks Plan B, stops Plan A's program, confirms it is gone, starts claude --resume with the same session ID under Plan B, continues the failed turn and tells your screen.">
+<defs>
+<marker id="f5m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" class="ah"/></marker>
+<marker id="f5a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" class="ah-accent"/></marker>
+</defs>
+<rect x="40" y="16" width="180" height="40" rx="8" class="b"/>
+<text x="130" y="41" text-anchor="middle" class="t-title">claude on Plan A</text>
+<rect x="300" y="16" width="180" height="40" rx="8" class="b-accent"/>
+<text x="390" y="41" text-anchor="middle" class="t-title t-accent">Relay Host</text>
+<rect x="560" y="16" width="180" height="40" rx="8" class="b"/>
+<text x="650" y="41" text-anchor="middle" class="t-title">claude on Plan B</text>
+<rect x="795" y="16" width="150" height="40" rx="8" class="b"/>
+<text x="870" y="41" text-anchor="middle" class="t-title">Your screen</text>
+<line x1="130" y1="56" x2="130" y2="188" class="ln"/>
+<line x1="122" y1="190" x2="138" y2="206" class="ln-bad"/>
+<line x1="138" y1="190" x2="122" y2="206" class="ln-bad"/>
+<line x1="390" y1="56" x2="390" y2="450" class="ln"/>
+<line x1="650" y1="56" x2="650" y2="256" class="ln ln-dash"/>
+<line x1="650" y1="256" x2="650" y2="450" class="ln"/>
+<line x1="870" y1="56" x2="870" y2="450" class="ln"/>
+<line x1="130" y1="96" x2="388" y2="96" class="ln" marker-end="url(#f5m)"/>
+<text x="260" y="88" text-anchor="middle" class="t-small t-muted">turn fails · <tspan class="t-mono">rate_limit</tspan></text>
+<rect x="398" y="120" width="238" height="32" rx="6" class="b-zone"/>
+<text x="410" y="140" class="t-small">picks Plan B · writes the journal</text>
+<line x1="390" y1="176" x2="132" y2="176" class="ln" marker-end="url(#f5m)"/>
+<text x="260" y="168" text-anchor="middle" class="t-small t-muted">stop the program</text>
+<rect x="398" y="200" width="238" height="32" rx="6" class="b-zone"/>
+<text x="410" y="220" class="t-small">confirms A's program is gone</text>
+<line x1="390" y1="256" x2="648" y2="256" class="ln-accent" marker-end="url(#f5a)"/>
+<text x="520" y="248" text-anchor="middle" class="t-mono t-accent">claude --resume &lt;same ID&gt;</text>
+<line x1="650" y1="296" x2="392" y2="296" class="ln-accent" marker-end="url(#f5a)"/>
+<text x="520" y="288" text-anchor="middle" class="t-small t-accent">SessionStart · resume</text>
+<line x1="390" y1="336" x2="648" y2="336" class="ln-accent" marker-end="url(#f5a)"/>
+<text x="520" y="328" text-anchor="middle" class="t-small t-accent">continue the failed turn</text>
+<line x1="390" y1="376" x2="868" y2="376" class="ln-accent" marker-end="url(#f5a)"/>
+<text x="760" y="368" text-anchor="middle" class="t-small t-accent">Moved to Plan B · A resets 3:40 PM</text>
+<line x1="650" y1="416" x2="392" y2="416" class="ln" marker-end="url(#f5m)"/>
+<text x="520" y="408" text-anchor="middle" class="t-small t-muted">hooks: the turn carries on</text>
+<line x1="390" y1="440" x2="868" y2="440" class="ln" marker-end="url(#f5m)"/>
+<text x="760" y="432" text-anchor="middle" class="t-small t-muted">live events</text>
+</svg>
+</div>
+<figcaption><strong>A plan switch, step by step.</strong> Every step is written to a journal before it happens. If Relay Host crashes partway through, it finishes or rolls back the switch when it restarts. The session ID never changes, which is why your screen sees one conversation.</figcaption>
+</figure>
+
+<p><strong>When Relay switches</strong></p>
+<ul>
+  <li>A turn fails with <code>rate_limit</code> (the <code>StopFailure</code> hook). Relay switches, then continues the failed turn.</li>
+  <li>The status line shows the plan at 100% of its 5-hour or 7-day window. The session stays put until its next prompt arrives, then switches before that prompt is delivered. Its background work keeps running in the meantime.</li>
+  <li>A plan's sign-in fails (<code>authentication_failed</code>, <code>account_on_hold</code>, <code>billing_error</code>) or is about to expire. That plan leaves the rotation, and its sessions move at their next idle moment.</li>
+  <li>You choose Move to plan.</li>
+</ul>
+<p>Other failures, such as <code>server_error</code>, don't switch plans. The session shows the error and you decide.</p>
+
+<p><strong>The rules, carried over from 0.3</strong></p>
+<ul>
+  <li>Pick the next plan in your priority order, finishing one plan before starting the next. Skip plans that are limited, signed out, cooling down for 2 minutes after a failure, or already tried for this turn.</li>
+  <li>Never interrupt a running turn to switch.</li>
+  <li>Stop the old program and confirm it's gone before starting the new one, by its process ID plus its start time. One conversation never has two writers.</li>
+  <li>To continue a failed turn, the new program starts with the message 0.3 sends today: “Continue from where the previous turn stopped. Read the saved conversation and existing tool results before repeating any action.”</li>
+  <li>Paid extra usage is a last resort <span class="call">your choice</span>. While any plan has room, a plan that is covering requests with extra usage counts as limited, so its sessions move. Only when every plan is limited does a session continue on extra usage, on a plan where you've turned it on. The timeline marks those turns as paid.</li>
+  <li>If every plan is limited and none has extra usage turned on, the session shows <span class="tag warn">Waiting for a plan · next reset 3:40 PM</span>, and a queued prompt sends at the first reset.</li>
+  <li>Limits belong to a plan, not a session. When Plan A runs out, every session on A moves at its next safe point, and new sessions start on the best plan.</li>
+</ul>
+<p><strong>What a switch costs.</strong> Claude's prompt cache doesn't carry across plans. The first turn after a switch re-reads the conversation, so it uses more of the new plan's allowance than a normal turn.</p>
+<p><strong>Background work during a switch</strong> <span class="call">my call</span>. Stopping the old program also stops whatever it started in the background, so three rules apply:</p>
+<ul>
+  <li>Relay switches only when the session's next turn needs Claude. A session idling on a used-up plan keeps its dev server and renders running.</li>
+  <li>Processes meant to keep running, such as dev servers, watchers and renders, run as Relay jobs. Each one gets its own tmux window, through a small Relay tool (<code>relay_jobs</code>: start, list, logs, stop). Jobs outlive plan switches and Relay restarts, so preview links stay up. The shared instructions tell Claude to use it for anything long-running.</li>
+  <li>If Claude's own background shells or subagents are still running when a switch is needed, Relay waits for them (up to 10 minutes by default) and shows why. You can switch anyway, which stops them.</li>
+</ul>
+<p>MCP tools restart with the new program. Aside's browser keeps its tabs, because its worker lives outside the program, as in 0.3.</p>
+</section>
+<section id="api">
+<h3>4.4 One API for every screen</h3>
+<p>Relay Host listens only on the mini itself. <code>tailscale serve</code> publishes it to your tailnet over HTTPS, so nothing is reachable from the public internet. Each device pairs once and keeps its own token in its Keychain. The API is JSON over HTTPS, with one live event stream (Server-Sent Events) and plain requests for actions.</p>
+
+<figure class="fig">
+<div class="fig-scroll">
+<svg viewBox="0 0 960 210" role="img" aria-label="The mini numbers and stores every event. Your Mac received events 1040 to 1042, lost wifi, then reconnected asking for everything after 1042 and received 1043 to 1047, with no gaps and no repeats.">
+<defs>
+<marker id="f6m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" class="ah"/></marker>
+<marker id="f6a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" class="ah-accent"/></marker>
+</defs>
+<text x="16" y="59" class="t-title">On the mini</text>
+<text x="16" y="159" class="t-title">On your Mac</text>
+<rect x="150" y="36" width="88" height="36" rx="6" class="b"/><text x="194" y="59" text-anchor="middle" class="t-mono">1040</text>
+<rect x="250" y="36" width="88" height="36" rx="6" class="b"/><text x="294" y="59" text-anchor="middle" class="t-mono">1041</text>
+<rect x="350" y="36" width="88" height="36" rx="6" class="b"/><text x="394" y="59" text-anchor="middle" class="t-mono">1042</text>
+<rect x="450" y="36" width="88" height="36" rx="6" class="b"/><text x="494" y="59" text-anchor="middle" class="t-mono">1043</text>
+<rect x="550" y="36" width="88" height="36" rx="6" class="b"/><text x="594" y="59" text-anchor="middle" class="t-mono">1044</text>
+<rect x="650" y="36" width="88" height="36" rx="6" class="b"/><text x="694" y="59" text-anchor="middle" class="t-mono">1045</text>
+<rect x="750" y="36" width="88" height="36" rx="6" class="b"/><text x="794" y="59" text-anchor="middle" class="t-mono">1046</text>
+<rect x="850" y="36" width="88" height="36" rx="6" class="b"/><text x="894" y="59" text-anchor="middle" class="t-mono">1047</text>
+<rect x="150" y="136" width="88" height="36" rx="6" class="b"/><text x="194" y="159" text-anchor="middle" class="t-mono">1040</text>
+<rect x="250" y="136" width="88" height="36" rx="6" class="b"/><text x="294" y="159" text-anchor="middle" class="t-mono">1041</text>
+<rect x="350" y="136" width="88" height="36" rx="6" class="b"/><text x="394" y="159" text-anchor="middle" class="t-mono">1042</text>
+<rect x="450" y="136" width="88" height="36" rx="6" class="b-accent"/><text x="494" y="159" text-anchor="middle" class="t-mono t-accent">1043</text>
+<rect x="550" y="136" width="88" height="36" rx="6" class="b-accent"/><text x="594" y="159" text-anchor="middle" class="t-mono t-accent">1044</text>
+<rect x="650" y="136" width="88" height="36" rx="6" class="b-accent"/><text x="694" y="159" text-anchor="middle" class="t-mono t-accent">1045</text>
+<rect x="750" y="136" width="88" height="36" rx="6" class="b-accent"/><text x="794" y="159" text-anchor="middle" class="t-mono t-accent">1046</text>
+<rect x="850" y="136" width="88" height="36" rx="6" class="b-accent"/><text x="894" y="159" text-anchor="middle" class="t-mono t-accent">1047</text>
+<line x1="194" y1="72" x2="194" y2="134" class="ln" marker-end="url(#f6m)"/>
+<line x1="294" y1="72" x2="294" y2="134" class="ln" marker-end="url(#f6m)"/>
+<line x1="394" y1="72" x2="394" y2="134" class="ln" marker-end="url(#f6m)"/>
+<line x1="494" y1="72" x2="494" y2="134" class="ln-accent" marker-end="url(#f6a)"/>
+<line x1="594" y1="72" x2="594" y2="134" class="ln-accent" marker-end="url(#f6a)"/>
+<line x1="694" y1="72" x2="694" y2="134" class="ln-accent" marker-end="url(#f6a)"/>
+<line x1="794" y1="72" x2="794" y2="134" class="ln-accent" marker-end="url(#f6a)"/>
+<line x1="894" y1="72" x2="894" y2="134" class="ln-accent" marker-end="url(#f6a)"/>
+<line x1="444" y1="22" x2="444" y2="186" class="ln-bad ln-dash"/>
+<text x="444" y="14" text-anchor="middle" class="t-small t-bad">wifi drops</text>
+<text x="294" y="198" text-anchor="middle" class="t-small t-muted">received live</text>
+<text x="694" y="198" text-anchor="middle" class="t-small t-accent">sent after reconnecting with Last-Event-ID 1042</text>
+</svg>
+</div>
+<figcaption><strong>How a screen catches up.</strong> The mini stores each event with a number before sending it. A screen that drops off reconnects with the last number it saw, using the standard <code>Last-Event-ID</code> header, and gets exactly what it missed.</figcaption>
+</figure>
+
+<figure class="fig">
+<div class="fig-scroll">
+<svg viewBox="0 0 960 214" role="img" aria-label="A prompt goes from Typed to Received, Waiting, Delivered, Confirmed and Done. If delivery isn't confirmed, Relay checks the transcript instead of sending the prompt again.">
+<defs>
+<marker id="f7m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" class="ah"/></marker>
+</defs>
+<rect x="10" y="30" width="140" height="56" rx="8" class="b"/>
+<text x="26" y="54" class="t-title">Typed</text><text x="26" y="72" class="t-small t-muted">even offline</text>
+<rect x="170" y="30" width="140" height="56" rx="8" class="b"/>
+<text x="186" y="54" class="t-title">Received</text><text x="186" y="72" class="t-small t-muted">repeats ignored</text>
+<rect x="330" y="30" width="140" height="56" rx="8" class="b"/>
+<text x="346" y="54" class="t-title">Waiting</text><text x="346" y="72" class="t-small t-muted">until idle</text>
+<rect x="490" y="30" width="140" height="56" rx="8" class="b-accent"/>
+<text x="506" y="54" class="t-title t-accent">Delivered</text><text x="506" y="72" class="t-small t-muted">pasted into tmux</text>
+<rect x="650" y="30" width="140" height="56" rx="8" class="b-ok"/>
+<text x="666" y="54" class="t-title t-ok">Confirmed</text><text x="666" y="72" class="t-small t-muted">the hook saw it</text>
+<rect x="810" y="30" width="140" height="56" rx="8" class="b-ok"/>
+<text x="826" y="54" class="t-title t-ok">Done</text><text x="826" y="72" class="t-small t-muted">turn finished</text>
+<line x1="150" y1="58" x2="168" y2="58" class="ln" marker-end="url(#f7m)"/>
+<line x1="310" y1="58" x2="328" y2="58" class="ln" marker-end="url(#f7m)"/>
+<line x1="470" y1="58" x2="488" y2="58" class="ln" marker-end="url(#f7m)"/>
+<line x1="630" y1="58" x2="648" y2="58" class="ln" marker-end="url(#f7m)"/>
+<line x1="790" y1="58" x2="808" y2="58" class="ln" marker-end="url(#f7m)"/>
+<line x1="560" y1="86" x2="560" y2="140" class="ln" marker-end="url(#f7m)"/>
+<text x="568" y="118" class="t-small t-warn">no confirmation</text>
+<rect x="450" y="142" width="280" height="56" rx="8" class="b-warn"/>
+<text x="466" y="166" class="t-title t-warn">Checks the transcript</text>
+<text x="466" y="184" class="t-small">found: confirmed · not found: asks you</text>
+</svg>
+</div>
+<figcaption><strong>Why a prompt is never sent twice.</strong> The Mac gives each prompt an ID, so a retry over bad wifi is recognised and ignored. Relay pastes a prompt only into an idle session, and counts it as delivered only when Claude Code's own <code>UserPromptSubmit</code> hook reports it. If that report doesn't arrive, Relay checks the transcript and asks you rather than guessing.</figcaption>
+</figure>
+
+<p><strong>Where live progress comes from</strong>, in order of trust:</p>
+<ol>
+  <li><strong>Hooks</strong>, which are documented: your prompt, each tool call and its result, permission requests, notifications, and Claude's final reply for the turn (<code>last_assistant_message</code> on <code>Stop</code>).</li>
+  <li><strong>The transcript file</strong>, for full history and the text between tool calls. Claude Code's docs call its format internal and say it is written with a lag, so it sits behind one adapter that is tested against the pinned version.</li>
+  <li><strong>The terminal view</strong>, a live copy of the tmux window. It is always accurate, so the app can fall back to it.</li>
+</ol>
+
+<p><strong>Approvals and questions.</strong> Claude Code's <code>PermissionRequest</code> hook runs just before a permission dialog would appear, and can answer allow or deny, optionally with “always allow” rules. Relay's hook holds the request open, sends it to your screens, and returns your answer. Claude's multiple-choice questions and plan approvals work the same way, through <code>PreToolUse</code> returning <code>allow</code> with the answers filled in. How long a hook may wait isn't documented, so Phase 0 measures it (contract C2).</p>
+
+<div class="table-wrap wide"><table>
+<thead><tr><th>Request</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>GET /v1/state</code></td><td>Everything a screen needs to draw: plans and their usage, sessions, host health, and the latest event number</td></tr>
+<tr><td><code>GET /v1/events</code></td><td>The live stream. Resumes after the <code>Last-Event-ID</code> the screen sends</td></tr>
+<tr><td><code>GET /v1/sessions/{id}/timeline</code></td><td>Older history, a page at a time</td></tr>
+<tr><td><code>POST /v1/sessions</code></td><td>Start a session in a project folder, or in a new git worktree of it</td></tr>
+<tr><td><code>GET /v1/jobs</code></td><td>Long-running jobs with their logs and preview links. Each job can be stopped from here</td></tr>
+<tr><td><code>POST /v1/sessions/{id}/prompts</code></td><td>Send a prompt with its own ID, so a repeat is ignored</td></tr>
+<tr><td><code>POST /v1/sessions/{id}/interrupt</code></td><td>Stop the current turn</td></tr>
+<tr><td><code>POST /v1/sessions/{id}/move</code></td><td>Move the session to a plan you choose</td></tr>
+<tr><td><code>POST /v1/requests/{id}</code></td><td>Answer a permission request, a question or a plan approval</td></tr>
+<tr><td><code>POST /v1/sessions/{id}/files</code></td><td>Upload an image or footage into the session's folder</td></tr>
+<tr><td><code>GET /v1/files/…</code></td><td>Screenshots, videos and renders, with seeking</td></tr>
+<tr><td><code>GET /v1/sessions/{id}/terminal</code></td><td>The live terminal view of the session</td></tr>
+<tr><td><code>POST /v1/plans</code></td><td>Add a plan and start its sign-in</td></tr>
+<tr><td><code>GET /v1/doctor</code></td><td>Health checks (section 6)</td></tr>
+</tbody></table></div>
+
+<p><strong>Event types:</strong> <code>session.created</code>, <code>session.state</code>, <code>session.moved</code>, <code>message.user</code>, <code>message.assistant</code>, <code>tool.started</code>, <code>tool.finished</code>, <code>request.opened</code>, <code>request.answered</code>, <code>prompt.status</code>, <code>plan.usage</code>, <code>plan.status</code>, <code>host.health</code> and <code>notice</code>.</p>
+
+<p><strong>Rules for bad networks</strong></p>
+<ul>
+  <li>Events are numbered and stored before they're sent.</li>
+  <li>Every action carries its own ID, so retrying is always safe.</li>
+  <li>Large things such as images, diffs and videos load only when opened.</li>
+  <li>The Mac keeps a local copy of each timeline and draws from it instantly, then catches up.</li>
+  <li>A heartbeat every 15 seconds spots a dead connection quickly.</li>
+</ul>
+<p><strong>Versioning.</strong> <code>/v1</code> only grows: new fields and new event types. Screens ignore what they don't recognise. A breaking change would become <code>/v2</code>, served alongside <code>/v1</code> until every screen has moved.</p>
+</section>
+<section id="mac-app">
+<h3>4.5 Relay for Mac</h3>
+<figure class="fig">
+<div class="fig-scroll">
+<svg viewBox="0 0 960 520" role="img" aria-label="Wireframe of Relay for Mac: a sessions sidebar with live states, a header with the session's current plan and every plan's usage, a timeline with folded tool steps, a line marking the move to Plan B, a permission card with Allow and Deny, and a composer showing one queued prompt.">
+<rect x="16" y="16" width="928" height="488" rx="12" class="b"/>
+<rect x="16" y="16" width="928" height="32" rx="12" class="b-zone"/>
+<circle cx="38" cy="32" r="5" class="b"/><circle cx="56" cy="32" r="5" class="b"/><circle cx="74" cy="32" r="5" class="b"/>
+<text x="480" y="37" text-anchor="middle" class="t-small t-muted">Relay</text>
+<rect x="16" y="48" width="240" height="456" class="b-zone"/>
+<text x="32" y="76" class="t-title">Sessions</text>
+<text x="32" y="104" class="t-small t-muted">gleam</text>
+<text x="32" y="130" class="t-small">Checkout flow fix</text>
+<rect x="176" y="118" width="64" height="18" rx="4" class="b-accent"/><text x="208" y="131" text-anchor="middle" class="t-small t-accent">Running</text>
+<text x="32" y="158" class="t-small">Onboarding copy</text>
+<rect x="166" y="146" width="74" height="18" rx="4" class="b-warn"/><text x="203" y="159" text-anchor="middle" class="t-small t-warn">Needs you</text>
+<text x="32" y="192" class="t-small t-muted">relay</text>
+<text x="32" y="218" class="t-small">Host spike</text>
+<rect x="200" y="206" width="40" height="18" rx="4" class="b-ok"/><text x="220" y="219" text-anchor="middle" class="t-small t-ok">Idle</text>
+<text x="32" y="252" class="t-small t-muted">videos</text>
+<text x="32" y="278" class="t-small">Day 12 reel edit</text>
+<rect x="184" y="266" width="56" height="18" rx="4" class="b"/><text x="212" y="279" text-anchor="middle" class="t-small t-muted">Queued</text>
+<text x="32" y="484" class="t-small t-accent">New session</text>
+<text x="276" y="78" class="t-big">Checkout flow fix</text>
+<text x="436" y="78" class="t-mono t-muted">~/Developer/gleam</text>
+<rect x="832" y="62" width="92" height="26" rx="6" class="b-accent"/><text x="878" y="80" text-anchor="middle" class="t-title t-accent">Plan B</text>
+<text x="276" y="114" class="t-small">Plan A</text>
+<rect x="322" y="107" width="60" height="7" rx="3" class="b-zone"/><rect x="322" y="107" width="60" height="7" rx="3" class="b-warn"/>
+<text x="390" y="114" class="t-small t-warn">100% · resets 3:40 PM</text>
+<text x="530" y="114" class="t-small">Plan B</text>
+<rect x="576" y="107" width="60" height="7" rx="3" class="b-zone"/><rect x="576" y="107" width="13" height="7" rx="3" class="b-accent"/>
+<text x="644" y="114" class="t-small">22%</text>
+<text x="690" y="114" class="t-small">Plan C</text>
+<rect x="736" y="107" width="60" height="7" rx="3" class="b-zone"/><rect x="736" y="107" width="6" height="7" rx="3" class="b-accent"/>
+<text x="804" y="114" class="t-small">8%</text>
+<line x1="256" y1="126" x2="944" y2="126" class="ln" stroke-opacity=".35"/>
+<rect x="276" y="140" width="648" height="36" rx="8" class="b-zone"/>
+<text x="290" y="162" class="t-small t-muted">You</text>
+<text x="322" y="162" class="t-small">Fix the coupon bug in checkout and add a test</text>
+<text x="290" y="200" class="t-small t-muted">Claude</text>
+<text x="340" y="200" class="t-small">The discount applied twice when a saved cart was restored. Fixing it in cart.ts.</text>
+<rect x="290" y="212" width="634" height="24" rx="6" class="b"/>
+<text x="302" y="228" class="t-small">Edited cart.ts</text><text x="392" y="228" class="t-mono t-ok">+12 −4</text>
+<rect x="290" y="242" width="634" height="24" rx="6" class="b"/>
+<text x="302" y="258" class="t-small">Ran bun test</text><text x="392" y="258" class="t-small t-ok">48 passed</text>
+<line x1="276" y1="290" x2="470" y2="290" class="ln-accent"/>
+<text x="600" y="294" text-anchor="middle" class="t-small t-accent">Moved to Plan B · Plan A resets 3:40 PM</text>
+<line x1="730" y1="290" x2="924" y2="290" class="ln-accent"/>
+<text x="290" y="320" class="t-small t-muted">Claude</text>
+<text x="340" y="320" class="t-small">Continuing on Plan B. I'd like to push the fix.</text>
+<rect x="276" y="336" width="648" height="72" rx="8" class="b-warn"/>
+<text x="292" y="358" class="t-small t-warn">Claude wants to run</text>
+<text x="292" y="382" class="t-mono">git push origin fix/coupon</text>
+<rect x="760" y="364" width="70" height="28" rx="6" class="b-accent"/><text x="795" y="382" text-anchor="middle" class="t-title t-accent">Allow</text>
+<rect x="840" y="364" width="70" height="28" rx="6" class="b"/><text x="875" y="382" text-anchor="middle" class="t-title">Deny</text>
+<rect x="276" y="432" width="648" height="56" rx="10" class="b"/>
+<text x="296" y="465" class="t-small t-muted">Message Claude… drag in images or footage</text>
+<rect x="752" y="448" width="78" height="24" rx="6" class="b-zone"/><text x="791" y="464" text-anchor="middle" class="t-small t-muted">1 queued</text>
+<rect x="840" y="446" width="70" height="28" rx="6" class="b-accent"/><text x="875" y="465" text-anchor="middle" class="t-title t-accent">Send</text>
+</svg>
+</div>
+<figcaption><strong>Relay for Mac, roughly.</strong> This shows layout only, with example data. The look follows 0.3's direction: quiet, exact and native, with system fonts and no decoration.</figcaption>
+</figure>
+<p>What the first version has:</p>
+<ul>
+  <li>A sessions list grouped by project, with live states: <span class="tag acc">Running</span> <span class="tag warn">Needs you</span> <span class="tag ok">Idle</span> <span class="tag neu">Queued</span> <span class="tag bad">Stopped</span></li>
+  <li>A timeline of your prompts and Claude's replies. Each tool step is folded to one line and opens to show its details, diffs and images. Plan switches appear as a thin line.</li>
+  <li>A composer that queues while offline. It takes attachments (images or footage are uploaded to the mini), passes slash commands through, and has pickers for model, effort and permission mode.</li>
+  <li>Permission, question and plan-approval cards in the timeline, with matching Mac notifications.</li>
+  <li>A usage strip for every plan, showing 5-hour and 7-day windows, in 0.3's layout.</li>
+  <li><strong>Open in Terminal</strong> runs <code>mosh pookie-mini -- relay attach &lt;id&gt;</code> in Ghostty. <strong>Open preview</strong> opens a dev server's private link.</li>
+  <li>Right Command + C opens it, replacing today's Claude Workspace shortcut.</li>
+</ul>
+</section>
+
+<section id="visual">
+<h3>4.6 Seeing visual work</h3>
+<div class="table-wrap wide"><table>
+<thead><tr><th>Work</th><th>Claude works with</th><th>You see it as</th></tr></thead>
+<tbody>
+<tr><td>iOS apps</td><td>Xcode and the Simulator on the mini, through <code>xcodebuild</code>, <code>simctl</code> and XcodeBuildMCP</td><td>Screenshots and recordings in the timeline. A live Simulator stream over Tailscale when you need to tap. Screen Sharing for rare jobs.</td></tr>
+<tr><td>Web apps</td><td>Dev servers on the mini, checked with Playwright or Chrome DevTools</td><td>A private https link from <code>tailscale serve</code>, opened in your MacBook's browser at full speed.</td></tr>
+<tr><td>Browser automation</td><td>Aside on the mini, with its own browser profile. Sign in to the sites you need there once.</td><td>Screenshots in the timeline. Aside's per-conversation browser survives plan switches, as in 0.3.</td></tr>
+<tr><td>Video editing</td><td>ffmpeg, Remotion and HyperFrames render on the mini</td><td>Renders play in the app with seeking. Drag footage into the composer to upload it.</td></tr>
+</tbody></table></div>
+</section>
+
+<section id="mini">
+<h3>4.7 The Mac mini</h3>
+<div class="table-wrap wide"><table>
+<thead><tr><th>Area</th><th>Setting</th></tr></thead>
+<tbody>
+<tr><td>Power</td><td><code>sudo pmset -a sleep 0 disksleep 0 womp 1 autorestart 1 powernap 0</code>, display sleep off, “Start up when power is connected” set to Always, and a small UPS</td></tr>
+<tr><td>Login</td><td>Automatic login with FileVault off <span class="call">your choice</span>, so the mini comes all the way back by itself after a power cut. Keep the mini somewhere physically secure.</td></tr>
+<tr><td>Screen</td><td>A 4K HDMI dummy plug. Screen saver and password-on-wake set to Never. Never lock the screen or use Fast User Switching.</td></tr>
+<tr><td>Permissions</td><td>Grant Accessibility and Screen Recording once over Screen Sharing, to signed builds with stable IDs. Recheck after each macOS update.</td></tr>
+<tr><td>Network</td><td>The official Tailscale app on the mini, the MacBook and the phone. Today's separate userspace Tailscale on the MacBook can't carry mosh's UDP traffic, and apps can't use it without a proxy setting.</td></tr>
+<tr><td>Processes</td><td>Relay Host runs as a LaunchAgent limited to the logged-in GUI session (<code>LimitLoadToSessionType Aqua</code>, <code>KeepAlive</code>, <code>ProcessType Interactive</code>), and it starts tmux.</td></tr>
+<tr><td>Claude Code</td><td>One pinned version with auto-update off. Upgrades go through Relay's checks.</td></tr>
+<tr><td>macOS updates</td><td>Automatic installs off. Update during a maintenance window.</td></tr>
+<tr><td>Memory</td><td>32 GB minimum with Xcode and a browser running, and 64 GB if video work is regular. The mini's size hasn't been checked yet.</td></tr>
+<tr><td>Backups</td><td>Time Machine, or nightly snapshots of <code>~/.claude</code> and Relay's database</td></tr>
+</tbody></table></div>
+</section>
+<section id="failures">
+<h2>5. When things go wrong</h2>
+<div class="table-wrap wide"><table>
+<thead><tr><th>When this happens</th><th>Relay does</th><th>You see</th></tr></thead>
+<tbody>
+<tr><td>The MacBook sleeps or wifi drops</td><td>Nothing changes on the mini</td><td>“Reconnecting…”, then the timeline catches up</td></tr>
+<tr><td>You send a prompt offline</td><td>Keeps it on the Mac with its own ID and sends it once on reconnect</td><td><span class="tag neu">Queued</span>, then Sent</td></tr>
+<tr><td>A plan runs out mid-turn</td><td>Moves the session (section 4.3)</td><td>“Moved to Plan B · A resets 3:40 PM”</td></tr>
+<tr><td>Every plan is limited</td><td>Continues on extra usage where you've turned it on, and marks those turns as paid. Otherwise waits, and queued prompts send at the first reset</td><td>A <span class="tag warn">Paid</span> mark on those turns, or <span class="tag warn">Waiting for a plan · next reset 3:40 PM</span></td></tr>
+<tr><td>Relay Host crashes or is upgraded</td><td>tmux keeps every session running and hooks spool to disk. On restart, Relay Host rebuilds from its journal, the spool and the transcripts</td><td>A short “Reconnecting…”</td></tr>
+<tr><td>A <code>claude</code> program crashes</td><td>Marks the session Stopped. Never resends anything on its own</td><td><span class="tag bad">Stopped</span> with a Resume button</td></tr>
+<tr><td>The mini restarts</td><td>Relay Host comes back at login. Idle sessions return Parked, and mid-turn ones return Stopped</td><td>“Interrupted by restart” with a Resume button</td></tr>
+<tr><td>A sign-in expires</td><td>Takes that plan out of rotation, with a warning days ahead from <code>loginExpiresAt</code></td><td>“Plan C needs sign-in” with a Sign in button</td></tr>
+<tr><td>Claude Code releases a new version</td><td>Stays on the pinned version and runs its checks against the new one</td><td>“Claude Code 2.1.330 passed checks” with an Upgrade button</td></tr>
+<tr><td>A second program tries to write a session</td><td>0.3's prompt guard blocks it</td><td>An error naming the plan that owns the session</td></tr>
+<tr><td>The disk is nearly full</td><td>Warns before sessions start failing</td><td>A warning in the app</td></tr>
+</tbody></table></div>
+<p><strong>Signing a plan in, or back in,</strong> happens from the app. Relay starts <code>claude auth login</code> for that plan in a tmux window on the mini and shows you its link. You finish in your MacBook's browser, and paste the code into the app if Claude Code asks for one. Phase 1 confirms this works without Screen Sharing.</p>
+</section>
+
+<section id="debug">
+<h2>6. Easy to debug</h2>
+<p>Every piece of state has exactly one owner, and anything a screen shows can be rebuilt from that owner.</p>
+<div class="table-wrap wide"><table>
+<thead><tr><th>State</th><th>Owned by</th><th>Stored in</th></tr></thead>
+<tbody>
+<tr><td>Conversations, memory, skills, settings</td><td>Claude Code</td><td>The shared home, <code>~/.claude</code></td></tr>
+<tr><td>Who is signed in to each plan</td><td>Claude Code</td><td>Each plan's folder and its Keychain entry</td></tr>
+<tr><td>Running programs</td><td>tmux</td><td>The <code>relay</code> tmux server</td></tr>
+<tr><td>Plans, routing, journals, events, queued prompts</td><td>Relay Host</td><td>Relay's SQLite database on the mini</td></tr>
+<tr><td>Cached timelines, prompts typed offline</td><td>Each screen</td><td>That device</td></tr>
+</tbody></table></div>
+<ul>
+  <li><strong>Every decision is an event with its reason.</strong> “Why did it switch?” has a stored answer:
+<pre><code>{"seq":1045, "type":"session.moved", "session":"7f3c9a1e…",
+ "from":"A", "to":"B", "reason":"rate_limit",
+ "resetsAt":"2026-11-21T15:40:00", "switchId":"sw_0192"}</code></pre></li>
+  <li><strong>Multi-step operations use journals,</strong> as in 0.3. A crash halfway through a switch, start or stop is finished or rolled back on restart.</li>
+  <li><strong>IDs run through everything.</strong> Logs are JSON lines tagged with the session, prompt and switch IDs, so one search shows a problem end to end.</li>
+  <li><strong><code>relay doctor</code></strong>, also shown in the app, checks:
+    <ul>
+      <li>each plan's sign-in and its expiry, its claude.ai connectors, and whether extra usage is on;</li>
+      <li>the shared-home links;</li>
+      <li>the Claude Code version and whether it passed the checks;</li>
+      <li>tmux, Tailscale, disk space, macOS permissions and the LaunchAgent.</li>
+    </ul></li>
+  <li><strong>A diagnostic bundle</strong> collects logs and state, with no secrets and no conversation text, ready to hand to a coding agent.</li>
+  <li><strong>Tests in four layers:</strong>
+    <ul>
+      <li>unit tests for routing and the session states, carried over from 0.3's 313 tests where they still apply;</li>
+      <li>a fake <code>claude</code> that plays back scripted hooks and transcripts, so switches, crashes and limits are tested without spending usage;</li>
+      <li>contract tests against the real, pinned Claude Code;</li>
+      <li>failure drills: kill Relay Host mid-switch, drop the network, restart the mini.</li>
+    </ul></li>
+</ul>
+</section>
+
+<section id="security">
+<h2>7. Security and policy</h2>
+<ul>
+  <li>Relay never reads, copies or moves sign-in tokens. Each plan signs in through Claude Code's own login, and the sign-in stays in the mini's Keychain.</li>
+  <li>The API is reachable only from your own devices on your tailnet, and each device has its own token.</li>
+  <li>MCP tool secrets never leave the mini. Screens see tool names and counts only, as in 0.3.</li>
+  <li>Permission prompts stay Claude Code's. Relay adds no flags that bypass them.</li>
+  <li>Using several plans is allowed. Automatic switching is a gray area, so Relay keeps every switch visible and logged, and has an “ask before switching” setting.</li>
+</ul>
+</section>
+
+<section id="from-03">
+<h2>8. From 0.3 to Relay Host</h2>
+<div class="table-wrap wide"><table>
+<thead><tr><th></th><th>Parts of 0.3</th></tr></thead>
+<tbody>
+<tr><td>Keep</td><td>Routing rules: next-plan choice, the 2-minute cooldown, one try per plan per failed turn. Hook and status-line handling. Shared-home links and the portable <code>.claude.json</code> bootstrap. Ownership journals and their rules: one writer, process ID plus start time, a completed journal wins, a fixed lock order. The shared-tools registry and its lock protocol. Aside's per-conversation workers. The prompt guard hook. The design direction. Every test that still applies.</td></tr>
+<tr><td>Rework</td><td>The terminal supervisor becomes the session manager, with tmux holding the terminal instead of Relay. The menu bar app becomes Relay for Mac.</td></tr>
+<tr><td>Retire</td><td>Desktop app copies, Accessibility automation, history catalog mirroring, Desktop version guards, the copy watchdog and updater pins, and Desktop's Remote Control setting handling.</td></tr>
+</tbody></table></div>
+<p><strong>Moving your setup to the mini.</strong> Memory, skills, agents, plugins, settings and <code>CLAUDE.md</code> are copied into the mini's home. The mini's user is <code>charlesliu</code> rather than <code>charles</code>, so any path that names <code>/Users/charles</code> is rewritten, or flagged when it can't be rewritten safely. Past conversations stay readable on the MacBook, and sessions start fresh on the mini <span class="call">your choice</span>. An import tool can come later, in Phase 4.</p>
+</section>
+<section id="phases">
+<h2>9. Build order</h2>
+<p>Each phase ends tested and usable on its own, and no later phase changes what an earlier one promised.</p>
+<div class="table-wrap wide"><table>
+<thead><tr><th>Phase</th><th>What gets built</th><th>Usable at the end</th></tr></thead>
+<tbody>
+<tr><td>0. Prove the contracts</td><td>Small throwaway tests on this MacBook for the six contracts in section 10, plus a timing of a full plan switch</td><td>A yes, or a chosen fallback, for each contract</td></tr>
+<tr><td>1. The mini, terminal first</td><td>Mini setup, pinned Claude Code, the shared home and plan sign-ins, and Relay Host's core: tmux sessions, hooks, status line, switching and journals. Commands <code>relay new</code>, <code>relay ls</code> and <code>relay attach</code>.</td><td>Real work on the mini over mosh, with automatic plan switching</td></tr>
+<tr><td>2. The API</td><td>API v1: events with resume, prompts, approvals and questions, files, the terminal view, device pairing</td><td>Any screen can be built against it</td></tr>
+<tr><td>3. Relay for Mac</td><td>The app in section 4.5</td><td>Your daily driver</td></tr>
+<tr><td>4. Later, as needed</td><td>iPhone and iPad app, web view, phone notifications, scheduled runs, conversation import, live Simulator view, automatic Claude Code upgrades</td><td>Each one on its own</td></tr>
+</tbody></table></div>
+<p>Before Phase 1: check the mini's memory, and move Relay's source into a git repository (section 11).</p>
+</section>
+
+<section id="contracts">
+<h2>10. Prove these first</h2>
+<p>Each of these is either documented but untested, or undocumented. Phase 0 settles them on this MacBook, which behaves the same as the mini for all six.</p>
+<div class="table-wrap wide"><table>
+<thead><tr><th>Contract</th><th>Passes when</th><th>If it fails</th></tr></thead>
+<tbody>
+<tr><td>C1. Send a prompt into a running session</td><td>A prompt pasted into an idle session's tmux window fires <code>UserPromptSubmit</code> within 2 seconds with the same text, including long and multi-line prompts. Nothing is pasted while a dialog is open.</td><td>Type in the terminal view for v1. Channels and cross-session messages don't replace this: Claude sees them as an outside event or another session's note, not as your prompt.</td></tr>
+<tr><td>C2. Answer approvals from the app</td><td><code>PermissionRequest</code> can wait at least 10 minutes for your answer and apply allow or deny. Questions and plan approvals work through <code>PreToolUse</code> with the answers filled in. The terminal dialog clears once the hook answers.</td><td>Relay answers the on-screen dialog through tmux after you decide. Allow lists and permission modes cut how often that's needed.</td></tr>
+<tr><td>C3. Live progress</td><td>Hooks cover each prompt, tool call and final reply, and transcript lines appear within about a second.</td><td>Use the terminal view as the live source and the transcript for history only.</td></tr>
+<tr><td>C4. Resume on another plan</td><td>A session started on Plan A resumes on Plan B with its history, todos, plan files and rewind points. No trust prompt, the same MCP tools and claude.ai connectors present, and links unchanged after every Claude Code command that writes settings.</td><td>Fix the shared list. A gap here blocks Phase 1.</td></tr>
+<tr><td>C5. Usage signal</td><td>The status line's <code>rate_limits</code> appear for every plan type, and <code>StopFailure</code> reports <code>rate_limit</code> when a plan runs out. Phase 0 also finds how Claude Code shows a plan that keeps going on extra usage or at lower priority, so Relay can tell it apart from a plan with room.</td><td>Switch on failures only.</td></tr>
+<tr><td>C6. Sign-in from the background</td><td>Sessions started by the LaunchAgent inside tmux read each plan's Keychain sign-in, and <code>claude auth status --json</code> reports <code>loginExpiresAt</code>.</td><td>Find what blocks Keychain access before Phase 1. Setup tokens are not a fallback, because they hide usage.</td></tr>
+</tbody></table></div>
+</section>
+
+<section id="decisions">
+<h2>11. Decisions</h2>
+<h3>Calls I made <span class="call">overrule any</span></h3>
+<ul>
+  <li>Relay Host is written in Python 3 with only the standard library, so it reuses 0.3's tested engine. It stores its data in SQLite. Relay for Mac is SwiftUI.</li>
+  <li>The live stream uses Server-Sent Events, served over HTTPS through <code>tailscale serve</code>, with a token per device.</li>
+  <li>Sessions run interactive <code>claude</code> in tmux, rather than the Agent SDK or Claude Code's own background sessions.</li>
+  <li>By default, routing follows your priority order and finishes one plan before moving to the next.</li>
+  <li>The official Tailscale app replaces the userspace setup.</li>
+  <li>Remote Control is off by default, with a per-session switch.</li>
+  <li>After a restart, sessions come back Parked instead of starting again on their own.</li>
+  <li>Long-running processes run as Relay jobs in their own tmux windows. A plan switch happens only when the next turn needs Claude (section 4.3).</li>
+  <li>A new session runs in its project folder by default, or in its own git worktree if you choose (section 4.2).</li>
+  <li>Before Phase 1, Relay's source moves out of iCloud Documents into a git repository, for example <code>~/Developer/relay</code>. iCloud offloads files from that folder, and it has no version history.</li>
+  <li>This design file stays with this session until you approve it, then moves into that repository.</li>
+</ul>
+<h3>Your answers</h3>
+<ul>
+  <li><strong>Paid extra usage:</strong> only as a last resort, when every plan is limited (section 4.3).</li>
+  <li><strong>Account-only features:</strong> the same claude.ai connectors on every plan, checked by <code>relay doctor</code>. Artifacts stay with the plan that published them (section 4.1).</li>
+  <li><strong>FileVault:</strong> off, with automatic login (section 4.7).</li>
+  <li><strong>Past conversations:</strong> start fresh on the mini. Old ones stay on the MacBook (section 8).</li>
+</ul>
+<h3>Left to the builder</h3>
+<ul>
+  <li>Exact event and request schemas, database tables and payloads.</li>
+  <li>tmux, launchd and logging details.</li>
+  <li>The Mac app's layout, within the design direction.</li>
+  <li>How long to keep events, timeouts and cache sizes.</li>
+</ul>
+</section>
+</main>
+</div>
