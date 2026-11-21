@@ -1,4 +1,4 @@
-"""How C6 turns what it observed into PASS, FAIL or ERROR, and what the background probe records.
+"""How C2, C4 and C6 turn what they observed into PASS, FAIL, INCOMPLETE or ERROR.
 
 The fixtures are the observed values Claude Code 2.1.330 produced (Tests/fixtures/contracts-2.1.330.json);
 each edge case changes only the fields it is about.
@@ -16,7 +16,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "Engine"))
-from Contracts import background_probe, c6_background_signin
+from Contracts import background_probe, c1_prompt_delivery, c2_approvals, c4_cross_plan_resume, c6_background_signin
 from Contracts.sandbox import make_plan, make_sandbox
 
 FIXTURES = json.loads((Path(__file__).parent / "fixtures" / "contracts-2.1.330.json").read_text())
@@ -37,8 +37,75 @@ def plan(contract, plan_id, **changes):
 
 class FixtureTests(unittest.TestCase):
     def test_2_1_330_values_give_the_recorded_statuses(self):
+        self.assertEqual(c2_approvals.judge(observed("C2")), ("PASS", ""))
+        self.assertEqual(c4_cross_plan_resume.judge(observed("C4")),
+                         ("FAIL", "connectors_match is false (a: 25, b: 2); no todo tool ran; todos untested"))
         self.assertEqual(c6_background_signin.judge(observed("C6")), ("PASS", ""))
-        self.assertEqual(FIXTURES["statuses"]["C6"], "PASS")
+        self.assertEqual(FIXTURES["statuses"], {"C2": "PASS", "C4": "FAIL", "C6": "PASS"})
+
+
+class C2Tests(unittest.TestCase):
+    def test_short_hold_is_incomplete(self):
+        status, notes = c2_approvals.judge(observed("C2", hold_target=30, held_seconds=30.0))
+        self.assertEqual(status, "INCOMPLETE")
+        self.assertEqual(notes, "held 30s, under the 600s the criterion needs; run with --long")
+
+    def test_question_tool_not_used_is_incomplete(self):
+        status, notes = c2_approvals.judge(observed("C2", question_tool_used=False, question_answered=False))
+        self.assertEqual((status, notes), ("INCOMPLETE", "AskUserQuestion was not used; questions untested"))
+
+    def test_plan_tool_not_used_is_incomplete_even_if_the_file_appeared(self):
+        status, notes = c2_approvals.judge(observed("C2", plan_tool_used=False, plan_approved=True))
+        self.assertEqual((status, notes), ("INCOMPLETE", "ExitPlanMode was not used; plan approval untested"))
+
+    def test_a_missed_criterion_beats_an_untested_one(self):
+        status, notes = c2_approvals.judge(observed("C2", hold_target=30, held_seconds=30.0, denied_ok=False))
+        self.assertEqual(status, "FAIL")
+        self.assertEqual(notes, "denied command ran; held 30s, under the 600s the criterion needs; run with --long")
+
+    def test_question_used_but_not_answered_fails(self):
+        self.assertEqual(c2_approvals.judge(observed("C2", question_answered=False)), ("FAIL", "question not answered"))
+
+    def test_plan_or_question_through_permission_request_fails(self):
+        for tool in ("ExitPlanMode", "AskUserQuestion"):
+            requests = FIXTURES["C2"]["permission_requests"] + [
+                {"session": "plan", "tool": tool, "target": None, "decision": "deny", "message": "x"}]
+            with self.subTest(tool=tool):
+                status, notes = c2_approvals.judge(observed("C2", permission_requests=requests))
+                self.assertEqual((status, notes),
+                                 ("FAIL", f"{tool} raised a PermissionRequest; it must go through PreToolUse"))
+
+
+class C4Tests(unittest.TestCase):
+    def test_no_todo_tool_is_incomplete(self):
+        status, notes = c4_cross_plan_resume.judge(observed("C4", connectors_match=True))
+        self.assertEqual((status, notes), ("INCOMPLETE", "no todo tool ran; todos untested"))
+
+    def test_todos_tested_and_kept_pass(self):
+        data = observed("C4", connectors_match=True, todo_created=True, todo_kept=True)
+        self.assertEqual(c4_cross_plan_resume.judge(data), ("PASS", ""))
+
+    def test_todo_created_but_lost_fails(self):
+        data = observed("C4", connectors_match=True, todo_created=True, todo_kept=False)
+        self.assertEqual(c4_cross_plan_resume.judge(data), ("FAIL", "todo_kept is false"))
+
+    def test_edits_record_a_refused_link_and_where_the_edit_landed(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        link, home = "/sb/relay/profiles/a/CLAUDE.md", "/sb/home/CLAUDE.md"
+        rows = [(1.0, "PreToolUse", {"tool_name": "Edit", "tool_use_id": "u1", "tool_input": {"file_path": link}}),
+                (1.1, "PostToolUseFailure", {"tool_name": "Edit", "tool_use_id": "u1",
+                                             "error": "Refusing to write: it is a symbolic link."}),
+                (2.0, "PreToolUse", {"tool_name": "Bash", "tool_use_id": "u2", "tool_input": {"command": "readlink"}}),
+                (3.0, "PreToolUse", {"tool_name": "Edit", "tool_use_id": "u3", "tool_input": {"file_path": home}}),
+                (3.1, "PostToolUse", {"tool_name": "Edit", "tool_use_id": "u3", "tool_input": {"file_path": home}})]
+        events = tmp / "s.jsonl"
+        events.write_text("".join(json.dumps({"t": t, "kind": "hook", "event": e, "data": d}) + "\n" for t, e, d in rows))
+        self.assertEqual(c4_cross_plan_resume._edits(events, 0.5, 4.0, link), {
+            "edit_attempts": [{"tool": "Edit", "path": link, "result": "failed"},
+                              {"tool": "Edit", "path": home, "result": "ok"}],
+            "edit_link_attempted": True, "edit_refused_link": True,
+            "edit_refusal": "Refusing to write: it is a symbolic link.", "edit_final_path": home})
 
 
 class C6Tests(unittest.TestCase):
@@ -161,6 +228,33 @@ class ProbeTests(unittest.TestCase):
         tmux, auth, result = self.probe(signed_in)
         self.assertEqual(result, {"credentials_file": False, "stopped": True, "reply_ok": True})
         self.assertEqual(self.judged(auth, result), ("PASS", ""))
+
+
+class C1WrapperTests(unittest.TestCase):
+    PROMPT = c1_prompt_delivery.PROMPTS[-1]
+
+    def test_the_2_1_330_wrapper_keeps_the_text_exact(self):
+        received = f'\n\n<pasted_content id="a0d9">\n{self.PROMPT}\n</pasted_content id="a0d9">\n'
+        self.assertEqual(len(received), 10092)  # received_chars in the 2.1.330 results
+        self.assertEqual(c1_prompt_delivery.wrapper(self.PROMPT, received), {
+            "inner_exact": True, "wrapper_prefix": '\n\n<pasted_content id="a0d9">\n',
+            "wrapper_suffix": '\n</pasted_content id="a0d9">\n', "strip_rule_ok": True})
+
+    def test_a_closing_tag_without_the_id_breaks_the_strip_rule(self):
+        received = f'\n\n<pasted_content id="a0d9">\n{self.PROMPT}\n</pasted_content>\n'
+        result = c1_prompt_delivery.wrapper(self.PROMPT, received)
+        self.assertTrue(result["inner_exact"])
+        self.assertFalse(result["strip_rule_ok"])
+
+    def test_damaged_text_is_not_exact(self):
+        received = f'\n\n<pasted_content id="a0d9">\n{self.PROMPT[:-1]}\n</pasted_content id="a0d9">\n'
+        self.assertEqual(c1_prompt_delivery.wrapper(self.PROMPT, received),
+                         {"inner_exact": False, "wrapper_prefix": None, "wrapper_suffix": None,
+                          "strip_rule_ok": False})
+
+    def test_an_exact_prompt_has_no_wrapper(self):
+        self.assertEqual(c1_prompt_delivery.wrapper("hi", "hi"),
+                         {"inner_exact": True, "wrapper_prefix": "", "wrapper_suffix": "", "strip_rule_ok": True})
 
 
 if __name__ == "__main__":

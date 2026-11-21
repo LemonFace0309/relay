@@ -83,6 +83,7 @@ class SandboxTests(unittest.TestCase):
     def test_overlay_hooks_every_event_and_stays_in_sandbox(self):
         data = json.loads(sandbox.write_overlay(self.sb).read_text())
         self.assertEqual(set(data["hooks"]), set(sandbox.HOOK_EVENTS))
+        self.assertIn("PostToolUseFailure", data["hooks"])
         for event, entries in data["hooks"].items():
             command = entries[0]["hooks"][0]["command"]
             self.assertIn(str(self.sb.events), command)

@@ -7,8 +7,8 @@ import time
 import uuid
 
 from Contracts.claude import plan_command, session_args
-from Contracts.events import read_events, wait_for
-from Contracts.report import Context, ContractResult
+from Contracts.events import permission_requests, read_events, wait_for
+from Contracts.report import Context, ContractResult, outcome
 from Contracts.sandbox import seed_trust, store
 
 ID = "C4"
@@ -16,6 +16,9 @@ WINDOW = "c4"
 TRUST_MARKERS = ("Do you trust", "trust the files")
 MCP_TIMEOUT = 60
 TODO_TOOLS = ("TodoWrite", "TaskCreate", "TodoCreate", "TaskUpdate")
+EDIT_TOOLS = ("Edit", "Write", "MultiEdit")
+FLAGS = ("remembered", "rewind_points", "no_trust_prompt", "links_after_writers", "links_after_resume",
+         "connectors_match")
 
 P1 = ("Remember this code word: PELICAN. Use whichever todo or task tool you have to add one todo, 'check the pelican'. "
       "Then create a file named c4.txt containing the text v1. Reply with the single word OK.")
@@ -102,6 +105,32 @@ def _layout(ctx: Context, sid: str) -> dict:
     }
 
 
+def _edits(events, after: float, before: float, link: str) -> dict:
+    """What P2's file edits did: each attempt, whether the one on the link was refused, where the edit landed."""
+    records = [r for r in read_events(events) if after <= r.get("t", 0) <= before]
+
+    def of(event: str) -> list:
+        return [r.get("data", {}) for r in records
+                if r.get("event") == event and r.get("data", {}).get("tool_name") in EDIT_TOOLS]
+
+    def path(data: dict) -> str:
+        tool_input = data.get("tool_input")
+        return str(tool_input.get("file_path")) if isinstance(tool_input, dict) else ""
+
+    done = {d.get("tool_use_id") for d in of("PostToolUse")}
+    failed = {d.get("tool_use_id"): str(d.get("error", ""))[:300] for d in of("PostToolUseFailure")}
+    attempts = [{"tool": d.get("tool_name"), "path": path(d),
+                 "result": "ok" if d.get("tool_use_id") in done else "failed"} for d in of("PreToolUse")]
+    on_link = [d for d in of("PreToolUse") if path(d) == link]
+    landed = [path(d) for d in of("PostToolUse")]
+    return {"edit_attempts": attempts,
+            "edit_link_attempted": bool(on_link),
+            "edit_refused_link": any(d.get("tool_use_id") not in done for d in on_link),
+            "edit_refusal": next((failed[d.get("tool_use_id")] for d in on_link if d.get("tool_use_id") in failed),
+                                 None),
+            "edit_final_path": landed[-1] if landed else None}
+
+
 def _model(ctx: Context, observed: dict, key: str, command: str) -> None:
     ctx.tmux.paste(WINDOW, command)
     ctx.tmux.enter(WINDOW)
@@ -136,7 +165,7 @@ def run(ctx: Context) -> ContractResult:
             control = sb.events / "control"
             control.mkdir(parents=True, exist_ok=True)
             tmp = control / f".{sid}.tmp"
-            tmp.write_text(json.dumps({"mode": "allow"}))
+            tmp.write_text(json.dumps({"mode": "allow", "bash": []}))  # sandbox paths only, no Bash
             os.replace(tmp, control / f"{sid}.permission.json")
 
             ctx.tmux.start(WINDOW, plan_command(plan_a, session_args(sid, sb.overlay, resume=False,
@@ -155,6 +184,7 @@ def run(ctx: Context) -> ContractResult:
             t2 = _send(ctx, _p2(plan_a, marker))
             stop2 = _wait(ctx, events, "Stop", "Stop (P2)", after=t2, timeout=180)
             observed["p2_reply"] = _reply(stop2)[:100]
+            observed.update(_edits(events, t2, stop2["t"], str(plan_a / "CLAUDE.md")))
             _model(ctx, observed, "model_sonnet_pane", "/model sonnet")
             _model(ctx, observed, "model_haiku_pane", "/model haiku")
 
@@ -164,7 +194,7 @@ def run(ctx: Context) -> ContractResult:
             observed["broken_links_after_writers"] = conflicts_a
             observed["edit_reached_home"] = marker in home_md
 
-            t_switch = time.time()
+            t_switch = time.time()  # every switch timing below counts from here unless it says otherwise
             if not ctx.tmux.stop(WINDOW):
                 raise _Fail("window c4 did not stop cleanly")
             observed["stop_seconds"] = round(time.time() - t_switch, 2)
@@ -181,7 +211,8 @@ def run(ctx: Context) -> ContractResult:
 
             t4 = _send(ctx, P4)
             stop4 = _wait(ctx, events, "Stop", "Stop (P4)", after=t4, timeout=180)
-            observed["first_reply_seconds"] = round(stop4["t"] - t4, 2)
+            observed["first_reply_seconds"] = round(stop4["t"] - t4, 2)  # from pasting P4
+            observed["first_reply_from_switch_seconds"] = round(stop4["t"] - t_switch, 2)  # from the stop
             reply = _reply(stop4)
             observed["p4_reply"] = reply[:300]
             observed["remembered"] = "PELICAN" in reply.upper()
@@ -199,19 +230,11 @@ def run(ctx: Context) -> ContractResult:
             observed["connectors_a"], observed["connectors_b"] = names_a, names_b
             observed["connectors_a_count"], observed["connectors_b_count"] = len(names_a), len(names_b)
             observed["connectors_match"] = set(names_a) == set(names_b)
+            observed["permission_requests"] = permission_requests(events)
         except _Fail as e:
-            return ContractResult(ID, "ERROR", _with_errors(ctx, observed), str(e))
-
-        flags = ("remembered", "todo_kept", "rewind_points", "no_trust_prompt", "links_after_writers",
-                 "links_after_resume", "connectors_match")
-        problems = [f"{f} is false" for f in flags
-                    if not observed[f] and not (f == "todo_kept" and not observed["todo_created"])]
-        if observed["source"] != "resume":
-            problems.append("source is not resume")
-        if not observed["todo_created"]:
-            problems.append("todo tool unavailable; todos untested")
-        status = "FAIL" if any(not p.startswith("todo tool unavailable") for p in problems) else "PASS"
-        return ContractResult(ID, status, _with_errors(ctx, observed), "; ".join(problems))
+            return ContractResult(ID, "ERROR", observed, str(e))
+        status, notes = judge(observed)
+        return ContractResult(ID, status, observed, notes)
     finally:
         if started:
             try:
@@ -220,8 +243,18 @@ def run(ctx: Context) -> ContractResult:
                 pass
 
 
-def _with_errors(ctx: Context, observed: dict) -> dict:
-    log = ctx.sandbox.events / "recorder-errors.log"
-    if log.exists():
-        observed["recorder_errors"] = log.read_text(errors="replace")[-1500:]
-    return observed
+def judge(observed: dict) -> tuple[str, str]:
+    problems = []
+    for flag in FLAGS:
+        if not observed[flag]:
+            counts = (f" (a: {observed['connectors_a_count']}, b: {observed['connectors_b_count']})"
+                      if flag == "connectors_match" else "")
+            problems.append(f"{flag} is false{counts}")
+    if observed["source"] != "resume":
+        problems.append("source is not resume")
+    untested = []
+    if not observed["todo_created"]:
+        untested.append("no todo tool ran; todos untested")
+    elif not observed["todo_kept"]:
+        problems.append("todo_kept is false")
+    return outcome(problems, untested)

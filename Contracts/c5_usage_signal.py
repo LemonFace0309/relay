@@ -77,13 +77,6 @@ def _collect(events, t0: float, deadline_s: float = COLLECT_SECONDS) -> dict:
         time.sleep(0.25)
 
 
-def _with_errors(ctx: Context, observed: dict) -> dict:
-    log = ctx.sandbox.events / "recorder-errors.log"
-    if log.exists():
-        observed["recorder_errors"] = log.read_text(errors="replace")[-1500:]
-    return observed
-
-
 def _probe(ctx: Context, plan_id: str) -> dict:
     sb = ctx.sandbox
     plan = ctx.plans[plan_id]
@@ -119,7 +112,7 @@ def run(ctx: Context) -> ContractResult:
         for plan_id in ("a", "b"):
             observed[plan_id] = _probe(ctx, plan_id)
     except _Fail as e:
-        return ContractResult(ID, "ERROR", _with_errors(ctx, observed), str(e))
+        return ContractResult(ID, "ERROR", observed, str(e))
     problems = [f"plan {p}: rate_limits incomplete (five_hour_seen={observed[p]['five_hour_seen']}, seven_day_seen={observed[p]['seven_day_seen']})" for p in ("a", "b") if not observed[p]["complete"]]
     status = "FAIL" if problems else "PASS"
-    return ContractResult(ID, status, _with_errors(ctx, observed), "; ".join(problems + [NOTE]))
+    return ContractResult(ID, status, observed, "; ".join(problems + [NOTE]))

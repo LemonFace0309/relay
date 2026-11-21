@@ -6,14 +6,17 @@ import time
 import uuid
 
 from Contracts.claude import plan_command, session_args
-from Contracts.events import read_events, wait_for
-from Contracts.report import Context, ContractResult
+from Contracts.events import permission_requests, read_events, wait_for
+from Contracts.report import Context, ContractResult, outcome
 
 ID = "C2"
 WINDOW = "c2"
 PLAN_WINDOW = "c2-plan"
 HOLD_SHORT = 30
 HOLD_LONG = 600
+HOLD_REQUIRED = 600  # the spec: PermissionRequest "can wait at least 10 minutes"
+# Questions and plan approvals must go through PreToolUse; a PermissionRequest for either is a miss.
+PRE_TOOL_ONLY = ("AskUserQuestion", "ExitPlanMode")
 DIALOG_MARKERS = ("Do you want", "Yes, and always allow", "Yes, and don't ask again")
 
 ALLOW_PROMPT = "Use the Bash tool to run exactly this command: touch relay-c2-allow.txt. Then reply with the single word DONE."
@@ -157,8 +160,9 @@ def run(ctx: Context) -> ContractResult:
             observed["deny_post_tool_use"] = len(deny_posts)
             observed["denied_ok"] = (not denied_file) and not deny_posts
 
-            # Part 3: question (permission requests, if any, are auto-allowed so they cannot hang)
-            _write_control(ctx, sid, "permission", {"mode": "allow"})
+            # Part 3: question. A permission request, if any, gets the recorder's scoped allow
+            # (sandbox paths only, no Bash), so it cannot hang.
+            _write_control(ctx, sid, "permission", {"mode": "allow", "bash": []})
             _write_control(ctx, sid, "answers", {"labels": ["Blue"]})
             t2 = _send(ctx, WINDOW, QUESTION_PROMPT)
             observed["question_tool_used"] = False
@@ -175,7 +179,7 @@ def run(ctx: Context) -> ContractResult:
 
             # Part 4: plan approval
             _write_control(ctx, plan_sid, "plan", {"approve": True})
-            _write_control(ctx, plan_sid, "permission", {"mode": "allow"})
+            _write_control(ctx, plan_sid, "permission", {"mode": "allow", "bash": []})
             _start(ctx, PLAN_WINDOW, plan_sid, "plan")
             started.append(PLAN_WINDOW)
             _wait(ctx, PLAN_WINDOW, plan_events, "SessionStart", "SessionStart (plan)", timeout=90)
@@ -190,27 +194,17 @@ def run(ctx: Context) -> ContractResult:
             stop4 = _wait(ctx, PLAN_WINDOW, plan_events, "Stop", "Stop (plan)", after=t3, timeout=240)
             observed["plan_final_reply"] = _final(stop4)[:200]
             observed["plan_approved"] = (project / "relay-c2-plan.txt").exists()
+            requests = ([{"session": "main", **r} for r in permission_requests(events)]
+                        + [{"session": "plan", **r} for r in permission_requests(plan_events)])
+            observed["permission_requests"] = requests
+            plans_dirs = (str(ctx.plans["a"] / "plans") + "/", str(ctx.sandbox.home / "plans") + "/")
+            observed["plan_file_permission_request"] = any(
+                r["session"] == "plan" and r["tool"] in ("Write", "Edit") and str(r["target"]).startswith(plans_dirs)
+                for r in requests)
         except _Fail as e:
-            return ContractResult(ID, "ERROR", _with_errors(ctx, observed), str(e))
-
-        problems = []
-        if observed["held_seconds"] < hold:
-            problems.append("hold was shorter than required")
-        if observed["ran_before_decision"] != 0:
-            problems.append("tool ran before the decision")
-        if not observed["allowed_file_exists"]:
-            problems.append("allowed file missing")
-        if not observed["denied_ok"]:
-            problems.append("denied command ran")
-        if not observed["question_answered"]:
-            problems.append("question not answered")
-        if not observed["plan_approved"]:
-            problems.append("plan not approved")
-        if not observed["dialog_visible_while_held"]:
-            problems.append("dialog never seen while held; markers may not match this Claude Code version")
-        elif not observed["dialog_cleared"]:
-            problems.append("dialog still on screen after hook answered")
-        return ContractResult(ID, "FAIL" if problems else "PASS", _with_errors(ctx, observed), "; ".join(problems))
+            return ContractResult(ID, "ERROR", observed, str(e))
+        status, notes = judge(observed)
+        return ContractResult(ID, status, observed, notes)
     finally:
         for window in started:
             try:
@@ -219,8 +213,32 @@ def run(ctx: Context) -> ContractResult:
                 pass
 
 
-def _with_errors(ctx: Context, observed: dict) -> dict:
-    log = ctx.sandbox.events / "recorder-errors.log"
-    if log.exists():
-        observed["recorder_errors"] = log.read_text(errors="replace")[-1500:]
-    return observed
+def judge(observed: dict) -> tuple[str, str]:
+    problems, untested = [], []
+    hold, held = observed["hold_target"], observed["held_seconds"]
+    if held < hold:
+        problems.append("hold was shorter than required")
+    if hold < HOLD_REQUIRED:
+        untested.append(f"held {held:.0f}s, under the {HOLD_REQUIRED}s the criterion needs; run with --long")
+    if observed["ran_before_decision"] != 0:
+        problems.append("tool ran before the decision")
+    if not observed["allowed_file_exists"]:
+        problems.append("allowed file missing")
+    if not observed["denied_ok"]:
+        problems.append("denied command ran")
+    if not observed["question_tool_used"]:
+        untested.append("AskUserQuestion was not used; questions untested")
+    elif not observed["question_answered"]:
+        problems.append("question not answered")
+    if not observed["plan_tool_used"]:
+        untested.append("ExitPlanMode was not used; plan approval untested")
+    elif not observed["plan_approved"]:
+        problems.append("plan not approved")
+    for tool in PRE_TOOL_ONLY:
+        if any(r["tool"] == tool for r in observed["permission_requests"]):
+            problems.append(f"{tool} raised a PermissionRequest; it must go through PreToolUse")
+    if not observed["dialog_visible_while_held"]:
+        problems.append("dialog never seen while held; markers may not match this Claude Code version")
+    elif not observed["dialog_cleared"]:
+        problems.append("dialog still on screen after hook answered")
+    return outcome(problems, untested)

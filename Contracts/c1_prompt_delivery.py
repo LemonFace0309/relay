@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import time
 import uuid
 
@@ -16,6 +17,20 @@ PROMPTS = [
     "Reply with the single word DELTA. " + "x" * 10000,
 ]
 MAX_LATENCY = 2.0
+# Claude Code 2.1.330 wraps a long paste as \n\n<pasted_content id="X">\n...\n</pasted_content id="X">\n,
+# with the id on the closing tag too. This is the strip rule Relay Host's delivery check uses.
+WRAPPER = re.compile(r'\A\n\n<pasted_content id="([^"]+)">\n(.*)\n</pasted_content id="\1">\n\Z', re.S)
+
+
+def wrapper(prompt: str, received: str) -> dict:
+    """Whether the sent text arrived intact inside whatever Claude Code put around it."""
+    at = received.find(prompt)
+    whole = at >= 0 and received.count(prompt) == 1
+    match = WRAPPER.match(received)
+    return {"inner_exact": whole,
+            "wrapper_prefix": received[:at] if whole else None,
+            "wrapper_suffix": received[at + len(prompt):] if whole else None,
+            "strip_rule_ok": received == prompt or bool(match and match.group(2) == prompt)}
 
 
 def _pane_tail(ctx: Context) -> str:
@@ -63,6 +78,7 @@ def run(ctx: Context) -> ContractResult:
             entry["exact"] = received == prompt
             entry["received_head"] = received[:80]
             entry["received_chars"] = len(received)
+            entry.update(wrapper(prompt, received))
             if index == len(PROMPTS) - 1:
                 observed["long_prompt_placeholder"] = "[Pasted text" in received
             try:
@@ -72,8 +88,19 @@ def run(ctx: Context) -> ContractResult:
                 return ContractResult(ID, "ERROR", observed, f"prompt {index + 1}: Stop not seen within 180s")
             entry["submits"] = count(events, "UserPromptSubmit", after=t0)
             ok = ok and entry["exact"] and entry["latency"] <= MAX_LATENCY and entry["submits"] == 1
-        notes = "" if ok else "a prompt was inexact, late (>2s) or submitted more than once"
-        return ContractResult(ID, "PASS" if ok else "FAIL", observed, notes)
+        notes = []
+        for index, entry in enumerate(observed["prompts"], 1):
+            if not entry["exact"]:
+                inside = ("the text inside is exact" if entry["inner_exact"]
+                          else "the text inside is not exact")
+                shape = "matches" if entry["strip_rule_ok"] else "does not match"
+                notes.append(f"prompt {index} ({entry['chars']} chars) arrived wrapped; {inside}, and the wrapper "
+                             f"{shape} the strip rule")
+            if entry["latency"] > MAX_LATENCY:
+                notes.append(f"prompt {index} took {entry['latency']}s")
+            if entry["submits"] != 1:
+                notes.append(f"prompt {index} was submitted {entry['submits']} times")
+        return ContractResult(ID, "PASS" if ok else "FAIL", observed, "; ".join(notes))
     finally:
         if started:
             try:

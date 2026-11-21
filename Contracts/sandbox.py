@@ -14,8 +14,9 @@ ROOT_ENV = "RELAY_CONTRACTS_ROOT"
 DEFAULT_ROOT = Path.home() / ".relay-contracts"
 
 HOOK_EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse",
-               "Notification", "Stop", "StopFailure", "SubagentStop", "PreCompact", "SessionEnd")
-TOOL_EVENTS = ("PreToolUse", "PermissionRequest", "PostToolUse")
+               "PostToolUseFailure", "Notification", "Stop", "StopFailure", "SubagentStop", "PreCompact",
+               "SessionEnd")
+TOOL_EVENTS = ("PreToolUse", "PermissionRequest", "PostToolUse", "PostToolUseFailure")
 RECORDER = REPO / "Contracts" / "recorder.py"
 
 
