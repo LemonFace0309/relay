@@ -108,8 +108,11 @@ def decide(events: Path, data: dict, poll: float = 0.2, limit: float = 1700.0) -
     return None
 
 
-def _log_error(events: Path, kind: str) -> None:
+def _log_error(events, kind: str) -> None:
     try:
+        if events is None:
+            sys.stderr.write(f"[{time.time()}] {kind}\n{traceback.format_exc()}\n")
+            return
         events.mkdir(parents=True, exist_ok=True)
         with open(events / "recorder-errors.log", "a") as f:
             f.write(f"[{time.time()}] {kind}\n{traceback.format_exc()}\n")
@@ -141,8 +144,7 @@ def main(argv: list, stdin=sys.stdin, stdout=sys.stdout, now=time.time) -> int:
             stdout.write(f"relay-contracts · {name}\n" if name else "relay-contracts\n")
         stdout.flush()
     except Exception:
-        if events is not None:
-            _log_error(events, kind)
+        _log_error(events, kind)
     return 0
 
 

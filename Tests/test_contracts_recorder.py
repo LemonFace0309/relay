@@ -1,3 +1,4 @@
+import contextlib
 import io
 import json
 from pathlib import Path
@@ -74,6 +75,13 @@ class RecorderTests(unittest.TestCase):
         log = (self.ev / "recorder-errors.log").read_text()
         self.assertIn("RuntimeError", log)
         self.assertIn("boom", log)
+
+    def test_main_reports_parse_errors_on_stderr(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            rc = recorder.main([], io.StringIO("{}"), io.StringIO())
+        self.assertEqual(rc, 0)
+        self.assertIn("IndexError", buf.getvalue())
 
     def test_statusline_prints_one_line(self):
         out = io.StringIO()
