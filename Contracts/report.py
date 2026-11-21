@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import json
+import re
 from pathlib import Path
 import sys
 
@@ -13,6 +14,19 @@ from storage import atomic_json, read_json  # noqa: E402
 
 from Contracts.sandbox import Sandbox  # noqa: E402
 from Contracts.tmux_session import Tmux  # noqa: E402
+
+
+EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+
+
+def _redact(value):
+    if isinstance(value, str):
+        return EMAIL.sub("[email]", value)
+    if isinstance(value, dict):
+        return {k: _redact(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact(v) for v in value]
+    return value
 
 
 @dataclass
@@ -41,7 +55,7 @@ def write_results(results: list[ContractResult], version: str, out_dir: Path) ->
         merged[r.id] = asdict(r)
     atomic_json(path, {"claudeVersion": version,
                        "ranAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                       "results": merged})
+                       "results": _redact(merged)})
     return path
 
 

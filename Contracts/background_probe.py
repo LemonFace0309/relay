@@ -35,6 +35,9 @@ def _write(path: Path, data: dict) -> None:
 
 def _probe_plan(sb, tmux: Tmux, plan_id: str, plan: Path, bg: Path) -> None:
     status = auth_status(plan)
+    if status.get("error"):
+        _write(bg / f"{plan_id}.auth.json", {"error": str(status["error"])[:300]})
+        raise RuntimeError(f"auth status failed: {status['error']}"[:300])
     _write(bg / f"{plan_id}.auth.json", {k: status.get(k) for k in AUTH_FIELDS})
     sid = str(uuid.uuid4())
     events = sb.events / f"{sid}.jsonl"

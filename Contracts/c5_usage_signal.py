@@ -4,7 +4,7 @@ import time
 import uuid
 
 from Contracts.claude import plan_command, session_args
-from Contracts.events import wait_for
+from Contracts.events import read_events, wait_for
 from Contracts.report import Context, ContractResult
 from Contracts.sandbox import seed_trust
 
@@ -12,6 +12,7 @@ ID = "C5"
 WINDOW = "c5"  # per-plan windows are c5a and c5b: a stopped pane stays (remain-on-exit) and would make "c5" ambiguous
 PROMPT = "Reply with the single word PONG."
 WINDOWS = ("five_hour", "seven_day")
+COLLECT_SECONDS = 20.0
 NOTE = "StopFailure rate_limit: documented, not triggered; Phase 1 records every real one."
 
 
@@ -33,30 +34,47 @@ def _wait(ctx, window, events, event, what, **kw):
         raise _Fail(f"{what} not seen within {kw.get('timeout')}s: pane tail {_pane_tail(ctx, window)!r}")
 
 
-def _has_limits(record: dict) -> bool:
-    data = record.get("data")
-    return isinstance(data, dict) and isinstance(data.get("rate_limits"), dict)
-
-
 def _number(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def _summarise(data: dict) -> dict:
-    limits = data.get("rate_limits", {})
-    out: dict = {}
-    complete = True
-    for name in WINDOWS:
-        window = limits.get(name)
-        window = window if isinstance(window, dict) else {}
-        out[name] = {"used_percentage": window.get("used_percentage"), "resets_at": window.get("resets_at")}
-        if not (_number(window.get("used_percentage")) and window.get("resets_at") not in (None, "")):
-            complete = False
-    out["complete"] = complete
-    other = [f"rate_limits.{k}" for k in limits if k not in WINDOWS]
-    other += [k for k in data if any(s in k.lower() for s in ("extra", "overage"))]
-    out["other_keys"] = other
-    return out
+def _window_ok(window) -> bool:
+    return isinstance(window, dict) and _number(window.get("used_percentage")) and window.get("resets_at") not in (None, "")
+
+
+def _collect(events, t0: float, deadline_s: float = COLLECT_SECONDS) -> dict:
+    """Read statusline records after t0 until both windows were seen or the time is up; latest value per window."""
+    deadline = time.monotonic() + deadline_s
+    while True:
+        records = [r for r in read_events(events) if r.get("event") == "statusline" and r.get("t", 0) >= t0]
+        out: dict = {"statusline_records_seen": len(records), "other_keys": []}
+        other: list = []
+        for name in WINDOWS:
+            out[name] = {"used_percentage": None, "resets_at": None}
+            out[name + "_seen"] = False
+            out[name + "_record_t"] = None
+        for r in records:
+            data = r.get("data")
+            limits = data.get("rate_limits") if isinstance(data, dict) else None
+            if not isinstance(limits, dict):
+                continue
+            for name in WINDOWS:
+                if _window_ok(limits.get(name)):
+                    w = limits[name]
+                    out[name] = {"used_percentage": w.get("used_percentage"), "resets_at": w.get("resets_at")}
+                    out[name + "_seen"] = True
+                    out[name + "_record_t"] = r.get("t")
+            for k in limits:
+                if k not in WINDOWS and f"rate_limits.{k}" not in other:
+                    other.append(f"rate_limits.{k}")
+            for k in data:
+                if any(x in k.lower() for x in ("extra", "overage")) and k not in other:
+                    other.append(k)
+        out["other_keys"] = other
+        out["complete"] = all(out[n + "_seen"] for n in WINDOWS)
+        if out["complete"] or time.monotonic() >= deadline:
+            return out
+        time.sleep(0.25)
 
 
 def _with_errors(ctx: Context, observed: dict) -> dict:
@@ -83,9 +101,7 @@ def _probe(ctx: Context, plan_id: str) -> dict:
         ctx.tmux.paste(window, PROMPT)
         ctx.tmux.enter(window)
         _wait(ctx, window, events, "Stop", f"Stop (plan {plan_id})", after=t0, timeout=180)
-        record = _wait(ctx, window, events, "statusline", f"statusline with rate_limits (plan {plan_id})",
-                       predicate=_has_limits, timeout=30)
-        result = _summarise(record["data"])
+        result = _collect(events, t0)
         result["sessionId"] = sid
         return result
     finally:
@@ -104,6 +120,6 @@ def run(ctx: Context) -> ContractResult:
             observed[plan_id] = _probe(ctx, plan_id)
     except _Fail as e:
         return ContractResult(ID, "ERROR", _with_errors(ctx, observed), str(e))
-    problems = [f"plan {p}: rate_limits incomplete" for p in ("a", "b") if not observed[p]["complete"]]
+    problems = [f"plan {p}: rate_limits incomplete (five_hour_seen={observed[p]['five_hour_seen']}, seven_day_seen={observed[p]['seven_day_seen']})" for p in ("a", "b") if not observed[p]["complete"]]
     status = "FAIL" if problems else "PASS"
     return ContractResult(ID, status, _with_errors(ctx, observed), "; ".join(problems + [NOTE]))

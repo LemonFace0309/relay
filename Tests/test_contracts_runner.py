@@ -142,6 +142,14 @@ class RunnerTests(unittest.TestCase):
         data = json.loads(path.read_text())["results"]
         self.assertEqual({k: v["status"] for k, v in data.items()}, {"C1": "FAIL", "C2": "FAIL"})
 
+    def test_write_results_redacts_emails(self):
+        report.write_results([report.ContractResult("C1", "PASS", {"who": ["x", {"e": "mail someone@example.com now"}]},
+                                                    "note someone@example.com")], "9.9.9", self.out)
+        path = report.write_results([report.ContractResult("C2", "PASS", {})], "9.9.9", self.out)
+        text = path.read_text()
+        self.assertIn("[email]", text)
+        self.assertNotIn("someone@example.com", text)
+
 
 if __name__ == "__main__":
     unittest.main()
