@@ -1,0 +1,117 @@
+from __future__ import annotations
+
+import os
+import re
+import shlex
+import signal
+import subprocess
+import time
+from pathlib import Path
+
+SOCKET = "relay-contracts"
+BG_SOCKET = "relay-contracts-bg"
+SESSION = "contracts"
+TMUX_FLOOR = (3, 3)
+
+
+def tmux_version(binary: str = "tmux") -> tuple[int, int]:
+    out = subprocess.run([binary, "-V"], check=True, text=True, capture_output=True).stdout
+    match = re.search(r"(\d+)\.(\d+)", out)
+    if not match:
+        raise ValueError(f"unrecognised tmux version: {out!r}")
+    return int(match.group(1)), int(match.group(2))
+
+
+def process_start_time(pid: int) -> str | None:
+    result = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)],
+                            text=True, capture_output=True)
+    value = result.stdout.strip()
+    return value if result.returncode == 0 and value else None
+
+
+class Tmux:
+    def __init__(self, socket: str = SOCKET, binary: str = "tmux"):
+        self.socket = socket
+        self.binary = binary
+
+    def _run(self, *args: str, input: str | None = None,
+             check: bool = True) -> subprocess.CompletedProcess:
+        return subprocess.run([self.binary, "-L", self.socket, *args], check=check,
+                              text=True, capture_output=True, input=input)
+
+    def _target(self, name: str) -> str:
+        return f"{SESSION}:{name}"
+
+    def ensure_server(self) -> None:
+        if self._run("has-session", "-t", SESSION, check=False).returncode != 0:
+            self._run("new-session", "-d", "-s", SESSION)
+        self._run("set-option", "-g", "remain-on-exit", "on")
+        self._run("set-option", "-g", "history-limit", "20000")
+
+    def start(self, name: str, argv: list[str], cwd: Path) -> int:
+        self._run("new-window", "-d", "-t", f"{SESSION}:", "-n", name,
+                  "-c", str(cwd), shlex.join(argv))
+        return self.pane_pid(name)
+
+    def respawn(self, name: str, argv: list[str], cwd: Path) -> int:
+        self._run("respawn-pane", "-k", "-t", self._target(name),
+                  "-c", str(cwd), shlex.join(argv))
+        return self.pane_pid(name)
+
+    def pane_pid(self, name: str) -> int | None:
+        result = self._run("display-message", "-p", "-t", self._target(name),
+                           "#{pane_pid}", check=False)
+        text = result.stdout.strip()
+        return int(text) if result.returncode == 0 and text.isdigit() else None
+
+    def pane_dead(self, name: str) -> bool:
+        result = self._run("display-message", "-p", "-t", self._target(name),
+                           "#{pane_dead}", check=False)
+        return result.returncode == 0 and result.stdout.strip() == "1"
+
+    def paste(self, name: str, text: str) -> None:
+        self._run("load-buffer", "-b", "relay", "-", input=text)
+        self._run("paste-buffer", "-p", "-d", "-b", "relay", "-t", self._target(name))
+
+    def enter(self, name: str) -> None:
+        self._run("send-keys", "-t", self._target(name), "Enter")
+
+    def capture(self, name: str, lines: int = 200) -> str:
+        return self._run("capture-pane", "-p", "-t", self._target(name),
+                         "-S", f"-{lines}").stdout
+
+    def stop(self, name: str, timeout: float = 10.0) -> bool:
+        pid = self.pane_pid(name)
+        if pid is None:
+            return True
+        started = process_start_time(pid)
+
+        def gone() -> bool:
+            now = process_start_time(pid)
+            return now is None or now != started
+
+        if gone():
+            return True
+        self._signal_group(pid, signal.SIGTERM)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if gone():
+                return True
+            time.sleep(0.05)
+        self._signal_group(pid, signal.SIGKILL)
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if gone():
+                return True
+            time.sleep(0.05)
+        return False
+
+    @staticmethod
+    def _signal_group(pid: int, sig: int) -> None:
+        try:
+            os.killpg(pid, sig)
+        except ProcessLookupError:
+            pass
+
+    def kill_server(self) -> None:
+        self._run("kill-server", check=False)
