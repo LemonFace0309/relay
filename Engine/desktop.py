@@ -1043,6 +1043,9 @@ class DesktopStore(Store):
             ready = len(matching) == 1
             settings_ready = ready and all(not transaction.get(key) or matching[0].get(key) == transaction[key]
                 for key in ('model', 'effort', 'permissionMode'))
+            # Claude honours Bypass only when it was chosen in that window; otherwise it opens as Accept edits.
+            if settings_ready and transaction.get("permissionMode") == "bypassPermissions":
+                settings_ready = matching[0].get("bypassChosenInApp") is True
         return dict(self.snapshot(), handoff=dict(transaction, importReady=ready, settingsReady=settings_ready))
 
     def cancel_handoff(self, transaction_id):

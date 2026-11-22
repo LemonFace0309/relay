@@ -292,6 +292,21 @@ class DesktopTests(unittest.TestCase):
         record['effort'] = 'medium'; atomic_json(destination, record)
         self.assertTrue(self.store.import_status(transaction['id'])['handoff']['settingsReady'])
 
+    def test_bypass_requires_choice_in_app(self):
+        # Claude keeps Bypass only when someone chose it in that window (bypassChosenInApp);
+        # a record that merely says bypassPermissions opens as Accept edits.
+        source = read_json(self.source_record)
+        source.update(permissionMode="bypassPermissions", bypassChosenInApp=True)
+        atomic_json(self.source_record, source)
+        transaction = self.prepare()
+        destination = self.import_target_fixture(transaction)
+        record = read_json(destination)
+        self.assertEqual(record["permissionMode"], "bypassPermissions")
+        self.assertFalse(self.store.import_status(transaction["id"])["handoff"]["settingsReady"])
+        record["bypassChosenInApp"] = True
+        atomic_json(destination, record)
+        self.assertTrue(self.store.import_status(transaction["id"])["handoff"]["settingsReady"])
+
     def test_remote_observation_is_invalid_after_source_selection_changes(self):
         import remote_access
         transaction = self.prepare()
