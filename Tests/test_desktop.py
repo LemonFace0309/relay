@@ -114,6 +114,50 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(any(call.args[1] == 15 for call in killing.call_args_list))
         self.assertEqual(read_json(self.store.guard_path)['phase'], 'preparing')
 
+    def fake_engine(self):
+        """A real idle process whose command ends in /claude, shaped like Claude Code's session record."""
+        import subprocess
+        # A copied system binary is killed at launch, so build a tiny native stand-in.
+        binary = self.base / "bin" / "claude"
+        binary.parent.mkdir(exist_ok=True)
+        subprocess.run(["/usr/bin/cc", "-x", "c", "-o", str(binary), "-"], check=True,
+                       input="#include <unistd.h>\nint main(void){sleep(30);return 0;}\n", text=True)
+        process = subprocess.Popen([str(binary)])
+        self.addCleanup(lambda: (process.kill(), process.wait()))
+        started = subprocess.run(["/bin/ps", "-p", str(process.pid), "-o", "lstart="],
+            env=dict(os.environ, TZ="UTC", LC_ALL="C"), capture_output=True, text=True).stdout.strip()
+        return {"pid": process.pid, "procStart": started, "status": "idle",
+                "sessionId": self.cli_id, "entrypoint": "claude-desktop"}
+
+    def test_switch_names_the_conversation_and_account_when_commands_run(self):
+        engine = self.fake_engine()
+        atomic_json(self.default / "sessions" / (str(engine["pid"]) + ".json"), engine)
+        source = read_json(self.source_record)
+        source["title"] = "Share workout"
+        atomic_json(self.source_record, source)
+        with patch("desktop.running_work", return_value={"commands": 1, "openTasks": 1, "recentTasks": 0}):
+            with self.assertRaises(RelayError) as caught:
+                self.prepare()
+        self.assertTrue(caught.exception.retryable)
+        self.assertIn("“Share workout”", str(caught.exception))
+        self.assertIn(self.store.account("default")["label"], str(caught.exception))
+        self.assertIn("a command running in the background", str(caught.exception))
+        self.assertFalse(self.store.guard_path.exists())
+
+    def test_commit_never_signals_an_engine_with_running_work(self):
+        engine = self.fake_engine()
+        with patch.object(self.store, "live_cli", return_value=engine):
+            transaction = self.prepare()
+            self.import_target_fixture(transaction)
+            with patch("desktop.running_work", return_value={"commands": 2, "openTasks": 2, "recentTasks": 0}), \
+                    patch("desktop.os.kill") as killing:
+                with self.assertRaises(RelayError) as caught:
+                    self.store.commit_handoff(transaction["id"])
+        self.assertTrue(caught.exception.retryable)
+        self.assertIn("2 commands running in the background", str(caught.exception))
+        killing.assert_not_called()
+        self.assertEqual(read_json(self.store.guard_path)["phase"], "preparing")
+
     def test_draft_appearing_during_import_prevents_retirement(self):
         transaction = self.prepare()
         self.import_target_fixture(transaction)

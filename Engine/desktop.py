@@ -17,6 +17,7 @@ import uuid
 
 from storage import (Store, RelayError, account_environment, atomic_json, identifier, locked,
                      process_alive, read_json, remaining)
+from engine_work import describe_work, running_work
 
 SUPPORTED_DESKTOP_VERSIONS = {"5.11492.5", "6.6395.1", "6.28899.2", "6.28899.6"}
 
@@ -131,6 +132,39 @@ def _version_issue(state):
     who = " (%s)" % ", ".join(labels[version]) if labels[version] else ""
     return ("Claude %s%s hasn’t been checked with Relay yet, so moves involving it and its shared history "
             "are paused until Relay is updated. Your conversations are safe." % (version, who))
+
+
+def _title_for_cli(account, cli_id):
+    """The sidebar name of the conversation that runs this CLI session in this account."""
+    if not account or not account.get("desktopProfileDir") or not account.get("desktopAccountUuid"):
+        return None
+    root = Path(account["desktopProfileDir"]) / "claude-code-sessions" / account["desktopAccountUuid"]
+    likely = [account.get("selectedSessionId"), "local_" + str(cli_id)]
+    for session_id in likely:
+        if isinstance(session_id, str) and session_id.startswith("local_"):
+            for path in root.glob("*/" + session_id + ".json"):
+                record = read_json(path, {})
+                if isinstance(record, dict) and record.get("cliSessionId") == cli_id:
+                    return _conversation_title(account, session_id)
+    for path in root.glob("*/local_*.json"):
+        try:
+            record = read_json(path, {})
+        except RelayError:
+            continue
+        if isinstance(record, dict) and record.get("cliSessionId") == cli_id:
+            return _conversation_title(account, record.get("sessionId"))
+    return None
+
+
+def _work_issue(account, cli_id, pid):
+    """A message naming the conversation and account when stopping this engine would kill work."""
+    description = describe_work(running_work(pid, cli_id))
+    if not description:
+        return None
+    title = _title_for_cli(account, cli_id) or "This conversation"
+    label = (account or {}).get("label") or "the other account"
+    return ("“%s” has %s in %s. Relay won't stop running work. Let it finish or stop it, then switch."
+            % (title, description, label))
 
 
 def _conversation_title(account, session_id):
@@ -643,6 +677,12 @@ class DesktopStore(Store):
                     raise RelayError("This conversation is also open in another profile or terminal. Close that copy first.")
                 if record.get("status") != "idle":
                     raise RelayError("Claude is still working. Relay will wait until the turn finishes.", retryable=True)
+                if root in (Path(account["configDir"]), allowed_target):
+                    owner = account if root == Path(account["configDir"]) else next(
+                        (a for a in self.state()["accounts"] if Path(a["configDir"]) == root), None)
+                    issue = _work_issue(owner, cli_id, record["pid"])
+                    if issue:
+                        raise RelayError(issue, retryable=True)
                 if root == Path(account["configDir"]):
                     records.append(record)
                 elif root == allowed_target:
@@ -805,6 +845,10 @@ class DesktopStore(Store):
                     raise RelayError("The source process identity could not be verified. No process was stopped.")
                 if self.state().get('remoteAccess', {}).get('version') == 1:
                     assert_handoff_safe(self, source)
+                # A command can start after the checks above; this is the last look before stopping.
+                issue = _work_issue(source, transaction["sessionId"], process["pid"])
+                if issue:
+                    raise RelayError(issue, retryable=True)
                 os.kill(process["pid"], signal.SIGTERM)
                 deadline = time.monotonic() + 8
                 while process_alive(process["pid"]) and time.monotonic() < deadline:
