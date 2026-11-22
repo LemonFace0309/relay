@@ -153,6 +153,7 @@ public struct Snapshot: Codable, Sendable {
     public var remoteAccess: RemoteAccessPolicy?
     public var desktopVersionIssue: String?
     public var automaticSwitchingPaused: Bool?
+    public var moveAll: MoveAllResult?
 
     public var connectedCount: Int { accounts.filter(\.isReady).count }
     public var activeRuns: [SessionRun] { runs.filter(\.isActive) }

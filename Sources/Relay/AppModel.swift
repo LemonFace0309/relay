@@ -8,6 +8,12 @@ final class AppModel: ObservableObject {
     @Published var snapshot: Snapshot? { didSet { onSnapshot?() } }
     @Published var error: String?
     @Published var toast: String?
+    /// Why Switch at usage limit is holding off, shown quietly under the Moves line.
+    @Published var holdReason: String?
+    /// Conversations a move left behind, and why.
+    @Published var notice: String?
+    /// The switch whose wait message is on screen; rechecked so the message clears once its cause does.
+    private var waitingSwitch: (source: String, target: String)?
     @Published var isBusy = false
     @Published var isRefreshing = false
     @Published var handoffStatus: String?
@@ -435,6 +441,13 @@ final class AppModel: ObservableObject {
             let data = try JSONEncoder().encode(Payload(accessibilityEnabled: true, profiles: observations, activeAccountId: focused))
             snapshot = try await bridge.request("desktop-observe", payload: data)
         } catch { self.error = error.localizedDescription }
+        if let snapshot, snapshot.automaticSwitching, let source = currentDesktopAccount,
+           snapshot.usage[source.id]?.isLimited(at: Date()) == true {
+            holdReason = SwitchHold.reason(source: source)
+        } else {
+            holdReason = nil
+        }
+        await recheckWaitingSwitch()
         guard let snapshot, snapshot.automaticSwitching, desktopVerified, !handoffInProgress,
               snapshot.handoff?.phase != "preparing",
               Date().timeIntervalSince(lastAutomaticAttempt) > 30,
@@ -471,6 +484,70 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// A switch's wait message stays only while its cause does: the same read-only
+    /// checks run again, and the message clears or updates to the current reason.
+    private func recheckWaitingSwitch() async {
+        guard let waiting = waitingSwitch, error != nil, !handoffInProgress, !isBusy else { return }
+        do {
+            let payload = try JSONSerialization.data(withJSONObject: ["source": waiting.source, "target": waiting.target])
+            snapshot = try await bridge.request("desktop-handoff-preflight", payload: payload)
+            error = nil
+            waitingSwitch = nil
+        } catch BridgeError.waiting(let reason) {
+            error = reason
+        } catch {
+            // Something else changed, such as the conversation on screen; the next click reports it fresh.
+            self.error = nil
+            waitingSwitch = nil
+        }
+    }
+
+    /// Hand every idle conversation in the other accounts to `target`.
+    func moveAll(to target: Account) {
+        guard !isPreview, !isBusy, !handoffInProgress, let accounts = snapshot?.accounts else { return }
+        let sources = accounts.filter { $0.id != target.id && $0.isReady }
+        guard !sources.isEmpty else { return }
+        Task {
+            isBusy = true
+            error = nil
+            notice = nil
+            defer { isBusy = false }
+            var moved = 0
+            var kept: [String] = []
+            do {
+                for source in sources {
+                    let payload = try JSONSerialization.data(withJSONObject: ["source": source.id, "target": target.id])
+                    let result = try await bridge.request("desktop-move-all", payload: payload)
+                    snapshot = result
+                    guard let summary = result.moveAll else { continue }
+                    moved += summary.moved.count
+                    if let line = summary.keptNotice(source: source.label) { kept.append(line) }
+                }
+                showToast(MoveAllResult.summary(count: moved, target: target.label))
+                notice = kept.isEmpty ? nil : kept.joined(separator: "\n")
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    /// After a switch, hand the source's other idle conversations over as well.
+    private func carryOver(from source: Account, to target: Account) async {
+        handoffStatus = "Moving \(source.label)'s other conversations…"
+        do {
+            let payload = try JSONSerialization.data(withJSONObject: ["source": source.id, "target": target.id])
+            let result = try await bridge.request("desktop-move-all", payload: payload)
+            snapshot = result
+            if let summary = result.moveAll {
+                showToast(summary.afterSwitch(target: target.label))
+                notice = summary.keptNotice(source: source.label)
+            } else {
+                showToast("Now in \(target.label)")
+            }
+        } catch {
+            showToast("Now in \(target.label)")
+            notice = "The conversation moved, but \(source.label)'s other conversations stayed: \(error.localizedDescription)"
+        }
+    }
+
     func moveConversation(to target: Account) {
         guard !isPreview, let source = currentDesktopAccount, source.id != target.id else { return }
         Task { _ = await handoff(from: source, to: target) }
@@ -496,6 +573,8 @@ final class AppModel: ObservableObject {
         cancelRequested = false
         canCancelHandoff = true
         error = nil
+        notice = nil
+        waitingSwitch = nil
         defer {
             handoffInProgress = false
             isBusy = false
@@ -641,7 +720,7 @@ final class AppModel: ObservableObject {
             disconnectedRemote = false
             automaticFailures = 0
             rejectedDestinations = [:]
-            showToast("Now in \(target.label)")
+            await carryOver(from: source, to: target)
             return .moved
         } catch {
             let failure = error
@@ -680,7 +759,7 @@ final class AppModel: ObservableObject {
                 }
                 automaticFailures = 0
                 rejectedDestinations = [:]
-                showToast("Now in \(target.label)")
+                await carryOver(from: source, to: target)
                 return .moved
             }
             guard owner == .source else {
@@ -703,7 +782,10 @@ final class AppModel: ObservableObject {
             if failure is CancellationError { showToast("Switch cancelled") }
             else if case BridgeError.waiting = failure {
                 if let remoteRecoveryIssue { self.error = remoteRecoveryIssue }
-                else if !automatic { self.error = failure.localizedDescription }
+                else if !automatic {
+                    self.error = failure.localizedDescription
+                    waitingSwitch = (source.id, target.id)
+                }
                 return .waiting
             }
             else { self.error = failure.localizedDescription }

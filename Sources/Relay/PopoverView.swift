@@ -78,6 +78,11 @@ struct PopoverView: View {
                                     .font(.system(size: 11)).foregroundStyle(.secondary)
                                     .lineLimit(1).truncationMode(.middle)
                             }
+                            if let hold = model.holdReason {
+                                Text(hold)
+                                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                     }
                     if let issue = snapshot.desktopVersionIssue {
@@ -94,6 +99,14 @@ struct PopoverView: View {
                             Text(error).fixedSize(horizontal: false, vertical: true)
                         }
                         .font(.system(size: 12)).foregroundStyle(.primary)
+                        .accessibilityElement(children: .combine)
+                    }
+                    if let notice = model.notice {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "info.circle").foregroundStyle(.secondary)
+                            Text(notice).fixedSize(horizontal: false, vertical: true)
+                        }
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
                         .accessibilityElement(children: .combine)
                     }
                 }
@@ -169,6 +182,8 @@ struct PopoverView: View {
                     rename: { model.rename(account) }, remove: { model.remove(account) },
                     reloadHistory: { model.reloadHistory(account) },
                     switchHere: { model.moveConversation(to: account) },
+                    canMoveAll: account.isReady && snapshot.accounts.contains { $0.id != account.id && $0.isReady },
+                    moveAll: { model.moveAll(to: account) },
                     reviewContinuity: { model.closePopover?(); model.showPreferences?() })
                     .disabled(model.isBusy)
             }
@@ -193,6 +208,8 @@ private struct CompactAccountRow: View {
     var remove: () -> Void
     var reloadHistory: () -> Void
     var switchHere: () -> Void
+    var canMoveAll: Bool
+    var moveAll: () -> Void
     var reviewContinuity: () -> Void
 
     var body: some View {
@@ -217,6 +234,10 @@ private struct CompactAccountRow: View {
                     if let email = account.email { Text(email) }
                     if let count = account.historySessionCount { Text("\(count) saved Code sessions") }
                     if account.isReady && !current { Button("Move current conversation here…", action: switchHere) }
+                    if canMoveAll {
+                        Button("Move all conversations here…", action: moveAll)
+                            .help("Hand every idle conversation in your other accounts to this one. Conversations with running work stay where they are.")
+                    }
                     if account.historyPendingReload == true {
                         Button("Reload shared history…", action: reloadHistory)
                             .help("Reopen this account to load new history. Claude will ask before stopping active work.")
