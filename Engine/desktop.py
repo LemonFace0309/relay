@@ -156,6 +156,38 @@ def _title_for_cli(account, cli_id):
     return None
 
 
+def _selected_cli(account):
+    """The CLI session behind the conversation open in this account's front window."""
+    session_id = (account or {}).get("selectedSessionId")
+    if not isinstance(session_id, str) or not session_id.startswith("local_") or not account.get("desktopProfileDir") \
+            or not account.get("desktopAccountUuid"):
+        return None
+    root = Path(account["desktopProfileDir"]) / "claude-code-sessions" / account["desktopAccountUuid"]
+    for path in root.glob("*/" + session_id + ".json"):
+        record = read_json(path, {})
+        if isinstance(record, dict):
+            return record.get("cliSessionId")
+    return None
+
+
+def _moving_draft_issue(source, target, cli_id):
+    """Unsent text or background work that a move of this conversation would strand.
+
+    Claude saves each conversation's draft separately, so the destination's
+    reload keeps drafts in its other conversations; only the moving
+    conversation's own copies matter.
+    """
+    title = _title_for_cli(source, cli_id) or "This conversation"
+    if source.get("unsentDraft"):
+        return "“%s” has unsent text in %s. Send it or cut it, then switch." % (title, source["label"])
+    if source.get("backgroundWork"):
+        return "%s shows background work in “%s”. Relay will wait until it finishes." % (source["label"], title)
+    if (target.get("unsentDraft") or target.get("backgroundWork")) and _selected_cli(target) == cli_id:
+        cause = "unsent text" if target.get("unsentDraft") else "background work"
+        return "The copy of “%s” in %s has %s. Clear it, then switch." % (title, target["label"], cause)
+    return None
+
+
 def _work_issue(account, cli_id, pid):
     """A message naming the conversation and account when stopping this engine would kill work."""
     description = describe_work(running_work(pid, cli_id))
@@ -655,8 +687,6 @@ class DesktopStore(Store):
         if any(record.get(k) for k in ("worktreePath", "worktreeLazy", "parentSessionId", "sideSessionNotes",
                                       "spawnedFrom", "displayParentSessionId", "forkedFromSessionId")):
             raise RelayError("Automatic desktop handoff currently supports independent local folders. This conversation has a worktree or linked sessions.")
-        if account.get("backgroundWork"):
-            raise RelayError("Finish or stop background work before moving this conversation.", retryable=True)
         return paths[0], record
 
     def live_cli(self, account, cli_id, allowed_target=None):
@@ -703,10 +733,10 @@ class DesktopStore(Store):
         source, target = self.account(source_id), self.account(target_id)
         if not source or not target or source_id == target_id or not target.get('loggedIn') or target.get('duplicateOf'):
             raise RelayError('Connect a different Claude subscription before switching.')
-        for account in (source, target):
-            if account.get('unsentDraft') or account.get('backgroundWork'):
-                raise RelayError('Claude has a draft or background work. Relay will wait before moving this conversation.', retryable=True)
         _, record = self.selected_record(source)
+        issue = _moving_draft_issue(source, target, record['cliSessionId'])
+        if issue:
+            raise RelayError(issue, retryable=True)
         self.live_cli(source, record['cliSessionId'], allowed_target=Path(target['configDir']))
         return self.snapshot()
 
@@ -727,8 +757,6 @@ class DesktopStore(Store):
                 raise RelayError('Finish workspace setup for %s in Relay Settings before switching.' % account['label'])
             if account.get("continuityIssues"):
                 raise RelayError("Review the shared memory folders for %s in Relay before switching." % account["label"])
-            if account.get("unsentDraft"):
-                raise RelayError("Send or clear the draft in %s before switching accounts." % account["label"], retryable=True)
             bundle = Path(account.get("desktopExecutable", str(EXECUTABLE))).parents[2]
             if not desktop_version_supported(desktop_version(bundle)):
                 raise RelayError("One Claude profile has an unvalidated app version. Its conversation was kept open.")
@@ -741,6 +769,9 @@ class DesktopStore(Store):
             raise RelayError("Finish desktop setup before moving a conversation.")
         path, record = self.selected_record(source)
         cli_id = record["cliSessionId"]
+        issue = _moving_draft_issue(source, target, cli_id)
+        if issue:
+            raise RelayError(issue, retryable=True)
         existing_guard = read_json(self.root / "conversation-guards" / (cli_id + ".json"), {})
         if existing_guard.get("phase") in {"complete", "cancelled"} and existing_guard.get("permittedConfig") != source["configDir"]:
             raise RelayError("This conversation has already continued in the other account. Open its current copy from Relay.")
@@ -810,8 +841,9 @@ class DesktopStore(Store):
             source, target = self.account(transaction["source"]), self.account(transaction["target"])
             if not source or not target or target.get("desktopAccountUuid") != transaction.get("targetAccountUuid"):
                 raise RelayError("The target account changed during handoff. Your source conversation is still available.")
-            if any(a.get('unsentDraft') or a.get('backgroundWork') for a in (source, target)):
-                raise RelayError('A draft or background task appeared during the switch. Both accounts were kept open.', retryable=True)
+            issue = _moving_draft_issue(source, target, transaction["sessionId"])
+            if issue:
+                raise RelayError(issue + " Both accounts were kept open.", retryable=True)
             if self.state().get('remoteAccess', {}).get('version') == 1:
                 if not source or source.get('selectedSessionId') != transaction.get('sourceNativeSessionId'):
                     raise RelayError('The source conversation changed during handoff. No process was stopped.', retryable=True)

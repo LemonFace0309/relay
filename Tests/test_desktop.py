@@ -741,13 +741,40 @@ class DesktopTests(unittest.TestCase):
         with self.assertRaises(RelayError):
             self.prepare()
 
-    def test_unsent_draft_in_either_profile_stays_intact_before_handoff(self):
-        for account_id in ("default", self.target["id"]):
-            self.store.mutate(lambda s: [a.update(unsentDraft=a["id"] == account_id) for a in s["accounts"]])
+    def test_source_draft_blocks_with_account_and_title(self):
+        source = read_json(self.source_record)
+        source["title"] = "Share workout"
+        atomic_json(self.source_record, source)
+        self.store.mutate(lambda s: [a.update(unsentDraft=a["id"] == "default") for a in s["accounts"]])
+        for attempt in (self.prepare, lambda: self.store.preflight_handoff("default", self.target["id"])):
             with self.assertRaises(RelayError) as caught:
-                self.prepare()
-            self.assertIn("draft", str(caught.exception))
-            self.assertFalse(self.store.guard_path.exists())
+                attempt()
+            self.assertTrue(caught.exception.retryable)
+            self.assertIn("“Share workout” has unsent text", str(caught.exception))
+            self.assertIn(self.store.account("default")["label"], str(caught.exception))
+        self.assertFalse(self.store.guard_path.exists())
+
+    def test_destination_draft_in_another_conversation_does_not_block(self):
+        # Claude saves drafts per conversation, so the destination's reload keeps this one.
+        other = "local_" + str(uuid.uuid4())
+        self.store.mutate(lambda s: [a.update(unsentDraft=True, selectedSessionId=other)
+                                     for a in s["accounts"] if a["id"] == self.target["id"]])
+        self.store.preflight_handoff("default", self.target["id"])
+        self.assertEqual(self.prepare()["phase"], "preparing")
+
+    def test_destination_draft_in_the_same_conversation_blocks(self):
+        copy = "local_" + self.cli_id
+        path = (Path(self.target["desktopProfileDir"]) / "claude-code-sessions" / self.target["desktopAccountUuid"]
+                / str(uuid.uuid4()) / (copy + ".json"))
+        atomic_json(path, {"sessionId": copy, "cliSessionId": self.cli_id, "cwd": str(self.base)})
+        self.store.mutate(lambda s: [a.update(unsentDraft=True, selectedSessionId=copy)
+                                     for a in s["accounts"] if a["id"] == self.target["id"]])
+        with self.assertRaises(RelayError) as caught:
+            self.prepare()
+        self.assertTrue(caught.exception.retryable)
+        self.assertIn(self.target["label"], str(caught.exception))
+        self.assertIn("unsent text", str(caught.exception))
+        self.assertFalse(self.store.guard_path.exists())
 
     def test_unknown_destination_bundle_version_blocks_before_a_guard_is_written(self):
         from desktop import APP
