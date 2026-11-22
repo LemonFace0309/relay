@@ -60,3 +60,33 @@ private func account(draft: Bool = false, background: Bool = false, title: Strin
     #expect(snapshot.moveAll?.moved == ["A"])
     #expect(snapshot.moveAll?.kept.first?.reason == "Claude is still replying")
 }
+
+@Test func handoffDecodesWhichSettingsDiffer() throws {
+    let handoff = try JSONDecoder().decode(DesktopHandoff.self, from: Data(#"""
+    {"id":"t","phase":"preparing","sessionId":"s","nativeSessionId":"local_s","source":"a","target":"b",
+     "permissionMode":"bypassPermissions","settingsReady":false,"settingsMismatch":["permissionMode"]}
+    """#.utf8))
+    #expect(handoff.settingsMismatch == ["permissionMode"])
+    #expect(!SettingsRepair.needsEffort(handoff.settingsMismatch))
+    #expect(SettingsRepair.needsEffort(["effort", "permissionMode"]))
+}
+
+@Test func permissionMessageNamesTheModeAccountAndConversation() {
+    #expect(SettingsRepair.permissionMessage(mode: "bypassPermissions", target: "charles.liu0309", title: "Share workout")
+            == "Pick “Bypass permissions” in charles.liu0309’s copy of “Share workout”, then switch again. Claude didn’t keep it when it opened the conversation there.")
+    #expect(SettingsRepair.permissionMessage(mode: "acceptEdits", target: "B", title: nil)
+            == "Pick “Accept edits” in B’s copy of this conversation, then switch again. Claude didn’t keep it when it opened the conversation there.")
+}
+
+@Test func aRecheckOnlyUpdatesTheWaitItStartedFor() {
+    let wait = WaitingSwitch(source: "a", target: "b", message: "“X” has unsent text in a.")
+    #expect(wait.stillShown(current: wait, error: wait.message, busy: false))
+    #expect(!wait.stillShown(current: nil, error: wait.message, busy: false))       // a switch started and cleared it
+    #expect(!wait.stillShown(current: wait, error: "Refresh failed.", busy: false))  // another message replaced it
+    #expect(!wait.stillShown(current: wait, error: wait.message, busy: true))       // something is running
+}
+
+@Test func automaticWaitsBecomeAWaitingLine() {
+    #expect(SwitchHold.waiting("“X” has 2 commands running in the background in c597liu.")
+            == "Waiting to switch: “X” has 2 commands running in the background in c597liu.")
+}

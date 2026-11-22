@@ -166,7 +166,19 @@ Live findings that led to 0.3.5, from the two real accounts on Claude Desktop 6.
 - **Drafts.** Claude saves drafts per conversation in Local Storage (`composer-draft:epitaxy-local_<id>`).
 - **Accessibility in a background window.** Presses on a background Claude window's web pop-ups (the Usage control) did nothing. Escape keys posted to that app opened its Rewind dialog. The effort, permission-mode and usage-dialog automation therefore waits for a probe with the window in front.
 
-Automated: the Python suite is 316 tests (new: `Tests/test_engine_work.py`, the running-work, draft, move-all, reload-blocker and Bypass cases in `Tests/test_desktop.py`). The Swift suite is 65 tests (new: `SwitchHoldTests`). The stand-in engine in the desktop tests is a compiled native binary named `claude` that launchd adopts. A copied system binary is killed at launch, and a direct child lingers as a zombie that `kill(pid, 0)` still reports alive.
+Automated: the Python suite is 342 tests (new: `Tests/test_engine_work.py`, and in `Tests/test_desktop.py` the running-work, draft, move-all, reload-blocker, settings and Bypass cases, including one per finding of the whole-branch review). The Swift suite is 69 tests (new: `SwitchHoldTests`, covering waiting lines, move-all summaries, which settings differ and wait rechecks).
+
+The independent review of the branch found no critical issues and eight important ones. All are fixed with a test that failed first:
+- move-all decided from a stale status, and wrote its records only at the end;
+- it touched conversations owned elsewhere, and terminal sessions;
+- it skipped the version and Remote Control checks;
+- it could run past the 50-second limit on the app's calls to the engine;
+- a failed relaunch of the destination could break a switch;
+- automatic waits from engine checks were silent;
+- the wait recheck could race a starting switch;
+- a work message could name the wrong account.
+
+A recent-activity rule now applies only to background-agent task links (5 minutes). A foreground Bash call's task file is deleted when the call ends. The stand-in engine in the desktop tests is a compiled native binary named `claude` that launchd adopts. A copied system binary is killed at launch, and a direct child lingers as a zombie that `kill(pid, 0)` still reports alive.
 
 ## Automated and native coverage
 

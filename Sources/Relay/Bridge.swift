@@ -26,7 +26,7 @@ actor Bridge {
         process.standardError = FileHandle.nullDevice
         let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
         try process.run()
-        let allowedTime: Double = action == "desktop-shared-tools" ? 180 : 50
+        let allowedTime: Double = ["desktop-shared-tools", "desktop-move-all"].contains(action) ? 180 : 50
         DispatchQueue.global().asyncAfter(deadline: .now() + allowedTime, execute: timeout)
         input.fileHandleForWriting.write(payload)
         try? input.fileHandleForWriting.close()

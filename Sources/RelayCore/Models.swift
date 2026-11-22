@@ -241,9 +241,12 @@ public struct DesktopHandoff: Codable, Sendable {
     public var source: String
     public var target: String
     public var effort: String?
+    public var permissionMode: String?
     public var importReady: Bool?
     public var targetToolsNeedRefresh: Bool?
     public var settingsReady: Bool?
+    /// Which of model, effort and permission mode the destination's copy still lacks.
+    public var settingsMismatch: [String]?
 }
 
 public enum HandoffGate {

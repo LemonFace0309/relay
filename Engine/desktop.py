@@ -143,7 +143,10 @@ def _title_for_cli(account, cli_id):
     for session_id in likely:
         if isinstance(session_id, str) and session_id.startswith("local_"):
             for path in root.glob("*/" + session_id + ".json"):
-                record = read_json(path, {})
+                try:
+                    record = read_json(path, {})
+                except RelayError:
+                    continue
                 if isinstance(record, dict) and record.get("cliSessionId") == cli_id:
                     return _conversation_title(account, session_id)
     for path in root.glob("*/local_*.json"):
@@ -177,14 +180,19 @@ def _moving_draft_issue(source, target, cli_id):
     reload keeps drafts in its other conversations; only the moving
     conversation's own copies matter.
     """
-    title = _title_for_cli(source, cli_id) or "This conversation"
+    def place(capital):
+        # Looked up only once there is something to report: the lookup can scan the whole catalog.
+        title = _title_for_cli(source, cli_id)
+        return "“%s”" % title if title else ("This conversation" if capital else "this conversation")
     if source.get("unsentDraft"):
-        return "“%s” has unsent text in %s. Send it or cut it, then switch." % (title, source["label"])
+        return "%s has unsent text in %s. Send it or cut it, then switch." % (place(True), source["label"])
     if source.get("backgroundWork"):
-        return "%s shows background work in “%s”. Relay will wait until it finishes." % (source["label"], title)
+        return "%s shows background work in %s. Relay will wait until it finishes." % (source["label"], place(False))
     if (target.get("unsentDraft") or target.get("backgroundWork")) and _selected_cli(target) == cli_id:
-        cause = "unsent text" if target.get("unsentDraft") else "background work"
-        return "The copy of “%s” in %s has %s. Clear it, then switch." % (title, target["label"], cause)
+        if target.get("unsentDraft"):
+            return "The copy of %s in %s has unsent text. Send it or cut it, then switch." % (place(False), target["label"])
+        return "The copy of %s in %s is working in the background. Relay will wait until it finishes." % (
+            place(False), target["label"])
     return None
 
 
@@ -693,8 +701,9 @@ class DesktopStore(Store):
                                       "spawnedFrom", "displayParentSessionId", "forkedFromSessionId")):
             raise RelayError("Automatic desktop handoff currently supports independent local folders. This conversation has a worktree or linked sessions.")
         if account.get("backgroundWork"):
-            title = _conversation_title(account, session_id) or "this conversation"
-            raise RelayError("%s shows background work in “%s”. Relay will wait until it finishes." % (account["label"], title),
+            title = _conversation_title(account, session_id)
+            place = "“%s”" % title if title else "this conversation"
+            raise RelayError("%s shows background work in %s. Relay will wait until it finishes." % (account["label"], place),
                              retryable=True)
         return paths[0], record
 

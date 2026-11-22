@@ -11,6 +11,43 @@ public enum SwitchHold {
         if source.backgroundWork == true { return "Waiting to switch: background work in \(place) (\(source.label))" }
         return nil
     }
+
+    /// The quiet line for a wait the engine reported during an automatic attempt.
+    public static func waiting(_ message: String) -> String { "Waiting to switch: " + message }
+}
+
+/// A switch whose wait message is on screen, rechecked so the message clears once its cause does.
+public struct WaitingSwitch: Equatable, Sendable {
+    public var source: String
+    public var target: String
+    public var message: String
+
+    public init(source: String, target: String, message: String) {
+        self.source = source
+        self.target = target
+        self.message = message
+    }
+
+    /// Whether a recheck that started for this wait may still change the panel: nothing else
+    /// replaced the message, no switch cleared it, and nothing is running meanwhile.
+    public func stillShown(current: WaitingSwitch?, error: String?, busy: Bool) -> Bool {
+        current == self && error == message && !busy
+    }
+}
+
+/// What a switch still has to fix in the destination's copy of the conversation.
+public enum SettingsRepair {
+    public static func needsEffort(_ mismatch: [String]?) -> Bool { mismatch?.contains("effort") == true }
+
+    public static func needsPermissionMode(_ mismatch: [String]?) -> Bool { mismatch?.contains("permissionMode") == true }
+
+    public static func permissionMessage(mode: String?, target: String, title: String?) -> String {
+        let names = ["bypassPermissions": "Bypass permissions", "acceptEdits": "Accept edits", "plan": "Plan mode",
+                     "auto": "Auto", "default": "Ask permissions"]
+        let name = mode.flatMap { names[$0] } ?? "the same permission mode"
+        let place = title.map { "“\($0)”" } ?? "this conversation"
+        return "Pick “\(name)” in \(target)’s copy of \(place), then switch again. Claude didn’t keep it when it opened the conversation there."
+    }
 }
 
 /// What "move all conversations" did: the engine's `moveAll` result.

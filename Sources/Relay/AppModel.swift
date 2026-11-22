@@ -13,7 +13,10 @@ final class AppModel: ObservableObject {
     /// Conversations a move left behind, and why.
     @Published var notice: String?
     /// The switch whose wait message is on screen; rechecked so the message clears once its cause does.
-    private var waitingSwitch: (source: String, target: String)?
+    private var waitingSwitch: WaitingSwitch?
+    /// The engine's reason the last automatic attempt waited, shown until the source is no longer limited.
+    private var automaticWait: String?
+    private var retryTask: Task<Void, Never>?
     @Published var isBusy = false
     @Published var isRefreshing = false
     @Published var handoffStatus: String?
@@ -364,15 +367,17 @@ final class AppModel: ObservableObject {
             }
             for _ in 0..<60 {
                 if app.isTerminated { break }
+                if cancelRequested { throw CancellationError() }
                 try await Task.sleep(for: .milliseconds(500))
             }
             guard app.isTerminated else {
-                throw BridgeError.message("Finish or cancel Claude’s quit prompt, then reopen the account to load its shared history.")
+                throw BridgeError.waiting("Claude in \(account.label) is asking before it quits. Answer it, then try again.")
             }
         }
         let payload = try JSONSerialization.data(withJSONObject: ["id": account.id])
         snapshot = try await bridge.request("desktop-open", payload: payload)
         guard let reopened = snapshot?.accounts.first(where: { $0.id == account.id }), let pid = reopened.desktopPid else { return nil }
+        guard let resumeID else { return try await waitUntilSignedIn(reopened) ? reopened : nil }
         // A process can receive Apple Events before Claude has a main window to route a URI into.
         var ready = false
         let deadline = ContinuousClock.now.advanced(by: .seconds(20))
@@ -382,8 +387,18 @@ final class AppModel: ObservableObject {
             try await Task.sleep(for: .milliseconds(500))
         }
         guard ready else { throw BridgeError.message("Claude is still loading. Your saved conversation is available in its sidebar.") }
-        if let resumeID { try DesktopAccess.open(URL(string: "claude://resume?session=" + resumeID)!, in: pid) }
+        try DesktopAccess.open(URL(string: "claude://resume?session=" + resumeID)!, in: pid)
         return reopened
+    }
+
+    /// Wait until a Claude window shows a signed-in Code tab.
+    private func waitUntilSignedIn(_ account: Account) async throws -> Bool {
+        for _ in 0..<60 {
+            if cancelRequested { throw CancellationError() }
+            if await desktopAccess.observe([account]).first?.signedIn == true { return true }
+            try await Task.sleep(for: .milliseconds(333))
+        }
+        return false
     }
 
     /// Restart `account`'s Claude app when it hasn't listed newer shared history and nothing
@@ -443,6 +458,7 @@ final class AppModel: ObservableObject {
         }
         guard DesktopAccess.isTrusted else {
             if let result = try? await bridge.request("desktop-refresh") { snapshot = result }
+            holdReason = nil
             return
         }
         let observations = await desktopAccess.observe(accounts)
@@ -453,11 +469,12 @@ final class AppModel: ObservableObject {
             let data = try JSONEncoder().encode(Payload(accessibilityEnabled: true, profiles: observations, activeAccountId: focused))
             snapshot = try await bridge.request("desktop-observe", payload: data)
         } catch { self.error = error.localizedDescription }
-        if let snapshot, snapshot.automaticSwitching, let source = currentDesktopAccount,
-           snapshot.usage[source.id]?.isLimited(at: Date()) == true {
-            holdReason = SwitchHold.reason(source: source)
+        if let snapshot, snapshot.automaticSwitching, desktopVerified, automaticDestination != nil,
+           let source = currentDesktopAccount, snapshot.usage[source.id]?.isLimited(at: Date()) == true {
+            holdReason = SwitchHold.reason(source: source) ?? automaticWait.map(SwitchHold.waiting)
         } else {
             holdReason = nil
+            automaticWait = nil
         }
         await recheckWaitingSwitch()
         guard let snapshot, snapshot.automaticSwitching, desktopVerified, !handoffInProgress,
@@ -473,7 +490,7 @@ final class AppModel: ObservableObject {
         guard frontID == "com.anthropic.claudefordesktop" || frontID == "com.charles.clauderelay" else { return }
         lastAutomaticAttempt = Date()
         switch await handoff(from: source, to: target, automatic: true) {
-        case .moved: automaticFailures = 0; rejectedDestinations = [:]
+        case .moved: automaticFailures = 0; rejectedDestinations = [:]; automaticWait = nil
         case .waiting: break
         case .failed:
             automaticFailures += 1
@@ -499,31 +516,62 @@ final class AppModel: ObservableObject {
     /// A switch's wait message stays only while its cause does: the same read-only
     /// checks run again, and the message clears or updates to the current reason.
     private func recheckWaitingSwitch() async {
-        guard let waiting = waitingSwitch, error != nil, !handoffInProgress, !isBusy else { return }
-        do {
-            let payload = try JSONSerialization.data(withJSONObject: ["source": waiting.source, "target": waiting.target])
-            snapshot = try await bridge.request("desktop-handoff-preflight", payload: payload)
+        guard let waiting = waitingSwitch,
+              waiting.stillShown(current: waitingSwitch, error: error, busy: isBusy || handoffInProgress) else { return }
+        let outcome = await preflightWait(source: waiting.source, target: waiting.target)
+        // A switch, Move all or another message may have replaced this one while the check ran.
+        guard waiting.stillShown(current: waitingSwitch, error: error, busy: isBusy || handoffInProgress) else { return }
+        if let outcome {
+            error = outcome
+            waitingSwitch = WaitingSwitch(source: waiting.source, target: waiting.target, message: outcome)
+        } else {
             error = nil
             waitingSwitch = nil
+        }
+    }
+
+    /// The reason the read-only switch checks would wait now, or nil when they pass.
+    private func preflightWait(source: String, target: String) async -> String? {
+        do {
+            let payload = try JSONSerialization.data(withJSONObject: ["source": source, "target": target])
+            snapshot = try await bridge.request("desktop-handoff-preflight", payload: payload)
+            return nil
         } catch BridgeError.waiting(let reason) {
-            error = reason
+            return reason
         } catch {
-            // Something else changed, such as the conversation on screen; the next click reports it fresh.
-            self.error = nil
-            waitingSwitch = nil
+            return nil
+        }
+    }
+
+    /// Conversations kept for running work can usually move a few minutes later; try once more.
+    private func retryKept(from sourceID: String, to targetID: String) {
+        retryTask?.cancel()
+        retryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(330))
+            guard let self, !Task.isCancelled, !self.isBusy, !self.handoffInProgress,
+                  let payload = try? JSONSerialization.data(withJSONObject: ["source": sourceID, "target": targetID]),
+                  let result = try? await self.bridge.request("desktop-move-all", payload: payload) else { return }
+            self.snapshot = result
+            guard let summary = result.moveAll,
+                  let source = result.accounts.first(where: { $0.id == sourceID }),
+                  let target = result.accounts.first(where: { $0.id == targetID }) else { return }
+            if !summary.moved.isEmpty { self.showToast(summary.summary(target: target.label)) }
+            self.notice = summary.keptNotice(source: source.label)
         }
     }
 
     /// Hand every idle conversation in the other accounts to `target`.
     func moveAll(to target: Account) {
         guard !isPreview, !isBusy, !handoffInProgress, let accounts = snapshot?.accounts else { return }
-        let sources = accounts.filter { $0.id != target.id && $0.isReady }
+        let sources = accounts.filter { $0.id != target.id && $0.desktopProfileDir != nil }
         guard !sources.isEmpty else { return }
         Task {
             isBusy = true
             error = nil
             notice = nil
-            defer { isBusy = false }
+            waitingSwitch = nil
+            handoffStatus = "Moving conversations to \(target.label)…"
+            defer { isBusy = false; handoffStatus = nil }
             var moved = 0
             var kept: [String] = []
             do {
@@ -533,11 +581,15 @@ final class AppModel: ObservableObject {
                     snapshot = result
                     guard let summary = result.moveAll else { continue }
                     moved += summary.moved.count
-                    if let line = summary.keptNotice(source: source.label) { kept.append(line) }
+                    if let line = summary.keptNotice(source: source.label) {
+                        kept.append(line)
+                        retryKept(from: source.id, to: target.id)
+                    }
                 }
                 showToast(MoveAllResult.summary(count: moved, target: target.label))
                 notice = kept.isEmpty ? nil : kept.joined(separator: "\n")
                 if snapshot?.accounts.first(where: { $0.id == target.id })?.historyPendingReload == true {
+                    handoffStatus = "Loading newer conversations in \(target.label)…"
                     if await loadNewerHistory(target, resume: true) == nil {
                         let later = "\(target.label) lists newer conversations after it reloads: choose Reload shared history… in its ··· menu when nothing is running there."
                         notice = [notice, later].compactMap { $0 }.joined(separator: "\n")
@@ -549,7 +601,7 @@ final class AppModel: ObservableObject {
 
     /// After a switch, hand the source's other idle conversations over as well.
     private func carryOver(from source: Account, to target: Account) async {
-        handoffStatus = "Moving \(source.label)'s other conversations…"
+        handoffStatus = "Moving \(source.label)’s other conversations…"
         do {
             let payload = try JSONSerialization.data(withJSONObject: ["source": source.id, "target": target.id])
             let result = try await bridge.request("desktop-move-all", payload: payload)
@@ -557,18 +609,24 @@ final class AppModel: ObservableObject {
             if let summary = result.moveAll {
                 showToast(summary.afterSwitch(target: target.label))
                 notice = summary.keptNotice(source: source.label)
+                if !summary.kept.isEmpty { retryKept(from: source.id, to: target.id) }
             } else {
                 showToast("Now in \(target.label)")
             }
         } catch {
             showToast("Now in \(target.label)")
-            notice = "The conversation moved, but \(source.label)'s other conversations stayed: \(error.localizedDescription)"
+            notice = "The conversation moved, but \(source.label)’s other conversations stayed: \(error.localizedDescription)"
+        }
+        if snapshot?.accounts.first(where: { $0.id == target.id })?.historyPendingReload == true {
+            let later = "\(target.label) lists newer conversations after it reloads: choose Reload shared history… in its ··· menu when nothing is running there."
+            notice = [notice, later].compactMap { $0 }.joined(separator: "\n")
         }
     }
 
     func moveConversation(to target: Account) {
         guard !isPreview, let source = currentDesktopAccount, source.id != target.id else { return }
-        Task { _ = await handoff(from: source, to: target) }
+        // An explicit one-conversation move leaves the account's other conversations where they are.
+        Task { _ = await handoff(from: source, to: target, carryOthers: false) }
     }
 
     func firstDesktopHandoff() {
@@ -580,7 +638,8 @@ final class AppModel: ObservableObject {
         Task { _ = await handoff(from: source, to: target) }
     }
 
-    private func handoff(from source: Account, to target: Account, automatic: Bool = false) async -> HandoffOutcome {
+    private func handoff(from source: Account, to target: Account, automatic: Bool = false,
+                         carryOthers: Bool = true) async -> HandoffOutcome {
         guard !handoffInProgress, !isBusy else { return .waiting }
         // Every entry point (button, account menu, automatic) stops here before opening the
         // other app when this move involves an unchecked Claude build; the panel's notice says why.
@@ -649,13 +708,32 @@ final class AppModel: ObservableObject {
                     let preflight = try JSONSerialization.data(withJSONObject: ["source": source.id, "target": target.id])
                     snapshot = try await bridge.request("desktop-handoff-preflight", payload: preflight)
                 }
-                // A destination that never loaded this conversation imports it, and Claude's
-                // import drops the effort and turns Bypass into Accept edits. After a reload it
-                // opens Relay's copy, which keeps them.
-                handoffStatus = "Loading newer conversations in \(target.label)…"
-                if let reopened = await loadNewerHistory(destination, resume: false), let reopenedPid = reopened.desktopPid {
-                    destination = reopened
-                    pid = reopenedPid
+                let check = try JSONSerialization.data(withJSONObject: ["id": target.id])
+                let blockers = try await bridge.request("desktop-reload-blockers", payload: check).reloadBlockers ?? []
+                if blockers.isEmpty {
+                    // A destination that never loaded this conversation imports it, and Claude's
+                    // import drops the effort and turns Bypass into Accept edits. After a reload it
+                    // opens Relay's copy, which keeps them.
+                    handoffStatus = "Loading newer conversations in \(target.label)…"
+                    do {
+                        _ = try await relaunch(destination, resume: false)
+                    } catch let failure as BridgeError {
+                        if case .waiting = failure { throw failure }  // Claude's quit prompt is still on screen.
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {}
+                    // Carry on with whichever copy of the app is running now; open it again if the old one quit.
+                    snapshot = try await bridge.request("desktop-refresh")
+                    var current = snapshot?.accounts.first(where: { $0.id == target.id })
+                    if current?.desktopPid.flatMap({ NSRunningApplication(processIdentifier: $0) }) == nil {
+                        snapshot = try await bridge.request("desktop-open", payload: opening)
+                        current = snapshot?.accounts.first(where: { $0.id == target.id })
+                    }
+                    guard let current, let currentPid = current.desktopPid, try await waitUntilSignedIn(current) else {
+                        throw BridgeError.message("Claude could not open \(target.label) again. Try its Open button.")
+                    }
+                    destination = current
+                    pid = currentPid
                 }
             }
             handoffStatus = "Moving to \(target.label)…"
@@ -708,21 +786,29 @@ final class AppModel: ObservableObject {
                 let status = try JSONSerialization.data(withJSONObject: ["id": transaction.id])
                 let saved = try await bridge.request("desktop-import-status", payload: status)
                 snapshot = saved
-                if saved.handoff?.settingsReady != true {
+                if saved.handoff?.settingsReady != true, SettingsRepair.needsEffort(saved.handoff?.settingsMismatch) {
                     handoffStatus = "Restoring conversation settings…"
                     try await desktopAccess.restoreEffort(destination, sessionID: transaction.nativeSessionId, effort: effort)
                 }
             }
             var settingsSaved = false
+            var mismatch: [String]?
             for _ in 0..<40 {
                 if cancelRequested { throw CancellationError() }
                 let status = try JSONSerialization.data(withJSONObject: ["id": transaction.id])
                 let result = try await bridge.request("desktop-import-status", payload: status)
                 snapshot = result
+                mismatch = result.handoff?.settingsMismatch
                 if result.handoff?.settingsReady == true { settingsSaved = true; break }
                 try await Task.sleep(for: .milliseconds(200))
             }
-            guard settingsSaved else { throw BridgeError.message("Claude hasn’t saved the conversation settings yet. Your original session is still available.") }
+            guard settingsSaved else {
+                if SettingsRepair.needsPermissionMode(mismatch) {
+                    throw BridgeError.message(SettingsRepair.permissionMessage(mode: transaction.permissionMode,
+                        target: target.label, title: source.selectedTitle))
+                }
+                throw BridgeError.message("Claude hasn’t saved the conversation settings yet. Your original session is still available.")
+            }
             if cancelRequested { throw CancellationError() }
             canCancelHandoff = false
             handoffStatus = "Finishing the switch…"
@@ -753,7 +839,7 @@ final class AppModel: ObservableObject {
             disconnectedRemote = false
             automaticFailures = 0
             rejectedDestinations = [:]
-            await carryOver(from: source, to: target)
+            if carryOthers { await carryOver(from: source, to: target) } else { showToast("Now in \(target.label)") }
             return .moved
         } catch {
             let failure = error
@@ -792,7 +878,7 @@ final class AppModel: ObservableObject {
                 }
                 automaticFailures = 0
                 rejectedDestinations = [:]
-                await carryOver(from: source, to: target)
+                if carryOthers { await carryOver(from: source, to: target) } else { showToast("Now in \(target.label)") }
                 return .moved
             }
             guard owner == .source else {
@@ -816,8 +902,13 @@ final class AppModel: ObservableObject {
             else if case BridgeError.waiting = failure {
                 if let remoteRecoveryIssue { self.error = remoteRecoveryIssue }
                 else if !automatic {
-                    self.error = failure.localizedDescription
-                    waitingSwitch = (source.id, target.id)
+                    let message = failure.localizedDescription
+                    self.error = message
+                    // Only a wait the read-only checks can see again is rechecked; others stay until the next try.
+                    let reproduced = await preflightWait(source: source.id, target: target.id) == message
+                    waitingSwitch = reproduced ? WaitingSwitch(source: source.id, target: target.id, message: message) : nil
+                } else {
+                    automaticWait = failure.localizedDescription
                 }
                 return .waiting
             }

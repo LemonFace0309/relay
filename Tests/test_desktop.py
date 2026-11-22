@@ -1082,6 +1082,25 @@ class DesktopTests(unittest.TestCase):
             self.assertIn(self.store.account("default")["label"], str(caught.exception))
         self.assertFalse(self.store.guard_path.exists())
 
+    def test_messages_for_an_untitled_conversation_do_not_quote_a_placeholder(self):
+        self.store.mutate(lambda s: [a.update(unsentDraft=a["id"] == "default") for a in s["accounts"]])
+        with patch("desktop._title_for_cli", return_value=None):
+            with self.assertRaises(RelayError) as caught:
+                self.prepare()
+        self.assertTrue(str(caught.exception).startswith("This conversation has unsent text in "))
+        self.assertNotIn("“This conversation”", str(caught.exception))
+
+    def test_an_unreadable_saved_record_does_not_break_the_title_lookup(self):
+        from desktop import _title_for_cli
+        broken = (self.original / "claude-code-sessions" / self.account_uuid / str(uuid.uuid4())
+                  / ("local_" + self.cli_id + ".json"))
+        broken.parent.mkdir(parents=True)
+        broken.write_text("{not json")
+        # With nothing selected, the lookup tries "local_<cli>" next; a broken file there must not raise.
+        self.store.mutate(lambda s: [a.update(selectedSessionId=None) for a in s["accounts"] if a["id"] == "default"])
+        title = _title_for_cli(self.store.account("default"), self.cli_id)
+        self.assertTrue(title is None or isinstance(title, str))
+
     def test_destination_draft_in_another_conversation_does_not_block(self):
         # Claude saves drafts per conversation, so the destination's reload keeps this one.
         other = "local_" + str(uuid.uuid4())

@@ -71,7 +71,7 @@ struct PopoverView: View {
                             .buttonStyle(.bordered).buttonBorderShape(.roundedRectangle(radius: 6))
                             .controlSize(.regular).disabled(model.isBusy || HandoffGate.blockedByUnvalidatedClaude(snapshot,
                                 source: model.currentDesktopAccount?.id ?? "", target: target.id))
-                            .help("Move the saved conversation from \(model.currentDesktopAccount?.label ?? "the current account") to \(target.label)")
+                            .help("Move the conversation on screen from \(model.currentDesktopAccount?.label ?? "the current account") to \(target.label), then its other idle conversations")
                             if let title = model.currentDesktopAccount?.selectedTitle {
                                 // A switch moves the conversation in front; name it before you click.
                                 Text("Moves “\(title)”")
@@ -182,7 +182,9 @@ struct PopoverView: View {
                     rename: { model.rename(account) }, remove: { model.remove(account) },
                     reloadHistory: { model.reloadHistory(account) },
                     switchHere: { model.moveConversation(to: account) },
-                    canMoveAll: account.isReady && snapshot.accounts.contains { $0.id != account.id && $0.isReady },
+                    canMoveAll: account.isReady && snapshot.accounts.contains { $0.id != account.id && $0.desktopProfileDir != nil }
+                        && !snapshot.accounts.contains { $0.id != account.id &&
+                            HandoffGate.blockedByUnvalidatedClaude(snapshot, source: $0.id, target: account.id) },
                     moveAll: { model.moveAll(to: account) },
                     reviewContinuity: { model.closePopover?(); model.showPreferences?() })
                     .disabled(model.isBusy)
