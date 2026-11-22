@@ -156,6 +156,18 @@ explicitly requested starting it. Later editing sessions continue separately.
 Artifact links and saved monitor checkpoints remain; live comment-reply workers
 were not republished or represented as migrated.
 
+## 0.3.5: what 23 Nov 2026 showed, and what is checked
+
+Live findings that led to 0.3.5, from the two real accounts on Claude Desktop 6.28899.6 and engine 2.1.330:
+
+- **Running work.** Claude Code's session file says `idle` between turns while background commands it started are still running, and nothing in the window's controls labelled them. A 0.3.4 switch stopped the "Share workout to Pathlete feature planning" engine. Claude recorded its two background commands as `killed`, the move then cancelled on the shutdown's `queue-operation` rows, and the conversation's pending follow-up was lost.
+- **What a Bash call looks like.** Every Bash tool call, foreground or background, is a direct child shell of its engine started from `~/.claude/shell-snapshots/`, and it holds its output file in `/private/tmp/claude-<uid>/<project>/<session>/tasks/` open while it runs. An in-process background agent holds no file open.
+- **Imports.** Claude's import drops the effort level and turns Bypass permissions into Accept edits, and keeps Bypass only when `bypassChosenInApp` is true. A running app lists only the conversations it loaded at launch.
+- **Drafts.** Claude saves drafts per conversation in Local Storage (`composer-draft:epitaxy-local_<id>`).
+- **Accessibility in a background window.** Presses on a background Claude window's web pop-ups (the Usage control) did nothing. Escape keys posted to that app opened its Rewind dialog. The effort, permission-mode and usage-dialog automation therefore waits for a probe with the window in front.
+
+Automated: the Python suite is 316 tests (new: `Tests/test_engine_work.py`, the running-work, draft, move-all, reload-blocker and Bypass cases in `Tests/test_desktop.py`). The Swift suite is 65 tests (new: `SwitchHoldTests`). The stand-in engine in the desktop tests is a compiled native binary named `claude` that launchd adopts. A copied system binary is killed at launch, and a direct child lingers as a zombie that `kill(pid, 0)` still reports alive.
+
 ## Automated and native coverage
 
 The full current suites passed **259 Python + 54 Swift = 313 tests**. An earlier
