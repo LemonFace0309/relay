@@ -142,3 +142,34 @@ private func routingUsage(_ percentage: Double, now: Date, stale: Bool = false) 
     #expect(!LaunchIntent.opensWorkspace(arguments: ["--show"], loginItem: false))
     #expect(!LaunchIntent.opensWorkspace(arguments: ["--preview", "five"], loginItem: false))
 }
+
+@Test func panelReadsTheSwitchTargetAndVersionNoticeFromLocalState() throws {
+    // The panel re-reads state.json every 3 seconds; both values must survive that path.
+    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let state = #"{"accounts":[{"id":"a","label":"First","configDir":"/tmp/a","loggedIn":true,"selectedSessionId":"local_1","selectedTitle":"Remote relay service"}],"automaticSwitching":false,"automaticSwitchingPaused":true,"desktopVersionIssue":"Claude 6.29001.1 hasn’t been checked with Relay yet."}"#
+    try Data(state.utf8).write(to: directory.appending(path: "state.json"))
+    let snapshot = try Snapshot.load(directory: directory)
+    #expect(snapshot.accounts.first?.selectedTitle == "Remote relay service")
+    #expect(snapshot.desktopVersionIssue?.contains("6.29001.1") == true)
+    #expect(snapshot.automaticSwitchingPaused == true)
+}
+
+@Test func unvalidatedClaudeBlocksOnlyMovesThatInvolveIt() throws {
+    // Account C is closed on an unchecked copy; A and B must still be able to switch.
+    let json = #"{"accounts":[{"id":"a","label":"A","configDir":"/tmp/a","loggedIn":true,"desktopVersionValidated":true},{"id":"b","label":"B","configDir":"/tmp/b","loggedIn":true,"desktopVersionValidated":true},{"id":"c","label":"C","configDir":"/tmp/c","loggedIn":true,"desktopVersionValidated":false}],"automaticSwitching":false,"usage":{},"runs":[],"claudeInstalled":true,"root":"/tmp","desktop":{"version":"6.28899.6","versionValidated":true,"accessibilityEnabled":true,"handoffVerified":true,"integrationInstalled":true}}"#
+    var snapshot = try JSONDecoder().decode(Snapshot.self, from: Data(json.utf8))
+    #expect(!HandoffGate.blockedByUnvalidatedClaude(snapshot, source: "a", target: "b"))
+    #expect(HandoffGate.blockedByUnvalidatedClaude(snapshot, source: "a", target: "c"))
+    #expect(HandoffGate.blockedByUnvalidatedClaude(snapshot, source: "c", target: "b"))
+    snapshot.desktop?.versionValidated = false
+    #expect(HandoffGate.blockedByUnvalidatedClaude(snapshot, source: "a", target: "b"))
+}
+
+@Test func switchlessClaudeSkipsTheRemoteControlSwitch() throws {
+    let account = try JSONDecoder().decode(Account.self, from: Data(#"{"id":"a","label":"A","configDir":"/tmp/a","loggedIn":true,"remoteControlMethod":"log"}"#.utf8))
+    #expect(!account.readsRemoteControlSwitch)
+    let older = try JSONDecoder().decode(Account.self, from: Data(#"{"id":"b","label":"B","configDir":"/tmp/b","loggedIn":true,"remoteControlMethod":"switch"}"#.utf8))
+    #expect(older.readsRemoteControlSwitch)
+}

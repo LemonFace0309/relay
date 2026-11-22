@@ -48,7 +48,7 @@ Live processes, prompt caches and unsent drafts cannot migrate as files. Shared 
 
 Artifact links and saved monitor checkpoints can remain in history even when Claude cannot restart their automatic comment-reply workers in the other account. Those live workers are not portable conversation state. Relay does not republish artifacts or enable automatic replies during a move.
 
-The adapter is guarded to inspected Claude versions **5.11492.5**, **6.6395.1** and **6.28899.2**. New versions require validation. For 6.28899.2 (added in 0.3.3), the View → Reload menu was inspected, and the first live move is the final check. Remote Control handling stays limited to 6.6395.1.
+The adapter is guarded to inspected Claude versions **5.11492.5**, **6.6395.1**, **6.28899.2** and **6.28899.6**, plus later patch releases of those builds (for example 6.28899.9). A new build still requires validation; until then Relay shows a notice, disables Switch and pauses shared history instead of failing silently. For 6.28899.2 (added in 0.3.3), the View → Reload menu was inspected, and the first live move is the final check. For 6.28899.6 (added in 0.3.4), the session records it writes were compared with older ones (no new or missing keys Relay reads); its first live move is the final check. Remote Control handling stays limited to 6.6395.1.
 
 Each extra account uses an unmodified, signature-verified local copy of the official Claude app. APFS initially shares its disk blocks. Private profiles pin their own updater configuration because Claude’s native updater can drop the profile argument on relaunch. The original app keeps its normal update behavior. Relay also closes a Relay-owned app copy that relaunches outside its expected profile.
 
@@ -79,6 +79,14 @@ Requires Apple Silicon, macOS 14+, Swift 6.2+, and Python 3 from Xcode Command L
     /usr/bin/python3 -m unittest discover -s Tests -v
     swift test --build-system native --scratch-path ../../work/swift-native
     scripts/build.sh
+
+Before trusting a new Claude Code or Claude Desktop version with real moves, rehearse one on a private copy of real data. The script copies one conversation's records, transcript and Relay state into a temporary folder, runs Relay's real preflight, prepare, import and commit there with stand-in engine processes, and deletes the folder afterwards. `--flush` takes a JSON list of the rows the stopping engine should append; `--return-trip` moves the conversation back as well:
+
+    /usr/bin/python3 -B scripts/rehearse_move.py SOURCE_ACCOUNT TARGET_ACCOUNT CLI_SESSION_ID --return-trip
+
+Shared history has the same kind of rehearsal. It copies both apps' complete conversation lists and Relay's sync record into a temporary folder, runs the real sync with both apps open and then as if reopened, and checks that every conversation is in both accounts with its title and that only Relay-made copies changed. Conversations in folders of other accounts that once signed in to either app are shared too, read-only:
+
+    /usr/bin/python3 -B scripts/rehearse_history.py [--restore-deleted]
 
 The build uses a local Apple Development signing identity when available, otherwise ad hoc signing. This is a personal build, not a notarized public release. Build products go to work/ and Claude Relay.zip goes beside this source folder. An extensionless signing stage avoids File Provider metadata interfering with signing in Documents.
 

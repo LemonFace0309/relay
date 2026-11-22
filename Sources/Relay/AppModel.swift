@@ -455,9 +455,19 @@ final class AppModel: ObservableObject {
             rejectedDestinations[target.id] = Date().addingTimeInterval(120)
             if automaticFailures >= max(2, snapshot.accounts.count - 1) {
                 let reason = error ?? "The switch didn’t finish."
-                await perform("automatic", values: ["enabled": false])
-                error = reason + "\nAutomatic switching is paused. Try a manual switch."
+                // "paused" lets the engine turn it back on after the next successful move.
+                await perform("automatic", values: ["enabled": false, "paused": true])
+                error = reason + "\nAutomatic switching is paused. It turns back on after your next successful switch to an account with usage left."
             }
+        }
+    }
+
+    /// Developer probe for a Claude UI change; see DesktopAccess.probeRemoteControl.
+    func probeRemoteControl(accountID: String, sessionID: String) {
+        Task {
+            for _ in 0..<40 where snapshot == nil { try? await Task.sleep(for: .milliseconds(250)) }
+            guard let account = snapshot?.accounts.first(where: { $0.id == accountID }) else { return }
+            await desktopAccess.probeRemoteControl(account, expectedSessionID: sessionID)
         }
     }
 
@@ -477,6 +487,11 @@ final class AppModel: ObservableObject {
 
     private func handoff(from source: Account, to target: Account, automatic: Bool = false) async -> HandoffOutcome {
         guard !handoffInProgress, !isBusy else { return .waiting }
+        // Every entry point (button, account menu, automatic) stops here before opening the
+        // other app when this move involves an unchecked Claude build; the panel's notice says why.
+        if let snapshot, HandoffGate.blockedByUnvalidatedClaude(snapshot, source: source.id, target: target.id) {
+            return .waiting
+        }
         handoffInProgress = true
         cancelRequested = false
         canCancelHandoff = true
@@ -521,7 +536,9 @@ final class AppModel: ObservableObject {
                     throw BridgeError.message("Open the source Code conversation before switching accounts.")
                 }
                 sourceNativeID = nativeID
-                reconnectRemote = try await desktopAccess.remoteControlState(source, sessionID: nativeID)
+                // Claude 6.28899.x hides this switch; the engine checks its Remote Control log instead.
+                reconnectRemote = source.readsRemoteControlSwitch
+                    ? try await desktopAccess.remoteControlState(source, sessionID: nativeID) : false
                 if reconnectRemote {
                     handoffStatus = "Reconnecting Remote Control…"
                     disconnectedRemote = true
@@ -556,7 +573,9 @@ final class AppModel: ObservableObject {
                 handoffStatus = "Refreshing shared tools…"
                 // Only this guarded, idle destination SDK is refreshed. Other
                 // conversations and both Claude applications keep running.
-                try await desktopAccess.setRemoteControl(destination, sessionID: transaction.nativeSessionId, enabled: false)
+                if destination.readsRemoteControlSwitch {
+                    try await desktopAccess.setRemoteControl(destination, sessionID: transaction.nativeSessionId, enabled: false)
+                }
                 try await recordHandoffObservation([source, destination])
                 let refresh = try JSONSerialization.data(withJSONObject: ["id": transaction.id])
                 snapshot = try await bridge.request("desktop-refresh-target-tools", payload: refresh)
@@ -597,7 +616,8 @@ final class AppModel: ObservableObject {
             handoffStatus = "Finishing the switch…"
             if snapshot?.remoteAccess != nil {
                 guard let sourceNativeID else { throw BridgeError.message("The original conversation changed during the switch.") }
-                guard try await desktopAccess.remoteControlState(source, sessionID: sourceNativeID) == false else {
+                if source.readsRemoteControlSwitch,
+                   try await desktopAccess.remoteControlState(source, sessionID: sourceNativeID) != false {
                     throw BridgeError.waiting("Remote Control reconnected in the source account. Relay kept it open.")
                 }
                 try await recordHandoffObservation([source, destination])
@@ -611,7 +631,7 @@ final class AppModel: ObservableObject {
             activeAccountID = target.id
             do { snapshot = try await bridge.request("desktop-verified") }
             catch { self.error = "The conversation moved to \(target.label). Refresh Relay to finish verifying automatic switching." }
-            if sourceNativeID != nil {
+            if sourceNativeID != nil, destination.readsRemoteControlSwitch {
                 do {
                     try await desktopAccess.setRemoteControl(destination, sessionID: transaction.nativeSessionId, enabled: reconnectRemote)
                 } catch {
@@ -619,6 +639,8 @@ final class AppModel: ObservableObject {
                 }
             }
             disconnectedRemote = false
+            automaticFailures = 0
+            rejectedDestinations = [:]
             showToast("Now in \(target.label)")
             return .moved
         } catch {
@@ -648,6 +670,7 @@ final class AppModel: ObservableObject {
                 activeAccountID = target.id
                 self.error = "The conversation moved to \(target.label). Refresh Relay to finish verifying the switch."
                 if let destination = recovered?.accounts.first(where: { $0.id == target.id }),
+                   destination.readsRemoteControlSwitch,
                    let journal = recovered?.handoff, sourceNativeID != nil {
                     do {
                         try await desktopAccess.setRemoteControl(destination, sessionID: journal.nativeSessionId, enabled: reconnectRemote)
@@ -655,12 +678,16 @@ final class AppModel: ObservableObject {
                         self.error = "The conversation moved to \(target.label). Review Remote Control in that Claude window."
                     }
                 }
+                automaticFailures = 0
+                rejectedDestinations = [:]
                 showToast("Now in \(target.label)")
                 return .moved
             }
             guard owner == .source else {
                 disconnectedRemote = false
-                self.error = "Relay couldn’t confirm the conversation’s account. Refresh Relay before continuing."
+                // Show the underlying failure; this message used to hide it.
+                let cause = failure is CancellationError ? "" : " Last error: " + failure.localizedDescription
+                self.error = "Relay couldn’t confirm the conversation’s account. Refresh Relay before continuing." + cause
                 return .waiting
             }
             if recoveryID != nil, let resume = transactionSessionID ?? recovered?.handoff?.sessionId,
@@ -722,7 +749,7 @@ final class AppModel: ObservableObject {
                 }
                 activeAccountID = accountID
                 closePopover?()
-                if let restore = recovered.handoff?.sourceRemoteWasEnabled,
+                if let restore = recovered.handoff?.sourceRemoteWasEnabled, account.readsRemoteControlSwitch,
                    let sessionID = owner == .source ? recovered.handoff?.sourceNativeSessionId : recovered.handoff?.nativeSessionId {
                     do { try await desktopAccess.setRemoteControl(account, sessionID: sessionID, enabled: restore) }
                     catch { self.error = "Returned to \(account.label). Review Remote Control in the saved conversation." }
@@ -754,7 +781,9 @@ final class AppModel: ObservableObject {
         let time = Date().timeIntervalSince1970
         var accounts: [[String: Any]] = [
             ["id": "personal", "label": "Personal", "configDir": "/preview/personal", "loggedIn": true,
-             "email": "charles@example.com", "subscriptionType": "max", "plan": "Max"],
+             "email": "charles@example.com", "subscriptionType": "max", "plan": "Max",
+             "selectedSessionId": "local_770bd673-2f91-44b0-a26f-724777aaca7c",
+             "selectedTitle": "Remote relay service on Mac mini"],
             ["id": "studio", "label": "Studio", "configDir": "/preview/studio", "loggedIn": scenario != "connect",
              "email": "studio@example.com", "subscriptionType": "max", "plan": "Max"]
         ]
@@ -785,6 +814,13 @@ final class AppModel: ObservableObject {
             "desktop": ["accessibilityEnabled": scenario != "permission",
                         "handoffVerified": scenario != "unverified",
                         "integrationInstalled": true]]
+        if scenario == "paused" {
+            object["automaticSwitching"] = false
+            object["automaticSwitchingPaused"] = true
+        }
+        if scenario == "update" {
+            object["desktopVersionIssue"] = "Claude 6.29001.1 hasn’t been checked with Relay yet, so moves and shared history are paused until Relay is updated. Your conversations are safe."
+        }
         if scenario == "switching" {
             object["handoff"] = ["id": "preview", "phase": "preparing", "sessionId": "770bd673-2f91-44b0-a26f-724777aaca7c",
                 "nativeSessionId": "local_770bd673-2f91-44b0-a26f-724777aaca7c", "source": "personal", "target": "studio"]

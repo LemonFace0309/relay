@@ -17,6 +17,11 @@ public struct Account: Codable, Identifiable, Sendable, Equatable {
     public var desktopObserved: Bool?
     public var desktopAccountUuid: String?
     public var selectedSessionId: String?
+    public var selectedTitle: String?
+    public var desktopVersionValidated: Bool?
+    /// "log" when this Claude hides its per-conversation Remote Control switch.
+    public var remoteControlMethod: String?
+    public var readsRemoteControlSwitch: Bool { remoteControlMethod != "log" }
     public var backgroundWork: Bool?
     public var desktopIsolationError: Bool?
     public var desktopVersion: String?
@@ -146,6 +151,8 @@ public struct Snapshot: Codable, Sendable {
     public var launchNeedsReady: Bool?
     public var sharedTools: SharedToolsStatus?
     public var remoteAccess: RemoteAccessPolicy?
+    public var desktopVersionIssue: String?
+    public var automaticSwitchingPaused: Bool?
 
     public var connectedCount: Int { accounts.filter(\.isReady).count }
     public var activeRuns: [SessionRun] { runs.filter(\.isActive) }
@@ -184,6 +191,7 @@ public struct Snapshot: Codable, Sendable {
 
 public struct DesktopCapabilities: Codable, Sendable {
     public var version: String?
+    public var versionValidated: Bool?
     public var accessibilityEnabled: Bool
     public var handoffVerified: Bool
     public var integrationInstalled: Bool
@@ -233,4 +241,13 @@ public struct DesktopHandoff: Codable, Sendable {
     public var importReady: Bool?
     public var targetToolsNeedRefresh: Bool?
     public var settingsReady: Bool?
+}
+
+public enum HandoffGate {
+    /// A move needs the Claude app in Applications, the source and the target on checked builds.
+    /// Unknown (unreadable) versions don't block here; prepare decides and explains.
+    public static func blockedByUnvalidatedClaude(_ snapshot: Snapshot, source: String, target: String) -> Bool {
+        if snapshot.desktop?.versionValidated == false { return true }
+        return snapshot.accounts.contains { [source, target].contains($0.id) && $0.desktopVersionValidated == false }
+    }
 }

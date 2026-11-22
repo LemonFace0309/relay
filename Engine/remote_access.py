@@ -8,16 +8,67 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
+import subprocess
 import time
 import uuid
 
-from storage import RelayError, atomic_json, finite_number, locked, process_alive
+from storage import RelayError, atomic_json, finite_number, locked, process_alive, read_json
 
 
 SCHEMA_VERSION = 1
 DESKTOP_PREFERENCE = "ccRemoteControlDefaultEnabled"
 VERIFIED_DESKTOP_VERSIONS = {"6.6395.1"}
 OBSERVATION_MAX_AGE = 5
+# Claude 6.28899.x hides each conversation's Remote Control switch from Accessibility and ignores
+# presses on it, so its own Remote Control log decides instead (see assert_handoff_safe).
+REMOTE_CONTROL_LOG = Path.home() / "Library/Logs/Claude/remote-control.log"
+_STATE_LINE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:\.\d+)? \[\w+\] state \S+ → \S+ .*\bsessions=(\d+)\b")
+
+
+def switch_readable(account):
+    """Claude builds whose per-conversation Remote Control switch Relay can read and set."""
+    return account.get("desktopVersion") in VERIFIED_DESKTOP_VERSIONS
+
+
+def _process_start(pid):
+    if type(pid) is not int:
+        return None
+    try:
+        output = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "lstart="], capture_output=True, text=True,
+                                env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"}, timeout=3).stdout
+        return time.mktime(time.strptime(" ".join(output.split()), "%a %b %d %H:%M:%S %Y"))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def _logged_remote_sessions(since, limit=512 * 1024):
+    """Connected Remote Control sessions in Claude's latest state line, if written since `since`."""
+    try:
+        with REMOTE_CONTROL_LOG.open("rb") as stream:
+            stream.seek(0, 2)
+            stream.seek(max(0, stream.tell() - limit))
+            lines = stream.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        match = _STATE_LINE.match(line)
+        if match:
+            stamp = time.mktime(time.strptime(match.group(1), "%Y-%m-%d %H:%M:%S"))
+            return int(match.group(2)) if since is not None and stamp >= since else None
+    return None
+
+
+def _steered_from_phone(account):
+    """Claude's own flag for a conversation currently driven by a remote client."""
+    root = Path(account.get("desktopProfileDir", "")) / "claude-code-sessions" / str(account.get("desktopAccountUuid"))
+    for path in root.glob("*/" + str(account.get("selectedSessionId")) + ".json"):
+        try:
+            record = read_json(path, {})
+        except RelayError:
+            return True
+        return isinstance(record, dict) and record.get("steeredByRemoteClient") is True
+    return False
 
 
 def _account(store, value):
@@ -279,6 +330,20 @@ def status(store, account=None, *, now=None):
 def assert_handoff_safe(store, account, *, now=None):
     """Require verified Remote Control off immediately before preparing/committing."""
     account = _account(store, account)
+    if account.get("desktopVersion") and not switch_readable(account):
+        # The log cannot say which app wrote a line, so it only counts when exactly one running
+        # app relies on it, and only for lines written since that app started.
+        switchless = [a for a in store.state()["accounts"]
+                      if a.get("desktopPid") and a.get("desktopVersion") and not switch_readable(a)]
+        sessions = (_logged_remote_sessions(_process_start(account.get("desktopPid")))
+                    if len(switchless) == 1 and switchless[0]["id"] == account["id"] else None)
+        if sessions is None:
+            raise RelayError("Relay couldn’t confirm that no phone is connected through Remote Control. "
+                             "Relay kept the source conversation open.", retryable=True)
+        if sessions > 0 or _steered_from_phone(account):
+            raise RelayError("A phone is connected through Remote Control. Disconnect it in the Claude app, "
+                             "then switch again. Relay kept the source conversation open.", retryable=True)
+        return
     runtime = _runtime(account, time.time() if now is None else now)
     if runtime["state"] in {"connected", "connecting"}:
         raise RelayError("This conversation has Remote Control on. Turn it off in Claude before moving accounts. Relay kept the source conversation open.", retryable=True)

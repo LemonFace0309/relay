@@ -39,6 +39,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        let launchArguments = ProcessInfo.processInfo.arguments
+        if let index = launchArguments.firstIndex(of: "--probe-remote-control"), index + 2 < launchArguments.count {
+            model.probeRemoteControl(accountID: launchArguments[index + 1], sessionID: launchArguments[index + 2])
+        }
         if ProcessInfo.processInfo.arguments.contains("--dark") {
             NSApp.appearance = NSAppearance(named: .darkAqua)
         } else if model.isPreview {

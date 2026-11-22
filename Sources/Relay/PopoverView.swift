@@ -44,6 +44,11 @@ struct PopoverView: View {
                                 .disabled(model.isBusy || !model.desktopVerified)
                         }
                         .help(model.desktopVerified ? "Waits for the open local conversation to finish its turn before switching" : "Complete one switch below to enable automatic switching")
+                        if snapshot.automaticSwitchingPaused == true && !snapshot.automaticSwitching {
+                            Text("Paused after failed switches. It turns back on after your next successful switch to an account with usage left.")
+                                .font(.system(size: 11)).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     if model.isBusy, let status = model.handoffStatus {
                         HStack(spacing: 8) {
@@ -64,9 +69,24 @@ struct PopoverView: View {
                             }
                             .font(.system(size: 13, weight: .medium))
                             .buttonStyle(.bordered).buttonBorderShape(.roundedRectangle(radius: 6))
-                            .controlSize(.regular).disabled(model.isBusy)
+                            .controlSize(.regular).disabled(model.isBusy || HandoffGate.blockedByUnvalidatedClaude(snapshot,
+                                source: model.currentDesktopAccount?.id ?? "", target: target.id))
                             .help("Move the saved conversation from \(model.currentDesktopAccount?.label ?? "the current account") to \(target.label)")
+                            if let title = model.currentDesktopAccount?.selectedTitle {
+                                // A switch moves the conversation in front; name it before you click.
+                                Text("Moves “\(title)”")
+                                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                                    .lineLimit(1).truncationMode(.middle)
+                            }
                         }
+                    }
+                    if let issue = snapshot.desktopVersionIssue {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                            Text(issue).fixedSize(horizontal: false, vertical: true)
+                        }
+                        .font(.system(size: 12)).foregroundStyle(.primary)
+                        .accessibilityElement(children: .combine)
                     }
                     if let error = model.error {
                         HStack(alignment: .top, spacing: 8) {

@@ -4,6 +4,7 @@ Never reads cookies, OAuth caches, or Keychain items. Native UI/Apple Events liv
 """
 from __future__ import annotations
 import json
+import re
 import hashlib
 import os
 from pathlib import Path
@@ -17,7 +18,23 @@ import uuid
 from storage import (Store, RelayError, account_environment, atomic_json, identifier, locked,
                      process_alive, read_json, remaining)
 
-SUPPORTED_DESKTOP_VERSIONS = {"5.11492.5", "6.6395.1", "6.28899.2"}
+SUPPORTED_DESKTOP_VERSIONS = {"5.11492.5", "6.6395.1", "6.28899.2", "6.28899.6"}
+
+
+def desktop_version_supported(version):
+    """Accept a validated Claude build and its later patch releases.
+
+    Claude updates itself between builds; a patch release of a build whose
+    session records and UI were checked keeps working. A new build still
+    needs validation, and the snapshot explains why moves are paused.
+    """
+    if version in SUPPORTED_DESKTOP_VERSIONS:
+        return True
+    parts = version.split(".") if isinstance(version, str) else []
+    if len(parts) != 3 or not all(re.fullmatch(r"[0-9]+", part) for part in parts):
+        return False
+    return any(known.split(".")[:2] == parts[:2] and int(parts[2]) >= int(known.split(".")[2])
+               for known in SUPPORTED_DESKTOP_VERSIONS)
 APP = Path("/Applications/Claude.app")
 EXECUTABLE = APP / "Contents/MacOS/Claude"
 
@@ -76,9 +93,16 @@ def verify_handoff_transcript(transaction):
         appended = stream.read(1024 * 1024 + 1)
     if remaining_bytes or prefix.hexdigest() != expected.get("sha256") or len(appended) > 1024 * 1024:
         raise RelayError("The source conversation changed during handoff. Try again after Claude finishes.")
+    rejected = None
     try:
         rows = [json.loads(line) for line in appended.splitlines() if line.strip()]
-        valid = bool(rows) and all(_idle_transcript_metadata(row, transaction) for row in rows)
+        # An exit re-writes the auto-reply ledger; compare unsettled entries with the saved one.
+        baseline = (_last_ledger(path, expected["size"]) if any(isinstance(row, dict) and
+                    row.get("type") == "artifact-autoreact-ledger" for row in rows) else {})
+        # Check every row: a failing row can itself be a JSON null.
+        invalid = [row for row in rows if not _idle_transcript_metadata(row, transaction, baseline)]
+        valid = bool(rows) and not invalid
+        rejected = invalid[0] if invalid else None
         leaves = {row['leafUuid'] for row in rows if isinstance(row, dict) and
             row.get('type') == 'last-prompt' and 'leafUuid' in row} if valid else set()
         if valid and leaves:
@@ -86,10 +110,108 @@ def verify_handoff_transcript(transaction):
     except (ValueError, AttributeError, TypeError, RecursionError):
         valid = False
     if not valid:
-        raise RelayError("The source conversation changed during handoff. Try again after Claude finishes.")
+        raise RelayError("The source conversation changed during handoff%s. Try again after Claude finishes."
+            % _entry_hint(rejected))
 
 
-def _idle_transcript_metadata(row, transaction):
+def _version_issue(state):
+    """Explain an unvalidated Claude update instead of silently pausing moves and history."""
+    # Every account counts: history skips an unvalidated copy even while it is closed.
+    labels = {}
+    for account in state["accounts"]:
+        version = account.get("desktopVersion")
+        if isinstance(version, str) and version and not desktop_version_supported(version):
+            labels.setdefault(version, []).append(account.get("label") or account["id"])
+    main = state["desktop"].get("version")
+    if isinstance(main, str) and main and not desktop_version_supported(main):
+        labels.setdefault(main, [])
+    if not labels:
+        return None
+    version = sorted(labels)[0]
+    who = " (%s)" % ", ".join(labels[version]) if labels[version] else ""
+    return ("Claude %s%s hasn’t been checked with Relay yet, so moves involving it and its shared history "
+            "are paused until Relay is updated. Your conversations are safe." % (version, who))
+
+
+def _conversation_title(account, session_id):
+    """The name Claude's sidebar shows: the title, or the folder of an untitled chat."""
+    if not isinstance(session_id, str) or not session_id.startswith("local_"):
+        return None
+    try:
+        uuid.UUID(session_id.removeprefix("local_"))
+    except ValueError:
+        return None
+    if not account.get("desktopProfileDir") or not account.get("desktopAccountUuid"):
+        return None
+    root = Path(account["desktopProfileDir"]) / "claude-code-sessions" / account["desktopAccountUuid"]
+    for path in root.glob("*/" + session_id + ".json"):
+        try:
+            record = read_json(path, {})
+        except RelayError:
+            return None
+        if not isinstance(record, dict):
+            return None
+        title = record.get("title") if isinstance(record.get("title"), str) else ""
+        if not title.strip() and isinstance(record.get("cwd"), str):
+            title = Path(record["cwd"]).name
+        return title.strip()[:80] or None
+    return None
+
+
+_LINEAGE_ITEM = {"id": (str,), "type": (str,), "via": (str,)}
+_MONITOR_ENTRY = {"state": (str,), "title": (str,), "writtenAtMs": (int,)}
+_LEDGER_ENTRY = {"everBaselined": (bool,), "everHadThreads": (bool,), "savedAt": (int,),
+                 "stampHighWater": (str, type(None)), "threads": (list,), "turnTimestamps": (list,),
+                 "interrupted": (bool,)}
+
+
+def _shaped(value, shape):
+    """A dict whose keys are known and whose values have exactly the expected types."""
+    return isinstance(value, dict) and set(value) <= set(shape) and all(
+        type(item) in shape[key] for key, item in value.items())
+
+
+def _entry_hint(row):
+    """Name the native entry type that stopped a move, never its contents."""
+    kind = row.get("type") if isinstance(row, dict) else None
+    if isinstance(kind, str) and re.fullmatch(r"[a-z][a-z0-9-]{0,39}", kind):
+        return " (new “%s” entry)" % kind
+    return ""
+
+
+def _last_ledger(path, size, limit=8 * 1024 * 1024):
+    """Artifact entries of the last auto-reply ledger saved before size (searched from the end)."""
+    with path.open("rb") as stream:
+        end, carry = size, b""
+        while end > 0 and size - end < limit:
+            start = max(0, end - 1024 * 1024)
+            stream.seek(start)
+            lines = (stream.read(end - start) + carry).split(b"\n")
+            carry = lines.pop(0) if start > 0 else b""
+            for line in reversed(lines):
+                if b'"artifact-autoreact-ledger"' not in line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if (isinstance(row, dict) and row.get("type") == "artifact-autoreact-ledger" and
+                        isinstance(row.get("artifacts"), dict)):
+                    return row["artifacts"]
+            end = start
+    return {}
+
+
+def _settled_or_unchanged(entry, before):
+    """No pending comments or interrupted reply, or exactly the state already saved."""
+    if entry.get("threads", []) == [] and entry.get("turnTimestamps", []) == [] and \
+            entry.get("interrupted", False) is False:
+        return True
+    strip = lambda value: {k: v for k, v in value.items() if k != "savedAt"}
+    return isinstance(before, dict) and strip(entry) == strip(before)
+
+
+def _idle_transcript_metadata(row, transaction, ledger_baseline=None):
     """Only inspected native metadata can extend an idle handoff transcript."""
     if not isinstance(row, dict) or row.get("sessionId") != transaction["sessionId"]:
         return False
@@ -107,7 +229,14 @@ def _idle_transcript_metadata(row, transaction):
         "atis-latch": {"atis"},
         "mode": {"mode"},
         "permission-mode": {"permissionMode"},
-        "bridge-session": {"bridgeSessionId", "lastSequenceNum", "ownerAccountUuid", "ownerOrganizationUuid"},
+        "bridge-session": {"bridgeSessionId", "lastSequenceNum", "ownerAccountUuid", "ownerOrganizationUuid",
+            "noHistoryBackfill"},
+        "ai-title": {"aiTitle"},
+        "session-owner": {"accountUuid", "organizationUuid"},
+        "tools-used": {"tools"},
+        "artifact-comment-monitor": {"v", "artifacts"},
+        "artifact-autoreact-ledger": {"v", "accountUuid", "artifacts"},
+        "derived-from": {"v", "sessions"},
     }.get(kind)
     if fields is None or set(row) - fields - {"type", "sessionId"}:
         return False
@@ -121,8 +250,30 @@ def _idle_transcript_metadata(row, transaction):
         directory = row.get("relocatedCwd")
         return (isinstance(directory, str) and Path(directory).is_absolute() and
             Path(directory).resolve() == Path(transaction["cwd"]).resolve())
+    if kind == "tools-used":
+        tools = row.get("tools")
+        return isinstance(tools, list) and all(isinstance(tool, str) for tool in tools)
+    if kind in {"artifact-comment-monitor", "artifact-autoreact-ledger", "derived-from"}:
+        # Claude Code 2.1.32x flushes artifact watch state and session lineage on exit.
+        # Exact shapes only: pending comments or an interrupted auto-reply are activity.
+        if type(row.get("v")) is not int:
+            return False
+        if kind == "derived-from":
+            sessions = row.get("sessions")
+            return isinstance(sessions, list) and all(_shaped(item, _LINEAGE_ITEM) for item in sessions)
+        if kind == "artifact-autoreact-ledger" and not isinstance(row.get("accountUuid"), str):
+            return False
+        artifacts = row.get("artifacts")
+        shape = _LEDGER_ENTRY if kind == "artifact-autoreact-ledger" else _MONITOR_ENTRY
+        if not isinstance(artifacts, dict) or not all(isinstance(key, str) for key in artifacts):
+            return False
+        if not all(_shaped(entry, shape) for entry in artifacts.values()):
+            return False
+        return kind != "artifact-autoreact-ledger" or all(
+            _settled_or_unchanged(entry, (ledger_baseline or {}).get(key)) for key, entry in artifacts.items())
     if kind != "cost-state":
-        return all(isinstance(value, str) if key != "lastSequenceNum" else type(value) is int
+        typed = {"lastSequenceNum": int, "noHistoryBackfill": bool}
+        return all(type(value) is typed[key] if key in typed else isinstance(value, str)
             for key, value in row.items() if key not in {"type", "sessionId"})
     return True
 
@@ -302,12 +453,23 @@ class DesktopStore(Store):
                     account["historyPendingReload"] = False
                 bundle = Path(executable).parents[2]
                 account["desktopVersion"] = desktop_version(bundle)
+                # None means unknown (unreadable); only a known unvalidated build blocks a move.
+                account["desktopVersionValidated"] = (desktop_version_supported(account["desktopVersion"])
+                                                      if account["desktopVersion"] else None)
+                # "log": this Claude hides its per-conversation Remote Control switch; the app skips
+                # the switch steps and the engine checks Claude's Remote Control log instead.
+                from remote_access import switch_readable
+                account["remoteControlMethod"] = (("switch" if switch_readable(account) else "log")
+                                                  if account["desktopVersion"] else None)
             state["desktop"]["version"] = desktop_version()
+            state["desktop"]["versionValidated"] = (desktop_version_supported(state["desktop"]["version"])
+                                                    if state["desktop"]["version"] else None)
+            state["desktopVersionIssue"] = _version_issue(state)
         self.mutate(update)
 
     def synchronize_history(self):
         from history import synchronize
-        if self.state()["desktop"].get("version") in SUPPORTED_DESKTOP_VERSIONS:
+        if desktop_version_supported(self.state()["desktop"].get("version")):
             synchronize(self)
 
     def snapshot(self):
@@ -405,6 +567,7 @@ class DesktopStore(Store):
                         account["desktopObserved"] = confirmed
                         account["loggedIn"] = confirmed
                     account["selectedSessionId"] = observation.get("sessionId")
+                    account["selectedTitle"] = _conversation_title(account, account["selectedSessionId"])
                     account["backgroundWork"] = observation.get("backgroundWork") is True
                     account["unsentDraft"] = observation.get("hasDraft") is True
                     if isinstance(observation.get("usage"), dict):
@@ -446,6 +609,8 @@ class DesktopStore(Store):
         if len(paths) != 1:
             raise RelayError("Relay could not identify the current account’s saved conversation.")
         record = read_json(paths[0], {})
+        if not isinstance(record, dict):
+            raise RelayError("Relay could not read this conversation’s saved record. It was kept intact.")
         cli_id = record.get("cliSessionId")
         if not cli_id:
             raise RelayError("This conversation has no saved local Claude Code session yet.")
@@ -509,7 +674,7 @@ class DesktopStore(Store):
         if source_remote_enabled is not None and type(source_remote_enabled) is not bool:
             raise RelayError('The original Remote Control setting could not be verified. No session was stopped.')
         self.reconcile_guard()
-        if desktop_version() not in SUPPORTED_DESKTOP_VERSIONS:
+        if not desktop_version_supported(desktop_version()):
             raise RelayError("This Claude app version has not been validated for desktop handoff. Automatic switching is off.")
         source, target = self.account(source_id), self.account(target_id)
         if not source or not target or source_id == target_id or not target.get("loggedIn") or target.get("duplicateOf"):
@@ -525,7 +690,7 @@ class DesktopStore(Store):
             if account.get("unsentDraft"):
                 raise RelayError("Send or clear the draft in %s before switching accounts." % account["label"], retryable=True)
             bundle = Path(account.get("desktopExecutable", str(EXECUTABLE))).parents[2]
-            if desktop_version(bundle) not in SUPPORTED_DESKTOP_VERSIONS:
+            if not desktop_version_supported(desktop_version(bundle)):
                 raise RelayError("One Claude profile has an unvalidated app version. Its conversation was kept open.")
             environment = read_json(Path(account["desktopProfileDir"]) / "ccd-environment-config.json", {})
             if environment.get("envVars") or environment.get("scopedEnvVars"):
@@ -651,10 +816,32 @@ class DesktopStore(Store):
             transaction.update(phase="complete", completedAt=time.time(), permittedConfig=target["configDir"])
             atomic_json(self.guard_path, transaction)
             self.save_session_guard(transaction)
-            self.mutate(lambda s: s.update(preferredAccountId=target["id"], workspace={
-                "accountId": target["id"], "nativeSessionId": transaction["nativeSessionId"],
-                "cliSessionId": transaction["sessionId"], "updatedAt": time.time()}))
+            target_limited = remaining(self.usages().get(target["id"], {}), time.time()) == 0
+
+            def finish(state):
+                state.update(preferredAccountId=target["id"], workspace={
+                    "accountId": target["id"], "nativeSessionId": transaction["nativeSessionId"],
+                    "cliSessionId": transaction["sessionId"], "updatedAt": time.time()})
+                # Relay paused automatic switching after failed attempts; a move
+                # that completes shows the cause is gone. A user's "off" stays off,
+                # and a move into an account at its limit must not bounce straight back.
+                if state.get("automaticSwitchingPaused") and not target_limited:
+                    state.pop("automaticSwitchingPaused")
+                    state["automaticSwitching"] = True
+            self.mutate(finish)
         return dict(self.snapshot(), handoff=transaction)
+
+    def set_automatic(self, enabled, paused=False):
+        if enabled and not self.state()["desktop"].get("handoffVerified"):
+            raise RelayError("Connect both accounts and complete the first handoff before enabling automatic switching.")
+
+        def update(state):
+            state["automaticSwitching"] = enabled is True
+            if enabled is not True and paused is True:
+                state["automaticSwitchingPaused"] = True
+            else:
+                state.pop("automaticSwitchingPaused", None)
+        self.mutate(update)
 
     def import_status(self, transaction_id):
         transaction = read_json(self.guard_path, {})
@@ -750,7 +937,10 @@ def guard_prompt(store, data):
             return "Relay couldn’t verify the shared history. Open Relay and refresh before continuing."
     if transaction.get("phase") == "preparing":
         return "Relay is moving this conversation. Wait a moment before sending another prompt."
-    if transaction.get("phase") in {"complete", "cancelled"} and str(config) != transaction.get("permittedConfig"):
+    if transaction.get("phase") == "cancelled" and str(config) != transaction.get("permittedConfig"):
+        return ("Relay didn’t finish moving this conversation, so it stays in your other Claude account. "
+                "Continue it there, or switch again from Relay.")
+    if transaction.get("phase") == "complete" and str(config) != transaction.get("permittedConfig"):
         return "This conversation continued in your other Claude account. Open that account from Relay to keep the history together."
     return None
 
@@ -804,9 +994,7 @@ def desktop_api(action, payload):
             raise RelayError("Complete and inspect a desktop handoff before enabling automatic switching.")
         store.mutate(lambda s: s["desktop"].update(handoffVerified=True))
     elif action == "automatic":
-        if payload.get("enabled") and not store.state()["desktop"].get("handoffVerified"):
-            raise RelayError("Connect both accounts and complete the first handoff before enabling automatic switching.")
-        store.mutate(lambda s: s.update(automaticSwitching=payload.get("enabled") is True))
+        store.set_automatic(payload.get("enabled") is True, paused=payload.get("paused") is True)
     elif action == "rename":
         label = str(payload.get("label", "")).strip()[:40]
         if label:

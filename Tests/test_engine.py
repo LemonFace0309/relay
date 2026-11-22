@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Engine"))
 import storage
@@ -82,6 +83,77 @@ class EngineTests(unittest.TestCase):
             "used_percentage": 25, "resets_at": time.time() + 40}}})
         self.store.write_usage(self.account(), {"model": {"display_name": "test"}})
         self.assertEqual(storage.read_json(self.store.usage / "a.json", {})["five_hour"]["used_percentage"], 25)
+
+    def usage(self):
+        return storage.read_json(self.store.usage / "a.json", {})
+
+    def test_one_window_reading_keeps_the_other_live_window(self):
+        # Claude's Usage control names one window at a time. A 5-hour reading
+        # must not erase a weekly limit that is still in force.
+        now = time.time()
+        self.store.write_usage(self.account(), {"rate_limits": {"seven_day": {
+            "used_percentage": 100, "resets_at": now + 3600}}})
+        self.store.write_usage(self.account(), {"rate_limits": {"five_hour": {
+            "used_percentage": 9, "resets_at": now + 600}}})
+        self.assertEqual(self.usage()["seven_day"]["used_percentage"], 100)
+        self.assertEqual(self.usage()["five_hour"]["used_percentage"], 9)
+
+    def test_one_window_reading_drops_an_expired_window(self):
+        now = time.time()
+        self.store.write_usage(self.account(), {"rate_limits": {"seven_day": {
+            "used_percentage": 100, "resets_at": now - 1}}})
+        self.store.write_usage(self.account(), {"rate_limits": {"five_hour": {"used_percentage": 9}}})
+        self.assertNotIn("seven_day", self.usage())
+
+    def test_window_without_a_reset_time_is_kept_while_recent(self):
+        now = time.time()
+        storage.atomic_json(self.store.usage / "a.json", {"accountId": "a", "updatedAt": now - 60,
+            "seven_day": {"used_percentage": 100, "observedAt": now - 60}})
+        self.store.write_usage(self.account(), {"rate_limits": {"five_hour": {"used_percentage": 9}}})
+        self.assertEqual(self.usage()["seven_day"]["used_percentage"], 100)
+
+    def test_window_without_a_reset_time_is_dropped_once_old(self):
+        now = time.time()
+        storage.atomic_json(self.store.usage / "a.json", {"accountId": "a", "updatedAt": now - 1200,
+            "seven_day": {"used_percentage": 100}})
+        self.store.write_usage(self.account(), {"rate_limits": {"five_hour": {"used_percentage": 9}}})
+        self.assertNotIn("seven_day", self.usage())
+
+    def test_carried_window_expires_when_it_is_not_seen_again(self):
+        # Review finding: a carried weekly 100% hid an early reset for days.
+        now = time.time()
+        self.store.write_usage(self.account(), {"rate_limits": {"seven_day": {
+            "used_percentage": 100, "resets_at": now + 5 * 86400}}})
+        with patch("storage.time.time", return_value=now + 1000):
+            self.store.write_usage(self.account(), {"rate_limits": {"five_hour": {"used_percentage": 9}}})
+        self.assertNotIn("seven_day", self.usage())
+
+    def test_window_saved_without_an_observation_time_does_not_live_forever(self):
+        # Files written before observedAt existed must age out too.
+        now = time.time()
+        storage.atomic_json(self.store.usage / "a.json", {"accountId": "a", "updatedAt": now - 60,
+            "seven_day": {"used_percentage": 100}})
+        # Readings arrive every few seconds; each one rewrites the file's updatedAt.
+        for later in (0, 600, 1200):
+            with patch("storage.time.time", return_value=now + later):
+                self.store.write_usage(self.account(), {"rate_limits": {"five_hour": {"used_percentage": 9}}})
+        self.assertNotIn("seven_day", self.usage())
+
+    def test_new_reading_of_the_same_window_replaces_it(self):
+        now = time.time()
+        self.store.write_usage(self.account(), {"rate_limits": {"seven_day": {
+            "used_percentage": 100, "resets_at": now + 3600}}})
+        self.store.write_usage(self.account(), {"rate_limits": {"seven_day": {
+            "used_percentage": 3, "resets_at": now + 7 * 86400}}})
+        self.assertEqual(self.usage()["seven_day"]["used_percentage"], 3)
+
+    def test_empty_rate_limits_still_means_the_windows_reset(self):
+        now = time.time()
+        self.store.write_usage(self.account(), {"rate_limits": {"seven_day": {
+            "used_percentage": 100, "resets_at": now + 3600}}})
+        self.store.write_usage(self.account(), {"rate_limits": {}})
+        self.assertNotIn("seven_day", self.usage())
+        self.assertTrue(self.usage().get("windowsUnknown"))
 
     def test_atomic_private_storage_and_corruption_is_visible(self):
         self.store.initialize()

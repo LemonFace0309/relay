@@ -91,6 +91,96 @@ class DesktopHistoryTests(unittest.TestCase):
         self.sync()
         self.assertEqual(self.store.account("default").get("historyResumeSessionId"), self.record["cliSessionId"])
 
+    def test_stale_mirror_in_an_open_app_offers_a_reload_and_refreshes_once_closed(self):
+        self.sync()
+        mirror = next(self.target_dir.glob("local_*.json"))
+        before = mirror.read_bytes()
+        target_id = self.target["id"]
+        self.store.mutate(lambda s: [a.update(desktopPid=os.getpid()) for a in s["accounts"] if a["id"] == target_id])
+        atomic_json(self.path, dict(self.record, title="Renamed later", lastActivityAt=3000))
+        self.sync()
+        self.assertEqual(mirror.read_bytes(), before)
+        self.assertTrue(self.store.account(target_id).get("historyPendingReload"))
+        self.store.mutate(lambda s: [a.update(desktopPid=None) for a in s["accounts"] if a["id"] == target_id])
+        self.sync()
+        self.assertEqual(read_json(mirror)["title"], "Renamed later")
+
+    def test_history_keeps_syncing_after_a_desktop_patch_release(self):
+        self.store.mutate(lambda s: [s["desktop"].update(version="6.28899.9")] +
+            [a.update(desktopVersion="6.28899.9") for a in s["accounts"]])
+        self.sync()
+        self.assertEqual([r["title"] for r in self.target_records()], ["An earlier project"])
+
+    def test_activity_only_changes_do_not_offer_a_history_reload(self):
+        # The reload quits that Claude app; it must not nag after every turn.
+        self.sync()
+        target_id = self.target["id"]
+        self.store.mutate(lambda s: [a.update(desktopPid=os.getpid()) for a in s["accounts"] if a["id"] == target_id])
+        atomic_json(self.path, dict(self.record, lastActivityAt=9000, lastFocusedAt=9000))
+        self.sync()
+        self.assertFalse(self.store.account(target_id).get("historyPendingReload"))
+
+    def older_login(self, **fields):
+        """A conversation left in the folder of an account that once signed in to this app."""
+        folder = self.original / "claude-code-sessions" / str(uuid.uuid4()) / str(uuid.uuid4())
+        record = dict(self.record, sessionId="local_" + str(uuid.uuid4()), cliSessionId=str(uuid.uuid4()), **fields)
+        atomic_json(folder / (record["sessionId"] + ".json"), record)
+        return folder, record
+
+    def test_conversations_from_an_older_login_are_shared_with_both_accounts(self):
+        folder, old = self.older_login(title="From an older login")
+        before = (folder / (old["sessionId"] + ".json")).read_bytes()
+        self.sync()
+        originals = {r.get("title") for r in (read_json(p) for p in self.source_dir.glob("local_*.json"))}
+        self.assertIn("From an older login", originals)
+        self.assertIn("From an older login", {r.get("title") for r in self.target_records()})
+        self.assertEqual((folder / (old["sessionId"] + ".json")).read_bytes(), before)
+
+    def test_a_shared_older_login_conversation_stays_deleted_where_you_delete_it(self):
+        _, old = self.older_login(title="Delete me here")
+        self.sync()
+        copy = next(p for p in self.target_dir.glob("local_*.json") if read_json(p).get("title") == "Delete me here")
+        copy.unlink()
+        self.sync()
+        self.assertNotIn("Delete me here", {r.get("title") for r in self.target_records()})
+
+    def test_older_login_fork_points_at_the_shared_parent(self):
+        folder, parent = self.older_login(title="Parent")
+        child = dict(self.record, sessionId="local_" + str(uuid.uuid4()), cliSessionId=str(uuid.uuid4()),
+                     title="Child", forkedFromSessionId=parent["sessionId"])
+        atomic_json(folder / (child["sessionId"] + ".json"), child)
+        self.sync()
+        copied = next(r for r in self.target_records() if r.get("title") == "Child")
+        self.assertEqual(copied["forkedFromSessionId"], "local_" + parent["cliSessionId"])
+
+    def opened_untitled_copy(self, own_title=None):
+        atomic_json(self.path, dict(self.record, title=""))
+        self.sync()
+        mirror = next(self.target_dir.glob("local_*.json"))
+        # Opening it in the other app is enough to change the copy.
+        atomic_json(mirror, dict(read_json(mirror), lastFocusedAt=5000, **({"title": own_title} if own_title else {})))
+        atomic_json(self.path, dict(self.record, title="Named later"))
+        return mirror
+
+    def test_opened_copy_still_gets_a_missing_title_once_its_app_closes(self):
+        mirror = self.opened_untitled_copy()
+        self.sync()
+        self.assertEqual(read_json(mirror)["title"], "Named later")
+        self.assertEqual(read_json(mirror)["lastFocusedAt"], 5000)
+
+    def test_opened_copy_with_a_missing_title_offers_a_reload_while_its_app_is_open(self):
+        mirror = self.opened_untitled_copy()
+        target_id = self.target["id"]
+        self.store.mutate(lambda s: [a.update(desktopPid=os.getpid()) for a in s["accounts"] if a["id"] == target_id])
+        self.sync()
+        self.assertEqual(read_json(mirror)["title"], "")
+        self.assertTrue(self.store.account(target_id).get("historyPendingReload"))
+
+    def test_title_given_in_the_other_account_is_never_replaced(self):
+        mirror = self.opened_untitled_copy(own_title="My own name")
+        self.sync()
+        self.assertEqual(read_json(mirror)["title"], "My own name")
+
     def test_new_sessions_are_synced_in_both_directions(self):
         self.sync()
         new = dict(self.record, sessionId="local_" + str(uuid.uuid4()), cliSessionId=str(uuid.uuid4()), title="Created in second")

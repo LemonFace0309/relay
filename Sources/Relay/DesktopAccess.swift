@@ -140,6 +140,8 @@ actor DesktopAccess {
         var settingsCloseButtons: [AXUIElement] = []
         var settingsPresent = false
         var approvalPresent = false
+        /// Labels of sections and switches seen outside the sidebar, for diagnosing a Claude UI change.
+        var outline: [String] = []
 
         var readings: [RemoteControlReading.Control] { controls.map(\.reading) }
     }
@@ -203,6 +205,11 @@ actor DesktopAccess {
                     stack.append(contentsOf: children.reversed().map { ($0, frameURL, false, false, false, true) })
                 }
                 continue
+            }
+            if trusted, !label.isEmpty, scan.outline.count < 160,
+               [kAXGroupRole, kAXCheckBoxRole, "AXSwitch", "AXDialog", "AXSheet"].contains(role) {
+                scan.outline.append(role.replacingOccurrences(of: "AX", with: "") + ":" + label +
+                    (primary ? "[primary]" : "") + (environment ? "[environment]" : ""))
             }
             if trusted && role == kAXGroupRole && label == "Primary pane" { primary = true }
             if trusted && primary && role == kAXGroupRole && label == "Environment" && !settings { environment = true }
@@ -300,6 +307,28 @@ actor DesktopAccess {
             selectedSessionIDs: scan.sessions, expectedSessionID: sessionID) { return value }
         guard scan.railSwitches.count == 1,
               RemoteControlReading.switchValue(attribute(scan.railSwitches[0], kAXValueAttribute).map(String.init(describing:))) == false else {
+            let detail = scan.controls.map { control -> String in
+                let r = control.reading
+                let enabled = (attribute(control.element, kAXEnabledAttribute) as? NSNumber)?.boolValue
+                let raw = attribute(control.element, kAXValueAttribute).map(String.init(describing:)) ?? "nil"
+                let path = (r.frameURL.flatMap { URL(string: $0)?.path } ?? "nil")
+                    .replacingOccurrences(of: #"[0-9a-fA-F-]{36}"#, with: "<id>", options: .regularExpression)
+                var names: CFArray?
+                AXUIElementCopyAttributeNames(control.element, &names)
+                let attributes = ((names as? [String]) ?? []).compactMap { name -> String? in
+                    guard let value = attribute(control.element, name) else { return name + "=nil" }
+                    if let text = value as? String { return name + "=" + String(text.prefix(60)) }
+                    if let number = value as? NSNumber { return name + "=" + number.stringValue }
+                    if let list = value as? [String] { return name + "=" + list.joined(separator: ",").prefix(80) }
+                    return name + "=(" + String(describing: CFGetTypeID(value)) + ")"
+                }.joined(separator: " ")
+                return "\(r.scope) attrs[\(attributes)] enabled=\(enabled.map(String.init) ?? "nil") value=\(raw) frame=\(path) " +
+                    "matches=\(RemoteControlReading.localSessionID(frameURL: r.frameURL) == sessionID) " +
+                    "selected=\(scan.sessions == [sessionID])"
+            }
+            let summary = "sessions=\(scan.sessions.count) controls=\(detail.joined(separator: "; ")) rails=\(scan.railSwitches.count) " +
+                "railValue=\(scan.railSwitches.first.flatMap { attribute($0, kAXValueAttribute) }.map(String.init(describing:)) ?? "nil")"
+            Self.effortLogger.error("remote control not found: \(summary, privacy: .public)")
             throw BridgeError.message("Open this conversation’s Environment card in Claude to verify Remote Control.")
         }
         try press(scan.railSwitches[0])
@@ -337,6 +366,67 @@ actor DesktopAccess {
                 selectedSessionIDs: observed.sessions, expectedSessionID: sessionID) == enabled { return }
         }
         throw BridgeError.message("Claude did not confirm the Remote Control change. Check that conversation’s Environment card.")
+    }
+
+    /// Developer probe (launch Relay with `--probe-remote-control <account-id> <local-session-id>`).
+    /// Records how Claude exposes the conversation's Remote Control switch, presses it once, records
+    /// again, presses it back and records the restored state. Never accepts an approval dialog.
+    func probeRemoteControl(_ account: Account, expectedSessionID: String) async {
+        func log(_ text: String) { Self.effortLogger.error("rc-probe \(text, privacy: .public)") }
+        func current() async throws -> (RemoteScan, NativeControl?) {
+            let scan = try remoteScan(try await verifiedApplication(account))
+            return (scan, scan.controls.first { $0.reading.scope == .environment })
+        }
+        do {
+            var (scan, control) = try await current()
+            guard scan.sessions == [expectedSessionID], let first = control else {
+                log("stopped: expected conversation or switch not in front (sessions=\(scan.sessions.count) switch=\(control != nil))")
+                return
+            }
+            log("before " + probeDescription(first.element))
+            try press(first.element)
+            try await Task.sleep(for: .seconds(3))
+            (scan, control) = try await current()
+            if scan.approvalPresent { log("stopped: Claude asked for approval; left for the user"); return }
+            guard scan.sessions == [expectedSessionID], let second = control else { log("stopped: lost the switch"); return }
+            log("after " + probeDescription(second.element))
+            try press(second.element)
+            try await Task.sleep(for: .seconds(3))
+            (_, control) = try await current()
+            log("restored " + (control.map { probeDescription($0.element) } ?? "switch missing"))
+        } catch {
+            log("failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func probeDescription(_ element: AXUIElement) -> String {
+        var names: CFArray?
+        AXUIElementCopyAttributeNames(element, &names)
+        let skipped: Set<String> = ["AXDOMClassList", "AXChildren", "AXLinkedUIElements", "AXRows", "AXSelectedRows",
+            "AXInsertionPointLineNumber", "AXNumberOfCharacters", "AXBlockQuoteLevel", "AXVisited", "AXRequired",
+            "AXInvalid", "AXElementBusy", "ChromeAXNodeId", "AXFocused", "AXRole", "AXDOMIdentifier"]
+        let own = ((names as? [String]) ?? []).sorted().filter { !skipped.contains($0) }.compactMap { name -> String? in
+            guard let value = attribute(element, name) else { return nil }
+            if let text = value as? String { return name + "=" + String(text.prefix(300)) }
+            if let number = value as? NSNumber { return name + "=" + number.stringValue }
+            if let list = value as? [String] { return name + "=" + list.joined(separator: ",") }
+            return nil
+        }.joined(separator: " ")
+        // Short status texts beside the switch (UI chrome such as "Connected"), never chat content.
+        var texts: [String] = []
+        var level = attribute(element, kAXParentAttribute)
+        for _ in 0..<2 {
+            guard let raw = level, CFGetTypeID(raw) == AXUIElementGetTypeID() else { break }
+            let parent = unsafeDowncast(raw, to: AXUIElement.self)
+            for child in (attribute(parent, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(12) {
+                if string(child, kAXRoleAttribute) == kAXStaticTextRole,
+                   let value = attribute(child, kAXValueAttribute) as? String, !value.isEmpty {
+                    texts.append(String(value.prefix(60)))
+                }
+            }
+            level = attribute(parent, kAXParentAttribute)
+        }
+        return "texts=[" + texts.joined(separator: " / ") + "] " + own
     }
 
     private func closeOpenedSettings(_ account: Account) async throws {
@@ -695,6 +785,7 @@ actor DesktopAccess {
         // Reload is queued by Electron. The old page can still look ready for
         // several hundred milliseconds; touching its Model menu races the reload.
         let deadline = ContinuousClock.now.advanced(by: .seconds(12))
+        var lastSeen = "nothing observed"
         while ContinuousClock.now < deadline {
             try Task.checkCancellation()
             try await Task.sleep(for: .milliseconds(150))
@@ -717,7 +808,13 @@ actor DesktopAccess {
                 Self.effortLogger.info("reload confirmed frameReplaced=true modelMatch=true promptCount=1")
                 return
             }
+            // Shapes only, never conversation text: which readiness signal is still missing.
+            lastSeen = "frameReplaced=\(replaced) frames=\(observed.frames.count) sessionMatch=\(observed.sessions == [sessionID]) " +
+                "sessions=\(observed.sessions.count) models=\(observed.models.map(\.label)) " +
+                "modelEnabled=\(observed.models.map(\.enabled)) prompts=\(observed.drafts) busy=\(observed.busy) " +
+                "background=\(observed.background)"
         }
+        Self.effortLogger.error("reload not confirmed after 12s: \(lastSeen, privacy: .public)")
         throw BridgeError.waiting("Claude hasn’t finished refreshing the conversation. The source was kept open.")
     }
 

@@ -27,8 +27,8 @@ from pathlib import Path
 app=Path(sys.argv[1])
 info={
  'CFBundleName':'Claude Relay','CFBundleDisplayName':'Relay','CFBundleIdentifier':'com.charles.clauderelay',
- 'CFBundleExecutable':'Relay','CFBundlePackageType':'APPL','CFBundleShortVersionString':'0.3.3',
- 'CFBundleVersion':'9','LSMinimumSystemVersion':'14.0','LSUIElement':True,
+ 'CFBundleExecutable':'Relay','CFBundlePackageType':'APPL','CFBundleShortVersionString':'0.3.4',
+ 'CFBundleVersion':'22','LSMinimumSystemVersion':'14.0','LSUIElement':True,
  'CFBundleURLTypes':[{'CFBundleURLName':'Relay workspace','CFBundleURLSchemes':['claude-relay'],'CFBundleTypeRole':'Viewer'}],
  'CFBundleIconFile':'Relay.icns',
  'NSHighResolutionCapable':True,'NSPrincipalClass':'NSApplication',
@@ -49,7 +49,7 @@ from pathlib import Path
 import plistlib,sys
 info={'CFBundleName':'Claude Workspace','CFBundleDisplayName':'Claude Workspace',
  'CFBundleIdentifier':'com.charles.clauderelay.launcher','CFBundleExecutable':'Relay',
- 'CFBundlePackageType':'APPL','CFBundleShortVersionString':'0.3.3','CFBundleVersion':'9',
+ 'CFBundlePackageType':'APPL','CFBundleShortVersionString':'0.3.4','CFBundleVersion':'22',
  'LSMinimumSystemVersion':'14.0','LSUIElement':True,'CFBundleIconFile':'Relay.icns',
  'NSPrincipalClass':'NSApplication','NSHighResolutionCapable':True}
 with (Path(sys.argv[1])/'Contents/Info.plist').open('wb') as f:plistlib.dump(info,f)

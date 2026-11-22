@@ -123,6 +123,31 @@ def _create(path, record):
         os.unlink(temporary)
 
 
+def _blank(title):
+    return not isinstance(title, str) or not title.strip()
+
+
+def _older_logins(accounts, catalogs):
+    """Catalog folders of other accounts (or organizations) that once signed in to a managed app."""
+    managed = {Path(directory).resolve() for directory in catalogs.values()}
+    roots = {(Path(a["desktopProfileDir"]) / "claude-code-sessions").resolve()
+             for a in accounts if a["id"] in catalogs}
+    folders = []
+    for root in sorted(roots):
+        for account_dir in sorted(root.iterdir()) if root.is_dir() else []:
+            if account_dir.is_symlink() or not account_dir.is_dir() or not _uuid(account_dir.name):
+                continue
+            for folder in sorted(account_dir.iterdir()):
+                if (folder.is_dir() and not folder.is_symlink() and _uuid(folder.name) and
+                        folder.resolve() not in managed):
+                    folders.append(folder)
+    return folders
+
+
+def _sidebar_identity(record):
+    return record.get("title"), bool(record.get("isArchived"))
+
+
 def synchronize(store):
     with locked(store.root / "history-sync.lock"):
         state = store.state()
@@ -135,8 +160,9 @@ def synchronize(store):
         profiles = manifest["profiles"]
         catalogs, inventories, sources = {}, {}, {}
         unreadable = 0
+        from desktop import desktop_version_supported
         for account in state["accounts"]:
-            if account.get("desktopVersion") not in {None, "5.11492.5", "6.6395.1", "6.28899.2"}:
+            if account.get("desktopVersion") is not None and not desktop_version_supported(account["desktopVersion"]):
                 continue
             directory = _catalog(account)
             if directory is None:
@@ -162,7 +188,23 @@ def synchronize(store):
                 if cli:
                     manifest["sessions"][cli] = True
 
-        counts, resume_ids, changed = {}, {}, set()
+        # Claude keeps a folder for every account that ever signed in to an app. Those
+        # conversations are shared with every managed account too, read-only, and only
+        # when no managed account has its own copy.
+        older = {}
+        for folder in _older_logins(state["accounts"], catalogs):
+            records, invalid = _inventory(folder, cache, next_cache)
+            unreadable += invalid
+            for key, entry in records.items():
+                older.setdefault(key, entry)
+        for key, (_, record) in older.items():
+            if key not in sources:
+                sources[key] = (2, None, record)
+                cli = record.get("cliSessionId") or record.get("unarchivedCliSessionId")
+                if cli:
+                    manifest["sessions"][cli] = True
+
+        counts, resume_ids, changed, stale = {}, {}, set(), set()
         for account in state["accounts"]:
             account_id = account["id"]
             if account_id not in catalogs:
@@ -171,7 +213,7 @@ def synchronize(store):
             mirrors = previous["mirrors"]
             identities = {key: records[key][1]["sessionId"] if key in records else
                 "local_" + key if _uuid(key) else key for key in sources}
-            aliases = {record["sessionId"]: identities[key] for inventory in inventories.values()
+            aliases = {record["sessionId"]: identities[key] for inventory in [*inventories.values(), older]
                 for key, (_, record) in inventory.items() if key in identities}
             for key, (_, source_id, source) in sources.items():
                 if source_id == account_id or key in previous["deleted"]:
@@ -184,12 +226,27 @@ def synchronize(store):
                 if current:
                     path, record = current
                     mirror = mirrors.get(key)
-                    # An app that is open owns its in-memory record. Never race
-                    # its writes, or overwrite edits made in that account.
-                    if (not mirror or process_alive(account.get("desktopPid")) or
-                            _digest(record) != mirror["digest"]):
+                    if not mirror:
+                        continue
+                    if _digest(record) != mirror["digest"]:
+                        # That app changed its copy; opening it is enough. Never replace
+                        # what it owns, but fill in a title it never had.
+                        if _blank(record.get("title")) and not _blank(copied.get("title")):
+                            if process_alive(account.get("desktopPid")):
+                                stale.add(account_id)
+                            else:
+                                atomic_json(path, dict(record, title=copied["title"]))
+                                changed.add(account_id)
                         continue
                     if _digest(copied) == _digest(record):
+                        continue
+                    # An app that is open owns its in-memory record. Never race
+                    # its writes; offer a reload so the copy refreshes once it closes.
+                    # Only a changed name or archive state is worth quitting Claude for;
+                    # activity times change every turn.
+                    if process_alive(account.get("desktopPid")):
+                        if _sidebar_identity(copied) != _sidebar_identity(record):
+                            stale.add(account_id)
                         continue
                     atomic_json(path, copied)
                 else:
@@ -224,7 +281,7 @@ def synchronize(store):
                 if account["id"] in counts:
                     account["historySessionCount"] = counts[account["id"]]
                     account["historyResumeSessionId"] = resume_ids[account["id"]]
-                    if account["id"] in changed and account.get("desktopPid"):
+                    if account["id"] in changed | stale and account.get("desktopPid"):
                         account["historyPendingReload"] = True
         store.mutate(update)
 

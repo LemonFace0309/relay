@@ -5,6 +5,8 @@ import sys
 import tempfile
 import unittest
 import uuid
+from unittest.mock import patch
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Engine"))
 from storage import Store, RelayError, atomic_json, read_json
@@ -198,6 +200,57 @@ class RemoteAccessTests(unittest.TestCase):
         self.assertTrue(result["runtime"]["handoffBlocked"])
         self.assertNotIn("private-bridge", json.dumps(result))
         self.assertNotIn("example.test", json.dumps(result))
+
+    def switchless(self, *lines, steered=False, account_id="default"):
+        """An account on a Claude build that hides its Remote Control switch (6.28899.x)."""
+        self.change(account_id, desktopVersion="6.28899.6")
+        self.live_account(account_id)
+        account = self.store.account(account_id)
+        record = Path(account["desktopProfileDir"]) / "claude-code-sessions" / account["desktopAccountUuid"] / str(uuid.uuid4())
+        atomic_json(record / (account["selectedSessionId"] + ".json"),
+                    {"sessionId": account["selectedSessionId"], "steeredByRemoteClient": steered})
+        log = self.base / "remote-control.log"
+        log.write_text("".join(line + "\n" for line in lines))
+        return patch.object(self.support(), "REMOTE_CONTROL_LOG", log)
+
+    def state_line(self, sessions, age=0):
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - age))
+        return (stamp + ".014 [info] state offline → serving trigger=tick intent=on served=2 registering=0 "
+                "failed=0 excluded=0 limited=30 missing=0 sessions=%d lastError=network" % sessions)
+
+    def test_switchless_claude_is_cleared_by_a_current_no_phone_log_line(self):
+        with self.switchless(self.state_line(0)):
+            self.support().assert_handoff_safe(self.store, "default")
+
+    def test_switchless_claude_blocks_when_its_log_shows_a_phone(self):
+        with self.switchless(self.state_line(0, age=5), self.state_line(1)):
+            with self.assertRaises(RelayError) as raised:
+                self.support().assert_handoff_safe(self.store, "default")
+        self.assertIn("phone", str(raised.exception))
+
+    def test_switchless_claude_blocks_on_a_log_line_from_before_the_app_started(self):
+        with self.switchless(self.state_line(0, age=40 * 86400)):
+            with self.assertRaises(RelayError):
+                self.support().assert_handoff_safe(self.store, "default")
+
+    def test_switchless_claude_blocks_without_a_log(self):
+        with self.switchless():
+            (self.base / "remote-control.log").unlink()
+            with self.assertRaises(RelayError):
+                self.support().assert_handoff_safe(self.store, "default")
+
+    def test_switchless_claude_blocks_a_conversation_steered_from_a_phone(self):
+        with self.switchless(self.state_line(0), steered=True):
+            with self.assertRaises(RelayError) as raised:
+                self.support().assert_handoff_safe(self.store, "default")
+        self.assertIn("phone", str(raised.exception))
+
+    def test_switchless_claude_blocks_when_two_running_apps_share_the_log(self):
+        self.change("second", desktopVersion="6.28899.6")
+        self.live_account("second")
+        with self.switchless(self.state_line(0)):
+            with self.assertRaises(RelayError):
+                self.support().assert_handoff_safe(self.store, "default")
 
     def test_fresh_off_observation_permits_handoff_for_only_the_same_session(self):
         self.observe(False)

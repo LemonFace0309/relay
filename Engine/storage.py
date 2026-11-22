@@ -82,6 +82,25 @@ def live_window(window, now):
     return window
 
 
+USAGE_CARRY_SECONDS = 900
+
+
+def _carried_window(previous, name, now):
+    """Keep an omitted window briefly, never longer than 15 minutes after it was last seen.
+
+    The carried copy keeps its own observedAt, so frequent readings of the other
+    window cannot make an old limit look current. Files from before observedAt
+    existed age from the time they were written.
+    """
+    window = live_window(previous.get(name), now) if isinstance(previous, dict) else None
+    if not window:
+        return None
+    observed = window.get("observedAt", previous.get("updatedAt"))
+    if not finite_number(observed) or not 0 <= now - observed <= USAGE_CARRY_SECONDS:
+        return None
+    return dict(window, observedAt=observed)
+
+
 def remaining(usage, now):
     windows = [live_window(usage.get(key), now) for key in ("five_hour", "seven_day")]
     known = [100 - min(100, max(0, window["used_percentage"])) for window in windows if window]
@@ -316,19 +335,32 @@ class Store:
         limits = data.get("rate_limits")
         if not isinstance(limits, dict):
             return
-        snapshot = {"accountId": account["id"], "updatedAt": time.time(), "source": "Claude Code"}
+        now = time.time()
+        snapshot = {"accountId": account["id"], "updatedAt": now, "source": "Claude Code"}
         for name in ("five_hour", "seven_day"):
             window = limits.get(name)
             if isinstance(window, dict) and finite_number(window.get("used_percentage")):
-                cleaned = {"used_percentage": min(100, max(0, window["used_percentage"]))}
+                cleaned = {"used_percentage": min(100, max(0, window["used_percentage"])), "observedAt": now}
                 if finite_number(window.get("resets_at")):
                     cleaned["resets_at"] = window["resets_at"]
                 snapshot[name] = cleaned
         if snapshot.keys() <= {"accountId", "updatedAt", "source"}:
             # A real empty rate_limits object means the previous windows have reset.
             snapshot["windowsUnknown"] = True
+        path = self.usage / (account["id"] + ".json")
         with locked(self.usage / (account["id"] + ".lock")):
-            atomic_json(self.usage / (account["id"] + ".json"), snapshot)
+            if not snapshot.get("windowsUnknown"):
+                # Claude's Usage control reports one window at a time. A reading
+                # that omits a window keeps the last one that is still in force.
+                try:
+                    previous = read_json(path, {})
+                except RelayError:
+                    previous = {}
+                for name in ("five_hour", "seven_day"):
+                    carried = None if name in snapshot else _carried_window(previous, name, now)
+                    if carried:
+                        snapshot[name] = carried
+            atomic_json(path, snapshot)
 
     def mark_limited(self, account_id):
         now = time.time()

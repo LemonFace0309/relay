@@ -4,6 +4,7 @@ from pathlib import Path
 import signal
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -244,6 +245,60 @@ class DesktopTests(unittest.TestCase):
         with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": self.target["configDir"]}):
             self.assertIsNotNone(guard_prompt(self.store, {"session_id": self.cli_id}))
 
+    def test_destination_prompt_after_a_cancelled_move_says_the_move_did_not_finish(self):
+        # On 2026-11-21 a cancelled move told the destination "this conversation
+        # continued in your other Claude account", which read like it had moved.
+        transaction = self.prepare()
+        self.store.cancel_handoff(transaction["id"])
+        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": self.target["configDir"]}):
+            message = guard_prompt(self.store, {"session_id": self.cli_id})
+        self.assertIn("didn’t finish", message)
+        self.assertNotIn("continued", message)
+
+    def commit_a_move(self):
+        transaction = self.prepare()
+        self.import_target_fixture(transaction)
+        return self.store.commit_handoff(transaction["id"])["handoff"]
+
+    def test_successful_move_resumes_automatic_switching_that_relay_paused(self):
+        # Two failed automatic switches pause the setting; it must not stay off forever.
+        self.store.mutate(lambda s: s["desktop"].update(handoffVerified=True))
+        self.store.set_automatic(True)
+        self.store.set_automatic(False, paused=True)
+        self.assertFalse(self.store.state()["automaticSwitching"])
+        self.assertEqual(self.commit_a_move()["phase"], "complete")
+        self.assertTrue(self.store.state()["automaticSwitching"])
+
+    def test_move_into_an_account_at_its_limit_keeps_automatic_switching_paused(self):
+        # Resuming here would bounce the conversation straight back out of that account.
+        self.store.mutate(lambda s: s["desktop"].update(handoffVerified=True))
+        self.store.set_automatic(True)
+        self.store.set_automatic(False, paused=True)
+        self.store.write_usage(self.target, {"rate_limits": {"seven_day": {
+            "used_percentage": 100, "resets_at": time.time() + 3600}}})
+        self.assertEqual(self.commit_a_move()["phase"], "complete")
+        self.assertFalse(self.store.state()["automaticSwitching"])
+
+    def test_successful_move_keeps_automatic_switching_off_when_you_turned_it_off(self):
+        self.store.mutate(lambda s: s["desktop"].update(handoffVerified=True))
+        self.store.set_automatic(True)
+        self.store.set_automatic(False)
+        self.assertEqual(self.commit_a_move()["phase"], "complete")
+        self.assertFalse(self.store.state()["automaticSwitching"])
+
+    def observe_source(self):
+        self.store.observe({"accessibilityEnabled": True, "profiles": [
+            {"id": "default", "sessionId": self.native_id, "signedIn": True}]})
+        return self.store.account("default").get("selectedTitle")
+
+    def test_observation_names_the_conversation_a_switch_would_move(self):
+        # The Switch button moves whatever is in front; it must say which conversation that is.
+        atomic_json(self.source_record, dict(read_json(self.source_record), title="Remote relay service"))
+        self.assertEqual(self.observe_source(), "Remote relay service")
+
+    def test_untitled_conversation_is_named_by_its_folder_like_claude_does(self):
+        self.assertEqual(self.observe_source(), self.base.name)
+
     def test_retry_can_reuse_its_own_guarded_idle_destination(self):
         first = self.prepare()
         self.import_target_fixture(first)
@@ -331,6 +386,164 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(self.transcript.read_bytes().startswith(original))
         self.assertGreater(self.transcript.stat().st_size, len(original))
 
+    def test_newer_native_shutdown_metadata_is_accepted(self):
+        # Claude Code 2.1.326 flushed these rows while Relay stopped an idle source.
+        from desktop import verify_handoff_transcript
+        transaction = self.prepare()
+        artifact = str(uuid.uuid4())
+        rows = [
+            {"type": "artifact-autoreact-ledger", "v": 1, "accountUuid": self.account_uuid,
+             "artifacts": {artifact: {"savedAt": 1, "stampHighWater": "", "everBaselined": True,
+                                      "everHadThreads": False, "turnTimestamps": [], "threads": []}}},
+            {"type": "mode", "mode": "normal"},
+            {"type": "cost-state", "totalCostUSD": 0},
+            {"type": "artifact-comment-monitor", "v": 1,
+             "artifacts": {artifact: {"state": "armed", "writtenAtMs": 1, "title": "Design"}}},
+            {"type": "derived-from", "v": 1,
+             "sessions": [{"type": "session", "id": str(uuid.uuid4()), "via": "fork"}]},
+            {"type": "tools-used", "tools": ["Bash", "Read"]},
+        ]
+        with self.transcript.open("a") as stream:
+            for row in rows:
+                stream.write(json.dumps(dict(row, sessionId=self.cli_id)) + "\n")
+        verify_handoff_transcript(transaction)
+
+    def test_title_owner_and_bridge_metadata_from_newer_claude_code_is_accepted(self):
+        # Idle transcripts on 2026-11-21 re-append these with each metadata block.
+        from desktop import verify_handoff_transcript
+        transaction = self.prepare()
+        organization = str(uuid.uuid4())
+        rows = [
+            {"type": "ai-title", "aiTitle": "Remote relay service"},
+            {"type": "session-owner", "accountUuid": self.account_uuid, "organizationUuid": organization},
+            {"type": "bridge-session", "bridgeSessionId": "session_test", "lastSequenceNum": 3,
+             "noHistoryBackfill": True, "ownerAccountUuid": self.account_uuid,
+             "ownerOrganizationUuid": organization},
+        ]
+        with self.transcript.open("a") as stream:
+            for row in rows:
+                stream.write(json.dumps(dict(row, sessionId=self.cli_id)) + "\n")
+        verify_handoff_transcript(transaction)
+
+    def test_a_bare_null_line_cannot_hide_a_new_message(self):
+        # Review finding: a JSON null made the scan stop early and report success.
+        from desktop import verify_handoff_transcript
+        transaction = self.prepare()
+        with self.transcript.open("a") as stream:
+            stream.write("null\n")
+            stream.write(json.dumps({"type": "user", "sessionId": self.cli_id, "uuid": str(uuid.uuid4()),
+                "message": {"role": "user", "content": "new prompt"}}) + "\n")
+        with self.assertRaises(RelayError):
+            verify_handoff_transcript(transaction)
+
+    def ledger_row(self, artifact, **entry):
+        base = {"savedAt": 1, "stampHighWater": None, "everBaselined": True, "everHadThreads": False,
+                "turnTimestamps": [], "threads": []}
+        return {"type": "artifact-autoreact-ledger", "sessionId": self.cli_id, "v": 1,
+                "accountUuid": self.account_uuid, "artifacts": {artifact: dict(base, **entry)}}
+
+    def test_unchanged_interrupted_ledger_re_flushed_on_exit_is_not_new_activity(self):
+        # A conversation whose last ledger says "interrupted" re-writes it on every exit.
+        from desktop import verify_handoff_transcript
+        artifact = str(uuid.uuid4())
+        with self.transcript.open("a") as stream:
+            stream.write(json.dumps(self.ledger_row(artifact, savedAt=1, interrupted=True)) + "\n")
+        transaction = self.prepare()
+        with self.transcript.open("a") as stream:
+            stream.write(json.dumps(self.ledger_row(artifact, savedAt=2, interrupted=True)) + "\n")
+        verify_handoff_transcript(transaction)
+
+    def test_newly_interrupted_ledger_stops_the_move(self):
+        from desktop import verify_handoff_transcript
+        artifact = str(uuid.uuid4())
+        with self.transcript.open("a") as stream:
+            stream.write(json.dumps(self.ledger_row(artifact, savedAt=1)) + "\n")
+        transaction = self.prepare()
+        with self.transcript.open("a") as stream:
+            stream.write(json.dumps(self.ledger_row(artifact, savedAt=2, interrupted=True)) + "\n")
+        with self.assertRaises(RelayError):
+            verify_handoff_transcript(transaction)
+
+    def test_unrecognized_entry_is_named_in_the_handoff_error(self):
+        from desktop import verify_handoff_transcript
+        transaction = self.prepare()
+        with self.transcript.open("a") as stream:
+            stream.write(json.dumps({"type": "brand-new-metadata", "sessionId": self.cli_id}) + "\n")
+        with self.assertRaises(RelayError) as caught:
+            verify_handoff_transcript(transaction)
+        self.assertIn("brand-new-metadata", str(caught.exception))
+
+    def test_patch_release_of_a_validated_desktop_build_can_hand_off(self):
+        # Claude auto-updated 6.28899.2 -> 6.28899.6 overnight and every move stopped.
+        with patch("desktop.desktop_version", return_value="6.28899.9"):
+            handoff = self.store.prepare_handoff("default", self.target["id"])["handoff"]
+        self.assertEqual(handoff["phase"], "preparing")
+
+    def test_new_desktop_build_still_requires_validation(self):
+        with patch("desktop.desktop_version", return_value="6.29001.1"):
+            with self.assertRaises(RelayError) as caught:
+                self.store.prepare_handoff("default", self.target["id"])
+        self.assertIn("not been validated", str(caught.exception))
+
+    def detect_desktop_version(self, version):
+        with patch("desktop.desktop_processes", return_value=[]), patch("desktop.desktop_version", return_value=version):
+            self.store.refresh_desktop()
+
+    def test_unvalidated_desktop_version_is_explained_where_the_panel_reads_it(self):
+        # The panel re-reads state.json every 3 seconds; a snapshot-only notice would flicker.
+        self.detect_desktop_version("6.29001.1")
+        self.assertIn("6.29001.1", read_json(self.store.state_path)["desktopVersionIssue"])
+        self.assertIn("6.29001.1", self.store.snapshot()["desktopVersionIssue"])
+
+    def test_remote_control_method_follows_whether_claude_exposes_the_switch(self):
+        # 6.28899.x hides each conversation's switch; the app must skip the steps that use it.
+        self.detect_desktop_version("6.28899.6")
+        self.assertEqual({a.get("remoteControlMethod") for a in read_json(self.store.state_path)["accounts"]}, {"log"})
+        self.detect_desktop_version("6.6395.1")
+        self.assertEqual({a.get("remoteControlMethod") for a in read_json(self.store.state_path)["accounts"]}, {"switch"})
+
+    def test_patch_release_raises_no_version_notice(self):
+        self.detect_desktop_version("6.29001.1")
+        self.detect_desktop_version("6.28899.9")
+        self.assertIsNone(read_json(self.store.state_path).get("desktopVersionIssue"))
+
+    def test_version_with_non_ascii_digits_is_unvalidated_not_a_crash(self):
+        from desktop import desktop_version_supported
+        self.assertFalse(desktop_version_supported("6.28899.\u00b2"))
+
+    def test_unvalidated_version_of_a_closed_account_is_explained(self):
+        # History skips an account whose installed copy is unvalidated, even while it is closed.
+        clone = self.base / "clone" / "Claude.app"
+        self.store.mutate(lambda s: [a.update(desktopExecutable=str(clone / "Contents/MacOS/Claude"))
+                                     for a in s["accounts"] if a["id"] == self.target["id"]])
+        def versions(bundle=None):
+            return "6.29001.1" if bundle == clone else "6.28899.6"
+        with patch("desktop.desktop_processes", return_value=[]), patch("desktop.desktop_version", side_effect=versions):
+            self.store.refresh_desktop()
+        self.assertIsNone(self.store.account(self.target["id"]).get("desktopPid"))
+        self.assertIn("6.29001.1", read_json(self.store.state_path)["desktopVersionIssue"])
+
+    def test_version_flags_mark_only_the_unvalidated_account(self):
+        # With three or more accounts, one unchecked copy must not block moves between the others.
+        clone = self.base / "clone" / "Claude.app"
+        self.store.mutate(lambda s: [a.update(desktopExecutable=str(clone / "Contents/MacOS/Claude"))
+                                     for a in s["accounts"] if a["id"] == self.target["id"]])
+        def versions(bundle=None):
+            return "6.29001.1" if bundle == clone else "6.28899.6"
+        with patch("desktop.desktop_processes", return_value=[]), patch("desktop.desktop_version", side_effect=versions):
+            self.store.refresh_desktop()
+        state = read_json(self.store.state_path)
+        flags = {a["id"]: a.get("desktopVersionValidated") for a in state["accounts"]}
+        self.assertEqual(flags, {"default": True, self.target["id"]: False})
+        self.assertTrue(state["desktop"]["versionValidated"])
+        self.assertIn(self.target["label"], state["desktopVersionIssue"])
+
+    def test_malformed_conversation_record_does_not_break_observation(self):
+        atomic_json(self.source_record, [])
+        self.assertIsNone(self.observe_source())
+        with self.assertRaises(RelayError):
+            self.store.selected_record(self.store.account("default"))
+
     def test_new_turn_flushed_on_exit_cannot_complete_the_move(self):
         process = {"pid": 424242, "procStart": "Thu Nov 19 01:00:00 2026"}
         with patch.object(self.store, "live_cli", return_value=process):
@@ -362,6 +575,34 @@ class DesktopTests(unittest.TestCase):
             {"type": [], "sessionId": self.cli_id},
             {"type": "custom-title", "sessionId": self.cli_id, "customTitle": {"message": "turn"}},
             {"type": "last-prompt", "sessionId": self.cli_id, "leafUuid": str(uuid.uuid4())},
+            {"type": "tools-used", "sessionId": self.cli_id, "tools": [{"message": "turn"}]},
+            {"type": "derived-from", "sessionId": self.cli_id, "v": 1, "sessions": [], "message": "turn"},
+            {"type": "derived-from", "sessionId": self.cli_id, "v": 1, "sessions": [{"id": {"message": "turn"}}]},
+            {"type": "artifact-comment-monitor", "sessionId": self.cli_id, "v": "1", "artifacts": {}},
+            {"type": "artifact-autoreact-ledger", "sessionId": self.cli_id, "v": 1, "accountUuid": 7, "artifacts": {}},
+            {"type": "artifact-comment-monitor", "sessionId": str(uuid.uuid4()), "v": 1, "artifacts": {}},
+            {"type": "ai-title", "sessionId": self.cli_id, "aiTitle": {"message": "turn"}},
+            {"type": "session-owner", "sessionId": self.cli_id, "accountUuid": "a", "organizationUuid": "o",
+             "message": "turn"},
+            {"type": "bridge-session", "sessionId": self.cli_id, "bridgeSessionId": "b", "noHistoryBackfill": "yes"},
+            {"type": "queue-operation", "sessionId": self.cli_id, "operation": "enqueue",
+             "timestamp": "2026-11-21T15:29:58.000Z", "content": "is it working?"},
+            {"type": "api-request", "sessionId": self.cli_id, "timestamp": "2026-11-21T15:29:58.000Z"},
+            {"type": "frame-link", "sessionId": self.cli_id, "timestamp": "2026-11-21T15:29:58.000Z",
+             "artifactCount": 1},
+            {"type": "file-history-snapshot", "sessionId": self.cli_id, "messageId": str(uuid.uuid4()),
+             "snapshot": {}},
+            {"type": "pr-link", "sessionId": self.cli_id, "prNumber": 1, "prUrl": "https://example.test/1",
+             "prRepository": "o/r", "timestamp": "2026-11-21T15:29:58.000Z"},
+            {"type": "artifact-comment-monitor", "sessionId": self.cli_id, "v": 1,
+             "artifacts": {"a": {"message": {"role": "user", "content": "turn"}}}},
+            {"type": "artifact-autoreact-ledger", "sessionId": self.cli_id, "v": 1, "accountUuid": "a",
+             "artifacts": {"a": {"savedAt": 1, "threads": [{"body": "pending comment"}], "turnTimestamps": []}}},
+            {"type": "artifact-autoreact-ledger", "sessionId": self.cli_id, "v": 1, "accountUuid": "a",
+             "artifacts": {"a": {"savedAt": 1, "threads": [], "turnTimestamps": [1795276409000]}}},
+            {"type": "artifact-autoreact-ledger", "sessionId": self.cli_id, "v": 1, "accountUuid": "a",
+             "artifacts": {"a": {"savedAt": 1, "threads": [], "turnTimestamps": [], "interrupted": True}}},
+            {"type": "derived-from", "sessionId": self.cli_id, "v": 1, "sessions": [{"message": "turn"}]},
         ]:
             with self.subTest(type=row["type"]):
                 self.transcript.write_bytes(original + (json.dumps(row) + "\n").encode())
