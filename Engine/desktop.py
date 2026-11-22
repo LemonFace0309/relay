@@ -941,6 +941,17 @@ class DesktopStore(Store):
             time.sleep(0.1)
         return not process_alive(record["pid"])
 
+    def reload_blockers(self, account_id):
+        """Conversations in this account that a restart of its Claude app would interrupt."""
+        account = self.account(account_id)
+        if not account:
+            raise RelayError("This account is no longer in Relay.")
+        busy = []
+        for record in self._desktop_engines(account["configDir"]):
+            if record.get("status") != "idle" or describe_work(running_work(record["pid"], record["sessionId"])):
+                busy.append(_title_for_cli(account, record["sessionId"]) or "A conversation")
+        return busy
+
     def move_all(self, source_id, target_id):
         """Hand every idle conversation the source account holds to the target account.
 
@@ -1159,6 +1170,8 @@ def desktop_api(action, payload):
         refresh_target(store, payload['id'])
     elif action == "commit":
         return store.commit_handoff(payload["id"])
+    elif action == "reload-blockers":
+        return dict(store.snapshot(), reloadBlockers=store.reload_blockers(payload.get("id")))
     elif action == "move-all":
         result = store.move_all(payload.get("source"), payload.get("target"))
         return dict(store.snapshot(), moveAll=result)

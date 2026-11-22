@@ -222,6 +222,18 @@ class DesktopTests(unittest.TestCase):
         with self.assertRaises(RelayError):
             self.store.move_all("default", self.target["id"])
 
+    def test_reload_blockers_lists_busy_and_working_conversations(self):
+        config = self.store.account("default")["configDir"]
+        replying, building, quiet = (self.saved_conversation(t) for t in ("Replying", "Building", "Quiet"))
+        self.engine_in(config, replying, status="busy")
+        working = self.engine_in(config, building)
+        self.engine_in(config, quiet)
+        work = lambda pid, session_id, **_: {"commands": int(pid == working["pid"]), "openTasks": 0, "recentTasks": 0}
+        with patch("desktop.running_work", side_effect=work):
+            self.assertEqual(sorted(self.store.reload_blockers("default")), ["Building", "Replying"])
+        with patch("desktop.running_work", return_value={"commands": 0, "openTasks": 0, "recentTasks": 0}):
+            self.assertEqual(self.store.reload_blockers(self.target["id"]), [])
+
     def test_move_all_works_with_destination_app_closed(self):
         from storage import process_alive
         self.store.mutate(lambda s: [a.update(desktopPid=None) for a in s["accounts"] if a["id"] == self.target["id"]])

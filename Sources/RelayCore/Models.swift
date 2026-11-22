@@ -154,6 +154,8 @@ public struct Snapshot: Codable, Sendable {
     public var desktopVersionIssue: String?
     public var automaticSwitchingPaused: Bool?
     public var moveAll: MoveAllResult?
+    /// Conversations a restart of that account's Claude app would interrupt.
+    public var reloadBlockers: [String]?
 
     public var connectedCount: Int { accounts.filter(\.isReady).count }
     public var activeRuns: [SessionRun] { runs.filter(\.isActive) }

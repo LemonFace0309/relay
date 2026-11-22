@@ -342,47 +342,59 @@ final class AppModel: ObservableObject {
             error = nil
             defer { isBusy = false }
             do {
-                snapshot = try await bridge.request("desktop-refresh")
-                let current = snapshot?.accounts.first(where: { $0.id == account.id })
-                let resumeID = current?.historyResumeSessionId
-                if let pid = current?.desktopPid, let app = NSRunningApplication(processIdentifier: pid) {
-                    // Request Claude's normal Quit flow. Its own active-work
-                    // confirmation remains authoritative; never force-quit.
-                    guard app.terminate() else {
-                        throw BridgeError.message("Claude kept its window open. Quit that account normally, then choose Open in Relay.")
-                    }
-                    closePopover?()
-                    for _ in 0..<60 {
-                        if app.isTerminated { break }
-                        try await Task.sleep(for: .milliseconds(500))
-                    }
-                    guard app.isTerminated else {
-                        throw BridgeError.message("Finish or cancel Claude’s quit prompt, then reopen the account to load its shared history.")
-                    }
-                }
-                let payload = try JSONSerialization.data(withJSONObject: ["id": account.id])
-                snapshot = try await bridge.request("desktop-open", payload: payload)
-                if let reopened = snapshot?.accounts.first(where: { $0.id == account.id }), let pid = reopened.desktopPid {
-                    if let resumeID {
-                        // A process can receive Apple Events before Claude has
-                        // a main window to route the resume URI into.
-                        var ready = false
-                        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
-                        while ContinuousClock.now < deadline {
-                            let observed = await desktopAccess.observe([reopened]).first
-                            if observed?.signedIn == true, observed?.hasDraft != nil { ready = true; break }
-                            try await Task.sleep(for: .milliseconds(500))
-                        }
-                        guard ready else { throw BridgeError.message("Claude is still loading. Your saved conversation is available in its sidebar.") }
-                        try DesktopAccess.open(URL(string: "claude://resume?session=" + resumeID)!, in: pid)
-                    }
-                    NSRunningApplication(processIdentifier: pid)?.activate(options: [])
-                    activeAccountID = account.id
-                    closePopover?()
-                }
+                closePopover?()
+                guard let reopened = try await relaunch(account, resume: true), let pid = reopened.desktopPid else { return }
+                NSRunningApplication(processIdentifier: pid)?.activate(options: [])
+                activeAccountID = account.id
                 showToast("Reopening Claude…")
             } catch { self.error = error.localizedDescription }
         }
+    }
+
+    /// Quit one Claude app through its normal Quit flow and open it again, so it lists the
+    /// shared history Relay synced while it ran. Claude's own active-work prompt stays in
+    /// charge; Relay never force-quits. With `resume`, the conversation that was open returns.
+    private func relaunch(_ account: Account, resume: Bool) async throws -> Account? {
+        snapshot = try await bridge.request("desktop-refresh")
+        let current = snapshot?.accounts.first(where: { $0.id == account.id })
+        let resumeID = resume ? current?.historyResumeSessionId : nil
+        if let pid = current?.desktopPid, let app = NSRunningApplication(processIdentifier: pid) {
+            guard app.terminate() else {
+                throw BridgeError.message("Claude kept its window open. Quit that account normally, then choose Open in Relay.")
+            }
+            for _ in 0..<60 {
+                if app.isTerminated { break }
+                try await Task.sleep(for: .milliseconds(500))
+            }
+            guard app.isTerminated else {
+                throw BridgeError.message("Finish or cancel Claude’s quit prompt, then reopen the account to load its shared history.")
+            }
+        }
+        let payload = try JSONSerialization.data(withJSONObject: ["id": account.id])
+        snapshot = try await bridge.request("desktop-open", payload: payload)
+        guard let reopened = snapshot?.accounts.first(where: { $0.id == account.id }), let pid = reopened.desktopPid else { return nil }
+        // A process can receive Apple Events before Claude has a main window to route a URI into.
+        var ready = false
+        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+        while ContinuousClock.now < deadline {
+            let observed = await desktopAccess.observe([reopened]).first
+            if observed?.signedIn == true, observed?.hasDraft != nil { ready = true; break }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        guard ready else { throw BridgeError.message("Claude is still loading. Your saved conversation is available in its sidebar.") }
+        if let resumeID { try DesktopAccess.open(URL(string: "claude://resume?session=" + resumeID)!, in: pid) }
+        return reopened
+    }
+
+    /// Restart `account`'s Claude app when it hasn't listed newer shared history and nothing
+    /// runs in it. Returns the reopened account, or nil when it was left alone.
+    private func loadNewerHistory(_ account: Account, resume: Bool) async -> Account? {
+        guard let current = snapshot?.accounts.first(where: { $0.id == account.id }),
+              current.historyPendingReload == true,
+              let check = try? JSONSerialization.data(withJSONObject: ["id": account.id]),
+              let blockers = try? await bridge.request("desktop-reload-blockers", payload: check).reloadBlockers,
+              blockers.isEmpty else { return nil }
+        return try? await relaunch(current, resume: resume)
     }
 
     func chooseProject() {
@@ -525,6 +537,12 @@ final class AppModel: ObservableObject {
                 }
                 showToast(MoveAllResult.summary(count: moved, target: target.label))
                 notice = kept.isEmpty ? nil : kept.joined(separator: "\n")
+                if snapshot?.accounts.first(where: { $0.id == target.id })?.historyPendingReload == true {
+                    if await loadNewerHistory(target, resume: true) == nil {
+                        let later = "\(target.label) lists newer conversations after it reloads: choose Reload shared history… in its ··· menu when nothing is running there."
+                        notice = [notice, later].compactMap { $0 }.joined(separator: "\n")
+                    }
+                }
             } catch { self.error = error.localizedDescription }
         }
     }
@@ -594,8 +612,8 @@ final class AppModel: ObservableObject {
             handoffStatus = "Opening \(target.label)…"
             let opening = try JSONSerialization.data(withJSONObject: ["id": target.id])
             snapshot = try await bridge.request("desktop-open", payload: opening)
-            guard let destination = snapshot?.accounts.first(where: { $0.id == target.id }),
-                  let pid = destination.desktopPid else { throw BridgeError.message("Claude could not open \(target.label). Try its Open button.") }
+            guard var destination = snapshot?.accounts.first(where: { $0.id == target.id }),
+                  var pid = destination.desktopPid else { throw BridgeError.message("Claude could not open \(target.label). Try its Open button.") }
             var signedIn = false
             for _ in 0..<40 {
                 if cancelRequested { throw CancellationError() }
@@ -624,6 +642,21 @@ final class AppModel: ObservableObject {
                     try await desktopAccess.setRemoteControl(source, sessionID: nativeID, enabled: false)
                 }
                 try await recordHandoffObservation([source, destination])
+            }
+            if snapshot?.accounts.first(where: { $0.id == target.id })?.historyPendingReload == true {
+                if snapshot?.remoteAccess == nil {
+                    // Restart nothing for a switch that can't go ahead.
+                    let preflight = try JSONSerialization.data(withJSONObject: ["source": source.id, "target": target.id])
+                    snapshot = try await bridge.request("desktop-handoff-preflight", payload: preflight)
+                }
+                // A destination that never loaded this conversation imports it, and Claude's
+                // import drops the effort and turns Bypass into Accept edits. After a reload it
+                // opens Relay's copy, which keeps them.
+                handoffStatus = "Loading newer conversations in \(target.label)…"
+                if let reopened = await loadNewerHistory(destination, resume: false), let reopenedPid = reopened.desktopPid {
+                    destination = reopened
+                    pid = reopenedPid
+                }
             }
             handoffStatus = "Moving to \(target.label)…"
             var preparation: [String: Any] = ["source": source.id, "target": target.id]
