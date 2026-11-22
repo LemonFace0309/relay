@@ -12,7 +12,7 @@ from engine_work import describe_work, running_work
 SESSION = "ce0960f1-28ea-4ad8-8771-d3116a573a09"
 # The shape Claude Code 2.1.330 uses for every Bash tool call, foreground or background.
 BASH = "/bin/zsh -c source /u/.claude/shell-snapshots/snapshot-zsh-1.sh 2>/dev/null || true && eval 'sleep 60'"
-IDLE = {"commands": 0, "openTasks": 0, "recentTasks": 0}
+IDLE = {"commands": 0, "openTasks": 0, "recentTasks": 0, "uncheckedTasks": 0}
 
 
 class RunningWorkTests(unittest.TestCase):
@@ -58,13 +58,54 @@ class RunningWorkTests(unittest.TestCase):
         self.assertEqual(report["openTasks"], 1)
         self.assertEqual(report["recentTasks"], 0)
 
-    def test_recent_task_file_counts_and_old_ones_do_not(self):
+    def test_recent_activity_counts_background_agents_only(self):
+        # Claude links a background agent's task file to its transcript; Bash calls write plain files
+        # that the process and open-file checks already cover.
         self.tasks.mkdir(parents=True)
         now = time.time()
-        for name, mtime in (("new.output", now), ("old.output", now - 600)):
-            (self.tasks / name).write_text("x")
-            os.utime(self.tasks / name, (mtime, mtime))
+        for name, mtime in (("busy-agent", now - 60), ("quiet-agent", now - 900), ("bash", now)):
+            transcript = self.root / (name + ".jsonl")
+            transcript.write_text("x")
+            os.utime(transcript, (mtime, mtime))
+            if name == "bash":
+                (self.tasks / "bxyz.output").write_text("x")
+            else:
+                (self.tasks / ("a" + name + ".output")).symlink_to(transcript)
         self.assertEqual(self.work([(100, 1, "claude")], now=now)["recentTasks"], 1)
+
+    def test_a_task_file_that_vanishes_mid_check_is_not_an_error(self):
+        from unittest.mock import patch
+        self.tasks.mkdir(parents=True)
+        (self.tasks / "bgone.output").write_text("x")
+        real_stat = Path.stat
+        def stat(path, *args, **kwargs):
+            if path.name == "bgone.output":
+                raise FileNotFoundError(str(path))
+            return real_stat(path, *args, **kwargs)
+        with patch.object(Path, "stat", stat), patch.object(Path, "lstat", stat):
+            self.assertEqual(self.work([(100, 1, "claude")]), IDLE)
+
+    def test_an_lsof_timeout_counts_as_unchecked_work(self):
+        from unittest.mock import patch
+        import engine_work
+        self.tasks.mkdir(parents=True)
+        (self.tasks / "bxyz.output").write_text("")
+        with patch.object(engine_work, "_open_files", side_effect=subprocess.TimeoutExpired("lsof", 10)):
+            report = self.work([(100, 1, "claude")])
+        self.assertEqual(report["uncheckedTasks"], 1)
+        self.assertEqual(describe_work(report), "background tasks Relay couldn’t check")
+
+    def test_task_checks_can_be_left_out(self):
+        self.tasks.mkdir(parents=True)
+        (self.tasks / "anew.output").symlink_to(self.root / "missing.jsonl")
+        report = running_work(100, SESSION, process_table=[(100, 1, "claude")], task_root=self.root, tasks=False)
+        self.assertEqual(report, IDLE)
+
+    def test_a_session_id_that_is_not_a_uuid_searches_nothing(self):
+        (self.root / "x" / "anything" / "tasks").mkdir(parents=True)
+        (self.root / "x" / "anything" / "tasks" / "b.output").write_text("")
+        report = running_work(100, "*", process_table=[(100, 1, "claude")], task_root=self.root)
+        self.assertEqual(report, IDLE)
 
     def test_missing_task_folder_is_not_work(self):
         self.assertEqual(self.work([(100, 1, "claude")]), IDLE)
@@ -78,7 +119,7 @@ class RunningWorkTests(unittest.TestCase):
         self.assertEqual(describe_work({"commands": 0, "openTasks": 1, "recentTasks": 0}),
                          "a background task running")
         self.assertEqual(describe_work({"commands": 0, "openTasks": 0, "recentTasks": 3}),
-                         "background activity in the last 2 minutes")
+                         "a background agent that was working in the last 5 minutes")
 
 
 if __name__ == "__main__":

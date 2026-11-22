@@ -114,7 +114,7 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(any(call.args[1] == 15 for call in killing.call_args_list))
         self.assertEqual(read_json(self.store.guard_path)['phase'], 'preparing')
 
-    def fake_engine(self, cli_id=None, status="idle"):
+    def fake_engine(self, cli_id=None, status="idle", entrypoint="claude-desktop"):
         """A real process whose command ends in /claude, shaped like Claude Code's session record.
 
         Like a real engine it is not this process's child (launchd adopts it), so a
@@ -139,7 +139,7 @@ class DesktopTests(unittest.TestCase):
         started = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "lstart="],
             env=dict(os.environ, TZ="UTC", LC_ALL="C"), capture_output=True, text=True).stdout.strip()
         return {"pid": pid, "procStart": started, "status": status,
-                "sessionId": cli_id or self.cli_id, "entrypoint": "claude-desktop"}
+                "sessionId": cli_id or self.cli_id, "entrypoint": entrypoint}
 
     def saved_conversation(self, title):
         """A conversation saved in the source account, with its own CLI session."""
@@ -148,8 +148,8 @@ class DesktopTests(unittest.TestCase):
                     {"sessionId": native_id, "cliSessionId": cli_id, "cwd": str(self.base), "title": title})
         return cli_id
 
-    def engine_in(self, config, cli_id, status="idle"):
-        engine = self.fake_engine(cli_id, status)
+    def engine_in(self, config, cli_id, status="idle", entrypoint="claude-desktop"):
+        engine = self.fake_engine(cli_id, status, entrypoint)
         atomic_json(Path(config) / "sessions" / (str(engine["pid"]) + ".json"), engine)
         return engine
 
@@ -234,6 +234,156 @@ class DesktopTests(unittest.TestCase):
         with patch("desktop.running_work", return_value={"commands": 0, "openTasks": 0, "recentTasks": 0}):
             self.assertEqual(self.store.reload_blockers(self.target["id"]), [])
 
+    IDLE = {"commands": 0, "openTasks": 0, "recentTasks": 0}
+
+    def test_move_all_rechecks_each_engine_before_stopping_it(self):
+        from storage import process_alive
+        one = self.engine_in(self.default, self.saved_conversation("First"))
+        two = self.engine_in(self.default, self.saved_conversation("Second"))
+        flipped = []
+
+        def work(pid, session_id, **_):
+            if not flipped:  # A turn starts in the other conversation while this one is checked.
+                other = two if pid == one["pid"] else one
+                atomic_json(Path(self.default) / "sessions" / (str(other["pid"]) + ".json"), dict(other, status="busy"))
+                flipped.append(other)
+            return self.IDLE
+        with patch("desktop.running_work", side_effect=work):
+            result = self.store.move_all("default", self.target["id"])
+        self.assertTrue(process_alive(flipped[0]["pid"]))
+        self.assertEqual(len(result["moved"]), 1)
+        self.assertFalse((self.store.root / "conversation-guards" / (flipped[0]["sessionId"] + ".json")).exists())
+
+    def test_move_all_writes_the_record_before_stopping(self):
+        quiet = self.saved_conversation("Quiet")
+        self.engine_in(self.default, quiet)
+        seen, real_kill = {}, os.kill
+
+        def kill(pid, sig):
+            if sig == signal.SIGTERM:
+                seen["record"] = read_json(self.store.root / "conversation-guards" / (quiet + ".json"), {})
+            return real_kill(pid, sig)
+        with patch("desktop.running_work", return_value=self.IDLE), patch("desktop.os.kill", side_effect=kill):
+            self.store.move_all("default", self.target["id"])
+        self.assertEqual(seen["record"].get("phase"), "preparing")
+        self.assertEqual(read_json(self.store.root / "conversation-guards" / (quiet + ".json"))["phase"], "complete")
+
+    def test_move_all_restores_the_record_when_an_engine_does_not_stop(self):
+        from storage import process_alive
+        stubborn = self.saved_conversation("Stubborn")
+        engine = self.engine_in(self.default, stubborn)
+        path = self.guard(stubborn, phase="cancelled", permittedConfig=self.store.account("default")["configDir"],
+                          source="default", target=self.target["id"])
+        before, real_kill = path.read_bytes(), os.kill
+        ignore_term = lambda pid, sig: None if sig == signal.SIGTERM else real_kill(pid, sig)
+        with patch("desktop.running_work", return_value=self.IDLE), patch("desktop.os.kill", side_effect=ignore_term), \
+                patch.object(DesktopStore, "STOP_SECONDS", 0.3):
+            result = self.store.move_all("default", self.target["id"])
+        self.assertTrue(process_alive(engine["pid"]))
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(result["kept"], [{"title": "Stubborn", "reason": "it didn’t stop"}])
+
+    def test_move_all_finishes_what_it_started_when_a_check_fails(self):
+        from storage import process_alive
+        one = self.engine_in(self.default, self.saved_conversation("One"))
+        two = self.engine_in(self.default, self.saved_conversation("Two"))
+        calls = []
+
+        def work(pid, session_id, **_):
+            calls.append(pid)
+            if len(calls) == 4:
+                raise OSError("lsof failed")
+            return self.IDLE
+        with patch("desktop.running_work", side_effect=work):
+            with self.assertRaises(OSError):
+                self.store.move_all("default", self.target["id"])
+        stopped = [e for e in (one, two) if not process_alive(e["pid"])]
+        self.assertEqual(len(stopped), 1)
+        for engine in (one, two):
+            record = read_json(self.store.root / "conversation-guards" / (engine["sessionId"] + ".json"), {})
+            self.assertEqual(record.get("phase"), "complete" if engine in stopped else None)
+
+    def test_move_all_leaves_conversations_owned_elsewhere(self):
+        from storage import process_alive
+        theirs, third = self.saved_conversation("Already moved"), self.saved_conversation("Third account")
+        mine = self.guard(theirs, phase="complete", permittedConfig=self.target["configDir"], source="default",
+                          target=self.target["id"])
+        other = self.guard(third, phase="complete", permittedConfig=str(self.base / "third"), source="default",
+                           target="third")
+        before = (mine.read_bytes(), other.read_bytes())
+        engines = [self.engine_in(self.default, theirs), self.engine_in(self.target["configDir"], theirs),
+                   self.engine_in(self.default, third)]
+        with patch("desktop.running_work", return_value=self.IDLE):
+            result = self.store.move_all("default", self.target["id"])
+        self.assertTrue(all(process_alive(e["pid"]) for e in engines))
+        self.assertEqual((mine.read_bytes(), other.read_bytes()), before)
+        self.assertEqual(result["moved"], [])
+
+    def test_move_all_never_stops_terminal_sessions(self):
+        from storage import process_alive
+        shared = self.saved_conversation("Shared")
+        self.engine_in(self.default, shared)
+        terminal = self.engine_in(self.target["configDir"], shared, entrypoint="cli")
+        with patch("desktop.running_work", return_value=self.IDLE):
+            self.store.move_all("default", self.target["id"])
+        self.assertTrue(process_alive(terminal["pid"]))
+
+    def test_move_all_keeps_a_conversation_while_any_of_its_engines_is_busy(self):
+        from storage import process_alive
+        shared = self.saved_conversation("Twice open")
+        idle = self.engine_in(self.default, shared)
+        self.engine_in(self.default, shared, status="busy")
+        with patch("desktop.running_work", return_value=self.IDLE):
+            result = self.store.move_all("default", self.target["id"])
+        self.assertTrue(process_alive(idle["pid"]))
+        self.assertFalse((self.store.root / "conversation-guards" / (shared + ".json")).exists())
+        self.assertEqual([k["title"] for k in result["kept"]], ["Twice open"])
+
+    def test_move_all_keeps_worktree_and_linked_conversations(self):
+        from storage import process_alive
+        cli_id, native_id = str(uuid.uuid4()), "local_" + str(uuid.uuid4())
+        atomic_json(self.original / "claude-code-sessions" / self.account_uuid / str(uuid.uuid4()) / (native_id + ".json"),
+                    {"sessionId": native_id, "cliSessionId": cli_id, "cwd": str(self.base), "title": "Worktree",
+                     "worktreePath": str(self.base / "wt")})
+        engine = self.engine_in(self.default, cli_id)
+        with patch("desktop.running_work", return_value=self.IDLE):
+            result = self.store.move_all("default", self.target["id"])
+        self.assertTrue(process_alive(engine["pid"]))
+        self.assertIn("worktree", result["kept"][0]["reason"])
+
+    def test_move_all_waits_when_a_phone_may_be_connected(self):
+        from storage import process_alive
+        engine = self.engine_in(self.default, self.saved_conversation("Phone"))
+        self.store.mutate(lambda s: s.update(remoteAccess={"version": 1, "enabled": True}))
+        with patch("remote_access.assert_handoff_safe", side_effect=RelayError("A phone is connected.", retryable=True)), \
+                patch("desktop.running_work", return_value=self.IDLE):
+            with self.assertRaises(RelayError) as caught:
+                self.store.move_all("default", self.target["id"])
+        self.assertTrue(caught.exception.retryable)
+        self.assertTrue(process_alive(engine["pid"]))
+
+    def test_move_all_waits_for_relay_to_check_a_new_claude_version(self):
+        from storage import process_alive
+        engine = self.engine_in(self.default, self.saved_conversation("New build"))
+        self.store.mutate(lambda s: [a.update(desktopVersion="999.0") for a in s["accounts"] if a["id"] == "default"])
+        with patch("desktop.running_work", return_value=self.IDLE):
+            with self.assertRaises(RelayError) as caught:
+                self.store.move_all("default", self.target["id"])
+        self.assertIn("999.0", str(caught.exception))
+        self.assertTrue(process_alive(engine["pid"]))
+
+    def test_move_all_rewrites_the_journal_as_a_move_to_the_target(self):
+        undone = self.saved_conversation("Cancelled earlier")
+        source_config = self.store.account("default")["configDir"]
+        atomic_json(self.store.guard_path, {"id": "old", "phase": "cancelled", "sessionId": undone,
+                                            "permittedConfig": source_config, "source": self.target["id"], "target": "default"})
+        self.guard(undone, phase="cancelled", permittedConfig=source_config, source=self.target["id"], target="default")
+        with patch("desktop.running_work", return_value=self.IDLE):
+            self.store.move_all("default", self.target["id"])
+        journal = read_json(self.store.guard_path)
+        self.assertEqual((journal["phase"], journal["source"], journal["target"], journal["permittedConfig"]),
+                         ("complete", "default", self.target["id"], self.target["configDir"]))
+
     def test_move_all_works_with_destination_app_closed(self):
         from storage import process_alive
         self.store.mutate(lambda s: [a.update(desktopPid=None) for a in s["accounts"] if a["id"] == self.target["id"]])
@@ -257,6 +407,33 @@ class DesktopTests(unittest.TestCase):
         self.assertIn(self.store.account("default")["label"], str(caught.exception))
         self.assertIn("a command running in the background", str(caught.exception))
         self.assertFalse(self.store.guard_path.exists())
+
+    def test_work_message_names_the_source_when_both_copies_are_open(self):
+        source = read_json(self.source_record)
+        source["title"] = "Share workout"
+        atomic_json(self.source_record, source)
+        mine = self.fake_engine()
+        atomic_json(self.default / "sessions" / (str(mine["pid"]) + ".json"), mine)
+        theirs = self.fake_engine()
+        atomic_json(Path(self.target["configDir"]) / "sessions" / (str(theirs["pid"]) + ".json"), theirs)
+        # The task folder belongs to the conversation; only the source engine may report it.
+        work = lambda pid, session_id, **kw: ({"commands": 0, "openTasks": 0, "recentTasks": 1}
+                                               if kw.get("tasks", True) else {"commands": 0, "openTasks": 0, "recentTasks": 0})
+        with patch("desktop.running_work", side_effect=work) as checking:
+            with self.assertRaises(RelayError) as caught:
+                self.prepare()
+        message = str(caught.exception)
+        self.assertIn("“Share workout”", message)
+        self.assertIn(self.store.account("default")["label"], message)
+        self.assertNotIn(self.target["label"], message)
+        for call in checking.call_args_list:
+            if call.args[0] == theirs["pid"]:
+                self.assertFalse(call.kwargs.get("tasks", True))
+
+    def test_reload_blockers_include_background_work_shown_in_the_window(self):
+        self.store.mutate(lambda s: [a.update(backgroundWork=True) for a in s["accounts"] if a["id"] == "default"])
+        with patch("desktop.running_work", return_value={"commands": 0, "openTasks": 0, "recentTasks": 0}):
+            self.assertTrue(self.store.reload_blockers("default"))
 
     def test_commit_never_signals_an_engine_with_running_work(self):
         engine = self.fake_engine()
@@ -306,6 +483,28 @@ class DesktopTests(unittest.TestCase):
         record["bypassChosenInApp"] = True
         atomic_json(destination, record)
         self.assertTrue(self.store.import_status(transaction["id"])["handoff"]["settingsReady"])
+
+    def test_bypass_is_only_required_when_the_source_had_it(self):
+        # A source record without bypassChosenInApp was running in Accept edits, so no
+        # destination can do better than that; it must not block the switch forever.
+        source = read_json(self.source_record)
+        source.update(permissionMode="bypassPermissions")
+        source.pop("bypassChosenInApp", None)
+        atomic_json(self.source_record, source)
+        transaction = self.prepare()
+        self.import_target_fixture(transaction)
+        self.assertTrue(self.store.import_status(transaction["id"])["handoff"]["settingsReady"])
+
+    def test_import_status_names_the_settings_that_differ(self):
+        source = read_json(self.source_record)
+        source.update(effort="max", permissionMode="bypassPermissions", bypassChosenInApp=True)
+        atomic_json(self.source_record, source)
+        transaction = self.prepare()
+        destination = self.import_target_fixture(transaction)
+        record = read_json(destination)
+        record.update(effort="max", permissionMode="acceptEdits")
+        atomic_json(destination, record)
+        self.assertEqual(self.store.import_status(transaction["id"])["handoff"]["settingsMismatch"], ["permissionMode"])
 
     def test_remote_observation_is_invalid_after_source_selection_changes(self):
         import remote_access

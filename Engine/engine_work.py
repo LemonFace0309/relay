@@ -8,8 +8,9 @@ These checks look at the engine itself:
   so such a shell under the engine is a running command;
 - a running task writes to its file in the conversation's task folder, so an
   open file there is running work, even if its process was reparented;
-- an in-process background agent writes its task file as it works, so a file
-  written in the last two minutes counts as activity.
+- an in-process background agent's task file links to its transcript, which it
+  writes as it works, so one written in the last five minutes counts as activity.
+  (A foreground Bash call's file is deleted when the call ends.)
 """
 from __future__ import annotations
 
@@ -17,9 +18,10 @@ import os
 from pathlib import Path
 import subprocess
 import time
+import uuid
 
 SNAPSHOT_MARKER = "/shell-snapshots/"
-RECENT_SECONDS = 120
+AGENT_RECENT_SECONDS = 300
 
 
 def _default_task_root():
@@ -60,31 +62,55 @@ def _open_files(folder):
     return {line[1:] for line in result.stdout.splitlines() if line.startswith("n")}
 
 
-def running_work(pid, session_id, *, now=None, process_table=None, task_root=None):
+def _valid_session(session_id):
+    try:
+        return str(uuid.UUID(str(session_id))) == str(session_id).lower()
+    except ValueError:
+        return False
+
+
+def running_work(pid, session_id, *, now=None, process_table=None, task_root=None, tasks=True):
+    """Counts of work stopping this engine would kill.
+
+    With tasks=False only the engine's own processes count: the task folder belongs
+    to the conversation, so another account's copy must not report it as its own.
+    """
     now = time.time() if now is None else now
     table = _process_table() if process_table is None else process_table
+    report = {"commands": _running_commands(pid, table), "openTasks": 0, "recentTasks": 0, "uncheckedTasks": 0}
+    if not tasks or not _valid_session(session_id):
+        return report
     root = _default_task_root() if task_root is None else Path(task_root)
-    open_tasks = recent = 0
     for folder in root.glob("*/%s/tasks" % session_id):
         if not folder.is_dir():
             continue
-        held = _open_files(folder)
+        try:
+            held = _open_files(folder)
+        except subprocess.TimeoutExpired:
+            report["uncheckedTasks"] += 1
+            continue
         for path in folder.iterdir():
-            if not path.is_file():
-                continue
-            if str(path) in held or str(path.resolve()) in held:
-                open_tasks += 1
-            elif now - path.stat().st_mtime < RECENT_SECONDS:
-                recent += 1
-    return {"commands": _running_commands(pid, table), "openTasks": open_tasks, "recentTasks": recent}
+            try:
+                if str(path) in held or str(path.resolve()) in held:
+                    report["openTasks"] += 1
+                elif path.is_symlink():
+                    # A background agent's task file links to its transcript, which it writes as it works.
+                    if now - path.stat().st_mtime < AGENT_RECENT_SECONDS:
+                        report["recentTasks"] += 1
+            except (FileNotFoundError, NotADirectoryError):
+                continue  # Claude removes a finished call's file; a link can outlive its transcript.
+    return report
 
 
 def describe_work(report):
-    commands, open_tasks, recent = (report.get(key, 0) for key in ("commands", "openTasks", "recentTasks"))
+    commands, open_tasks, recent, unchecked = (report.get(key, 0) for key in
+                                               ("commands", "openTasks", "recentTasks", "uncheckedTasks"))
     if commands:
         return ("a command" if commands == 1 else "%d commands" % commands) + " running in the background"
     if open_tasks:
         return "a background task running" if open_tasks == 1 else "%d background tasks running" % open_tasks
+    if unchecked:
+        return "background tasks Relay couldn’t check"
     if recent:
-        return "background activity in the last 2 minutes"
+        return "a background agent that was working in the last 5 minutes"
     return None
