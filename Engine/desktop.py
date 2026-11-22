@@ -687,6 +687,10 @@ class DesktopStore(Store):
         if any(record.get(k) for k in ("worktreePath", "worktreeLazy", "parentSessionId", "sideSessionNotes",
                                       "spawnedFrom", "displayParentSessionId", "forkedFromSessionId")):
             raise RelayError("Automatic desktop handoff currently supports independent local folders. This conversation has a worktree or linked sessions.")
+        if account.get("backgroundWork"):
+            title = _conversation_title(account, session_id) or "this conversation"
+            raise RelayError("%s shows background work in “%s”. Relay will wait until it finishes." % (account["label"], title),
+                             retryable=True)
         return paths[0], record
 
     def live_cli(self, account, cli_id, allowed_target=None):
