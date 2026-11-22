@@ -911,6 +911,101 @@ class DesktopStore(Store):
             self.mutate(finish)
         return dict(self.snapshot(), handoff=transaction)
 
+    def _desktop_engines(self, config):
+        """Live Claude Code engines recorded in one account's config folder, with verified identity."""
+        engines = []
+        for path in (Path(config) / "sessions").glob("*.json"):
+            try:
+                record = read_json(path, {})
+            except RelayError:
+                continue
+            if not isinstance(record, dict) or not isinstance(record.get("sessionId"), str) \
+                    or not process_alive(record.get("pid")):
+                continue
+            actual = subprocess.run(["/bin/ps", "-p", str(record["pid"]), "-o", "lstart="],
+                env=dict(os.environ, TZ="UTC", LC_ALL="C"), capture_output=True, text=True, timeout=3).stdout.strip()
+            if not record.get("procStart") or " ".join(actual.split()) != " ".join(str(record["procStart"]).split()):
+                continue  # A stale record whose pid now belongs to another process.
+            engines.append(record)
+        return engines
+
+    def _stop_engine(self, record):
+        """Stop one verified idle engine; True once it has exited (Claude starts a new one when needed)."""
+        command = subprocess.run(["/bin/ps", "-p", str(record["pid"]), "-o", "comm="],
+            capture_output=True, text=True, timeout=3).stdout.strip()
+        if not command.lower().endswith("/claude"):
+            return False
+        os.kill(record["pid"], signal.SIGTERM)
+        deadline = time.monotonic() + 8
+        while process_alive(record["pid"]) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        return not process_alive(record["pid"])
+
+    def move_all(self, source_id, target_id):
+        """Hand every idle conversation the source account holds to the target account.
+
+        Conversations with running work stay, and are reported by name. Moved
+        conversations, and earlier switches that pinned conversations to the
+        source, become owned by the target, so a later engine in the source
+        cannot take them back by being older.
+        """
+        source, target = self.account(source_id), self.account(target_id)
+        if not source or not target or source_id == target_id:
+            raise RelayError("Choose two different connected accounts.")
+        with locked(self.root / "handoff.lock"):
+            if read_json(self.guard_path, {}).get("phase") == "preparing":
+                raise RelayError("Another switch is in progress. Try again when it finishes.", retryable=True)
+            source_configs = {source["configDir"], str(Path(source["configDir"]).resolve())}
+            visible = _selected_cli(source)
+            moved, kept, moved_ids, kept_ids = [], [], set(), set()
+            for record in self._desktop_engines(source["configDir"]):
+                cli_id = record["sessionId"]
+                if record.get("entrypoint") != "claude-desktop":
+                    reason = "open in a terminal"
+                elif record.get("status") != "idle":
+                    reason = "Claude is still replying"
+                elif cli_id == visible and source.get("unsentDraft"):
+                    reason = "unsent text in its message box"
+                elif cli_id == visible and source.get("backgroundWork"):
+                    reason = "background work in its window"
+                else:
+                    reason = describe_work(running_work(record["pid"], cli_id))
+                if reason is None and not self._stop_engine(record):
+                    reason = "it didn't stop"
+                title = _title_for_cli(source, cli_id) or "A conversation"
+                if reason:
+                    kept.append({"title": title, "reason": reason})
+                    kept_ids.add(cli_id)
+                else:
+                    moved.append(title)
+                    moved_ids.add(cli_id)
+            # An idle copy already open in the target loaded the conversation before
+            # the source's last turns. Stop it so the next prompt starts from the transcript.
+            for record in self._desktop_engines(target["configDir"]):
+                if record["sessionId"] in moved_ids and record.get("status") == "idle" \
+                        and not describe_work(running_work(record["pid"], record["sessionId"])):
+                    self._stop_engine(record)
+            guards = self.root / "conversation-guards"
+            pinned = set(moved_ids)
+            for path in guards.glob("*.json"):
+                try:
+                    record = read_json(path, {})
+                except RelayError:
+                    continue
+                if isinstance(record, dict) and record.get("phase") in {"complete", "cancelled"} \
+                        and record.get("permittedConfig") in source_configs and path.stem not in kept_ids:
+                    pinned.add(path.stem)
+            now = time.time()
+            for cli_id in pinned:
+                atomic_json(guards / (cli_id + ".json"), {"phase": "complete", "permittedConfig": target["configDir"],
+                    "source": source["id"], "target": target["id"], "movedAt": now})
+            journal = read_json(self.guard_path, {})
+            if journal.get("sessionId") in pinned:
+                atomic_json(self.guard_path, dict(journal, phase="complete", permittedConfig=target["configDir"],
+                                                  movedAt=now))
+            self.mutate(lambda state: state.update(preferredAccountId=target["id"]))
+        return {"moved": sorted(moved), "kept": kept, "owners": len(pinned)}
+
     def set_automatic(self, enabled, paused=False):
         if enabled and not self.state()["desktop"].get("handoffVerified"):
             raise RelayError("Connect both accounts and complete the first handoff before enabling automatic switching.")
@@ -1064,6 +1159,9 @@ def desktop_api(action, payload):
         refresh_target(store, payload['id'])
     elif action == "commit":
         return store.commit_handoff(payload["id"])
+    elif action == "move-all":
+        result = store.move_all(payload.get("source"), payload.get("target"))
+        return dict(store.snapshot(), moveAll=result)
     elif action == "import-status":
         return store.import_status(payload["id"])
     elif action == "cancel":

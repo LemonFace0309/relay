@@ -114,20 +114,122 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(any(call.args[1] == 15 for call in killing.call_args_list))
         self.assertEqual(read_json(self.store.guard_path)['phase'], 'preparing')
 
-    def fake_engine(self):
-        """A real idle process whose command ends in /claude, shaped like Claude Code's session record."""
+    def fake_engine(self, cli_id=None, status="idle"):
+        """A real process whose command ends in /claude, shaped like Claude Code's session record.
+
+        Like a real engine it is not this process's child (launchd adopts it), so a
+        stopped engine disappears instead of lingering as a zombie.
+        """
         import subprocess
-        # A copied system binary is killed at launch, so build a tiny native stand-in.
         binary = self.base / "bin" / "claude"
-        binary.parent.mkdir(exist_ok=True)
-        subprocess.run(["/usr/bin/cc", "-x", "c", "-o", str(binary), "-"], check=True,
-                       input="#include <unistd.h>\nint main(void){sleep(30);return 0;}\n", text=True)
-        process = subprocess.Popen([str(binary)])
-        self.addCleanup(lambda: (process.kill(), process.wait()))
-        started = subprocess.run(["/bin/ps", "-p", str(process.pid), "-o", "lstart="],
+        if not binary.exists():
+            # A copied system binary is killed at launch, so build a tiny native stand-in.
+            binary.parent.mkdir(exist_ok=True)
+            subprocess.run(["/usr/bin/cc", "-x", "c", "-o", str(binary), "-"], check=True,
+                           input="#include <unistd.h>\nint main(void){sleep(30);return 0;}\n", text=True)
+        pid = int(subprocess.run(["/bin/sh", "-c", '"$0" >/dev/null 2>&1 & echo $!', str(binary)],
+                                 capture_output=True, text=True, check=True).stdout)
+
+        def stop():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        self.addCleanup(stop)
+        started = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "lstart="],
             env=dict(os.environ, TZ="UTC", LC_ALL="C"), capture_output=True, text=True).stdout.strip()
-        return {"pid": process.pid, "procStart": started, "status": "idle",
-                "sessionId": self.cli_id, "entrypoint": "claude-desktop"}
+        return {"pid": pid, "procStart": started, "status": status,
+                "sessionId": cli_id or self.cli_id, "entrypoint": "claude-desktop"}
+
+    def saved_conversation(self, title):
+        """A conversation saved in the source account, with its own CLI session."""
+        cli_id, native_id = str(uuid.uuid4()), "local_" + str(uuid.uuid4())
+        atomic_json(self.original / "claude-code-sessions" / self.account_uuid / str(uuid.uuid4()) / (native_id + ".json"),
+                    {"sessionId": native_id, "cliSessionId": cli_id, "cwd": str(self.base), "title": title})
+        return cli_id
+
+    def engine_in(self, config, cli_id, status="idle"):
+        engine = self.fake_engine(cli_id, status)
+        atomic_json(Path(config) / "sessions" / (str(engine["pid"]) + ".json"), engine)
+        return engine
+
+    def guard(self, cli_id, **fields):
+        path = self.store.root / "conversation-guards" / (cli_id + ".json")
+        atomic_json(path, fields)
+        return path
+
+    def test_move_all_stops_idle_engines_and_keeps_working_ones(self):
+        from storage import process_alive
+        quiet, replying, building = (self.saved_conversation(t) for t in ("Quiet", "Replying", "Building"))
+        idle = self.engine_in(self.default, quiet)
+        busy = self.engine_in(self.default, replying, status="busy")
+        working = self.engine_in(self.default, building)
+        work = lambda pid, session_id, **_: {"commands": int(pid == working["pid"]), "openTasks": 0, "recentTasks": 0}
+        with patch("desktop.running_work", side_effect=work):
+            result = self.store.move_all("default", self.target["id"])
+        self.assertFalse(process_alive(idle["pid"]))
+        self.assertTrue(process_alive(busy["pid"]))
+        self.assertTrue(process_alive(working["pid"]))
+        self.assertEqual(result["moved"], ["Quiet"])
+        kept = {entry["title"]: entry["reason"] for entry in result["kept"]}
+        self.assertIn("replying", kept["Replying"])
+        self.assertEqual(kept["Building"], "a command running in the background")
+        self.assertEqual(read_json(self.store.root / "conversation-guards" / (quiet + ".json"))["permittedConfig"],
+                         self.target["configDir"])
+        self.assertFalse((self.store.root / "conversation-guards" / (replying + ".json")).exists())
+        self.assertEqual(self.store.state()["preferredAccountId"], self.target["id"])
+
+    def test_move_all_points_owner_records_at_destination(self):
+        source_config = self.store.account("default")["configDir"]
+        finished = self.saved_conversation("Finished earlier")
+        undone = self.saved_conversation("Cancelled earlier")
+        self.guard(finished, phase="complete", permittedConfig=source_config, source=self.target["id"], target="default")
+        self.guard(undone, phase="cancelled", permittedConfig=source_config, source="default", target=self.target["id"])
+        atomic_json(self.store.guard_path, {"id": "old", "phase": "cancelled", "sessionId": undone,
+                                            "permittedConfig": source_config, "source": "default", "target": self.target["id"]})
+        with patch("desktop.running_work", return_value={"commands": 0, "openTasks": 0, "recentTasks": 0}):
+            result = self.store.move_all("default", self.target["id"])
+        for cli_id in (finished, undone):
+            record = read_json(self.store.root / "conversation-guards" / (cli_id + ".json"))
+            self.assertEqual((record["phase"], record["permittedConfig"]), ("complete", self.target["configDir"]))
+        journal = read_json(self.store.guard_path)
+        self.assertEqual((journal["phase"], journal["permittedConfig"]), ("complete", self.target["configDir"]))
+        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": self.target["configDir"]}):
+            self.assertIsNone(guard_prompt(self.store, {"session_id": undone}))
+        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": source_config}):
+            self.assertIn("other Claude account", guard_prompt(self.store, {"session_id": undone}))
+        self.assertEqual(result["owners"], 2)
+
+    def test_move_all_stops_stale_idle_destination_copies(self):
+        from storage import process_alive
+        shared = self.saved_conversation("Shared")
+        source = self.engine_in(self.default, shared)
+        stale = self.engine_in(self.target["configDir"], shared)
+        with patch("desktop.running_work", return_value={"commands": 0, "openTasks": 0, "recentTasks": 0}):
+            self.store.move_all("default", self.target["id"])
+        self.assertFalse(process_alive(source["pid"]))
+        self.assertFalse(process_alive(stale["pid"]))
+
+    def test_move_all_leaves_destination_owned_and_preparing_records_alone(self):
+        mine = self.saved_conversation("Already moved")
+        path = self.guard(mine, phase="complete", permittedConfig=self.target["configDir"], source="default",
+                          target=self.target["id"])
+        before = path.read_bytes()
+        with patch("desktop.running_work", return_value={"commands": 0, "openTasks": 0, "recentTasks": 0}):
+            self.store.move_all("default", self.target["id"])
+        self.assertEqual(path.read_bytes(), before)
+        self.prepare()
+        with self.assertRaises(RelayError):
+            self.store.move_all("default", self.target["id"])
+
+    def test_move_all_works_with_destination_app_closed(self):
+        from storage import process_alive
+        self.store.mutate(lambda s: [a.update(desktopPid=None) for a in s["accounts"] if a["id"] == self.target["id"]])
+        engine = self.engine_in(self.default, self.saved_conversation("While closed"))
+        with patch("desktop.running_work", return_value={"commands": 0, "openTasks": 0, "recentTasks": 0}):
+            result = self.store.move_all("default", self.target["id"])
+        self.assertFalse(process_alive(engine["pid"]))
+        self.assertEqual(result["moved"], ["While closed"])
 
     def test_switch_names_the_conversation_and_account_when_commands_run(self):
         engine = self.fake_engine()
