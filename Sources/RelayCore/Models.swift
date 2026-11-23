@@ -49,10 +49,28 @@ public struct Account: Codable, Identifiable, Sendable, Equatable {
 public struct UsageWindow: Codable, Sendable, Equatable {
     public var usedPercentage: Double
     public var resetsAt: Double?
+    /// When Relay last read this window. A window kept from Claude's Usage dialog can be hours old.
+    public var observedAt: Double? = nil
 
     enum CodingKeys: String, CodingKey {
         case usedPercentage = "used_percentage"
         case resetsAt = "resets_at"
+        case observedAt
+    }
+
+    /// Read more than 15 minutes ago.
+    public func isOld(at date: Date) -> Bool {
+        guard let observedAt else { return false }
+        return date.timeIntervalSince1970 - observedAt > 900
+    }
+
+    /// "Read 2h ago" for an old reading, such as one kept from Claude's Usage dialog.
+    public func readAgo(at date: Date) -> String? {
+        guard isOld(at: date), let observedAt else { return nil }
+        let seconds = date.timeIntervalSince1970 - observedAt
+        if seconds < 3600 { return "Read \(Int(seconds / 60))m ago" }
+        if seconds < 86_400 { return "Read \(Int(seconds / 3600))h ago" }
+        return "Read \(Int(seconds / 86_400))d ago"
     }
 
     public func current(at date: Date) -> Double? {
@@ -81,11 +99,25 @@ public struct Usage: Codable, Sendable, Equatable {
     public var updatedAt: Double?
     public var fiveHour: UsageWindow?
     public var sevenDay: UsageWindow?
+    /// The windows Claude's Usage dialog listed last time Relay read it.
+    public var listed: [String]?
+    /// That dialog's windows, kept for showing until they reset. Switching never relies on them.
+    public var dialog: [String: UsageWindow]?
 
     enum CodingKeys: String, CodingKey {
-        case accountId, updatedAt
+        case accountId, updatedAt, listed, dialog
         case fiveHour = "five_hour"
         case sevenDay = "seven_day"
+    }
+
+    /// False only when Claude's Usage dialog lists the account's limits and this window isn't one of them.
+    public func lists(_ key: String) -> Bool {
+        listed.map { $0.contains(key) } ?? true
+    }
+
+    /// What the panel shows for a window: the current reading, else the last Usage dialog's.
+    public func shown(_ key: String) -> UsageWindow? {
+        (key == "five_hour" ? fiveHour : key == "seven_day" ? sevenDay : nil) ?? dialog?[key]
     }
 
     public func isStale(at date: Date) -> Bool {

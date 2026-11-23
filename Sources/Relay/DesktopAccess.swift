@@ -16,6 +16,8 @@ struct DesktopObservation: Codable, Sendable {
     var hasDraft: Bool?
     var remoteControlEnabled: Bool? = nil
     var remoteControlConnecting: Bool? = nil
+    /// Every limit window Claude's Usage dialog lists, when the dialog was open; `usage` then holds all of them.
+    var usageListed: [String]? = nil
 }
 
 actor DesktopAccess {
@@ -42,26 +44,28 @@ actor DesktopAccess {
             guard let focused else { return nil }
             guard CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
             let window = unsafeDowncast(focused, to: AXUIElement.self)
-            var stack: [(AXUIElement, Bool, Bool, String?, Bool)] = [(window, false, false, nil, false)]
-            var deferredSidebar: [(AXUIElement, Bool, Bool, String?, Bool)] = []
+            var stack: [(AXUIElement, Bool, Bool, String?, Bool, Bool)] = [(window, false, false, nil, false, false)]
+            var deferredSidebar: [(AXUIElement, Bool, Bool, String?, Bool, Bool)] = []
             var visited = 0
             var codeSurface = false
             var signingIn = false
             var selectedSessions = Set<String>()
             var windows: [String: UsageWindow] = [:]
+            var dialogItems: [UsageDialogItem] = []
             var background = false
             var plan: String?
             var hasDraft: Bool?
             var remoteControls: [RemoteControlReading.Control] = []
             let deadline = ContinuousClock.now.advanced(by: .seconds(2))
             while visited < 9_000, ContinuousClock.now < deadline,
-                  let (element, inheritedTrust, inheritedPrimary, inheritedURL, inheritedEnvironment) = stack.popLast() ?? deferredSidebar.popLast() {
+                  let (element, inheritedTrust, inheritedPrimary, inheritedURL, inheritedEnvironment, inheritedDialog) = stack.popLast() ?? deferredSidebar.popLast() {
                 visited += 1
                 let role = string(element, kAXRoleAttribute) ?? ""
                 var trusted = inheritedTrust
                 var primary = inheritedPrimary
                 var frameURL = inheritedURL
                 var environment = inheritedEnvironment
+                var usageDialog = inheritedDialog
                 let label = [kAXGroupRole, kAXButtonRole, kAXPopUpButtonRole, kAXRadioButtonRole, kAXTextAreaRole].contains(role) ? controlLabel(element) : ""
                 // Read only controls and the selected local URL. No chat contents are collected.
                 if role == "AXWebArea" {
@@ -79,6 +83,16 @@ actor DesktopAccess {
                 }
                 if trusted && label == "Primary pane" { primary = true }
                 if role == kAXGroupRole && ["Chat messages", "Artifacts", "Browser", "Terminal", "Files"].contains(label) { continue }
+                // Claude's Usage dialog, when open, lists every limit window; its button shows only one.
+                if trusted && primary && role == kAXGroupRole && label == "Usage",
+                   string(element, kAXSubroleAttribute) == "AXApplicationDialog" { usageDialog = true }
+                if usageDialog && role == "AXStaticText", let text = string(element, kAXValueAttribute) {
+                    dialogItems.append(UsageDialogItem(kind: .text, value: text))
+                }
+                if usageDialog && role == "AXLevelIndicator", let raw = attribute(element, kAXValueAttribute) {
+                    let value = (raw as? String) ?? (raw as? NSNumber)?.stringValue ?? ""
+                    dialogItems.append(UsageDialogItem(kind: .meter, label: controlLabel(element), value: value))
+                }
                 if trusted && primary && role == kAXGroupRole && label == "Environment" { environment = true }
                 if trusted && role == kAXGroupRole && label == "Settings" { environment = false }
                 if trusted && environment && ["AXCheckBox", "AXSwitch"].contains(role), controlLabel(element) == "Remote Control" {
@@ -111,19 +125,25 @@ actor DesktopAccess {
                 }
                 if let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] {
                     if role == kAXGroupRole && label == "Sidebar" {
-                        deferredSidebar.append(contentsOf: children.reversed().map { ($0, trusted, primary, frameURL, environment) })
+                        deferredSidebar.append(contentsOf: children.reversed().map { ($0, trusted, primary, frameURL, environment, usageDialog) })
                     } else {
-                        stack.append(contentsOf: children.reversed().map { ($0, trusted, primary, frameURL, environment) })
+                        stack.append(contentsOf: children.reversed().map { ($0, trusted, primary, frameURL, environment, usageDialog) })
                     }
                 }
             }
             let remoteState = stack.isEmpty && deferredSidebar.isEmpty ? selectedSessions.first.flatMap {
                 RemoteControlReading.environmentState(controls: remoteControls, selectedSessionIDs: selectedSessions, expectedSessionID: $0)
             } : nil
+            var listed: [String]?
+            if let reading = UsageDialogParser.parse(dialogItems) {
+                windows = reading.windows
+                listed = reading.listed
+            }
             return DesktopObservation(id: account.id, pid: pid, signedIn: signingIn ? false : codeSurface ? true : nil,
                 sessionId: selectedSessions.count == 1 ? selectedSessions.first : nil,
                 backgroundWork: background, usage: windows.isEmpty ? nil : windows, plan: plan, hasDraft: hasDraft,
-                remoteControlEnabled: remoteState, remoteControlConnecting: remoteState == nil ? nil : false)
+                remoteControlEnabled: remoteState, remoteControlConnecting: remoteState == nil ? nil : false,
+                usageListed: listed)
         }
     }
 
@@ -510,7 +530,15 @@ actor DesktopAccess {
         var models: [ModelControl] = []
         var modelMenus: [AXUIElement] = []
         var effortOpeners: [AXUIElement] = []
+        /// "Effort Max": the Model menu's Effort item and the submenu it opens. Claude 6.28899.6 marks no
+        /// effort choice as checked, so this label is how it says which level is current.
+        var effortLabels: [String] = []
         var choices: [EffortControl] = []
+        var permissionButtons: [ModelControl] = []
+        var permissionMenus: [AXUIElement] = []
+        var permissionItems: [ModelControl] = []
+        var usageButtons: [AXUIElement] = []
+        var usageDialogs: [AXUIElement] = []
         var drafts: [Bool] = []
         var busy = false
         var background = false
@@ -518,7 +546,7 @@ actor DesktopAccess {
 
         func selection(sessionID: String) -> EffortReading.Selection? {
             EffortReading.selection(choices: choices.map(\.choice), selectedSessionIDs: sessions,
-                expectedSessionID: sessionID)
+                expectedSessionID: sessionID, currentLabel: Set(effortLabels).count == 1 ? effortLabels.first : nil)
         }
     }
 
@@ -529,15 +557,15 @@ actor DesktopAccess {
               CFGetTypeID(raw) == AXUIElementGetTypeID() else {
             throw BridgeError.message("Open the destination Claude conversation before restoring its effort.")
         }
-        var stack: [(AXUIElement, String?, Bool, Bool, Bool)] = [
-            (unsafeDowncast(raw, to: AXUIElement.self), nil, false, false, false)
+        var stack: [(AXUIElement, String?, Bool, Bool, Bool, Bool)] = [
+            (unsafeDowncast(raw, to: AXUIElement.self), nil, false, false, false, false)
         ]
         var scan = EffortScan()
         if let focused, let main { scan.focusedMatchesMain = CFEqual(focused, main) }
         var visited = 0
         let deadline = ContinuousClock.now.advanced(by: .seconds(2))
         while visited < 9_000, ContinuousClock.now < deadline,
-              let (element, inheritedURL, inheritedPrimary, inheritedModel, inheritedEffort) = stack.popLast() {
+              let (element, inheritedURL, inheritedPrimary, inheritedModel, inheritedEffort, inheritedPermission) = stack.popLast() {
             visited += 1
             let role = string(element, kAXRoleAttribute) ?? ""
             let label = [kAXGroupRole, kAXButtonRole, kAXPopUpButtonRole, kAXMenuItemRole,
@@ -546,12 +574,14 @@ actor DesktopAccess {
             var primary = inheritedPrimary
             var modelMenu = inheritedModel
             var effortMenu = inheritedEffort
+            var permissionMenu = inheritedPermission
             if role == "AXWebArea" {
                 guard let address = attribute(element, kAXURLAttribute).map(String.init(describing:)) else { continue }
                 frameURL = address
                 primary = false
                 modelMenu = false
                 effortMenu = false
+                permissionMenu = false
                 if !RemoteControlReading.isTrustedFrame(address) {
                     if URL(string: address)?.scheme != "file" { continue }
                 } else if let session = RemoteControlReading.localSessionID(frameURL: address) {
@@ -578,6 +608,25 @@ actor DesktopAccess {
             if trusted && modelMenu && !effortMenu && role == kAXMenuItemRole && label.hasPrefix("Effort ") {
                 scan.effortOpeners.append(element)
             }
+            if trusted && modelMenu && [kAXGroupRole, kAXMenuItemRole].contains(role) && label.hasPrefix("Effort ") {
+                scan.effortLabels.append(label)
+            }
+            // The permission button is named for the current mode; its open menu is a group of the same name.
+            if trusted && primary && !modelMenu && role == kAXPopUpButtonRole && PermissionReading.mode(label: label) != nil {
+                scan.permissionButtons.append(ModelControl(element: element, label: label,
+                    enabled: (attribute(element, kAXEnabledAttribute) as? NSNumber)?.boolValue == true))
+            }
+            if trusted && primary && !modelMenu && role == kAXGroupRole && PermissionReading.mode(label: label) != nil {
+                permissionMenu = true
+                scan.permissionMenus.append(element)
+            }
+            if trusted && permissionMenu && role == kAXMenuItemRole && PermissionReading.mode(menuItem: label) != nil {
+                scan.permissionItems.append(ModelControl(element: element, label: label,
+                    enabled: (attribute(element, kAXEnabledAttribute) as? NSNumber)?.boolValue == true))
+            }
+            if trusted && primary && role == kAXPopUpButtonRole && label.hasPrefix("Usage:") { scan.usageButtons.append(element) }
+            if trusted && primary && role == kAXGroupRole && label == "Usage",
+               string(element, kAXSubroleAttribute) == "AXApplicationDialog" { scan.usageDialogs.append(element) }
             if trusted && effortMenu && [kAXMenuItemRole, kAXRadioButtonRole].contains(role),
                EffortReading.choiceLevel(label: label) != nil {
                 let choice = EffortReading.Choice(role: role, label: label,
@@ -598,7 +647,7 @@ actor DesktopAccess {
                 }
             }
             if let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] {
-                stack.append(contentsOf: children.reversed().map { ($0, frameURL, primary, modelMenu, effortMenu) })
+                stack.append(contentsOf: children.reversed().map { ($0, frameURL, primary, modelMenu, effortMenu, permissionMenu) })
             }
         }
         guard stack.isEmpty else { throw BridgeError.message("Claude’s native effort controls could not be fully verified. The source conversation was kept open.") }
@@ -646,7 +695,8 @@ actor DesktopAccess {
         return scan
     }
 
-    private func effortAction(_ element: AXUIElement, phase: EffortPhase, showMenuFallback: Bool = false) throws {
+    private func effortAction(_ element: AXUIElement, phase: EffortPhase, showMenuFallback: Bool = false,
+                              control: String = "effort") throws {
         guard (attribute(element, kAXEnabledAttribute) as? NSNumber)?.boolValue != false else {
             Self.effortLogger.error("action disabled phase=\(phase.rawValue, privacy: .public)")
             throw BridgeError.waiting("Claude’s conversation controls are still loading. The source conversation was kept open.")
@@ -658,7 +708,7 @@ actor DesktopAccess {
         if showMenuFallback, (names as? [String])?.contains(kAXShowMenuAction) == true,
            AXUIElementPerformAction(element, kAXShowMenuAction as CFString) == .success { return }
         Self.effortLogger.error("action failed phase=\(phase.rawValue, privacy: .public) result=\(result.rawValue)")
-        throw BridgeError.message("Claude’s native effort control could not be selected. The source conversation was kept open.")
+        throw BridgeError.message("Claude’s native \(control) control could not be selected. The source conversation was kept open.")
     }
 
     private func openEffortMenu(_ account: Account, sessionID: String, model: String? = nil,
@@ -751,6 +801,81 @@ actor DesktopAccess {
             try? await closeEffortMenu(account, sessionID: sessionID, model: model)
             throw error
         }
+    }
+
+    /// Choose the saved permission mode in the destination conversation's own mode menu. Choosing
+    /// "Bypass permissions" there is also what makes Claude keep Bypass (`bypassChosenInApp`).
+    func restorePermissionMode(_ account: Account, sessionID: String, mode: String) async throws {
+        guard let name = PermissionReading.name(mode: mode) else {
+            throw BridgeError.message("Claude’s menu doesn’t offer the saved permission mode. The source conversation was kept open.")
+        }
+        var scan = try await checkedEffortScan(account, sessionID: sessionID)
+        guard scan.permissionButtons.count == 1 else {
+            throw BridgeError.message("Claude’s permission control wasn’t found in the destination conversation. The source conversation was kept open.")
+        }
+        if PermissionReading.mode(label: scan.permissionButtons[0].label) == mode { return }
+        if scan.permissionItems.isEmpty {
+            try effortAction(scan.permissionButtons[0].element, phase: .modelMenu, showMenuFallback: true, control: "permission")
+            for _ in 0..<12 {
+                try await Task.sleep(for: .milliseconds(120))
+                scan = try await checkedEffortScan(account, sessionID: sessionID, phase: .modelMenu)
+                if !scan.permissionItems.isEmpty { break }
+            }
+        }
+        let choices = scan.permissionItems.filter { PermissionReading.mode(menuItem: $0.label) == mode && $0.enabled }
+        guard choices.count == 1 else {
+            throw BridgeError.message("Claude didn’t offer “\(name)” in the destination’s permission menu. The source conversation was kept open.")
+        }
+        try Task.checkCancellation()
+        try effortAction(choices[0].element, phase: .selectionVerify, control: "permission")
+        for _ in 0..<15 {
+            try await Task.sleep(for: .milliseconds(120))
+            let observed = try await checkedEffortScan(account, sessionID: sessionID, phase: .selectionVerify)
+            if observed.permissionButtons.count == 1, PermissionReading.mode(label: observed.permissionButtons[0].label) == mode {
+                if !observed.permissionItems.isEmpty, observed.permissionMenus.count == 1 {
+                    _ = AXUIElementPerformAction(observed.permissionMenus[0], kAXCancelAction as CFString)
+                }
+                return
+            }
+        }
+        throw BridgeError.message("Claude didn’t confirm “\(name)” in the destination conversation. The source conversation was kept open.")
+    }
+
+    /// Open Claude's Usage dialog in a window a switch has just brought forward, read every window it lists
+    /// through the normal observation, and close it again. A background window doesn't draw the dialog.
+    /// Presses only: where Claude offers no press, its "show menu" action would open a different menu.
+    func readUsageDialog(_ account: Account) async -> DesktopObservation? {
+        guard let app = try? await verifiedApplication(account), let scan = try? effortScan(app),
+              scan.usageButtons.count == 1 else { return nil }
+        let button = scan.usageButtons[0]
+        let alreadyOpen = !scan.usageDialogs.isEmpty
+        if !alreadyOpen {
+            var names: CFArray?
+            guard AXUIElementCopyActionNames(button, &names) == .success,
+                  (names as? [String])?.contains(kAXPressAction) == true,
+                  AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else { return nil }
+        }
+        var reading: DesktopObservation?
+        for _ in 0..<8 {
+            try? await Task.sleep(for: .milliseconds(150))
+            if let observed = observe([account]).first, observed.usageListed != nil { reading = observed; break }
+        }
+        if !alreadyOpen { await closeUsageDialog(account, button: button) }
+        return reading
+    }
+
+    private func closeUsageDialog(_ account: Account, button: AXUIElement) async {
+        for attempt in 0..<3 {
+            guard let app = try? await verifiedApplication(account), let scan = try? effortScan(app) else { return }
+            if scan.usageDialogs.isEmpty { return }
+            if attempt == 0 {
+                _ = AXUIElementPerformAction(button, kAXPressAction as CFString)
+            } else {
+                for dialog in scan.usageDialogs { _ = AXUIElementPerformAction(dialog, kAXCancelAction as CFString) }
+            }
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        Self.effortLogger.error("usage dialog stayed open after reading it")
     }
 
     func refreshConversation(_ account: Account, sessionID: String) async throws {

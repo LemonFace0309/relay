@@ -1,0 +1,49 @@
+{
+  "claude": "6.6395.1",
+  "recorded": "2026-11-23 in c597liu's window by scripts/watch_controls.swift, while Charles opened each control by hand",
+  "notes": [
+    "Control text only. The recorder sorted each capture, so the order inside a Usage row is reconstructed; parsers must not depend on it.",
+    "Menu items carry their checked state: AXValue 0 or 1, and AXMenuItemMarkChar ✓ on the chosen one. The Effort submenu wasn't opened here.",
+    "Meters report a bare number. Before the window was brought forward, its Usage button still read 'Usage: 100% of 5-hour limit, Resets at 4:10 AM', nine hours after that reset."
+  ],
+  "buttons": {
+    "model": "Model: Opus 5.5 Max 3.5× or more usage",
+    "permission": "Bypass permissions",
+    "usage": "Usage: 0% of 5-hour limit"
+  },
+  "modelMenu": {
+    "group": "Model: Opus 5.5 Max 3.5× or more usage",
+    "items": [
+      {"role": "AXMenuItem", "label": "Fable 5.2", "value": "0"},
+      {"role": "AXMenuItem", "label": "Opus 5.5", "value": "1", "mark": "✓"},
+      {"role": "AXMenuItem", "label": "Sonnet 5.5", "value": "0"},
+      {"role": "AXMenuItem", "label": "Haiku 5.5", "value": "0"},
+      {"role": "AXMenuItem", "label": "More models"},
+      {"role": "AXMenuItem", "label": "Effort Max"},
+      {"role": "AXMenuItem", "label": "Enable fast mode", "value": "0"}
+    ]
+  },
+  "permissionMenu": {
+    "group": "Mode",
+    "items": [
+      {"role": "AXMenuItem", "label": "Manual Always ask before making changes", "value": "0"},
+      {"role": "AXMenuItem", "label": "Auto Recommended Claude handles permission decisions", "value": "0"},
+      {"role": "AXMenuItem", "label": "Plan Create a plan before making changes", "value": "0"},
+      {"role": "AXMenuItem", "label": "Accept edits Automatically accept all file edits", "value": "0"},
+      {"role": "AXMenuItem", "label": "Bypass permissions Accepts all permissions", "value": "1", "mark": "✓"}
+    ]
+  },
+  "usageDialog": [
+    {"kind": "text", "value": "Usage"},
+    {"kind": "text", "value": "Plan usage limits"},
+    {"kind": "text", "value": " · "},
+    {"kind": "text", "value": "Ultra"},
+    {"kind": "text", "value": "See all"},
+    {"kind": "text", "value": "5-hour limit"},
+    {"kind": "meter", "label": "5-hour limit", "value": "0"},
+    {"kind": "text", "value": "Starts with your first message"},
+    {"kind": "text", "value": "Weekly · all models"},
+    {"kind": "meter", "label": "Weekly · all models", "value": "0"},
+    {"kind": "text", "value": "Resets Mon 5:00 AM"}
+  ]
+}

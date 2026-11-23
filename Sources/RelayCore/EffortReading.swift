@@ -46,19 +46,39 @@ public enum EffortReading {
         }
     }
 
+    /// A choice's level, ignoring the notes Claude appends: "Medium Recommended", "Max 3.5× or more usage".
     public static func choiceLevel(label: String) -> Level? {
-        let suffix = " Recommended"
-        let name = label.hasSuffix(suffix) ? String(label.dropLast(suffix.count)) : label
+        let pattern = #"^(Low|Medium|High|Extra|Max)(?: Recommended)?(?: Less usage| [0-9]+(?:\.[0-9]+)?[×x](?: or more)? usage)?$"#
+        guard label.range(of: pattern, options: .regularExpression) != nil,
+              let name = label.split(separator: " ").first else { return nil }
         return Level.allCases.first { $0.label == name }
     }
 
+    /// The level the Model menu's "Effort …" item, or the submenu it opens, names: "Effort Max".
+    public static func currentLevel(effortLabel: String) -> Level? {
+        guard effortLabel.hasPrefix("Effort ") else { return nil }
+        return choiceLevel(label: String(effortLabel.dropFirst("Effort ".count)))
+    }
+
+    /// Choices that carry a checked state decide the current level themselves. Claude 6.28899.6 marks
+    /// none of them, so `currentLabel` (the "Effort …" item's label) must name one of the choices instead.
     public static func selection(choices: [Choice], selectedSessionIDs: Set<String>,
-                                 expectedSessionID: String) -> Selection? {
+                                 expectedSessionID: String, currentLabel: String? = nil) -> Selection? {
         guard selectedSessionIDs == [expectedSessionID] else { return nil }
         let candidates = choices.filter {
             $0.inEffortMenu && ["AXMenuItem", "AXRadioButton"].contains($0.role) &&
                 RemoteControlReading.localSessionID(frameURL: $0.frameURL) == expectedSessionID &&
                 choiceLevel(label: $0.label) != nil
+        }
+        if !candidates.isEmpty, candidates.allSatisfy({ $0.value == nil }) {
+            guard let current = currentLabel.flatMap({ currentLevel(effortLabel: $0) }) else { return nil }
+            var seen = Set<Level>()
+            var available = Set<Level>()
+            for candidate in candidates {
+                guard let level = choiceLevel(label: candidate.label), seen.insert(level).inserted else { return nil }
+                if candidate.enabled { available.insert(level) }
+            }
+            return available.contains(current) ? Selection(current: current, available: available) : nil
         }
         var seen = Set<Level>()
         var available = Set<Level>()

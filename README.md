@@ -6,11 +6,11 @@ A native macOS menu bar companion for your Claude Code subscriptions, focused on
 
 Version 0.3.5 changes how a switch decides what is safe and what moves:
 
-- **Running work.** Relay never stops a Claude Code engine that has a command running, a task file open, or task activity in the last two minutes. It checks again immediately before stopping one, and names the conversation and account when it waits.
+- **Running work.** Relay never stops a Claude Code engine that has a command running, a task file open, or a background agent that worked in the last five minutes. It checks again immediately before stopping one, and names the conversation and account when it waits.
 - **Drafts.** Only the moving conversation's own draft blocks a switch. A draft in another conversation in the destination window doesn't, because Claude saves drafts per conversation.
 - **Everything moves.** After a switch, Relay hands the source account's other idle conversations to the destination too. **Move all conversations here…** in an account's ··· menu does the same on its own. Conversations with running work, or with Remote Control on, stay where they are, and Relay lists them by name.
-- **Settings.** When the destination app hasn't loaded newer shared history and nothing runs in it, Relay restarts it before importing, so Claude opens Relay's copy with its effort and Bypass permissions instead of importing and dropping them. Bypass counts as carried over only when Claude records it was chosen in that window.
-- **The panel.** It says why Switch at usage limit is waiting, and a wait message clears once its cause does.
+- **Settings.** When the destination app hasn't loaded newer shared history and nothing runs in it, Relay restarts it before importing, so Claude opens Relay's copy with its effort and Bypass permissions instead of importing and dropping them. Bypass counts as carried over only when Claude records it was chosen in that window. Otherwise Relay picks the effort and permission mode in the destination's own menus, including on Claude 6.28899.6, which doesn't mark the current effort choice.
+- **The panel.** It says why Switch at usage limit is waiting, and a wait message clears once its cause does. It shows both usage windows: see Usage below.
 
 Version 0.3.2 includes shared MCP tools, a persistent Aside connection per conversation, native Remote Control handoff, and a resident workspace launcher. It also reports provider-side browser session loss so agents verify remembered tabs and rebuild handles safely. Launch Palette's Right Command + C shortcut targets Claude Workspace. A normal warm launch validates the owning app and activates its exact process directly, without Python startup, history scans or AX observation. The menu-bar icon opens the account panel.
 
@@ -63,6 +63,8 @@ Each extra account uses an unmodified, signature-verified local copy of the offi
 ## Usage
 
 Menu bar initials identify the accounts; percentages show the more-used available window for each. The panel distinguishes five-hour and weekly windows. Missing windows stay unknown, and an expired reset never becomes a fabricated zero.
+
+Each Claude window's Usage button shows just one window; Claude's Usage dialog lists them all. Relay reads the dialog whenever it's open in a Claude window, and once during each switch while the destination is in front. A window read from the dialog stays on show until it resets, dimmed and marked with its age once it's more than 15 minutes old; switching decisions use only current readings. Where Claude's dialog lists no 5-hour limit for an account, the panel says "No 5-hour limit".
 
 For more than two accounts, the menu bar shows the current account and the additional-account count. The scrollable panel and tooltip include every account. Routing is tested with five isolated profiles; the two real signed-in subscriptions were used for live verification. A failed destination gets a two-minute cooldown so it cannot repeatedly prevent a later account from being selected. Running work and drafts are wait conditions, not failed destinations.
 

@@ -101,6 +101,24 @@ def _carried_window(previous, name, now):
     return dict(window, observedAt=observed)
 
 
+USAGE_DIALOG_KEEP_SECONDS = 8 * 86400
+
+
+def _dialog_windows(previous, now):
+    """The last Usage dialog's windows that haven't reset, kept for the panel only.
+
+    Routing never reads these: a weekly 100% kept for days once hid an early reset.
+    """
+    dialog = previous.get("dialog") if isinstance(previous, dict) else None
+    kept = {}
+    for name in ("five_hour", "seven_day"):
+        window = live_window(dialog.get(name), now) if isinstance(dialog, dict) else None
+        observed = window.get("observedAt") if window else None
+        if window and finite_number(observed) and 0 <= now - observed <= USAGE_DIALOG_KEEP_SECONDS:
+            kept[name] = window
+    return kept
+
+
 def remaining(usage, now):
     windows = [live_window(usage.get(key), now) for key in ("five_hour", "seven_day")]
     known = [100 - min(100, max(0, window["used_percentage"])) for window in windows if window]
@@ -344,7 +362,11 @@ class Store:
                 if finite_number(window.get("resets_at")):
                     cleaned["resets_at"] = window["resets_at"]
                 snapshot[name] = cleaned
-        if snapshot.keys() <= {"accountId", "updatedAt", "source"}:
+        read = {name for name in ("five_hour", "seven_day") if name in snapshot}
+        listed = data.get("listed")
+        # Claude's Usage dialog names every window it lists and shows each one; its button shows one.
+        full = isinstance(listed, list) and bool(read) and set(listed) == read
+        if not read:
             # A real empty rate_limits object means the previous windows have reset.
             snapshot["windowsUnknown"] = True
         path = self.usage / (account["id"] + ".json")
@@ -360,6 +382,17 @@ class Store:
                     carried = None if name in snapshot else _carried_window(previous, name, now)
                     if carried:
                         snapshot[name] = carried
+                if full:
+                    snapshot["listed"] = sorted(read)
+                    snapshot["dialog"] = {name: dict(snapshot[name]) for name in sorted(read)}
+                else:
+                    kept = _dialog_windows(previous, now)
+                    if kept:
+                        snapshot["dialog"] = kept
+                    # Claude showing a window the dialog didn't list means the list is out of date.
+                    earlier = previous.get("listed") if isinstance(previous, dict) else None
+                    if isinstance(earlier, list) and read <= set(earlier):
+                        snapshot["listed"] = earlier
             atomic_json(path, snapshot)
 
     def mark_limited(self, account_id):

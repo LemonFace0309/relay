@@ -155,6 +155,57 @@ class EngineTests(unittest.TestCase):
         self.assertNotIn("seven_day", self.usage())
         self.assertTrue(self.usage().get("windowsUnknown"))
 
+    def dialog(self, five=None, week=None, at=None):
+        """A reading of Claude's Usage dialog: every window it lists, with what it showed."""
+        limits = {}
+        if five is not None:
+            limits["five_hour"] = five
+        if week is not None:
+            limits["seven_day"] = week
+        with patch("storage.time.time", return_value=at or time.time()):
+            self.store.write_usage(self.account(), {"rate_limits": limits, "listed": sorted(limits)})
+
+    def test_usage_dialog_windows_stay_on_show_until_they_reset_but_stop_steering_switches(self):
+        now = time.time()
+        self.dialog(five={"used_percentage": 0}, week={"used_percentage": 73, "resets_at": now + 6 * 86400}, at=now)
+        self.assertEqual(self.usage()["listed"], ["five_hour", "seven_day"])
+        with patch("storage.time.time", return_value=now + 7200):
+            self.store.write_usage(self.account(), {"rate_limits": {"five_hour": {"used_percentage": 10}}})
+        usage = self.usage()
+        self.assertEqual(usage["five_hour"]["used_percentage"], 10)
+        # Two hours on, the weekly reading no longer counts towards switching, but the panel can still show it.
+        self.assertNotIn("seven_day", usage)
+        self.assertEqual(usage["dialog"]["seven_day"]["used_percentage"], 73)
+        self.assertEqual(usage["dialog"]["seven_day"]["observedAt"], now)
+        self.assertEqual(usage["listed"], ["five_hour", "seven_day"])
+
+    def test_usage_dialog_window_is_dropped_once_it_resets(self):
+        now = time.time()
+        self.dialog(week={"used_percentage": 100, "resets_at": now + 3600}, at=now)
+        self.assertEqual(self.usage()["dialog"]["seven_day"]["used_percentage"], 100)
+        with patch("storage.time.time", return_value=now + 7200):
+            self.store.write_usage(self.account(), {"rate_limits": {"seven_day": {"used_percentage": 4}}})
+        self.assertNotIn("seven_day", self.usage().get("dialog", {}))
+
+    def test_a_window_the_usage_dialog_did_not_list_clears_the_list_when_claude_shows_it(self):
+        self.dialog(week={"used_percentage": 36})
+        self.assertEqual(self.usage()["listed"], ["seven_day"])
+        self.store.write_usage(self.account(), {"rate_limits": {"seven_day": {"used_percentage": 37}}})
+        self.assertEqual(self.usage()["listed"], ["seven_day"])
+        self.store.write_usage(self.account(), {"rate_limits": {"five_hour": {"used_percentage": 5}}})
+        self.assertNotIn("listed", self.usage())
+
+    def test_a_usage_dialog_list_must_match_what_it_read(self):
+        # A list naming a window the reading lacks, or an unknown one, isn't a dialog reading.
+        self.store.write_usage(self.account(), {"rate_limits": {"seven_day": {"used_percentage": 36}},
+                                                "listed": ["five_hour", "seven_day"]})
+        self.store.write_usage(self.account(), {"rate_limits": {"seven_day": {"used_percentage": 36}},
+                                                "listed": ["seven_day", "credits"]})
+        self.assertNotIn("listed", self.usage())
+        self.assertNotIn("dialog", self.usage())
+        self.dialog(week={"used_percentage": 36})
+        self.assertEqual(self.usage()["listed"], ["seven_day"])
+
     def test_atomic_private_storage_and_corruption_is_visible(self):
         self.store.initialize()
         self.assertEqual(self.store.state_path.stat().st_mode & 0o777, 0o600)

@@ -42,9 +42,7 @@ public enum SettingsRepair {
     public static func needsPermissionMode(_ mismatch: [String]?) -> Bool { mismatch?.contains("permissionMode") == true }
 
     public static func permissionMessage(mode: String?, target: String, title: String?) -> String {
-        let names = ["bypassPermissions": "Bypass permissions", "acceptEdits": "Accept edits", "plan": "Plan mode",
-                     "auto": "Auto", "default": "Ask permissions"]
-        let name = mode.flatMap { names[$0] } ?? "the same permission mode"
+        let name = mode.flatMap { PermissionReading.name(mode: $0) } ?? "the same permission mode"
         let place = title.map { "“\($0)”" } ?? "this conversation"
         return "Pick “\(name)” in \(target)’s copy of \(place), then switch again. Claude didn’t keep it when it opened the conversation there."
     }

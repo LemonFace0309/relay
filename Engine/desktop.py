@@ -662,7 +662,8 @@ class DesktopStore(Store):
                     account["backgroundWork"] = observation.get("backgroundWork") is True
                     account["unsentDraft"] = observation.get("hasDraft") is True
                     if isinstance(observation.get("usage"), dict):
-                        self.write_usage(account, {"rate_limits": observation["usage"]})
+                        self.write_usage(account, {"rate_limits": observation["usage"],
+                                                   "listed": observation.get("usageListed")})
                     if observation.get("plan") in {"Pro", "Max", "Ultra", "Team", "Enterprise"}:
                         account["plan"] = observation["plan"]
                 identity = account.get("desktopAccountUuid")

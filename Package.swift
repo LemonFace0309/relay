@@ -9,6 +9,6 @@ let package = Package(
         .target(name: "RelayCore"),
         .executableTarget(name: "Relay", dependencies: ["RelayCore"],
                           swiftSettings: [.defaultIsolation(MainActor.self)]),
-        .testTarget(name: "RelayCoreTests", dependencies: ["RelayCore"])
+        .testTarget(name: "RelayCoreTests", dependencies: ["RelayCore"], resources: [.copy("Fixtures")])
     ]
 )

@@ -1,0 +1,59 @@
+{
+  "claude": "6.28899.6",
+  "recorded": "2026-11-23 in charles.liu0309's window by scripts/watch_controls.swift, while Charles opened each control by hand",
+  "notes": [
+    "Control text only. The recorder sorted each capture, so the order inside a Usage row is reconstructed; parsers must not depend on it.",
+    "Menu items carry no checked state in this version: no AXValue and no AXMenuItemMarkChar. The current choice shows only in the button's label and in the 'Effort …' item.",
+    "The credit amount is a sample value. This account's dialog lists no 5-hour limit."
+  ],
+  "buttons": {
+    "model": "Model: Opus 5.5 Max 3.5× or more usage",
+    "permission": "Bypass permissions",
+    "usage": "Usage: Weekly · all models: 36%, Resets Fri 6:00 PM"
+  },
+  "modelMenu": {
+    "group": "Model: Opus 5.5 Max 3.5× or more usage",
+    "items": [
+      {"role": "AXMenuItem", "label": "Fable 5.2"},
+      {"role": "AXMenuItem", "label": "Opus 5.5"},
+      {"role": "AXMenuItem", "label": "Sonnet 5.5"},
+      {"role": "AXMenuItem", "label": "Haiku 5.5"},
+      {"role": "AXMenuItem", "label": "More models"},
+      {"role": "AXMenuItem", "label": "Effort Max"},
+      {"role": "AXMenuItem", "label": "Enable fast mode"}
+    ]
+  },
+  "effortMenu": {
+    "group": "Effort Max",
+    "items": [
+      {"role": "AXMenuItem", "label": "Low"},
+      {"role": "AXMenuItem", "label": "Medium Recommended"},
+      {"role": "AXMenuItem", "label": "High"},
+      {"role": "AXMenuItem", "label": "Extra"},
+      {"role": "AXMenuItem", "label": "Max 3.5× or more usage"},
+      {"role": "AXMenuItem", "label": "Ultracode"}
+    ]
+  },
+  "permissionMenu": {
+    "group": "Mode",
+    "items": [
+      {"role": "AXMenuItem", "label": "Manual Always ask before making changes"},
+      {"role": "AXMenuItem", "label": "Auto Recommended Claude handles permission decisions"},
+      {"role": "AXMenuItem", "label": "Plan Create a plan before making changes"},
+      {"role": "AXMenuItem", "label": "Accept edits Automatically accept all file edits"},
+      {"role": "AXMenuItem", "label": "Bypass permissions Accepts all permissions"}
+    ]
+  },
+  "usageDialog": [
+    {"kind": "text", "value": "Usage"},
+    {"kind": "text", "value": "Plan usage limits"},
+    {"kind": "text", "value": " · "},
+    {"kind": "text", "value": "Ultra"},
+    {"kind": "text", "value": "See all"},
+    {"kind": "text", "value": "Weekly · all models"},
+    {"kind": "meter", "label": "Weekly · all models", "value": "36% used"},
+    {"kind": "text", "value": "Resets Fri 6:00 PM"},
+    {"kind": "text", "value": "Usage credits"},
+    {"kind": "meter", "label": "Usage credits", "value": "$12.50 of $500.00"}
+  ]
+}

@@ -259,8 +259,10 @@ private struct CompactAccountRow: View {
             // right edge with the reset times below it.
             .padding(.trailing, -7)
             if account.isReady {
-                UsageLine(label: "5h", spokenLabel: "5 hours", window: usage?.fiveHour, usage: usage, now: now)
-                UsageLine(label: "7d", spokenLabel: "7 days", window: usage?.sevenDay, usage: usage, now: now)
+                UsageLine(label: "5h", spokenLabel: "5 hours", window: usage?.shown("five_hour"),
+                          listed: usage?.lists("five_hour") ?? true, unlisted: "No 5-hour limit", usage: usage, now: now)
+                UsageLine(label: "7d", spokenLabel: "7 days", window: usage?.shown("seven_day"),
+                          listed: usage?.lists("seven_day") ?? true, unlisted: "No weekly limit", usage: usage, now: now)
             } else if !(account.continuityIssues ?? []).isEmpty {
                 Text("Shared memory needs review").font(.system(size: 12)).foregroundStyle(.secondary)
                 Button("Review…", action: reviewContinuity).buttonStyle(.bordered)
@@ -281,16 +283,26 @@ private struct UsageLine: View {
     var label: String
     var spokenLabel: String
     var window: UsageWindow?
+    /// False when Claude's Usage dialog doesn't list this limit for the account at all.
+    var listed: Bool
+    var unlisted: String
     var usage: Usage?
     var now: Date
 
-    private var value: Double? { window?.current(at: now) }
-    private var stale: Bool { usage?.isStale(at: now) == true }
+    private var value: Double? { listed ? window?.current(at: now) : nil }
+    private var stale: Bool { usage?.isStale(at: now) == true || window?.isOld(at: now) == true }
     private var reset: String {
+        guard listed else { return unlisted }
         guard let window else { return "Not reported" }
         guard window.current(at: now) != nil else { return "Awaiting report" }
-        guard window.resetsAt != nil else { return "" }
+        guard window.resetsAt != nil else { return window.readAgo(at: now) ?? "" }
         return window.resetLabel(at: now).replacingOccurrences(of: "Resets in ", with: "Resets ")
+    }
+    private var help: String {
+        guard listed else { return "Claude’s Usage panel lists no such limit for this account" }
+        guard let window else { return "Claude hasn’t reported this usage window" }
+        return [window.resetLabel(at: now), window.readAgo(at: now).map { $0 + " from Claude’s Usage panel" }]
+            .compactMap { $0 }.joined(separator: "\n")
     }
 
     var body: some View {
@@ -313,8 +325,9 @@ private struct UsageLine: View {
         .font(.system(size: 12)).frame(height: 18)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spokenLabel)
-        .accessibilityValue(value.map { "\(Int(floor($0))) percent used." + (reset.isEmpty ? "" : " \(reset).") + (stale ? " Older report." : "") } ?? "Usage not reported")
-        .help(window?.resetLabel(at: now) ?? "Claude hasn’t reported this usage window")
+        .accessibilityValue(value.map { "\(Int(floor($0))) percent used." + (reset.isEmpty ? "" : " \(reset).") + (stale ? " Older report." : "") }
+                            ?? (listed ? "Usage not reported" : unlisted))
+        .help(help)
     }
 }
 

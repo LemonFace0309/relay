@@ -323,6 +323,20 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Read every usage window from the destination's Usage dialog while a switch has that window in front
+    /// and nothing is being typed there. Its Usage button shows only one window.
+    private func readUsage(_ account: Account) async {
+        guard let reading = await desktopAccess.readUsageDialog(account) else { return }
+        struct Payload: Encodable {
+            let accessibilityEnabled: Bool
+            let profiles: [DesktopObservation]
+        }
+        if let data = try? JSONEncoder().encode(Payload(accessibilityEnabled: true, profiles: [reading])),
+           let result = try? await bridge.request("desktop-observe", payload: data) {
+            snapshot = result
+        }
+    }
+
     private func rememberForeground(_ account: Account) async {
         guard DesktopAccess.isTrusted, !handoffInProgress else { return }
         let observations = await desktopAccess.observe([account])
@@ -782,13 +796,23 @@ final class AppModel: ObservableObject {
                    observations.first?.hasDraft != nil { refreshed = true; break }
             }
             guard refreshed else { throw BridgeError.message("Claude is still loading the saved history. Try the switch again.") }
-            if let effort = transaction.effort {
-                let status = try JSONSerialization.data(withJSONObject: ["id": transaction.id])
-                let saved = try await bridge.request("desktop-import-status", payload: status)
-                snapshot = saved
-                if saved.handoff?.settingsReady != true, SettingsRepair.needsEffort(saved.handoff?.settingsMismatch) {
+            let settingsRequest = try JSONSerialization.data(withJSONObject: ["id": transaction.id])
+            let settingsCheck = try await bridge.request("desktop-import-status", payload: settingsRequest)
+            snapshot = settingsCheck
+            if settingsCheck.handoff?.settingsReady != true {
+                let differs = settingsCheck.handoff?.settingsMismatch
+                if let effort = transaction.effort, SettingsRepair.needsEffort(differs) {
                     handoffStatus = "Restoring conversation settings…"
                     try await desktopAccess.restoreEffort(destination, sessionID: transaction.nativeSessionId, effort: effort)
+                }
+                if let mode = transaction.permissionMode, SettingsRepair.needsPermissionMode(differs) {
+                    handoffStatus = "Restoring conversation settings…"
+                    do {
+                        try await desktopAccess.restorePermissionMode(destination, sessionID: transaction.nativeSessionId, mode: mode)
+                    } catch let error as BridgeError {
+                        // A wait still waits. Otherwise the check below names the mode to pick by hand.
+                        if case .waiting = error { throw error }
+                    }
                 }
             }
             var settingsSaved = false
@@ -809,6 +833,8 @@ final class AppModel: ObservableObject {
                 }
                 throw BridgeError.message("Claude hasn’t saved the conversation settings yet. Your original session is still available.")
             }
+            if cancelRequested { throw CancellationError() }
+            await readUsage(destination)
             if cancelRequested { throw CancellationError() }
             canCancelHandoff = false
             handoffStatus = "Finishing the switch…"

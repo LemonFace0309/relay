@@ -741,6 +741,15 @@ class DesktopTests(unittest.TestCase):
     def test_untitled_conversation_is_named_by_its_folder_like_claude_does(self):
         self.assertEqual(self.observe_source(), self.base.name)
 
+    def test_observed_usage_dialog_records_which_windows_claude_lists(self):
+        week = {"used_percentage": 36, "resets_at": time.time() + 86400}
+        self.store.observe({"accessibilityEnabled": True, "profiles": [
+            {"id": "default", "sessionId": self.native_id, "signedIn": True,
+             "usage": {"seven_day": week}, "usageListed": ["seven_day"]}]})
+        usage = read_json(self.store.usage / "default.json")
+        self.assertEqual(usage["listed"], ["seven_day"])
+        self.assertEqual(usage["dialog"]["seven_day"]["used_percentage"], 36)
+
     def test_retry_can_reuse_its_own_guarded_idle_destination(self):
         first = self.prepare()
         self.import_target_fixture(first)
