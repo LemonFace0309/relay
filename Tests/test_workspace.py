@@ -150,7 +150,7 @@ class WorkspaceTests(unittest.TestCase):
         self.store.mutate(lambda s: s.update(workspace={"accountId": self.ids[1]}))
         method = getattr(self.store, "open_workspace", None)
         self.assertTrue(callable(method), "Desktop needs an account-aware launch action")
-        with patch.object(self.store, "open_profile") as opening, patch.object(self.store, "prepare_handoff") as moving:
+        with patch.object(self.store, "open_profile") as opening, patch.object(self.store, "switch_accounts") as moving:
             result = method()
         opening.assert_called_once_with(self.ids[1])
         moving.assert_not_called()
@@ -160,12 +160,6 @@ class WorkspaceTests(unittest.TestCase):
         atomic_json(self.store.guard_path, {"phase": "preparing", "sessionId": self.cli})
         with self.assertRaises(RelayError):
             self.target()
-
-    def test_running_work_is_a_wait_condition_not_a_failed_destination(self):
-        self.store.mutate(lambda s: s["accounts"][0].update(backgroundWork=True))
-        with self.assertRaises(RelayError) as caught:
-            self.store.selected_record(self.store.account("default"))
-        self.assertTrue(getattr(caught.exception, "retryable", False))
 
     def test_mirrored_history_reaches_all_five_accounts_without_copying_schedules(self):
         for account in self.store.state()["accounts"][1:]:
@@ -198,7 +192,7 @@ class WorkspaceTests(unittest.TestCase):
         self.store.mutate(lambda s: s.update(workspace={"accountId": "default", "cliSessionId": self.cli}))
         atomic_json(self.store.root / "conversation-guards" / (self.cli + ".json"),
             {"phase": "complete", "permittedConfig": owner["configDir"]})
-        with patch.object(self.store, "open_profile"), patch.object(self.store, "prepare_handoff") as moving:
+        with patch.object(self.store, "open_profile"), patch.object(self.store, "switch_accounts") as moving:
             result = self.store.open_workspace()
         self.assertEqual(result.get("launchSessionId"), self.cli)
         self.assertTrue(result.get("launchNeedsReady"))
@@ -217,7 +211,7 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_removed_account_fallback_does_not_import_its_old_conversation(self):
         self.store.mutate(lambda s: s.update(workspace={"accountId": "removed", "cliSessionId": self.cli}))
-        with patch.object(self.store, "open_profile"), patch.object(self.store, "prepare_handoff") as moving:
+        with patch.object(self.store, "open_profile"), patch.object(self.store, "switch_accounts") as moving:
             result = self.store.open_workspace()
         self.assertIsNone(result.get("launchSessionId"))
         moving.assert_not_called()

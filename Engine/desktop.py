@@ -5,11 +5,9 @@ Never reads cookies, OAuth caches, or Keychain items. Native UI/Apple Events liv
 from __future__ import annotations
 import json
 import re
-import hashlib
 import os
 from pathlib import Path
 import plistlib
-import shutil
 import signal
 import subprocess
 import time
@@ -45,81 +43,6 @@ def desktop_version(bundle=APP):
         return plistlib.loads((bundle / "Contents/Info.plist").read_bytes())["CFBundleShortVersionString"]
     except (OSError, ValueError, KeyError):
         return None
-
-
-def transcript_fingerprint(path):
-    # Official Desktop imports may touch mtime without changing any history.
-    # Verify the file itself and its contents, rather than its timestamp alone.
-    if path.is_symlink():
-        raise RelayError("The saved transcript changed location. The source conversation was kept open.")
-    before = path.stat()
-    if not path.is_file() or before.st_nlink != 1 or before.st_size == 0:
-        raise RelayError("The saved transcript could not be verified. The source conversation was kept open.")
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        opened = os.fstat(stream.fileno())
-        if (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
-            raise RelayError("The saved transcript changed during verification. Try again after Claude finishes.")
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
-        after = os.fstat(stream.fileno())
-    if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
-        raise RelayError("The conversation changed during verification. Try again after Claude finishes.")
-    current = path.stat()
-    if path.is_symlink() or (current.st_dev, current.st_ino) != (after.st_dev, after.st_ino):
-        raise RelayError("The saved transcript changed location. The source conversation was kept open.")
-    return {"device": before.st_dev, "inode": before.st_ino, "size": before.st_size, "sha256": digest.hexdigest()}
-
-
-def verify_handoff_transcript(transaction):
-    path = Path(transaction["transcriptPath"])
-    actual = transcript_fingerprint(path)
-    expected = transaction.get("transcriptFingerprint", {})
-    if actual == expected:
-        return
-    if ((actual["device"], actual["inode"]) != (expected.get("device"), expected.get("inode")) or
-            actual["size"] < expected.get("size", 0)):
-        raise RelayError("The source conversation changed during handoff. Try again after Claude finishes.")
-    with path.open("rb") as stream:
-        prefix = hashlib.sha256()
-        remaining_bytes = expected["size"]
-        while remaining_bytes:
-            block = stream.read(min(1024 * 1024, remaining_bytes))
-            if not block:
-                break
-            prefix.update(block)
-            remaining_bytes -= len(block)
-        # Idle engines save counters and flush native session metadata on exit.
-        # The original message bytes must still be an unchanged complete prefix.
-        appended = stream.read(1024 * 1024 + 1)
-    if remaining_bytes or prefix.hexdigest() != expected.get("sha256") or len(appended) > 1024 * 1024:
-        raise RelayError("The source conversation changed during handoff. Try again after Claude finishes.")
-    rejected = None
-    try:
-        rows = [json.loads(line) for line in appended.splitlines() if line.strip()]
-        # An exit re-writes the auto-reply ledger; compare unsettled entries with the saved one.
-        baseline = (_last_ledger(path, expected["size"]) if any(isinstance(row, dict) and
-                    row.get("type") == "artifact-autoreact-ledger" for row in rows) else {})
-        frames = (_last_frame_count(path, expected["size"]) if any(isinstance(row, dict) and
-                  row.get("type") == "frame-link" for row in rows) else 0)
-        # Check every row: a failing row can itself be a JSON null.
-        invalid = [row for row in rows if not _idle_transcript_metadata(row, transaction, baseline, frames)]
-        valid = bool(rows) and not invalid
-        rejected = invalid[0] if invalid else None
-        leaves = {row['leafUuid'] for row in rows if isinstance(row, dict) and
-            row.get('type') == 'last-prompt' and 'leafUuid' in row} if valid else set()
-        if valid and leaves:
-            valid = _prefix_has_checkpoint_leaves(path, expected['size'], transaction['sessionId'], leaves)
-        items = _data_flow_items(rows) if valid else set()
-        if valid and items and not _prefix_mentions(path, expected['size'], items):
-            # A record about something new means the conversation moved on during the handoff.
-            valid = False
-            rejected = next(row for row in rows if isinstance(row, dict) and row.get("type") == "data-flow-records")
-    except (ValueError, AttributeError, TypeError, RecursionError):
-        valid = False
-    if not valid:
-        raise RelayError("The source conversation changed during handoff%s. Try again after Claude finishes."
-            % _entry_hint(rejected))
 
 
 def _version_issue(state):
@@ -213,45 +136,6 @@ def _selected_cli(account):
     return (_selected_record(account) or {}).get("cliSessionId")
 
 
-def _moving_draft_issue(source, target, cli_id):
-    """Unsent text or background work that a move of this conversation would strand.
-
-    Claude saves each conversation's draft separately, so the destination's
-    reload keeps drafts in its other conversations; only the moving
-    conversation's own copies matter.
-    """
-    def place(capital):
-        # Looked up only once there is something to report: the lookup can scan the whole catalog.
-        title = _title_for_cli(source, cli_id)
-        return "“%s”" % title if title else ("This conversation" if capital else "this conversation")
-    if source.get("unsentDraft"):
-        return "%s has unsent text in %s. Send it or cut it, then switch." % (place(True), source["label"])
-    if source.get("backgroundWork"):
-        return "%s shows background work in %s. Relay will wait until it finishes." % (source["label"], place(False))
-    if (target.get("unsentDraft") or target.get("backgroundWork")) and _selected_cli(target) == cli_id:
-        if target.get("unsentDraft"):
-            return "The copy of %s in %s has unsent text. Send it or cut it, then switch." % (place(False), target["label"])
-        return "The copy of %s in %s is working in the background. Relay will wait until it finishes." % (
-            place(False), target["label"])
-    return None
-
-
-def _work_issue(account, cli_id, pid, *, title_account=None, tasks=True):
-    """A message naming the conversation and account when stopping this engine would kill work.
-
-    The conversation's task folder is shared by every copy, so only the source's check
-    (tasks=True) looks at it; another account's copy reports only its own commands.
-    """
-    description = describe_work(running_work(pid, cli_id, tasks=tasks))
-    if not description:
-        return None
-    title = _title_for_cli(title_account or account, cli_id)
-    place = "“%s”" % title if title else "This conversation"
-    label = (account or {}).get("label") or "the other account"
-    return "%s has %s in %s. Relay won’t stop running work; it can switch once that finishes." % (
-        place, description, label)
-
-
 def _conversation_title(account, session_id):
     """The name Claude's sidebar shows: the title, or the folder of an untitled chat."""
     if not isinstance(session_id, str) or not session_id.startswith("local_"):
@@ -275,236 +159,6 @@ def _conversation_title(account, session_id):
             title = Path(record["cwd"]).name
         return title.strip()[:80] or None
     return None
-
-
-_LINEAGE_ITEM = {"id": (str,), "type": (str,), "via": (str,)}
-_MONITOR_ENTRY = {"state": (str,), "title": (str,), "writtenAtMs": (int,)}
-_LEDGER_ENTRY = {"everBaselined": (bool,), "everHadThreads": (bool,), "savedAt": (int,),
-                 "stampHighWater": (str, type(None)), "threads": (list,), "turnTimestamps": (list,),
-                 "interrupted": (bool,)}
-
-
-def _shaped(value, shape):
-    """A dict whose keys are known and whose values have exactly the expected types."""
-    return isinstance(value, dict) and set(value) <= set(shape) and all(
-        type(item) in shape[key] for key, item in value.items())
-
-
-def _entry_hint(row):
-    """Name the native entry type that stopped a move, never its contents."""
-    kind = row.get("type") if isinstance(row, dict) else None
-    if isinstance(kind, str) and re.fullmatch(r"[a-z][a-z0-9-]{0,39}", kind):
-        return " (new “%s” entry)" % kind
-    return ""
-
-
-def _last_entry(path, size, kind, usable, limit=8 * 1024 * 1024):
-    """The last usable entry of one type saved before size (searched from the end), or None."""
-    marker = json.dumps(kind).encode()
-    with path.open("rb") as stream:
-        end, carry = size, b""
-        while end > 0 and size - end < limit:
-            start = max(0, end - 1024 * 1024)
-            stream.seek(start)
-            lines = (stream.read(end - start) + carry).split(b"\n")
-            carry = lines.pop(0) if start > 0 else b""
-            for line in reversed(lines):
-                if marker not in line:
-                    continue
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(row, dict) and row.get("type") == kind and usable(row):
-                    return row
-            end = start
-    return None
-
-
-def _last_ledger(path, size, limit=8 * 1024 * 1024):
-    """Artifact entries of the last auto-reply ledger saved before size (searched from the end)."""
-    row = _last_entry(path, size, "artifact-autoreact-ledger", lambda r: isinstance(r.get("artifacts"), dict), limit)
-    return row["artifacts"] if row else {}
-
-
-def _last_frame_count(path, size):
-    """The artifact count the last frame-link saved before size recorded; 0 when there is none."""
-    row = _last_entry(path, size, "frame-link", lambda r: type(r.get("artifactCount")) is int)
-    return row["artifactCount"] if row else 0
-
-
-def _settled_or_unchanged(entry, before):
-    """No pending comments or interrupted reply, or exactly the state already saved."""
-    if entry.get("threads", []) == [] and entry.get("turnTimestamps", []) == [] and \
-            entry.get("interrupted", False) is False:
-        return True
-    strip = lambda value: {k: v for k, v in value.items() if k != "savedAt"}
-    return isinstance(before, dict) and strip(entry) == strip(before)
-
-
-# Claude Code 2.1.330's provenance log: which tool call, reply or notice produced what. Each record
-# names its item; an engine stopped while idle re-flushes records about items already in the history.
-_DATA_FLOW_RECORD = {"event_id": (str,), "tool_use_id": (str,), "response_id": (str,), "tool_name": (str,),
-                     "mcp_tool_name": (str,), "mark_sent_by": (str,), "listed": (list,), "touched": (dict,),
-                     "server": (dict,), "source": (dict,), "no_message": (bool,)}
-_DATA_FLOW_ITEMS = ("event_id", "tool_use_id", "response_id")
-
-
-def _data_flow_shaped(row):
-    records = row.get("records")
-    return type(row.get("v")) is int and type(row.get("snapshot", False)) is bool and isinstance(records, list) and all(
-        _shaped(record, _DATA_FLOW_RECORD) and any(key in record for key in _DATA_FLOW_ITEMS)
-        and all(isinstance(item, str) for item in record.get("listed", [])) for record in records)
-
-
-def _data_flow_items(rows):
-    """Every item the appended provenance records name: they must all be in the history already."""
-    items = set()
-    for row in rows:
-        if isinstance(row, dict) and row.get("type") == "data-flow-records":
-            for record in row["records"]:
-                items.update(record[key] for key in _DATA_FLOW_ITEMS if key in record)
-                items.update(record.get("listed", []))
-    return items
-
-
-def _prefix_mentions(path, size, items, tail=8 * 1024 * 1024):
-    """Whether each item appears, as a JSON string, in the transcript's first `size` bytes."""
-    if len(items) > 256:
-        return False
-    missing = {json.dumps(item).encode() for item in items}
-    with path.open("rb") as stream:
-        # An exit re-flushes records about recent items: search the newest bytes first, the rest only for misses.
-        start = max(0, size - tail)
-        stream.seek(start)
-        newest = stream.read(size - start)
-        missing = {needle for needle in missing if needle not in newest}
-        stream.seek(0)
-        remaining_bytes = size if start else 0
-        while remaining_bytes and missing:
-            line = stream.readline(remaining_bytes)
-            if not line:
-                break
-            remaining_bytes -= len(line)
-            missing = {needle for needle in missing if needle not in line}
-    return not missing
-
-
-def _idle_transcript_metadata(row, transaction, ledger_baseline=None, frame_count=0):
-    """Only inspected native metadata can extend an idle handoff transcript."""
-    if not isinstance(row, dict) or row.get("sessionId") != transaction["sessionId"]:
-        return False
-    kind = row.get("type")
-    if not isinstance(kind, str):
-        return False
-    fields = {
-        "last-prompt": {"lastPrompt", "leafUuid"},
-        "custom-title": {"customTitle"},
-        "cost-state": {"totalCostUSD", "totalAPIDuration", "totalAPIDurationWithoutRetries",
-            "totalToolDuration", "totalLinesAdded", "totalLinesRemoved", "totalDuration",
-            "startTime", "modelUsage", "hasUnknownModelCost"},
-        "relocated": {"relocatedCwd"},
-        "agent-name": {"agentName"},
-        "atis-latch": {"atis"},
-        "mode": {"mode"},
-        "permission-mode": {"permissionMode"},
-        "bridge-session": {"bridgeSessionId", "lastSequenceNum", "ownerAccountUuid", "ownerOrganizationUuid",
-            "noHistoryBackfill"},
-        "ai-title": {"aiTitle"},
-        "session-owner": {"accountUuid", "organizationUuid"},
-        "tools-used": {"tools"},
-        "artifact-comment-monitor": {"v", "artifacts"},
-        "artifact-autoreact-ledger": {"v", "accountUuid", "artifacts"},
-        "derived-from": {"v", "sessions"},
-        "data-flow-records": {"v", "records", "snapshot"},
-        "data-flow-incomplete": {"v", "codes"},
-        "frame-link": {"artifactCount", "timestamp"},
-    }.get(kind)
-    if fields is None or set(row) - fields - {"type", "sessionId"}:
-        return False
-    if kind == "data-flow-records":
-        # Shape only here; verify_handoff_transcript checks every item it names is already in the history.
-        return _data_flow_shaped(row)
-    if kind == "data-flow-incomplete":
-        # Claude Code 2.1.330 notes provenance it couldn't complete: numeric codes, no text.
-        codes = row.get("codes")
-        return type(row.get("v")) is int and isinstance(codes, list) and all(type(code) is int for code in codes)
-    if kind == "frame-link":
-        # Part of the metadata block Claude Code 2.1.330 writes with each turn and again on exit. On exit it
-        # repeats the last artifact count; a higher count means something new was made.
-        count = row.get("artifactCount")
-        return type(count) is int and count == frame_count and isinstance(row.get("timestamp"), str)
-    if kind == 'mode':
-        # This is the SDK's coordinator execution flag, not edit permissions.
-        return row.get('mode') == 'normal'
-    if kind == 'permission-mode':
-        expected = transaction.get('permissionMode')
-        return isinstance(expected, str) and bool(expected) and row.get('permissionMode') == expected
-    if kind == "relocated":
-        directory = row.get("relocatedCwd")
-        return (isinstance(directory, str) and Path(directory).is_absolute() and
-            Path(directory).resolve() == Path(transaction["cwd"]).resolve())
-    if kind == "tools-used":
-        tools = row.get("tools")
-        return isinstance(tools, list) and all(isinstance(tool, str) for tool in tools)
-    if kind in {"artifact-comment-monitor", "artifact-autoreact-ledger", "derived-from"}:
-        # Claude Code 2.1.32x flushes artifact watch state and session lineage on exit.
-        # Exact shapes only: pending comments or an interrupted auto-reply are activity.
-        if type(row.get("v")) is not int:
-            return False
-        if kind == "derived-from":
-            sessions = row.get("sessions")
-            return isinstance(sessions, list) and all(_shaped(item, _LINEAGE_ITEM) for item in sessions)
-        if kind == "artifact-autoreact-ledger" and not isinstance(row.get("accountUuid"), str):
-            return False
-        artifacts = row.get("artifacts")
-        shape = _LEDGER_ENTRY if kind == "artifact-autoreact-ledger" else _MONITOR_ENTRY
-        if not isinstance(artifacts, dict) or not all(isinstance(key, str) for key in artifacts):
-            return False
-        if not all(_shaped(entry, shape) for entry in artifacts.values()):
-            return False
-        return kind != "artifact-autoreact-ledger" or all(
-            _settled_or_unchanged(entry, (ledger_baseline or {}).get(key)) for key, entry in artifacts.items())
-    if kind != "cost-state":
-        typed = {"lastSequenceNum": int, "noHistoryBackfill": bool}
-        return all(type(value) is typed[key] if key in typed else isinstance(value, str)
-            for key, value in row.items() if key not in {"type", "sessionId"})
-    return True
-
-
-def _prefix_has_checkpoint_leaves(path, size, session_id, leaves):
-    # last-prompt.leafUuid participates in native resume checkpoint selection.
-    # It must refer to actual main-conversation history already verified above.
-    if len(leaves) > 256 or any(str(uuid.UUID(leaf)) != leaf for leaf in leaves):
-        return False
-    needles, found = [leaf.encode() for leaf in leaves], set()
-    with path.open('rb') as stream:
-        remaining_bytes = size
-        while remaining_bytes:
-            line = stream.readline(remaining_bytes)
-            if not line:
-                return False
-            remaining_bytes -= len(line)
-            if not any(needle in line for needle in needles):
-                continue
-            row = json.loads(line)
-            if (isinstance(row, dict) and row.get('sessionId') == session_id and
-                    row.get('isSidechain') is not True and row.get('type') != 'progress' and
-                    isinstance(row.get('uuid'), str) and
-                    row.get('uuid') in leaves):
-                found.add(row['uuid'])
-    return found == leaves
-
-
-def _verify_source_branch(transaction):
-    if 'sourceLastAssistantUuidPresent' not in transaction:
-        return
-    record = read_json(Path(transaction['sourceRecordPath']), {})
-    if (not isinstance(record, dict) or record.get('sessionId') != transaction['sourceNativeSessionId'] or
-            record.get('cliSessionId') != transaction['sessionId'] or
-            ('lastAssistantUuid' in record) != transaction['sourceLastAssistantUuidPresent'] or
-            record.get('lastAssistantUuid') != transaction.get('sourceLastAssistantUuid')):
-        raise RelayError('The selected source conversation branch changed during handoff. Its saved history was kept.')
 
 
 def desktop_processes():
@@ -781,252 +435,6 @@ class DesktopStore(Store):
             from workspace import record_focus
             record_focus(self, foreground)
 
-    def selected_record(self, account):
-        session_id = account.get("selectedSessionId")
-        if not session_id or not session_id.startswith("local_"):
-            raise RelayError("Open a local Claude Code conversation first. Cloud and SSH sessions are not supported by this adapter.")
-        uuid.UUID(session_id.removeprefix("local_"))
-        account_uuid = account.get("desktopAccountUuid")
-        if not account_uuid:
-            raise RelayError("This desktop account has not finished signing in.")
-        root = Path(account["desktopProfileDir"]) / "claude-code-sessions" / account_uuid
-        paths = list(root.glob("*/" + session_id + ".json"))
-        if len(paths) != 1:
-            raise RelayError("Relay could not identify the current account’s saved conversation.")
-        record = read_json(paths[0], {})
-        if not isinstance(record, dict):
-            raise RelayError("Relay could not read this conversation’s saved record. It was kept intact.")
-        cli_id = record.get("cliSessionId")
-        if not cli_id:
-            raise RelayError("This conversation has no saved local Claude Code session yet.")
-        uuid.UUID(cli_id)
-        # Worktrees and linked side sessions need a richer lifecycle contract.
-        if any(record.get(k) for k in ("sshConfig", "wslConfig", "sshRemoteProcessId", "sshReattach", "remoteControlSpawn")):
-            raise RelayError("This conversation runs on another machine. Relay currently moves local Code conversations only.")
-        if any(record.get(k) for k in ("worktreePath", "worktreeLazy", "parentSessionId", "sideSessionNotes",
-                                      "spawnedFrom", "displayParentSessionId", "forkedFromSessionId")):
-            raise RelayError("Automatic desktop handoff currently supports independent local folders. This conversation has a worktree or linked sessions.")
-        if account.get("backgroundWork"):
-            title = _conversation_title(account, session_id)
-            place = "“%s”" % title if title else "this conversation"
-            raise RelayError("%s shows background work in %s. Relay will wait until it finishes." % (account["label"], place),
-                             retryable=True)
-        return paths[0], record
-
-    def live_cli(self, account, cli_id, allowed_target=None):
-        records = []
-        targets = []
-        source_root = Path(account["configDir"])
-        others = sorted({self.default} | {Path(a["configDir"]) for a in self.state()["accounts"]}, key=str)
-        # The source first, then the destination, so a work message names where the work runs.
-        roots = list(dict.fromkeys([source_root] + ([allowed_target] if allowed_target else []) + others))
-        for root in roots:
-            for path in (root / "sessions").glob("*.json"):
-                record = read_json(path, {})
-                if record.get("sessionId") != cli_id or not process_alive(record.get("pid")):
-                    continue
-                expected = record.get("procStart")
-                actual = subprocess.run(["/bin/ps", "-p", str(record["pid"]), "-o", "lstart="],
-                    env=dict(os.environ, TZ="UTC", LC_ALL="C"), capture_output=True, text=True, timeout=3).stdout.strip()
-                if not expected or " ".join(actual.split()) != " ".join(str(expected).split()):
-                    raise RelayError("The session process changed since Claude recorded it. No process will be stopped.")
-                if record.get("entrypoint") != "claude-desktop":
-                    raise RelayError("This conversation is also open in another profile or terminal. Close that copy first.")
-                if record.get("status") != "idle":
-                    raise RelayError("Claude is still working. Relay will wait until the turn finishes.", retryable=True)
-                if root == source_root:
-                    issue = _work_issue(account, cli_id, record["pid"])
-                elif root == allowed_target:
-                    copy_owner = next((a for a in self.state()["accounts"] if Path(a["configDir"]) == root), None)
-                    issue = _work_issue(copy_owner, cli_id, record["pid"], title_account=account, tasks=False)
-                else:
-                    issue = None
-                if issue:
-                    raise RelayError(issue, retryable=True)
-                if root == Path(account["configDir"]):
-                    records.append(record)
-                elif root == allowed_target:
-                    targets.append(record)
-                # Other managed Desktop copies may have preloaded the same
-                # history. Verified idle observers are protected by the
-                # preparing/completed prompt guard; never retire their process.
-        if len(targets) > 1:
-            raise RelayError("More than one process is using the destination conversation. Close the extra copy first.")
-        if len(records) > 1:
-            raise RelayError("More than one process is using this conversation. Close the extra one first.")
-        if records and records[0].get("status") != "idle":
-            raise RelayError("Claude is still working. Relay will wait until the turn finishes.", retryable=True)
-        return records[0] if records else None
-
-    def preflight_handoff(self, source_id, target_id):
-        """The read-only checks a switch makes before anything in Claude is touched."""
-        source, target = self.account(source_id), self.account(target_id)
-        if not source or not target or source_id == target_id or not target.get('loggedIn') or target.get('duplicateOf'):
-            raise RelayError('Connect a different Claude subscription before switching.')
-        _, record = self.selected_record(source)
-        issue = _moving_draft_issue(source, target, record['cliSessionId'])
-        if issue:
-            raise RelayError(issue, retryable=True)
-        self.live_cli(source, record['cliSessionId'], allowed_target=Path(target['configDir']))
-        return self.snapshot()
-
-    def prepare_handoff(self, source_id, target_id):
-        self.reconcile_guard()
-        if not desktop_version_supported(desktop_version()):
-            raise RelayError("This Claude app version has not been validated for desktop handoff. Automatic switching is off.")
-        source, target = self.account(source_id), self.account(target_id)
-        if not source or not target or source_id == target_id or not target.get("loggedIn") or target.get("duplicateOf"):
-            raise RelayError("Connect a different Claude subscription before switching.")
-        for account in (source, target):
-            if account.get('toolSetupIssue'):
-                raise RelayError('Finish workspace setup for %s in Relay Settings before switching.' % account['label'])
-            if account.get("continuityIssues"):
-                raise RelayError("Review the shared memory folders for %s in Relay before switching." % account["label"])
-            bundle = Path(account.get("desktopExecutable", str(EXECUTABLE))).parents[2]
-            if not desktop_version_supported(desktop_version(bundle)):
-                raise RelayError("One Claude profile has an unvalidated app version. Its conversation was kept open.")
-            environment = read_json(Path(account["desktopProfileDir"]) / "ccd-environment-config.json", {})
-            if environment.get("envVars") or environment.get("scopedEnvVars"):
-                raise RelayError("This Claude profile has saved Code environment overrides. Relay cannot verify its conversation storage without reading encrypted settings; use a profile without those overrides for handoff.")
-        if not target.get("desktopPid") or not process_alive(target["desktopPid"]):
-            raise RelayError("Open the other Claude account before moving this conversation.")
-        if not self.state()["desktop"].get("integrationInstalled"):
-            raise RelayError("Finish desktop setup before moving a conversation.")
-        path, record = self.selected_record(source)
-        cli_id = record["cliSessionId"]
-        issue = _moving_draft_issue(source, target, cli_id)
-        if issue:
-            raise RelayError(issue, retryable=True)
-        existing_guard = read_json(self.root / "conversation-guards" / (cli_id + ".json"), {})
-        if existing_guard.get("phase") in {"complete", "cancelled"} and existing_guard.get("permittedConfig") != source["configDir"]:
-            raise RelayError("This conversation has already continued in the other account. Open its current copy from Relay.")
-        # Browsing mirrored history can preload an idle destination engine
-        # before a handoff journal exists. It is reusable after identity/status
-        # checks; active work, terminal writers and duplicate engines still fail.
-        process = self.live_cli(source, cli_id, allowed_target=Path(target["configDir"]))
-        transcripts = list((self.default / "projects").glob("*/" + cli_id + ".jsonl"))
-        if len(transcripts) != 1 or transcripts[0].is_symlink() or transcripts[0].stat().st_nlink != 1:
-            raise RelayError("The saved transcript could not be verified. The source conversation was kept open.")
-        transcript = transcripts[0]
-        stat = transcript.stat()
-        if stat.st_size == 0:
-            raise RelayError("Wait for Claude to save this conversation before switching.")
-        target_records = Path(target["desktopProfileDir"]) / "claude-code-sessions" / str(target.get("desktopAccountUuid", ""))
-        existing = [read_json(p, {}) for p in target_records.glob("*/local_*.json")]
-        existing = [r for r in existing if r.get("cliSessionId") == cli_id and not r.get("isArchived")]
-        if len(existing) > 1:
-            raise RelayError("More than one destination view uses this conversation. Close the extra copy first.")
-        native_target = existing[0].get("sessionId") if existing else "local_" + cli_id
-        try:
-            uuid.UUID(native_target.removeprefix("local_"))
-        except (ValueError, TypeError, AttributeError):
-            raise RelayError("The destination’s saved conversation identity could not be verified.")
-        # The user-facing native import verifies the transcript again; Relay never changes it.
-        transaction = {"id": uuid.uuid4().hex, "phase": "preparing", "sessionId": cli_id,
-            "source": source_id, "target": target_id, "sourcePid": process.get("pid") if process else None,
-            "sourceProcStart": process.get("procStart") if process else None,
-            "sourceRecordPath": str(path), "transcriptPath": str(transcript), "transcriptSize": stat.st_size,
-            "transcriptMtime": stat.st_mtime_ns, "cwd": record["cwd"], "model": record.get("model"),
-            "transcriptFingerprint": transcript_fingerprint(transcript),
-            "effort": record.get("effort"), "nativeSessionId": native_target,
-            "permissionMode": record.get("permissionMode"),
-            "bypassChosenInApp": record.get("bypassChosenInApp") is True,
-            "sourceNativeSessionId": record["sessionId"], "startedAt": time.time(),
-            "sourceLastAssistantUuidPresent": 'lastAssistantUuid' in record,
-            "sourceLastAssistantUuid": record.get('lastAssistantUuid'),
-            "targetAccountUuid": target.get("desktopAccountUuid")}
-        from session_tools import needs_refresh
-        transaction['targetToolsConfiguredAt'] = target.get('toolsConfiguredAt')
-        transaction['targetToolsConfigurationGeneration'] = target.get('toolsConfigurationGeneration')
-        transaction['targetToolsNeedRefresh'] = needs_refresh(self, transaction)
-        recovery = self.root / "history-backups" / cli_id / (transaction["transcriptFingerprint"]["sha256"] + ".jsonl")
-        recovery.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if not recovery.exists():
-            with recovery.open("xb") as output, transcript.open("rb") as source_stream:
-                os.fchmod(output.fileno(), 0o600)
-                shutil.copyfileobj(source_stream, output)
-                output.flush()
-                os.fsync(output.fileno())
-        if transcript_fingerprint(recovery)["sha256"] != transaction["transcriptFingerprint"]["sha256"]:
-            raise RelayError("The conversation changed while its recovery copy was saved. Try again after Claude finishes.")
-        transaction["recoveryPath"] = str(recovery)
-        with locked(self.root / "handoff.lock", blocking=False):
-            previous = read_json(self.guard_path, {})
-            if previous.get("phase") == "preparing":
-                raise RelayError("Another handoff is already in progress.")
-            atomic_json(self.guard_path, transaction)
-            self.save_session_guard(transaction)
-        return dict(self.snapshot(), handoff=transaction)
-
-    def commit_handoff(self, transaction_id):
-        with locked(self.root / "handoff.lock"), locked(self.root / 'shared-tools.lock'):
-            transaction = read_json(self.guard_path, {})
-            if transaction.get("id") != transaction_id or transaction.get("phase") != "preparing":
-                raise RelayError("This handoff is no longer current.")
-            source, target = self.account(transaction["source"]), self.account(transaction["target"])
-            if not source or not target or target.get("desktopAccountUuid") != transaction.get("targetAccountUuid"):
-                raise RelayError("The target account changed during handoff. Your source conversation is still available.")
-            issue = _moving_draft_issue(source, target, transaction["sessionId"])
-            if issue:
-                raise RelayError(issue + " Both accounts were kept open.", retryable=True)
-            # Remote Control never holds up a move (Charles, 23 Nov 2026), so neither the screen's Remote Control
-            # reading nor what the source window shows now is checked here.
-            records = Path(target["desktopProfileDir"]) / "claude-code-sessions" / target["desktopAccountUuid"]
-            imported = [read_json(p, {}) for p in records.glob("*/" + transaction["nativeSessionId"] + ".json")]
-            imported = [r for r in imported if r.get("cliSessionId") == transaction["sessionId"]]
-            if len(imported) != 1:
-                raise RelayError("Claude has not confirmed the imported conversation yet. The source session was kept open.")
-            destination = imported[0]
-            if Path(destination.get("cwd", "/")).resolve() != Path(transaction["cwd"]).resolve():
-                raise RelayError("The destination opened a different project folder. The original session was kept open.")
-            for key, label in (("model", "model"), ("effort", "effort level"), ("permissionMode", "permission mode")):
-                if transaction.get(key) and destination.get(key) != transaction[key]:
-                    raise RelayError("Select the same %s in the destination Claude window, then retry the handoff. The original session was kept open." % label)
-            process = self.live_cli(source, transaction["sessionId"], allowed_target=Path(target["configDir"]))
-            _verify_source_branch(transaction)
-            from session_tools import assert_target_fresh
-            assert_target_fresh(self, transaction)
-            transcript = Path(transaction["transcriptPath"])
-            verify_handoff_transcript(transaction)
-            if process:
-                if process.get("pid") != transaction.get("sourcePid"):
-                    raise RelayError("Claude restarted this session during handoff. No process was stopped.")
-                if process.get("procStart") != transaction.get("sourceProcStart"):
-                    raise RelayError("Claude restarted this session during handoff. No process was stopped.")
-                command = subprocess.run(["/bin/ps", "-p", str(process["pid"]), "-o", "comm="],
-                    capture_output=True, text=True, timeout=3).stdout.strip()
-                if not command.lower().endswith("/claude"):
-                    raise RelayError("The source process identity could not be verified. No process was stopped.")
-                # A command can start after the checks above; this is the last look before stopping.
-                issue = _work_issue(source, transaction["sessionId"], process["pid"])
-                if issue:
-                    raise RelayError(issue, retryable=True)
-                os.kill(process["pid"], signal.SIGTERM)
-                deadline = time.monotonic() + 8
-                while process_alive(process["pid"]) and time.monotonic() < deadline:
-                    time.sleep(0.1)
-                if process_alive(process["pid"]):
-                    raise RelayError("Claude is still closing the source session. Relay will not enable a second writer.")
-            _verify_source_branch(transaction)
-            verify_handoff_transcript(transaction)
-            transaction.update(phase="complete", completedAt=time.time(), permittedConfig=target["configDir"])
-            atomic_json(self.guard_path, transaction)
-            self.save_session_guard(transaction)
-            target_limited = remaining(self.usages().get(target["id"], {}), time.time()) == 0
-
-            def finish(state):
-                state.update(preferredAccountId=target["id"], workspace={
-                    "accountId": target["id"], "nativeSessionId": transaction["nativeSessionId"],
-                    "cliSessionId": transaction["sessionId"], "updatedAt": time.time()})
-                # Relay paused automatic switching after failed attempts; a move
-                # that completes shows the cause is gone. A user's "off" stays off,
-                # and a move into an account at its limit must not bounce straight back.
-                if state.get("automaticSwitchingPaused") and not target_limited:
-                    state.pop("automaticSwitchingPaused")
-                    state["automaticSwitching"] = True
-            self.mutate(finish)
-        return dict(self.snapshot(), handoff=transaction)
-
     STOP_SECONDS = 8
     # The conversation kinds that cannot move: a switch leaves them where they are and says why.
     EXCLUDED_KINDS = (
@@ -1164,8 +572,6 @@ class DesktopStore(Store):
         self.reconcile_guard()  # The journal's conversation keeps its own owner record from here on.
         with locked(self.root / "handoff.lock"):
             journal = read_json(self.guard_path, {})
-            if journal.get("phase") == "preparing":
-                raise RelayError("Another switch is in progress. Try again when it finishes.", retryable=True)
             source_configs = {source["configDir"], str(Path(source["configDir"]).resolve())}
             target_configs = {target["configDir"], str(Path(target["configDir"]).resolve())}
             engines = {}
@@ -1250,10 +656,12 @@ class DesktopStore(Store):
                     moved.append(title(cli_id))
                     if replying:
                         paused.append(title(cli_id))
-            # Earlier switches that left conversations with the source now name the target.
+            # Earlier switches that left conversations with the source now name the target, and so does any
+            # record an older Relay left half-written or unreadable: no other switch runs while this one holds the lock.
             kept_ids = set(order) - pinned
             for path in (self.root / "conversation-guards").glob("*.json"):
-                if path.stem in pinned or path.stem in kept_ids or self._owner(path.stem, {}) not in source_configs:
+                owner = self._owner(path.stem, {})
+                if path.stem in pinned or path.stem in kept_ids or (owner not in source_configs and owner not in {"moving", "unreadable"}):
                     continue
                 atomic_json(path, done)
                 pinned.add(path.stem)
@@ -1312,7 +720,7 @@ class DesktopStore(Store):
 
     def import_status(self, transaction_id):
         transaction = read_json(self.guard_path, {})
-        if transaction.get("id") != transaction_id or transaction.get("phase") not in {"preparing", "complete"}:
+        if transaction.get("id") != transaction_id or transaction.get("phase") != "complete":
             raise RelayError("This handoff is no longer current.")
         target = self.account(transaction["target"])
         ready = False
@@ -1334,20 +742,6 @@ class DesktopStore(Store):
                 settings_ready = not mismatch
         return dict(self.snapshot(), handoff=dict(transaction, importReady=ready, settingsReady=settings_ready,
                                                   settingsMismatch=mismatch))
-
-    def cancel_handoff(self, transaction_id):
-        with locked(self.root / "handoff.lock"):
-            transaction = read_json(self.guard_path, {})
-            if transaction.get("id") == transaction_id and transaction.get("phase") == "preparing":
-                transaction["phase"] = "cancelled"
-                source = self.account(transaction["source"])
-                transaction["permittedConfig"] = source["configDir"] if source else str(self.default)
-                atomic_json(self.guard_path, transaction)
-                self.save_session_guard(transaction)
-                if source:
-                    self.mutate(lambda s: s.update(workspace={"accountId": source["id"],
-                        "nativeSessionId": transaction.get("sourceNativeSessionId", source.get("selectedSessionId")),
-                        "cliSessionId": transaction["sessionId"], "updatedAt": time.time()}))
 
     def save_session_guard(self, transaction):
         path = self.root / "conversation-guards" / (transaction["sessionId"] + ".json")
@@ -1448,15 +842,6 @@ def desktop_api(action, payload):
         from shared_tools import set_enabled, provision_all
         set_enabled(store, payload.get("id"), payload.get("enabled") is True)
         provision_all(store)
-    elif action == "prepare":
-        return store.prepare_handoff(payload["source"], payload["target"])
-    elif action == "handoff-preflight":
-        return store.preflight_handoff(payload["source"], payload["target"])
-    elif action == "refresh-target-tools":
-        from session_tools import refresh_target
-        refresh_target(store, payload['id'])
-    elif action == "commit":
-        return store.commit_handoff(payload["id"])
     elif action == "reload-blockers":
         return dict(store.snapshot(), reloadBlockers=store.reload_blockers(payload.get("id")))
     elif action == "switch":
@@ -1464,8 +849,6 @@ def desktop_api(action, payload):
         return dict(store.snapshot(), switched=result)
     elif action == "import-status":
         return store.import_status(payload["id"])
-    elif action == "cancel":
-        store.cancel_handoff(payload["id"])
     elif action == "verified":
         transaction = read_json(store.guard_path, {})
         if transaction.get("phase") != "complete":

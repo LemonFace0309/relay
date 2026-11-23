@@ -53,9 +53,10 @@ class DesktopTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def prepare(self):
-        with patch("desktop.desktop_version", return_value="5.11492.5"):
-            return self.store.prepare_handoff("default", self.target["id"])["handoff"]
+    def switch(self):
+        """Switch to the target and return the journal it leaves: the conversation on screen, moved."""
+        self.store.switch_accounts("default", self.target["id"])
+        return read_json(self.store.guard_path)
 
     def import_target_fixture(self, transaction):
         path = Path(self.target["desktopProfileDir"]) / "claude-code-sessions" / self.target["desktopAccountUuid"] / str(uuid.uuid4()) / (transaction["nativeSessionId"] + ".json")
@@ -76,14 +77,6 @@ class DesktopTests(unittest.TestCase):
         self.store.install_guard()
         self.assertEqual(len(read_json(self.default / "settings.json", {})["hooks"]["UserPromptSubmit"]), count)
 
-    def test_preflight_checks_idle_without_creating_a_handoff(self):
-        before = self.store.state()
-        with patch.object(self.store, 'live_cli', return_value=None) as checking:
-            self.store.preflight_handoff('default', self.target['id'])
-        checking.assert_called_once()
-        self.assertFalse(self.store.guard_path.exists())
-        self.assertEqual(self.store.state(), before)
-
     def test_provisioning_failure_returns_the_created_account_for_repair(self):
         count = len(self.store.state()['accounts'])
         with patch('shared_tools.provision_account', side_effect=RelayError('temporary config conflict')):
@@ -91,13 +84,6 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(len(self.store.state()['accounts']), count + 1)
         self.assertIsNotNone(self.store.account(account['id']))
         self.assertTrue(account['toolSetupIssue'])
-
-    def test_preflight_leaves_a_busy_session_untouched(self):
-        with patch.object(self.store, 'live_cli', side_effect=RelayError('Still working', retryable=True)):
-            with self.assertRaises(RelayError) as caught:
-                self.store.preflight_handoff('default', self.target['id'])
-        self.assertTrue(caught.exception.retryable)
-        self.assertFalse(self.store.guard_path.exists())
 
     def fake_engine(self, cli_id=None, status="idle", entrypoint="claude-desktop"):
         """A real process whose command ends in /claude, shaped like Claude Code's session record.
@@ -195,17 +181,24 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(process_alive(source["pid"]))
         self.assertFalse(process_alive(stale["pid"]))
 
-    def test_switch_leaves_destination_owned_and_preparing_records_alone(self):
+    def test_switch_leaves_destination_owned_records_alone(self):
         mine = self.saved_conversation("Already moved")
         path = self.guard(mine, phase="complete", permittedConfig=self.target["configDir"], source="default",
                           target=self.target["id"])
         before = path.read_bytes()
-        with patch("desktop.running_work", return_value={"commands": 0, "openTasks": 0, "recentTasks": 0}):
-            self.store.switch_accounts("default", self.target["id"])
+        self.store.switch_accounts("default", self.target["id"])
         self.assertEqual(path.read_bytes(), before)
-        atomic_json(self.store.guard_path, {"id": "other", "phase": "preparing", "sessionId": str(uuid.uuid4())})
-        with self.assertRaises(RelayError):
-            self.store.switch_accounts("default", self.target["id"])
+
+    def test_switch_takes_over_a_move_an_older_relay_left_unfinished(self):
+        stale, broken = self.saved_conversation("Half moved"), self.saved_conversation("Unreadable")
+        atomic_json(self.store.guard_path, {"id": "stale", "phase": "preparing", "sessionId": stale, "source": "default",
+                                            "target": self.target["id"]})
+        self.guard(broken).write_text("{")
+        self.store.switch_accounts("default", self.target["id"])
+        for cli_id in (stale, broken):
+            record = read_json(self.store.root / "conversation-guards" / (cli_id + ".json"))
+            self.assertEqual((record["phase"], record["permittedConfig"]), ("complete", self.target["configDir"]))
+        self.assertEqual(read_json(self.store.guard_path)["phase"], "complete")
 
     def test_switch_moves_the_conversation_on_screen_without_an_engine(self):
         result = self.store.switch_accounts("default", self.target["id"])
@@ -246,13 +239,6 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual((status["importReady"], status["settingsReady"]), (True, True))
         atomic_json(destination, dict(read_json(destination), permissionMode="acceptEdits"))
         self.assertEqual(self.store.import_status(journal["id"])["handoff"]["settingsMismatch"], ["permissionMode"])
-
-    def test_switch_turns_automatic_switching_back_on_after_a_failure_pause(self):
-        self.store.mutate(lambda s: s.update(automaticSwitching=False, automaticSwitchingPaused=True))
-        self.store.switch_accounts("default", self.target["id"])
-        state = self.store.state()
-        self.assertTrue(state["automaticSwitching"])
-        self.assertNotIn("automaticSwitchingPaused", state)
 
     def test_reload_blockers_lists_busy_and_working_conversations(self):
         config = self.store.account("default")["configDir"]
@@ -455,74 +441,14 @@ class DesktopTests(unittest.TestCase):
         self.assertFalse(process_alive(engine["pid"]))
         self.assertEqual(result["moved"], ["While closed"])
 
-    def test_switch_names_the_conversation_and_account_when_commands_run(self):
-        engine = self.fake_engine()
-        atomic_json(self.default / "sessions" / (str(engine["pid"]) + ".json"), engine)
-        source = read_json(self.source_record)
-        source["title"] = "Share workout"
-        atomic_json(self.source_record, source)
-        with patch("desktop.running_work", return_value={"commands": 1, "openTasks": 1, "recentTasks": 0}):
-            with self.assertRaises(RelayError) as caught:
-                self.prepare()
-        self.assertTrue(caught.exception.retryable)
-        self.assertIn("“Share workout”", str(caught.exception))
-        self.assertIn(self.store.account("default")["label"], str(caught.exception))
-        self.assertIn("a command running in the background", str(caught.exception))
-        self.assertFalse(self.store.guard_path.exists())
-
-    def test_work_message_names_the_source_when_both_copies_are_open(self):
-        source = read_json(self.source_record)
-        source["title"] = "Share workout"
-        atomic_json(self.source_record, source)
-        mine = self.fake_engine()
-        atomic_json(self.default / "sessions" / (str(mine["pid"]) + ".json"), mine)
-        theirs = self.fake_engine()
-        atomic_json(Path(self.target["configDir"]) / "sessions" / (str(theirs["pid"]) + ".json"), theirs)
-        # The task folder belongs to the conversation; only the source engine may report it.
-        work = lambda pid, session_id, **kw: ({"commands": 0, "openTasks": 0, "recentTasks": 1}
-                                               if kw.get("tasks", True) else {"commands": 0, "openTasks": 0, "recentTasks": 0})
-        with patch("desktop.running_work", side_effect=work) as checking:
-            with self.assertRaises(RelayError) as caught:
-                self.prepare()
-        message = str(caught.exception)
-        self.assertIn("“Share workout”", message)
-        self.assertIn(self.store.account("default")["label"], message)
-        self.assertNotIn(self.target["label"], message)
-        for call in checking.call_args_list:
-            if call.args[0] == theirs["pid"]:
-                self.assertFalse(call.kwargs.get("tasks", True))
-
     def test_reload_blockers_include_background_work_shown_in_the_window(self):
         self.store.mutate(lambda s: [a.update(backgroundWork=True) for a in s["accounts"] if a["id"] == "default"])
         with patch("desktop.running_work", return_value={"commands": 0, "openTasks": 0, "recentTasks": 0}):
             self.assertTrue(self.store.reload_blockers("default"))
 
-    def test_commit_never_signals_an_engine_with_running_work(self):
-        engine = self.fake_engine()
-        with patch.object(self.store, "live_cli", return_value=engine):
-            transaction = self.prepare()
-            self.import_target_fixture(transaction)
-            with patch("desktop.running_work", return_value={"commands": 2, "openTasks": 2, "recentTasks": 0}), \
-                    patch("desktop.os.kill") as killing:
-                with self.assertRaises(RelayError) as caught:
-                    self.store.commit_handoff(transaction["id"])
-        self.assertTrue(caught.exception.retryable)
-        self.assertIn("2 commands running in the background", str(caught.exception))
-        killing.assert_not_called()
-        self.assertEqual(read_json(self.store.guard_path)["phase"], "preparing")
-
-    def test_draft_appearing_during_import_prevents_retirement(self):
-        transaction = self.prepare()
-        self.import_target_fixture(transaction)
-        self.store.mutate(lambda s: s['accounts'][0].update(unsentDraft=True))
-        with self.assertRaises(RelayError) as caught:
-            self.store.commit_handoff(transaction['id'])
-        self.assertTrue(caught.exception.retryable)
-        self.assertEqual(read_json(self.store.guard_path)['phase'], 'preparing')
-
     def test_import_status_waits_for_the_saved_effort_value(self):
         source = read_json(self.source_record); source['effort'] = 'medium'; atomic_json(self.source_record, source)
-        transaction = self.prepare()
+        transaction = self.switch()
         destination = self.import_target_fixture(transaction)
         record = read_json(destination); record.pop('effort', None); atomic_json(destination, record)
         pending = self.store.import_status(transaction['id'])['handoff']
@@ -537,7 +463,7 @@ class DesktopTests(unittest.TestCase):
         source = read_json(self.source_record)
         source.update(permissionMode="bypassPermissions", bypassChosenInApp=True)
         atomic_json(self.source_record, source)
-        transaction = self.prepare()
+        transaction = self.switch()
         destination = self.import_target_fixture(transaction)
         record = read_json(destination)
         self.assertEqual(record["permissionMode"], "bypassPermissions")
@@ -553,7 +479,7 @@ class DesktopTests(unittest.TestCase):
         source.update(permissionMode="bypassPermissions")
         source.pop("bypassChosenInApp", None)
         atomic_json(self.source_record, source)
-        transaction = self.prepare()
+        transaction = self.switch()
         self.import_target_fixture(transaction)
         self.assertTrue(self.store.import_status(transaction["id"])["handoff"]["settingsReady"])
 
@@ -561,19 +487,12 @@ class DesktopTests(unittest.TestCase):
         source = read_json(self.source_record)
         source.update(effort="max", permissionMode="bypassPermissions", bypassChosenInApp=True)
         atomic_json(self.source_record, source)
-        transaction = self.prepare()
+        transaction = self.switch()
         destination = self.import_target_fixture(transaction)
         record = read_json(destination)
         record.update(effort="max", permissionMode="acceptEdits")
         atomic_json(destination, record)
         self.assertEqual(self.store.import_status(transaction["id"])["handoff"]["settingsMismatch"], ["permissionMode"])
-
-    def test_a_switch_completes_after_the_source_window_moves_on_to_another_conversation(self):
-        # The move is of the conversation the switch started with; what the window shows later doesn't matter.
-        transaction = self.prepare()
-        self.import_target_fixture(transaction)
-        self.store.mutate(lambda s: s['accounts'][0].update(selectedSessionId='local_' + str(uuid.uuid4())))
-        self.assertEqual(self.store.commit_handoff(transaction['id'])['handoff']['phase'], 'complete')
 
     def test_guard_uses_an_immutable_helper_outside_the_application_bundle(self):
         import shlex
@@ -585,108 +504,26 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(helper.read_bytes(), (Path(__file__).resolve().parents[1] / "Engine/relay.py").read_bytes())
 
     def test_preparing_blocks_both_writers_but_never_unrelated_sessions(self):
-        self.prepare()
+        self.guard(self.cli_id, phase="preparing", source="default", target=self.target["id"])
         self.assertIn("Wait", guard_prompt(self.store, {"session_id": self.cli_id}))
         self.assertIsNone(guard_prompt(self.store, {"session_id": str(uuid.uuid4())}))
-
-    def test_target_must_confirm_import_before_source_can_close(self):
-        transaction = self.prepare()
-        self.assertFalse(self.store.import_status(transaction["id"])["handoff"]["importReady"])
-        with self.assertRaises(RelayError):
-            self.store.commit_handoff(transaction["id"])
-        self.assertEqual(read_json(self.store.guard_path)["phase"], "preparing")
-        self.import_target_fixture(transaction)
-        self.assertTrue(self.store.import_status(transaction["id"])["handoff"]["importReady"])
-
-    def test_new_history_can_handoff_before_the_destination_sidebar_reloads(self):
-        directory = Path(self.target["desktopProfileDir"]) / "claude-code-sessions" / self.target["desktopAccountUuid"] / str(uuid.uuid4())
-        directory.mkdir(parents=True)
-        self.store.observe({"accessibilityEnabled": True, "profiles": []})
-        transaction = self.prepare()
-        self.assertEqual(transaction["nativeSessionId"], "local_" + self.cli_id)
-        path = directory / (transaction["nativeSessionId"] + ".json")
-        # Claude's running manager imports through the resume URI, replacing
-        # this not-yet-loaded catalog row under the same native identity.
-        atomic_json(path, {"sessionId": transaction["nativeSessionId"], "cliSessionId": self.cli_id,
-            "cwd": transaction["cwd"], "model": transaction["model"], "effort": transaction["effort"],
-            "permissionMode": transaction["permissionMode"]})
-        self.assertTrue(self.store.import_status(transaction["id"])["handoff"]["importReady"])
-        self.assertEqual(self.store.commit_handoff(transaction["id"])["handoff"]["phase"], "complete")
-
-    def test_idle_third_account_observer_does_not_prevent_a_handoff(self):
-        third = self.store.add_desktop_account()
-        atomic_json(Path(third["configDir"]) / "sessions" / "observer.json", {
-            "pid": os.getpid(), "procStart": "verified-start", "sessionId": self.cli_id,
-            "entrypoint": "claude-desktop", "status": "idle"})
-        with patch("desktop.subprocess.run", return_value=SimpleNamespace(stdout="verified-start")):
-            transaction = self.prepare()
-        self.assertEqual(transaction["phase"], "preparing")
-        self.assertIn("Wait", guard_prompt(self.store, {"session_id": self.cli_id}))
-
-    def test_busy_third_account_observer_is_a_wait_condition(self):
-        third = self.store.add_desktop_account()
-        atomic_json(Path(third["configDir"]) / "sessions" / "observer.json", {
-            "pid": os.getpid(), "procStart": "verified-start", "sessionId": self.cli_id,
-            "entrypoint": "claude-desktop", "status": "busy"})
-        with patch("desktop.subprocess.run", return_value=SimpleNamespace(stdout="verified-start")):
-            with self.assertRaises(RelayError) as caught:
-                self.prepare()
-        self.assertTrue(caught.exception.retryable)
-
-    def test_handoff_reuses_an_idle_destination_opened_from_shared_history(self):
-        import subprocess
-        start = subprocess.check_output(["/bin/ps", "-p", str(os.getpid()), "-o", "lstart="],
-            env=dict(os.environ, TZ="UTC", LC_ALL="C"), text=True).strip()
-        atomic_json(Path(self.target["configDir"]) / "sessions/writer.json", {
-            "sessionId": self.cli_id, "pid": os.getpid(), "procStart": start,
-            "entrypoint": "claude-desktop", "status": "idle"})
-        self.assertEqual(self.prepare()["phase"], "preparing")
 
     def test_encrypted_code_environment_override_is_not_read_or_decrypted(self):
         atomic_json(Path(self.target["desktopProfileDir"]) / "ccd-environment-config.json", {"envVars": "opaque-encrypted-data"})
         with self.assertRaises(RelayError) as caught:
-            self.prepare()
+            self.store.switch_accounts("default", self.target["id"])
         self.assertIn("environment overrides", str(caught.exception))
         self.assertNotIn("opaque-encrypted-data", str(caught.exception))
         self.assertFalse(self.store.guard_path.exists())
 
-    def test_exact_uuid_is_preserved_when_native_view_id_differs(self):
-        transaction = self.prepare()
-        recovery = Path(transaction["recoveryPath"])
-        self.assertEqual(recovery.read_bytes(), self.transcript.read_bytes())
-        self.assertEqual(recovery.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(transaction["nativeSessionId"], "local_" + self.cli_id)
-        self.assertNotEqual(transaction["nativeSessionId"], self.native_id)
-        self.import_target_fixture(transaction)
-        committed = self.store.commit_handoff(transaction["id"])["handoff"]
-        self.assertEqual(committed["sessionId"], self.cli_id)
-        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": self.target["configDir"]}):
-            self.assertIsNone(guard_prompt(self.store, {"session_id": self.cli_id}))
-        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.default)}):
-            self.assertIn("other Claude account", guard_prompt(self.store, {"session_id": self.cli_id}))
-
-    def test_cancel_restores_source_and_keeps_target_blocked(self):
-        transaction = self.prepare()
-        self.store.cancel_handoff(transaction["id"])
-        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.default)}):
-            self.assertIsNone(guard_prompt(self.store, {"session_id": self.cli_id}))
-        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": self.target["configDir"]}):
-            self.assertIsNotNone(guard_prompt(self.store, {"session_id": self.cli_id}))
-
     def test_destination_prompt_after_a_cancelled_move_says_the_move_did_not_finish(self):
         # On 2026-11-21 a cancelled move told the destination "this conversation
         # continued in your other Claude account", which read like it had moved.
-        transaction = self.prepare()
-        self.store.cancel_handoff(transaction["id"])
+        self.guard(self.cli_id, phase="cancelled", permittedConfig=str(self.default), source="default", target=self.target["id"])
         with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": self.target["configDir"]}):
             message = guard_prompt(self.store, {"session_id": self.cli_id})
         self.assertIn("didn’t finish", message)
         self.assertNotIn("continued", message)
-
-    def commit_a_move(self):
-        transaction = self.prepare()
-        self.import_target_fixture(transaction)
-        return self.store.commit_handoff(transaction["id"])["handoff"]
 
     def test_successful_move_resumes_automatic_switching_that_relay_paused(self):
         # Two failed automatic switches pause the setting; it must not stay off forever.
@@ -694,7 +531,7 @@ class DesktopTests(unittest.TestCase):
         self.store.set_automatic(True)
         self.store.set_automatic(False, paused=True)
         self.assertFalse(self.store.state()["automaticSwitching"])
-        self.assertEqual(self.commit_a_move()["phase"], "complete")
+        self.assertEqual(self.switch()["phase"], "complete")
         self.assertTrue(self.store.state()["automaticSwitching"])
 
     def test_move_into_an_account_at_its_limit_keeps_automatic_switching_paused(self):
@@ -704,14 +541,14 @@ class DesktopTests(unittest.TestCase):
         self.store.set_automatic(False, paused=True)
         self.store.write_usage(self.target, {"rate_limits": {"seven_day": {
             "used_percentage": 100, "resets_at": time.time() + 3600}}})
-        self.assertEqual(self.commit_a_move()["phase"], "complete")
+        self.assertEqual(self.switch()["phase"], "complete")
         self.assertFalse(self.store.state()["automaticSwitching"])
 
     def test_successful_move_keeps_automatic_switching_off_when_you_turned_it_off(self):
         self.store.mutate(lambda s: s["desktop"].update(handoffVerified=True))
         self.store.set_automatic(True)
         self.store.set_automatic(False)
-        self.assertEqual(self.commit_a_move()["phase"], "complete")
+        self.assertEqual(self.switch()["phase"], "complete")
         self.assertFalse(self.store.state()["automaticSwitching"])
 
     def observe_source(self):
@@ -751,282 +588,11 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(usage["listed"], ["seven_day"])
         self.assertEqual(usage["dialog"]["seven_day"]["used_percentage"], 36)
 
-    def test_retry_can_reuse_its_own_guarded_idle_destination(self):
-        first = self.prepare()
-        self.import_target_fixture(first)
-        self.store.cancel_handoff(first["id"])
-        started = "Thu Nov 19 01:00:00 2026"
-        atomic_json(Path(self.target["configDir"]) / "sessions" / "target.json",
-            {"sessionId": self.cli_id, "pid": 424242, "procStart": started,
-             "entrypoint": "claude-desktop", "status": "idle"})
-        with patch("desktop.process_alive", return_value=True), \
-             patch("desktop.subprocess.run", return_value=SimpleNamespace(stdout=started)):
-            retry = self.prepare()
-        self.assertNotEqual(first["id"], retry["id"])
-        self.assertEqual(retry["phase"], "preparing")
-
-    def test_conversation_change_during_import_aborts_commit(self):
-        transaction = self.prepare()
-        self.import_target_fixture(transaction)
-        with self.transcript.open("a") as stream:
-            stream.write(json.dumps({"type": "assistant"}) + "\n")
-        with self.assertRaises(RelayError):
-            self.store.commit_handoff(transaction["id"])
-
-    def test_official_import_timestamp_touch_does_not_reject_unchanged_history(self):
-        transaction = self.prepare()
-        self.import_target_fixture(transaction)
-        stat = self.transcript.stat()
-        os.utime(self.transcript, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
-        self.assertEqual(self.store.commit_handoff(transaction["id"])["handoff"]["phase"], "complete")
-
-    def test_same_size_history_edit_with_restored_timestamp_is_rejected(self):
-        transaction = self.prepare()
-        self.import_target_fixture(transaction)
-        stat = self.transcript.stat()
-        self.transcript.write_text(self.transcript.read_text().replace("hello", "other"))
-        os.utime(self.transcript, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-        with self.assertRaises(RelayError):
-            self.store.commit_handoff(transaction["id"])
-
-    def test_idle_billing_counter_append_does_not_invent_a_conversation_change(self):
-        transaction = self.prepare()
-        self.import_target_fixture(transaction)
-        with self.transcript.open("a") as stream:
-            stream.write(json.dumps({"type": "cost-state", "sessionId": self.cli_id, "totalCostUSD": 0}) + "\n")
-            stream.write(json.dumps({"type": "last-prompt", "sessionId": self.cli_id, "lastPrompt": "hello"}) + "\n")
-        self.assertEqual(self.store.commit_handoff(transaction["id"])["handoff"]["phase"], "complete")
-
-    def test_foreign_billing_record_cannot_bypass_history_validation(self):
-        transaction = self.prepare()
-        self.import_target_fixture(transaction)
-        with self.transcript.open("a") as stream:
-            stream.write(json.dumps({"type": "cost-state", "sessionId": str(uuid.uuid4())}) + "\n")
-        with self.assertRaises(RelayError):
-            self.store.commit_handoff(transaction["id"])
-
-    def test_native_shutdown_metadata_is_preserved_after_source_retirement(self):
-        process = {"pid": 424242, "procStart": "Thu Nov 19 01:00:00 2026"}
-        with patch.object(self.store, "live_cli", return_value=process):
-            transaction = self.prepare()
-        self.import_target_fixture(transaction)
-        original = self.transcript.read_bytes()
-
-        def closing(_pid, _signal):
-            rows = [
-                {"type": "last-prompt", "lastPrompt": "hello", "leafUuid": self.message_uuid},
-                {"type": "custom-title", "customTitle": "Saved conversation"},
-                {"type": "cost-state", "totalCostUSD": 0},
-                {"type": "relocated", "relocatedCwd": str(self.base)},
-                {"type": "agent-name", "agentName": "Test"},
-                {"type": "atis-latch", "atis": "saved"},
-                {"type": "bridge-session", "bridgeSessionId": "private-local-test",
-                 "lastSequenceNum": 2, "ownerAccountUuid": self.account_uuid,
-                 "ownerOrganizationUuid": str(uuid.uuid4())},
-            ]
-            with self.transcript.open("a") as stream:
-                for row in rows:
-                    stream.write(json.dumps(dict(row, sessionId=self.cli_id)) + "\n")
-
-        with patch.object(self.store, "live_cli", return_value=process), \
-             patch("desktop.subprocess.run", return_value=SimpleNamespace(stdout="/native/claude")), \
-             patch("desktop.os.kill", side_effect=closing) as stopping, \
-             patch("desktop.process_alive", return_value=False):
-            result = self.store.commit_handoff(transaction["id"])
-        self.assertEqual(result["handoff"]["phase"], "complete")
-        stopping.assert_called_once_with(process["pid"], signal.SIGTERM)
-        self.assertTrue(self.transcript.read_bytes().startswith(original))
-        self.assertGreater(self.transcript.stat().st_size, len(original))
-
-    def test_newer_native_shutdown_metadata_is_accepted(self):
-        # Claude Code 2.1.326 flushed these rows while Relay stopped an idle source.
-        from desktop import verify_handoff_transcript
-        transaction = self.prepare()
-        artifact = str(uuid.uuid4())
-        rows = [
-            {"type": "artifact-autoreact-ledger", "v": 1, "accountUuid": self.account_uuid,
-             "artifacts": {artifact: {"savedAt": 1, "stampHighWater": "", "everBaselined": True,
-                                      "everHadThreads": False, "turnTimestamps": [], "threads": []}}},
-            {"type": "mode", "mode": "normal"},
-            {"type": "cost-state", "totalCostUSD": 0},
-            {"type": "artifact-comment-monitor", "v": 1,
-             "artifacts": {artifact: {"state": "armed", "writtenAtMs": 1, "title": "Design"}}},
-            {"type": "derived-from", "v": 1,
-             "sessions": [{"type": "session", "id": str(uuid.uuid4()), "via": "fork"}]},
-            {"type": "tools-used", "tools": ["Bash", "Read"]},
-        ]
-        with self.transcript.open("a") as stream:
-            for row in rows:
-                stream.write(json.dumps(dict(row, sessionId=self.cli_id)) + "\n")
-        verify_handoff_transcript(transaction)
-
-    def test_title_owner_and_bridge_metadata_from_newer_claude_code_is_accepted(self):
-        # Idle transcripts on 2026-11-21 re-append these with each metadata block.
-        from desktop import verify_handoff_transcript
-        transaction = self.prepare()
-        organization = str(uuid.uuid4())
-        rows = [
-            {"type": "ai-title", "aiTitle": "Remote relay service"},
-            {"type": "session-owner", "accountUuid": self.account_uuid, "organizationUuid": organization},
-            {"type": "bridge-session", "bridgeSessionId": "session_test", "lastSequenceNum": 3,
-             "noHistoryBackfill": True, "ownerAccountUuid": self.account_uuid,
-             "ownerOrganizationUuid": organization},
-        ]
-        with self.transcript.open("a") as stream:
-            for row in rows:
-                stream.write(json.dumps(dict(row, sessionId=self.cli_id)) + "\n")
-        verify_handoff_transcript(transaction)
-
-    def test_a_bare_null_line_cannot_hide_a_new_message(self):
-        # Review finding: a JSON null made the scan stop early and report success.
-        from desktop import verify_handoff_transcript
-        transaction = self.prepare()
-        with self.transcript.open("a") as stream:
-            stream.write("null\n")
-            stream.write(json.dumps({"type": "user", "sessionId": self.cli_id, "uuid": str(uuid.uuid4()),
-                "message": {"role": "user", "content": "new prompt"}}) + "\n")
-        with self.assertRaises(RelayError):
-            verify_handoff_transcript(transaction)
-
     def ledger_row(self, artifact, **entry):
         base = {"savedAt": 1, "stampHighWater": None, "everBaselined": True, "everHadThreads": False,
                 "turnTimestamps": [], "threads": []}
         return {"type": "artifact-autoreact-ledger", "sessionId": self.cli_id, "v": 1,
                 "accountUuid": self.account_uuid, "artifacts": {artifact: dict(base, **entry)}}
-
-    def test_unchanged_interrupted_ledger_re_flushed_on_exit_is_not_new_activity(self):
-        # A conversation whose last ledger says "interrupted" re-writes it on every exit.
-        from desktop import verify_handoff_transcript
-        artifact = str(uuid.uuid4())
-        with self.transcript.open("a") as stream:
-            stream.write(json.dumps(self.ledger_row(artifact, savedAt=1, interrupted=True)) + "\n")
-        transaction = self.prepare()
-        with self.transcript.open("a") as stream:
-            stream.write(json.dumps(self.ledger_row(artifact, savedAt=2, interrupted=True)) + "\n")
-        verify_handoff_transcript(transaction)
-
-    def test_newly_interrupted_ledger_stops_the_move(self):
-        from desktop import verify_handoff_transcript
-        artifact = str(uuid.uuid4())
-        with self.transcript.open("a") as stream:
-            stream.write(json.dumps(self.ledger_row(artifact, savedAt=1)) + "\n")
-        transaction = self.prepare()
-        with self.transcript.open("a") as stream:
-            stream.write(json.dumps(self.ledger_row(artifact, savedAt=2, interrupted=True)) + "\n")
-        with self.assertRaises(RelayError):
-            verify_handoff_transcript(transaction)
-
-    def test_claude_code_2_1_330_idle_metadata_is_accepted_in_its_exact_shape(self):
-        # Seen ending idle transcripts on 23 Nov 2026: the metadata block's frame-link, re-written on exit with
-        # the same artifact count, and a provenance marker.
-        from desktop import verify_handoff_transcript
-        with self.transcript.open("a") as stream:
-            stream.write(json.dumps({"type": "frame-link", "sessionId": self.cli_id, "artifactCount": 2,
-                                     "timestamp": "2026-11-23T10:00:00.000Z"}) + "\n")
-        transaction = self.prepare()
-        prefix = self.transcript.read_bytes()
-        rows = [{"type": "frame-link", "artifactCount": 2, "timestamp": "2026-11-23T11:21:04.508Z"},
-                {"type": "data-flow-incomplete", "v": 1, "codes": [3, 7]}]
-        with self.transcript.open("a") as stream:
-            for row in rows:
-                stream.write(json.dumps(dict(row, sessionId=self.cli_id)) + "\n")
-        verify_handoff_transcript(transaction)
-        malformed = [{"type": "frame-link", "artifactCount": 3, "timestamp": "2026-11-23T11:21:04.508Z"},  # a new artifact
-                     {"type": "frame-link", "artifactCount": "2", "timestamp": "2026-11-23T11:21:04.508Z"},
-                     {"type": "frame-link", "artifactCount": 2, "timestamp": "x", "title": "new"},
-                     {"type": "data-flow-incomplete", "v": 1, "codes": ["3"]},
-                     {"type": "data-flow-incomplete", "v": 1, "codes": [3], "detail": "new text"}]
-        for row in malformed:
-            with self.subTest(row=row):
-                self.transcript.write_bytes(prefix + (json.dumps(dict(row, sessionId=self.cli_id)) + "\n").encode())
-                with self.assertRaises(RelayError):
-                    verify_handoff_transcript(transaction)
-
-    def data_flow(self, *records):
-        return json.dumps({"type": "data-flow-records", "sessionId": self.cli_id, "v": 1, "records": list(records)}) + "\n"
-
-    def test_exit_data_flow_records_about_earlier_items_are_not_new_activity(self):
-        # Claude Code 2.1.330 flushed one of these when Relay stopped an idle source on 23 Nov 2026.
-        from desktop import verify_handoff_transcript
-        event, tool_use, response = "event_" + str(uuid.uuid4()), "toolu_" + uuid.uuid4().hex, "msg_" + uuid.uuid4().hex
-        with self.transcript.open("a") as stream:
-            stream.write(self.data_flow({"tool_name": "RemoteControlLinked", "event_id": event},
-                                        {"tool_name": "Bash", "tool_use_id": tool_use},
-                                        {"response_id": response, "mark_sent_by": self.cli_id, "listed": []}))
-        transaction = self.prepare()
-        with self.transcript.open("a") as stream:
-            stream.write(self.data_flow({"tool_name": "RemoteControlLinked", "event_id": event, "no_message": True},
-                                        {"tool_name": "Bash", "tool_use_id": tool_use,
-                                         "touched": {"kind": "file", "id": None, "action": "read"}},
-                                        {"response_id": response, "listed": [response]}))
-            stream.write(json.dumps({"type": "cost-state", "sessionId": self.cli_id, "totalCostUSD": 0}) + "\n")
-        verify_handoff_transcript(transaction)
-
-    def test_exit_data_flow_records_about_something_new_stop_the_move(self):
-        from desktop import verify_handoff_transcript
-        transaction = self.prepare()
-        with self.transcript.open("a") as stream:
-            stream.write(self.data_flow({"tool_name": "RemoteControlLinked", "event_id": "event_" + str(uuid.uuid4()),
-                                         "no_message": True}))
-        with self.assertRaises(RelayError) as caught:
-            verify_handoff_transcript(transaction)
-        self.assertIn("data-flow-records", str(caught.exception))
-
-    def test_malformed_data_flow_records_stop_the_move(self):
-        from desktop import verify_handoff_transcript
-        tool_use = "toolu_" + uuid.uuid4().hex
-        with self.transcript.open("a") as stream:
-            stream.write(self.data_flow({"tool_name": "Bash", "tool_use_id": tool_use}))
-        transaction = self.prepare()
-        prefix = self.transcript.read_bytes()
-        malformed = [
-            self.data_flow({"tool_name": "Bash", "tool_use_id": tool_use, "content": "new text"}),
-            self.data_flow({"tool_name": "Bash"}),
-            self.data_flow({"tool_name": "Bash", "tool_use_id": 7}),
-            self.data_flow({"response_id": "msg_new", "listed": ["msg_also_new"]}),
-            json.dumps({"type": "data-flow-records", "sessionId": self.cli_id, "v": "1",
-                        "records": [{"tool_name": "Bash", "tool_use_id": tool_use}]}) + "\n",
-            json.dumps({"type": "data-flow-records", "sessionId": self.cli_id, "v": 1, "records": {}}) + "\n",
-        ]
-        for row in malformed:
-            with self.subTest(row=row):
-                self.transcript.write_bytes(prefix + row.encode())
-                with self.assertRaises(RelayError):
-                    verify_handoff_transcript(transaction)
-
-    def test_provenance_items_are_found_anywhere_in_the_saved_history(self):
-        # The newest bytes are searched first; anything not there is looked for in the rest.
-        from desktop import _prefix_mentions
-        saved = "".join(json.dumps(row) + "\n" for row in (
-            {"id": "toolu_early"}, {"pad": "x" * 200}, {"id": "toolu_edge"}, {"id": "toolu_late"})).encode()
-        path = self.base / "history.jsonl"
-        path.write_bytes(saved + b'{"id": "toolu_after"}\n')
-        tail = len(saved) - saved.index(b'"toolu_edge"') - 3  # the newest bytes start inside "toolu_edge"
-        for items, expected in (({"toolu_late"}, True), ({"toolu_early", "toolu_late"}, True),
-                                ({"toolu_edge"}, True), ({"toolu_after"}, False), ({"toolu_missing"}, False)):
-            with self.subTest(items=items):
-                self.assertEqual(_prefix_mentions(path, len(saved), items, tail=tail), expected)
-
-    def test_unrecognized_entry_is_named_in_the_handoff_error(self):
-        from desktop import verify_handoff_transcript
-        transaction = self.prepare()
-        with self.transcript.open("a") as stream:
-            stream.write(json.dumps({"type": "brand-new-metadata", "sessionId": self.cli_id}) + "\n")
-        with self.assertRaises(RelayError) as caught:
-            verify_handoff_transcript(transaction)
-        self.assertIn("brand-new-metadata", str(caught.exception))
-
-    def test_patch_release_of_a_validated_desktop_build_can_hand_off(self):
-        # Claude auto-updated 6.28899.2 -> 6.28899.6 overnight and every move stopped.
-        with patch("desktop.desktop_version", return_value="6.28899.9"):
-            handoff = self.store.prepare_handoff("default", self.target["id"])["handoff"]
-        self.assertEqual(handoff["phase"], "preparing")
-
-    def test_new_desktop_build_still_requires_validation(self):
-        with patch("desktop.desktop_version", return_value="6.29001.1"):
-            with self.assertRaises(RelayError) as caught:
-                self.store.prepare_handoff("default", self.target["id"])
-        self.assertIn("not been validated", str(caught.exception))
 
     def detect_desktop_version(self, version):
         with patch("desktop.desktop_processes", return_value=[]), patch("desktop.desktop_version", return_value=version):
@@ -1077,171 +643,8 @@ class DesktopTests(unittest.TestCase):
     def test_malformed_conversation_record_does_not_break_observation(self):
         atomic_json(self.source_record, [])
         self.assertIsNone(self.observe_source())
-        with self.assertRaises(RelayError):
-            self.store.selected_record(self.store.account("default"))
-
-    def test_new_turn_flushed_on_exit_cannot_complete_the_move(self):
-        process = {"pid": 424242, "procStart": "Thu Nov 19 01:00:00 2026"}
-        with patch.object(self.store, "live_cli", return_value=process):
-            transaction = self.prepare()
-        self.import_target_fixture(transaction)
-
-        def closing(_pid, _signal):
-            with self.transcript.open("a") as stream:
-                stream.write(json.dumps({"type": "assistant", "sessionId": self.cli_id,
-                    "message": {"content": "new work"}}) + "\n")
-
-        with patch.object(self.store, "live_cli", return_value=process), \
-             patch("desktop.subprocess.run", return_value=SimpleNamespace(stdout="/native/claude")), \
-             patch("desktop.os.kill", side_effect=closing), \
-             patch("desktop.process_alive", return_value=False):
-            with self.assertRaises(RelayError):
-                self.store.commit_handoff(transaction["id"])
-        self.assertEqual(read_json(self.store.guard_path)["phase"], "preparing")
-
-    def test_shutdown_metadata_cannot_hide_other_history_or_a_project_change(self):
-        from desktop import verify_handoff_transcript
-        transaction = self.prepare()
-        original = self.transcript.read_bytes()
-        for row in [
-            {"type": "relocated", "sessionId": self.cli_id, "relocatedCwd": str(self.base / "other")},
-            {"type": "agent-name", "sessionId": str(uuid.uuid4()), "agentName": "Other"},
-            {"type": "custom-title", "sessionId": self.cli_id, "customTitle": "Title", "message": "turn"},
-            {"type": "new-unknown-metadata", "sessionId": self.cli_id},
-            {"type": [], "sessionId": self.cli_id},
-            {"type": "custom-title", "sessionId": self.cli_id, "customTitle": {"message": "turn"}},
-            {"type": "last-prompt", "sessionId": self.cli_id, "leafUuid": str(uuid.uuid4())},
-            {"type": "tools-used", "sessionId": self.cli_id, "tools": [{"message": "turn"}]},
-            {"type": "derived-from", "sessionId": self.cli_id, "v": 1, "sessions": [], "message": "turn"},
-            {"type": "derived-from", "sessionId": self.cli_id, "v": 1, "sessions": [{"id": {"message": "turn"}}]},
-            {"type": "artifact-comment-monitor", "sessionId": self.cli_id, "v": "1", "artifacts": {}},
-            {"type": "artifact-autoreact-ledger", "sessionId": self.cli_id, "v": 1, "accountUuid": 7, "artifacts": {}},
-            {"type": "artifact-comment-monitor", "sessionId": str(uuid.uuid4()), "v": 1, "artifacts": {}},
-            {"type": "ai-title", "sessionId": self.cli_id, "aiTitle": {"message": "turn"}},
-            {"type": "session-owner", "sessionId": self.cli_id, "accountUuid": "a", "organizationUuid": "o",
-             "message": "turn"},
-            {"type": "bridge-session", "sessionId": self.cli_id, "bridgeSessionId": "b", "noHistoryBackfill": "yes"},
-            {"type": "queue-operation", "sessionId": self.cli_id, "operation": "enqueue",
-             "timestamp": "2026-11-21T15:29:58.000Z", "content": "is it working?"},
-            {"type": "api-request", "sessionId": self.cli_id, "timestamp": "2026-11-21T15:29:58.000Z"},
-            {"type": "frame-link", "sessionId": self.cli_id, "timestamp": "2026-11-21T15:29:58.000Z",
-             "artifactCount": 1},
-            {"type": "file-history-snapshot", "sessionId": self.cli_id, "messageId": str(uuid.uuid4()),
-             "snapshot": {}},
-            {"type": "pr-link", "sessionId": self.cli_id, "prNumber": 1, "prUrl": "https://example.test/1",
-             "prRepository": "o/r", "timestamp": "2026-11-21T15:29:58.000Z"},
-            {"type": "artifact-comment-monitor", "sessionId": self.cli_id, "v": 1,
-             "artifacts": {"a": {"message": {"role": "user", "content": "turn"}}}},
-            {"type": "artifact-autoreact-ledger", "sessionId": self.cli_id, "v": 1, "accountUuid": "a",
-             "artifacts": {"a": {"savedAt": 1, "threads": [{"body": "pending comment"}], "turnTimestamps": []}}},
-            {"type": "artifact-autoreact-ledger", "sessionId": self.cli_id, "v": 1, "accountUuid": "a",
-             "artifacts": {"a": {"savedAt": 1, "threads": [], "turnTimestamps": [1795276409000]}}},
-            {"type": "artifact-autoreact-ledger", "sessionId": self.cli_id, "v": 1, "accountUuid": "a",
-             "artifacts": {"a": {"savedAt": 1, "threads": [], "turnTimestamps": [], "interrupted": True}}},
-            {"type": "derived-from", "sessionId": self.cli_id, "v": 1, "sessions": [{"message": "turn"}]},
-        ]:
-            with self.subTest(type=row["type"]):
-                self.transcript.write_bytes(original + (json.dumps(row) + "\n").encode())
-                with self.assertRaises(RelayError):
-                    verify_handoff_transcript(transaction)
-
-    def test_checkpoint_cannot_reference_sidechain_progress_or_foreign_history(self):
-        from desktop import verify_handoff_transcript
-        original = self.transcript.read_bytes()
-        for attributes in ({'isSidechain': True}, {'type': 'progress'}, {'sessionId': str(uuid.uuid4())}):
-            with self.subTest(attributes=attributes):
-                leaf = str(uuid.uuid4())
-                record = dict({'type': 'assistant', 'sessionId': self.cli_id, 'uuid': leaf}, **attributes)
-                self.transcript.write_bytes(original + (json.dumps(record) + '\n').encode())
-                transaction = self.prepare()
-                with self.transcript.open('a') as stream:
-                    stream.write(json.dumps({'type': 'last-prompt', 'sessionId': self.cli_id, 'leafUuid': leaf}) + '\n')
-                with self.assertRaises(RelayError):
-                    verify_handoff_transcript(transaction)
-                self.store.cancel_handoff(transaction['id'])
-
-    def test_source_branch_change_before_or_after_retirement_stops_the_move(self):
-        target_record = None
-        for after_stop in (False, True):
-            with self.subTest(after_stop=after_stop):
-                process = {'pid': 424242, 'procStart': 'Thu Nov 19 01:00:00 2026'}
-                with patch.object(self.store, 'live_cli', return_value=process):
-                    transaction = self.prepare()
-                if target_record is None:
-                    target_record = self.import_target_fixture(transaction)
-
-                def change_branch(*_args):
-                    record = read_json(self.source_record)
-                    record['lastAssistantUuid'] = str(uuid.uuid4())
-                    atomic_json(self.source_record, record)
-
-                if not after_stop:
-                    change_branch()
-                with patch.object(self.store, 'live_cli', return_value=process), \
-                     patch('desktop.subprocess.run', return_value=SimpleNamespace(stdout='/native/claude')), \
-                     patch('desktop.os.kill', side_effect=change_branch) as stopping, \
-                     patch('desktop.process_alive', return_value=False):
-                    with self.assertRaises(RelayError):
-                        self.store.commit_handoff(transaction['id'])
-                self.assertEqual(stopping.call_count, int(after_stop))
-                self.assertEqual(read_json(self.store.guard_path)['phase'], 'preparing')
-                self.store.cancel_handoff(transaction['id'])
-
-    def test_native_mode_flush_keeps_execution_and_permissions_separate(self):
-        from desktop import verify_handoff_transcript
-        transaction = self.prepare()
-        self.import_target_fixture(transaction)
-        original = self.transcript.read_bytes()
-        allowed = [{'type': 'mode', 'mode': 'normal'},
-            {'type': 'permission-mode', 'permissionMode': transaction['permissionMode']}]
-        self.transcript.write_bytes(original + b''.join((json.dumps(dict(row, sessionId=self.cli_id)) + '\n').encode()
-            for row in allowed))
-        self.assertEqual(self.store.commit_handoff(transaction['id'])['handoff']['phase'], 'complete')
-        for row in [{'type': 'mode', 'mode': 'coordinator'}, {'type': 'mode', 'mode': 'plan'},
-                    {'type': 'permission-mode', 'permissionMode': 'bypassPermissions'},
-                    {'type': 'mode', 'mode': 'normal', 'extra': 'unexpected'}]:
-            with self.subTest(row=row):
-                self.transcript.write_bytes(original + (json.dumps(dict(row, sessionId=self.cli_id)) + '\n').encode())
-                with self.assertRaises(RelayError):
-                    verify_handoff_transcript(transaction)
-
-    def test_round_trip_resolves_the_existing_native_view_from_its_cli_uuid(self):
-        existing_native_id = "local_" + str(uuid.uuid4())
-        path = Path(self.target["desktopProfileDir"]) / "claude-code-sessions" / self.target["desktopAccountUuid"] / str(uuid.uuid4()) / (existing_native_id + ".json")
-        atomic_json(path, {"sessionId": existing_native_id, "cliSessionId": self.cli_id,
-            "cwd": str(self.base), "model": "sonnet", "permissionMode": "plan"})
-        transaction = self.prepare()
-        self.assertEqual(transaction["nativeSessionId"], existing_native_id)
-        self.assertEqual(self.store.commit_handoff(transaction["id"])["handoff"]["phase"], "complete")
-
-    def test_unknown_app_versions_and_background_jobs_do_not_move(self):
-        with patch("desktop.desktop_version", return_value="999.0"):
-            with self.assertRaises(RelayError):
-                self.store.prepare_handoff("default", self.target["id"])
-        self.store.mutate(lambda s: [a.update(backgroundWork=True) for a in s["accounts"] if a["id"] == "default"])
-        with self.assertRaises(RelayError):
-            self.prepare()
-
-    def test_source_draft_blocks_with_account_and_title(self):
-        source = read_json(self.source_record)
-        source["title"] = "Share workout"
-        atomic_json(self.source_record, source)
-        self.store.mutate(lambda s: [a.update(unsentDraft=a["id"] == "default") for a in s["accounts"]])
-        for attempt in (self.prepare, lambda: self.store.preflight_handoff("default", self.target["id"])):
-            with self.assertRaises(RelayError) as caught:
-                attempt()
-            self.assertTrue(caught.exception.retryable)
-            self.assertIn("“Share workout” has unsent text", str(caught.exception))
-            self.assertIn(self.store.account("default")["label"], str(caught.exception))
+        self.store.switch_accounts("default", self.target["id"])  # with nothing readable on screen to open
         self.assertFalse(self.store.guard_path.exists())
-
-    def test_messages_for_an_untitled_conversation_do_not_quote_a_placeholder(self):
-        self.store.mutate(lambda s: [a.update(unsentDraft=a["id"] == "default") for a in s["accounts"]])
-        with patch("desktop._title_for_cli", return_value=None):
-            with self.assertRaises(RelayError) as caught:
-                self.prepare()
-        self.assertTrue(str(caught.exception).startswith("This conversation has unsent text in "))
-        self.assertNotIn("“This conversation”", str(caught.exception))
 
     def test_an_unreadable_saved_record_does_not_break_the_title_lookup(self):
         from desktop import _title_for_cli
@@ -1294,51 +697,6 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual({cli: record["sessionId"] for cli, record in records.items()},
                          {nested: "local_nested", late: "local_late"})
 
-    def test_destination_draft_in_another_conversation_does_not_block(self):
-        # Claude saves drafts per conversation, so the destination's reload keeps this one.
-        other = "local_" + str(uuid.uuid4())
-        self.store.mutate(lambda s: [a.update(unsentDraft=True, selectedSessionId=other)
-                                     for a in s["accounts"] if a["id"] == self.target["id"]])
-        self.store.preflight_handoff("default", self.target["id"])
-        self.assertEqual(self.prepare()["phase"], "preparing")
-
-    def test_destination_draft_in_the_same_conversation_blocks(self):
-        copy = "local_" + self.cli_id
-        path = (Path(self.target["desktopProfileDir"]) / "claude-code-sessions" / self.target["desktopAccountUuid"]
-                / str(uuid.uuid4()) / (copy + ".json"))
-        atomic_json(path, {"sessionId": copy, "cliSessionId": self.cli_id, "cwd": str(self.base)})
-        self.store.mutate(lambda s: [a.update(unsentDraft=True, selectedSessionId=copy)
-                                     for a in s["accounts"] if a["id"] == self.target["id"]])
-        with self.assertRaises(RelayError) as caught:
-            self.prepare()
-        self.assertTrue(caught.exception.retryable)
-        self.assertIn(self.target["label"], str(caught.exception))
-        self.assertIn("unsent text", str(caught.exception))
-        self.assertFalse(self.store.guard_path.exists())
-
-    def test_unknown_destination_bundle_version_blocks_before_a_guard_is_written(self):
-        from desktop import APP
-        owned = str(self.base / "Claude.app/Contents/MacOS/Claude")
-        self.store.mutate(lambda s: [a.update(desktopExecutable=owned) for a in s["accounts"] if a["id"] == self.target["id"]])
-        with patch("desktop.desktop_version", side_effect=lambda bundle=APP: "5.11492.5" if bundle == APP else "999.0"):
-            with self.assertRaises(RelayError):
-                self.store.prepare_handoff("default", self.target["id"])
-        self.assertFalse(self.store.guard_path.exists())
-
-    def test_conflicting_handoffs_never_replace_guard(self):
-        first = self.prepare()
-        with self.assertRaises(RelayError):
-            self.prepare()
-        self.assertEqual(read_json(self.store.guard_path)["id"], first["id"])
-
-    def test_closed_target_cannot_create_a_blocking_guard(self):
-        self.store.mutate(lambda s: [a.update(desktopPid=None) for a in s["accounts"]
-            if a["id"] == self.target["id"]])
-        with self.assertRaises(RelayError):
-            self.prepare()
-        self.assertFalse(self.store.guard_path.exists())
-        self.assertIsNone(guard_prompt(self.store, {"session_id": self.cli_id}))
-
     def test_refresh_clears_readiness_for_an_exited_profile(self):
         with patch("desktop.desktop_processes", return_value=[]), patch("desktop.desktop_version", return_value="5.11492.5"):
             self.store.refresh_desktop()
@@ -1387,118 +745,33 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(read_json(library / "_meta.json")["other"], "preserved")
         self.assertFalse((Path(self.target["desktopProfileDir"]) / "config.json").exists())
 
-    def test_cached_remote_or_linked_conversations_cannot_be_adopted_as_local(self):
+    def test_switch_leaves_an_on_screen_conversation_that_cannot_move(self):
         original = read_json(self.source_record)
         for key in ("sshConfig", "wslConfig", "sshRemoteProcessId", "sshReattach", "remoteControlSpawn",
                     "spawnedFrom", "displayParentSessionId", "forkedFromSessionId"):
             with self.subTest(key=key):
                 atomic_json(self.source_record, dict(original, **{key: "remote-or-linked"}))
-                with self.assertRaises(RelayError):
-                    self.prepare()
+                result = self.store.switch_accounts("default", self.target["id"])
+                self.assertEqual((result["moved"], len(result["kept"])), ([], 1))
                 self.assertFalse(self.store.guard_path.exists())
+                self.assertFalse((self.store.root / "conversation-guards" / (self.cli_id + ".json")).exists())
 
-    def test_destination_settings_must_match_before_source_is_retired(self):
-        source = read_json(self.source_record)
-        source["effort"] = "high"
-        atomic_json(self.source_record, source)
-        transaction = self.prepare()
-        path = self.import_target_fixture(transaction)
-        matching = read_json(path)
-        for key, value in (("cwd", str(self.base / "different-project")), ("model", "opus"),
-                           ("effort", "low"), ("permissionMode", "bypassPermissions")):
-            with self.subTest(key=key):
-                atomic_json(path, dict(matching, **{key: value}))
-                with patch("desktop.os.kill") as kill:
-                    with self.assertRaises(RelayError):
-                        self.store.commit_handoff(transaction["id"])
-                    kill.assert_not_called()
-                self.assertEqual(read_json(self.store.guard_path)["phase"], "preparing")
-
-    def test_another_profile_terminal_writer_blocks_preparation(self):
-        started = "Thu Nov 19 01:00:00 2026"
-        atomic_json(Path(self.target["configDir"]) / "sessions" / "terminal.json",
-            {"sessionId": self.cli_id, "pid": 424242, "procStart": started,
-             "entrypoint": "cli", "status": "working"})
-        with patch("desktop.process_alive", return_value=True), \
-             patch("desktop.subprocess.run", return_value=SimpleNamespace(stdout=started)), \
-             patch("desktop.os.kill") as kill:
-            with self.assertRaises(RelayError):
-                self.prepare()
-            kill.assert_not_called()
-        self.assertFalse(self.store.guard_path.exists())
-
-    def test_duplicate_destination_processes_cannot_become_permitted_writers(self):
-        transaction = self.prepare()
-        self.import_target_fixture(transaction)
-        started = "Thu Nov 19 01:00:00 2026"
-        for index in range(2):
-            atomic_json(Path(self.target["configDir"]) / "sessions" / (str(index) + ".json"),
-                {"sessionId": self.cli_id, "pid": 424242 + index, "procStart": started,
-                 "entrypoint": "claude-desktop", "status": "idle"})
-        with patch("desktop.process_alive", return_value=True), \
-             patch("desktop.subprocess.run", return_value=SimpleNamespace(stdout=started)), \
-             patch("desktop.os.kill") as kill:
-            with self.assertRaises(RelayError):
-                self.store.commit_handoff(transaction["id"])
-            kill.assert_not_called()
-
-    def test_reused_source_pid_is_not_the_original_process(self):
-        pid = 424242
-        process = {"start": "Thu Nov 19 01:00:00 2026", "stopped": False}
-        path = self.default / "sessions" / "source.json"
-        record = {"sessionId": self.cli_id, "pid": pid, "procStart": process["start"],
-                  "entrypoint": "claude-desktop", "status": "idle"}
-        atomic_json(path, record)
-
-        def ps(arguments, **_kwargs):
-            return SimpleNamespace(stdout=process["start"] if arguments[-1] == "lstart=" else "/fixture/claude")
-
-        def stop(*_args):
-            process["stopped"] = True
-
-        with patch("desktop.process_alive", side_effect=lambda value: value == os.getpid() or (value == pid and not process["stopped"])), \
-             patch("desktop.subprocess.run", side_effect=ps), patch("desktop.os.kill", side_effect=stop) as kill:
-            transaction = self.prepare()
-            self.import_target_fixture(transaction)
-            process["start"] = "Thu Nov 19 02:00:00 2026"
-            atomic_json(path, dict(record, procStart=process["start"]))
-            with self.assertRaises(RelayError):
-                self.store.commit_handoff(transaction["id"])
-            kill.assert_not_called()
-
-    def test_restart_repairs_guard_after_interrupted_commit_write(self):
-        transaction = self.prepare()
-        self.import_target_fixture(transaction)
-        with patch.object(self.store, "save_session_guard", side_effect=OSError("simulated interruption")):
-            with self.assertRaises(OSError):
-                self.store.commit_handoff(transaction["id"])
+    def test_restart_copies_the_journal_into_its_conversation_record(self):
+        atomic_json(self.store.guard_path, {"id": "x", "phase": "complete", "sessionId": self.cli_id, "source": "default",
+                                            "target": self.target["id"], "permittedConfig": self.target["configDir"]})
         recovered = DesktopStore(self.store.root, self.default, self.original)
         with patch("desktop.desktop_processes", return_value=[]), patch("desktop.desktop_version", return_value="5.11492.5"):
             recovered.initialize_desktop()
-        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": self.target["configDir"]}):
-            self.assertIsNone(guard_prompt(recovered, {"session_id": self.cli_id}))
-        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.default)}):
-            self.assertIsNotNone(guard_prompt(recovered, {"session_id": self.cli_id}))
-
-    def test_restart_repairs_guard_after_interrupted_cancellation_write(self):
-        transaction = self.prepare()
-        with patch.object(self.store, "save_session_guard", side_effect=OSError("simulated interruption")):
-            with self.assertRaises(OSError):
-                self.store.cancel_handoff(transaction["id"])
-        recovered = DesktopStore(self.store.root, self.default, self.original)
-        with patch("desktop.desktop_processes", return_value=[]), patch("desktop.desktop_version", return_value="5.11492.5"):
-            recovered.initialize_desktop()
-        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.default)}):
-            self.assertIsNone(guard_prompt(recovered, {"session_id": self.cli_id}))
-        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": self.target["configDir"]}):
-            self.assertIsNotNone(guard_prompt(recovered, {"session_id": self.cli_id}))
+        record = read_json(self.store.root / "conversation-guards" / (self.cli_id + ".json"))
+        self.assertEqual((record["phase"], record["permittedConfig"]), ("complete", self.target["configDir"]))
 
     def test_corrupt_guard_blocks_only_its_own_session(self):
-        self.prepare()
         path = self.store.root / "conversation-guards" / (self.cli_id + ".json")
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("{")
         self.assertIsNotNone(guard_prompt(self.store, {"session_id": self.cli_id}))
         self.assertIsNone(guard_prompt(self.store, {"session_id": str(uuid.uuid4())}))
+
 
 
 if __name__ == "__main__":
