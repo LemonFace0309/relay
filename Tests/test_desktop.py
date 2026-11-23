@@ -756,6 +756,21 @@ class DesktopTests(unittest.TestCase):
     def test_untitled_conversation_is_named_by_its_folder_like_claude_does(self):
         self.assertEqual(self.observe_source(), self.base.name)
 
+    def test_observation_counts_the_other_conversations_a_switch_would_take_along(self):
+        # The panel said only "Moves “New session”" while the switch also moved 17 other conversations.
+        source_config = self.store.account("default")["configDir"]
+        earlier = self.saved_conversation("Assigned earlier")
+        self.guard(earlier, phase="complete", permittedConfig=source_config, source=self.target["id"], target="default")
+        self.engine_in(self.default, self.saved_conversation("Open and idle"))
+        self.engine_in(self.default, self.saved_conversation("Replying"), status="busy")
+        self.engine_in(self.default, self.cli_id)  # the conversation on screen moves anyway
+        theirs = self.saved_conversation("Already the destination's")
+        self.guard(theirs, phase="complete", permittedConfig=self.target["configDir"], source="default", target=self.target["id"])
+        self.engine_in(self.default, theirs)
+        self.store.observe({"accessibilityEnabled": True, "profiles": [
+            {"id": "default", "sessionId": self.native_id, "signedIn": True}]})
+        self.assertEqual(self.store.account("default")["carryCount"], 2)
+
     def test_observed_usage_dialog_records_which_windows_claude_lists(self):
         week = {"used_percentage": 36, "resets_at": time.time() + 86400}
         self.store.observe({"accessibilityEnabled": True, "profiles": [

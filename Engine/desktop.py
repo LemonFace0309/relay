@@ -768,6 +768,10 @@ class DesktopStore(Store):
                 record_observation(self, account, session_id=account.get("selectedSessionId"),
                     pid=observation.get("pid"), enabled=observation.get("remoteControlEnabled"),
                     connecting=observation.get("remoteControlConnecting") is True)
+        counts = {account["id"]: self._carry_count(account) for account in
+                  (self.account(o.get("id")) for o in payload.get("profiles", [])) if account}
+        if counts:
+            self.mutate(lambda state: [a.update(carryCount=counts[a["id"]]) for a in state["accounts"] if a["id"] in counts])
         self.synchronize_history()
         foreground = payload.get("activeAccountId")
         if foreground and any(o.get("id") == foreground and o.get("signedIn") is True
@@ -1115,6 +1119,34 @@ class DesktopStore(Store):
             if isinstance(record, dict) and isinstance(record.get("cliSessionId"), str):
                 records.setdefault(record["cliSessionId"], record)
         return records
+
+    def _carry_count(self, account):
+        """How many other conversations a switch from this account would take along: the ones it owns, and
+        idle ones open in it that no other account owns. Busy ones stay, and the one on screen is the switch's own."""
+        try:
+            journal = read_json(self.guard_path, {})
+        except RelayError:
+            journal = {}
+        configs = {account["configDir"], str(Path(account["configDir"]).resolve())}
+        carried, busy = set(), set()
+        for path in (self.root / "conversation-guards").glob("*.json"):
+            if self._owner(path.stem, journal) in configs:
+                carried.add(path.stem)
+        for path in (Path(account["configDir"]) / "sessions").glob("*.json"):
+            try:
+                record = read_json(path, {})
+            except RelayError:
+                continue
+            session = record.get("sessionId") if isinstance(record, dict) else None
+            if not isinstance(session, str) or not process_alive(record.get("pid")):
+                continue
+            if record.get("status") != "idle":
+                busy.add(session)
+            elif record.get("entrypoint") == "claude-desktop" and self._owner(session, journal) in {None} | configs:
+                carried.add(session)
+        carried -= busy
+        carried.discard(_selected_cli(account))
+        return len(carried)
 
     def reload_blockers(self, account_id):
         """Conversations in this account that a restart of its Claude app would interrupt."""

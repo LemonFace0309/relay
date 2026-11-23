@@ -73,10 +73,11 @@ struct PopoverView: View {
                                 source: model.currentDesktopAccount?.id ?? "", target: target.id))
                             .help("Move the conversation on screen from \(model.currentDesktopAccount?.label ?? "the current account") to \(target.label), then its other idle conversations")
                             if let title = model.currentDesktopAccount?.selectedTitle {
-                                // A switch moves the conversation in front; name it before you click.
-                                Text("Moves “\(title)”")
+                                // A switch moves the conversation in front and the account's other idle ones;
+                                // say both before you click.
+                                Text(SwitchSummary.moves(title: title, others: model.currentDesktopAccount?.carryCount))
                                     .font(.system(size: 11)).foregroundStyle(.secondary)
-                                    .lineLimit(1).truncationMode(.middle)
+                                    .lineLimit(2).truncationMode(.middle)
                             }
                             if let hold = model.holdReason {
                                 Text(hold)

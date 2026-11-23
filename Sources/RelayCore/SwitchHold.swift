@@ -16,6 +16,17 @@ public enum SwitchHold {
     public static func waiting(_ message: String) -> String { "Waiting to switch: " + message }
 }
 
+/// The line under the Switch button: the conversation on screen, and every other one the switch takes along.
+public enum SwitchSummary {
+    public static func moves(title: String, others: Int?) -> String {
+        switch others ?? 0 {
+        case 0: return "Moves “\(title)”"
+        case 1: return "Moves “\(title)” and 1 other conversation"
+        case let count: return "Moves “\(title)” and \(count) other conversations"
+        }
+    }
+}
+
 /// A switch whose wait message is on screen, rechecked so the message clears once its cause does.
 public struct WaitingSwitch: Equatable, Sendable {
     public var source: String

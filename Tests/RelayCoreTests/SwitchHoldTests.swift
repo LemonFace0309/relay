@@ -90,3 +90,14 @@ private func account(draft: Bool = false, background: Bool = false, title: Strin
     #expect(SwitchHold.waiting("“X” has 2 commands running in the background in c597liu.")
             == "Waiting to switch: “X” has 2 commands running in the background in c597liu.")
 }
+
+@Test func theSwitchLineNamesEverythingTheSwitchTakesAlong() throws {
+    #expect(SwitchSummary.moves(title: "New session", others: 17) == "Moves “New session” and 17 other conversations")
+    #expect(SwitchSummary.moves(title: "New session", others: 1) == "Moves “New session” and 1 other conversation")
+    #expect(SwitchSummary.moves(title: "New session", others: 0) == "Moves “New session”")
+    #expect(SwitchSummary.moves(title: "New session", others: nil) == "Moves “New session”")
+    let account = try JSONDecoder().decode(Account.self, from: Data(#"""
+    {"id":"default","label":"charles.liu0309","configDir":"/tmp/a","loggedIn":true,"carryCount":17}
+    """#.utf8))
+    #expect(account.carryCount == 17)
+}

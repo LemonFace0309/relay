@@ -29,6 +29,8 @@ public struct Account: Codable, Identifiable, Sendable, Equatable {
     public var historyPendingReload: Bool?
     public var historyResumeSessionId: String?
     public var unsentDraft: Bool?
+    /// How many other conversations a switch from this account would take along.
+    public var carryCount: Int?
     public var continuityIssues: [String]?
     public var toolSetupIssue: String?
     public var remoteSetupIssue: String?
