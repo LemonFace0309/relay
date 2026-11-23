@@ -141,11 +141,11 @@ class DesktopTests(unittest.TestCase):
         return {"pid": pid, "procStart": started, "status": status,
                 "sessionId": cli_id or self.cli_id, "entrypoint": entrypoint}
 
-    def saved_conversation(self, title):
+    def saved_conversation(self, title, **fields):
         """A conversation saved in the source account, with its own CLI session."""
         cli_id, native_id = str(uuid.uuid4()), "local_" + str(uuid.uuid4())
         atomic_json(self.original / "claude-code-sessions" / self.account_uuid / str(uuid.uuid4()) / (native_id + ".json"),
-                    {"sessionId": native_id, "cliSessionId": cli_id, "cwd": str(self.base), "title": title})
+                    dict({"sessionId": native_id, "cliSessionId": cli_id, "cwd": str(self.base), "title": title}, **fields))
         return cli_id
 
     def engine_in(self, config, cli_id, status="idle", entrypoint="claude-desktop"):
@@ -305,19 +305,89 @@ class DesktopTests(unittest.TestCase):
 
     def test_move_all_leaves_conversations_owned_elsewhere(self):
         from storage import process_alive
-        theirs, third = self.saved_conversation("Already moved"), self.saved_conversation("Third account")
-        mine = self.guard(theirs, phase="complete", permittedConfig=self.target["configDir"], source="default",
-                          target=self.target["id"])
+        third = self.saved_conversation("Third account")
         other = self.guard(third, phase="complete", permittedConfig=str(self.base / "third"), source="default",
                            target="third")
-        before = (mine.read_bytes(), other.read_bytes())
-        engines = [self.engine_in(self.default, theirs), self.engine_in(self.target["configDir"], theirs),
-                   self.engine_in(self.default, third)]
+        before = other.read_bytes()
+        engine = self.engine_in(self.default, third)
         with patch("desktop.running_work", return_value=self.IDLE):
             result = self.store.move_all("default", self.target["id"])
-        self.assertTrue(all(process_alive(e["pid"]) for e in engines))
-        self.assertEqual((mine.read_bytes(), other.read_bytes()), before)
+        self.assertTrue(process_alive(engine["pid"]))
+        self.assertEqual(other.read_bytes(), before)
         self.assertEqual(result["moved"], [])
+
+    def test_move_all_closes_source_copies_of_conversations_the_destination_owns(self):
+        from storage import process_alive
+        quiet, working = self.saved_conversation("Already moved"), self.saved_conversation("Still building")
+        records = [self.guard(cli_id, phase="complete", permittedConfig=self.target["configDir"], source="default",
+                              target=self.target["id"]) for cli_id in (quiet, working)]
+        before = [path.read_bytes() for path in records]
+        leftover = self.engine_in(self.default, quiet)
+        owner_copy = self.engine_in(self.target["configDir"], quiet, status="busy")
+        building = self.engine_in(self.default, working)
+        work = lambda pid, session_id, **_: {"commands": int(pid == building["pid"]), "openTasks": 0, "recentTasks": 0}
+        with patch("desktop.running_work", side_effect=work):
+            result = self.store.move_all("default", self.target["id"])
+        self.assertFalse(process_alive(leftover["pid"]))
+        self.assertTrue(process_alive(owner_copy["pid"]))  # The destination's own copy keeps working.
+        self.assertTrue(process_alive(building["pid"]))
+        self.assertEqual([path.read_bytes() for path in records], before)
+        self.assertEqual(result["moved"], ["Already moved"])
+        self.assertEqual(result["kept"], [{"title": "Still building", "reason": "a command running in the background"}])
+
+    def test_move_all_keeps_conversations_with_remote_control_on(self):
+        from storage import process_alive
+        steered = self.saved_conversation("Phone driving", steeredByRemoteClient=True)
+        enabled = self.saved_conversation("Remote on", remoteControlUserEnabled=True)
+        plain = self.saved_conversation("Plain", remoteControlUserEnabled=False, steeredByRemoteClient=False)
+        engines = {cli_id: self.engine_in(self.default, cli_id) for cli_id in (steered, enabled, plain)}
+        with patch("desktop.running_work", return_value=self.IDLE):
+            result = self.store.move_all("default", self.target["id"])
+        self.assertEqual(result["moved"], ["Plain"])
+        self.assertEqual({k["title"]: k["reason"] for k in result["kept"]},
+                         {"Phone driving": "a phone is using it through Remote Control",
+                          "Remote on": "its Remote Control is on"})
+        self.assertTrue(process_alive(engines[steered]["pid"]) and process_alive(engines[enabled]["pid"]))
+        self.assertFalse(process_alive(engines[plain]["pid"]))
+        for cli_id in (steered, enabled):
+            self.assertFalse((self.store.root / "conversation-guards" / (cli_id + ".json")).exists())
+
+    def test_move_all_leaves_a_destination_copy_a_phone_is_using(self):
+        from storage import process_alive
+        shared = self.saved_conversation("Shared")
+        source = self.engine_in(self.default, shared)
+        phone = self.engine_in(self.target["configDir"], shared)
+        native_id = "local_" + str(uuid.uuid4())
+        atomic_json(Path(self.target["desktopProfileDir"]) / "claude-code-sessions" / self.target["desktopAccountUuid"] /
+                    str(uuid.uuid4()) / (native_id + ".json"),
+                    {"sessionId": native_id, "cliSessionId": shared, "title": "Shared", "steeredByRemoteClient": True})
+        with patch("desktop.running_work", return_value=self.IDLE):
+            self.store.move_all("default", self.target["id"])
+        self.assertFalse(process_alive(source["pid"]))
+        self.assertTrue(process_alive(phone["pid"]))
+
+    def test_move_all_stops_destination_copies_of_conversations_it_reassigns(self):
+        from storage import process_alive
+        earlier = self.saved_conversation("Cancelled earlier")
+        path = self.guard(earlier, phase="cancelled", permittedConfig=self.store.account("default")["configDir"],
+                          source="default", target=self.target["id"])
+        stale = self.engine_in(self.target["configDir"], earlier)
+        with patch("desktop.running_work", return_value=self.IDLE):
+            self.store.move_all("default", self.target["id"])
+        self.assertEqual(read_json(path)["permittedConfig"], self.target["configDir"])
+        self.assertFalse(process_alive(stale["pid"]))
+
+    def test_move_all_needs_no_on_screen_switch_reading_where_claude_shows_the_switch(self):
+        from storage import process_alive
+        from remote_access import VERIFIED_DESKTOP_VERSIONS
+        version = sorted(VERIFIED_DESKTOP_VERSIONS)[0]
+        self.store.mutate(lambda s: [a.update(desktopVersion=version) for a in s["accounts"] if a["id"] == "default"])
+        self.store.mutate(lambda s: s.update(remoteAccess={"version": 1, "enabled": True}))
+        engine = self.engine_in(self.default, self.saved_conversation("Off screen"))
+        with patch("desktop.running_work", return_value=self.IDLE):
+            result = self.store.move_all("default", self.target["id"])
+        self.assertEqual(result["moved"], ["Off screen"])
+        self.assertFalse(process_alive(engine["pid"]))
 
     def test_move_all_never_stops_terminal_sessions(self):
         from storage import process_alive

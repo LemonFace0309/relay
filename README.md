@@ -8,7 +8,7 @@ Version 0.3.5 changes how a switch decides what is safe and what moves:
 
 - **Running work.** Relay never stops a Claude Code engine that has a command running, a task file open, or task activity in the last two minutes. It checks again immediately before stopping one, and names the conversation and account when it waits.
 - **Drafts.** Only the moving conversation's own draft blocks a switch. A draft in another conversation in the destination window doesn't, because Claude saves drafts per conversation.
-- **Everything moves.** After a switch, Relay hands the source account's other idle conversations to the destination too. **Move all conversations here…** in an account's ··· menu does the same on its own. Conversations with running work stay where they are, and Relay lists them by name.
+- **Everything moves.** After a switch, Relay hands the source account's other idle conversations to the destination too. **Move all conversations here…** in an account's ··· menu does the same on its own. Conversations with running work, or with Remote Control on, stay where they are, and Relay lists them by name.
 - **Settings.** When the destination app hasn't loaded newer shared history and nothing runs in it, Relay restarts it before importing, so Claude opens Relay's copy with its effort and Bypass permissions instead of importing and dropping them. Bypass counts as carried over only when Claude records it was chosen in that window.
 - **The panel.** It says why Switch at usage limit is waiting, and a wait message clears once its cause does.
 

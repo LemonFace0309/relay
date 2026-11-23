@@ -212,6 +212,18 @@ def _work_issue(account, cli_id, pid, *, title_account=None, tasks=True):
         place, description, label)
 
 
+def _remote_reason(record):
+    """Why Move all leaves a conversation open, from Claude's own Remote Control flags for it.
+
+    These flags only ever keep a conversation open; they never prove Remote Control is off.
+    """
+    if record.get("steeredByRemoteClient") is True:
+        return "a phone is using it through Remote Control"
+    if record.get("remoteControlUserEnabled") is True:
+        return "its Remote Control is on"
+    return None
+
+
 def _conversation_title(account, session_id):
     """The name Claude's sidebar shows: the title, or the folder of an untitled chat."""
     if not isinstance(session_id, str) or not session_id.startswith("local_"):
@@ -1035,8 +1047,9 @@ class DesktopStore(Store):
         Each conversation is handled like a single switch: claim it with a
         "preparing" record (neither account accepts prompts), re-read its engine
         and check for running work, then stop it. Every claimed conversation
-        ends complete or restored, even if a later check fails. Conversations
-        owned elsewhere are left alone; kept ones are returned with the reason.
+        ends complete or restored, even if a later check fails. A conversation
+        the target already owns only has the source's leftover copy closed;
+        ones a third account owns are left alone. Kept ones come back with the reason.
         """
         source, target = self.account(source_id), self.account(target_id)
         if not source or not target or source_id == target_id:
@@ -1047,13 +1060,17 @@ class DesktopStore(Store):
                 raise RelayError("Claude %s in %s hasn’t been checked with Relay yet, so moves are paused until Relay "
                                  "is updated." % (version, account["label"]))
         if self.state().get("remoteAccess", {}).get("version") == 1:
-            from remote_access import assert_handoff_safe
-            assert_handoff_safe(self, source)
+            from remote_access import assert_handoff_safe, switch_readable
+            # Where Claude shows a switch per conversation, Relay can read only the one on screen,
+            # which is rarely one this stops; each conversation's own flags decide below instead.
+            if not switch_readable(source):
+                assert_handoff_safe(self, source)
         with locked(self.root / "handoff.lock"):
             journal = read_json(self.guard_path, {})
             if journal.get("phase") == "preparing":
                 raise RelayError("Another switch is in progress. Try again when it finishes.", retryable=True)
             source_configs = {source["configDir"], str(Path(source["configDir"]).resolve())}
+            target_configs = {target["configDir"], str(Path(target["configDir"]).resolve())}
             catalog = self._catalog(source)
 
             def title(cli_id):
@@ -1079,8 +1096,10 @@ class DesktopStore(Store):
                     if not mine:
                         continue
                     owner = self._owner(cli_id, journal)
-                    if owner not in (None, "moving", "unreadable") and owner not in source_configs:
-                        continue  # Owned by another account: not the source's to give away.
+                    # Already the target's: the source refuses its prompts, so only the copy left there closes.
+                    leftover = owner in target_configs
+                    if not leftover and owner not in (None, "moving", "unreadable") and owner not in source_configs:
+                        continue  # Owned by a third account: not the source's to give away.
                     reason = {"moving": "Relay is already moving it",
                               "unreadable": "its handoff record couldn’t be read"}.get(owner)
                     record = catalog.get(cli_id) or {}
@@ -1092,56 +1111,57 @@ class DesktopStore(Store):
                         reason = "it’s also open in %s" % third[0]
                     if not reason and any(r.get("entrypoint") != "claude-desktop" for r in mine):
                         reason = "it’s open in a terminal"
-                    if not reason and any(r.get("status") != "idle" for _, r in holders):
+                    # The target may be replying in a conversation it owns; that doesn't hold back its leftover.
+                    replying = mine if leftover else [r for _, r in holders]
+                    if not reason and any(r.get("status") != "idle" for r in replying):
                         reason = "Claude is still replying"
                     if not reason and cli_id == visible and source.get("unsentDraft"):
                         reason = "it has unsent text"
                     if not reason and cli_id == visible and source.get("backgroundWork"):
                         reason = "its window shows background work"
+                    reason = reason or _remote_reason(record)
                     for engine in mine:
                         reason = reason or describe_work(running_work(engine["pid"], cli_id))
                     if reason:
                         kept.append({"title": title(cli_id), "reason": reason})
                         continue
                     # Claim first: while the record says preparing, neither account accepts a prompt.
-                    previous = self._guard_bytes(cli_id)
-                    atomic_json(self.root / "conversation-guards" / (cli_id + ".json"), claim)
+                    # A leftover's record already refuses prompts in the source, so it needs no claim.
+                    previous = None if leftover else self._guard_bytes(cli_id)
+                    if not leftover:
+                        atomic_json(self.root / "conversation-guards" / (cli_id + ".json"), claim)
                     try:
                         fresh = [self._still_idle(engine) for engine in mine]
                         problem = None if all(fresh) else "Claude started replying"
                         for engine in fresh if not problem else []:
                             problem = problem or describe_work(running_work(engine["pid"], cli_id))
                         if problem:
-                            self._restore_guard(cli_id, previous)
+                            if not leftover:
+                                self._restore_guard(cli_id, previous)
                             kept.append({"title": title(cli_id), "reason": problem})
                             continue
                         for engine in fresh:
                             os.kill(engine["pid"], signal.SIGTERM)
                     except BaseException:
-                        self._restore_guard(cli_id, previous)
+                        if not leftover:
+                            self._restore_guard(cli_id, previous)
                         raise
-                    started.append((cli_id, fresh, previous))
+                    started.append((cli_id, fresh, previous, not leftover))
             finally:
                 # Every claimed conversation ends complete or restored, even when a later check failed.
                 deadline = time.monotonic() + self.STOP_SECONDS
-                while time.monotonic() < deadline and any(process_alive(e["pid"]) for _, fresh, _ in started for e in fresh):
+                while time.monotonic() < deadline and any(process_alive(e["pid"]) for _, fresh, _, _ in started for e in fresh):
                     time.sleep(0.1)
-                for cli_id, fresh, previous in started:
+                for cli_id, fresh, previous, claimed in started:
                     if any(process_alive(engine["pid"]) for engine in fresh):
-                        self._restore_guard(cli_id, previous)
+                        if claimed:
+                            self._restore_guard(cli_id, previous)
                         kept.append({"title": title(cli_id), "reason": "it didn’t stop"})
                     else:
-                        atomic_json(self.root / "conversation-guards" / (cli_id + ".json"), done)
+                        if claimed:
+                            atomic_json(self.root / "conversation-guards" / (cli_id + ".json"), done)
+                            pinned.add(cli_id)
                         moved.append(title(cli_id))
-                        pinned.add(cli_id)
-            # An idle copy already open in the target loaded the conversation before the source's
-            # last turns. Stop it so the next prompt there starts from the transcript.
-            for cli_id in pinned:
-                for account, engine in engines.get(cli_id, []):
-                    if account["id"] == target["id"] and engine.get("entrypoint") == "claude-desktop":
-                        fresh = self._still_idle(engine)
-                        if fresh and not describe_work(running_work(fresh["pid"], cli_id, tasks=False)):
-                            os.kill(fresh["pid"], signal.SIGTERM)
             # Earlier switches that left conversations with the source now name the target.
             kept_ids = {cli_id for cli_id, holders in engines.items()
                         if any(account["id"] == source["id"] for account, _ in holders)} - pinned
@@ -1150,6 +1170,18 @@ class DesktopStore(Store):
                     continue
                 atomic_json(path, done)
                 pinned.add(path.stem)
+            # An idle copy already open in the target may have loaded the conversation before the
+            # source's last turns. Stop it so the next prompt there starts from the transcript,
+            # unless Claude says a phone can reach it there.
+            target_catalog = self._catalog(target)
+            for cli_id in pinned:
+                if _remote_reason(target_catalog.get(cli_id) or {}):
+                    continue
+                for account, engine in engines.get(cli_id, []):
+                    if account["id"] == target["id"] and engine.get("entrypoint") == "claude-desktop":
+                        fresh = self._still_idle(engine)
+                        if fresh and not describe_work(running_work(fresh["pid"], cli_id, tasks=False)):
+                            os.kill(fresh["pid"], signal.SIGTERM)
             if journal.get("sessionId") in pinned:
                 atomic_json(self.guard_path, dict(journal, **done))
             self.mutate(lambda state: state.update(preferredAccountId=target["id"]))
