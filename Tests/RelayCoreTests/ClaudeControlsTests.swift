@@ -95,7 +95,7 @@ private func date(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date {
 
 @Test func thePermissionMessageUsesClaudesCurrentNames() {
     #expect(SettingsRepair.permissionMessage(mode: "default", target: "B", title: "X")
-            == "Pick “Manual” in B’s copy of “X”, then switch again. Claude didn’t keep it when it opened the conversation there.")
+            == "Pick “Manual” in B’s copy of “X”. Claude didn’t keep it when it opened the conversation there.")
 }
 
 // MARK: Usage dialog

@@ -1,15 +1,11 @@
 import Foundation
 
-/// Why an automatic switch is waiting, in the words the panel shows.
-///
-/// Covers what the source window shows. Whether the destination's own copy of the
-/// conversation has a draft needs conversation IDs, so the engine reports that one.
+/// Why an automatic switch is waiting, in the words the panel shows. A switch stops everything else,
+/// replies and background work included; it only waits while you're typing in the conversation on screen.
 public enum SwitchHold {
     public static func reason(source: Account) -> String? {
         let place = source.selectedTitle.map { "“\($0)”" } ?? "this conversation"
-        if source.unsentDraft == true { return "Waiting to switch: unsent text in \(place) (\(source.label))" }
-        if source.backgroundWork == true { return "Waiting to switch: background work in \(place) (\(source.label))" }
-        return nil
+        return source.unsentDraft == true ? "Waiting to switch: unsent text in \(place) (\(source.label))" : nil
     }
 
     /// The quiet line for a wait the engine reported during an automatic attempt.
@@ -27,25 +23,6 @@ public enum SwitchSummary {
     }
 }
 
-/// A switch whose wait message is on screen, rechecked so the message clears once its cause does.
-public struct WaitingSwitch: Equatable, Sendable {
-    public var source: String
-    public var target: String
-    public var message: String
-
-    public init(source: String, target: String, message: String) {
-        self.source = source
-        self.target = target
-        self.message = message
-    }
-
-    /// Whether a recheck that started for this wait may still change the panel: nothing else
-    /// replaced the message, no switch cleared it, and nothing is running meanwhile.
-    public func stillShown(current: WaitingSwitch?, error: String?, busy: Bool) -> Bool {
-        current == self && error == message && !busy
-    }
-}
-
 /// What a switch still has to fix in the destination's copy of the conversation.
 public enum SettingsRepair {
     public static func needsEffort(_ mismatch: [String]?) -> Bool { mismatch?.contains("effort") == true }
@@ -55,33 +32,31 @@ public enum SettingsRepair {
     public static func permissionMessage(mode: String?, target: String, title: String?) -> String {
         let name = mode.flatMap { PermissionReading.name(mode: $0) } ?? "the same permission mode"
         let place = title.map { "“\($0)”" } ?? "this conversation"
-        return "Pick “\(name)” in \(target)’s copy of \(place), then switch again. Claude didn’t keep it when it opened the conversation there."
+        return "Pick “\(name)” in \(target)’s copy of \(place). Claude didn’t keep it when it opened the conversation there."
     }
 }
 
-/// What "move all conversations" did: the engine's `moveAll` result.
-public struct MoveAllResult: Codable, Sendable, Equatable {
+/// What a switch did: the engine's `switched` result. Every conversation the old account ran moved,
+/// replies in progress included ("paused"); `kept` are the ones that cannot move, with the reason.
+public struct SwitchResult: Codable, Sendable, Equatable {
     public var moved: [String]
+    public var paused: [String]
     public var kept: [KeptConversation]
-    public var owners: Int
 
-    public func summary(target: String) -> String { Self.summary(count: moved.count, target: target) }
-
-    public static func summary(count: Int, target: String) -> String {
-        switch count {
-        case 0: return "No other conversations needed moving to \(target)."
-        case 1: return "Moved 1 conversation to \(target)."
-        default: return "Moved \(count) conversations to \(target)."
+    public func toast(target: String) -> String {
+        switch moved.count {
+        case 0: return "Now in \(target)"
+        case 1: return "Now in \(target) · 1 conversation"
+        case let count: return "Now in \(target) · \(count) conversations"
         }
     }
 
-    /// The toast after a switch that also carried the source's other conversations over.
-    public func afterSwitch(target: String) -> String {
-        switch moved.count {
-        case 0: return "Now in \(target)"
-        case 1: return "Now in \(target), with 1 other conversation."
-        default: return "Now in \(target), with \(moved.count) other conversations."
-        }
+    /// Stays in the panel until the next switch, so the list is there when you go to resume them.
+    public var pausedNotice: String? {
+        guard !paused.isEmpty else { return nil }
+        let names = paused.prefix(3).map { "“\($0)”" }.joined(separator: ", ")
+            + (paused.count > 3 ? " and \(paused.count - 3) more" : "")
+        return "Paused mid-reply: \(names). Say “continue”\(paused.count == 1 ? "" : " in each") to pick it back up."
     }
 
     public func keptNotice(source: String) -> String? {

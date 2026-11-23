@@ -22,12 +22,7 @@ struct PopoverView: View {
                         Button(action: model.addAccount) { Label("Add second account…", systemImage: "plus") }
                             .buttonStyle(.borderless).font(.system(size: 13)).disabled(model.isBusy)
                     }
-                    if snapshot.handoff?.phase == "preparing" && !model.isBusy {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("The switch didn’t finish").font(.system(size: 13, weight: .medium))
-                            Button("Return to \(sourceName(snapshot))", action: model.recoverHandoff).buttonStyle(.bordered)
-                        }
-                    } else if model.desktopPermissionNeeded {
+                    if model.desktopPermissionNeeded {
                         HStack(alignment: .center, spacing: 12) {
                             Text("Allow access to read Claude usage").font(.system(size: 12)).foregroundStyle(.secondary)
                             Spacer(minLength: 0)
@@ -71,10 +66,9 @@ struct PopoverView: View {
                             .buttonStyle(.bordered).buttonBorderShape(.roundedRectangle(radius: 6))
                             .controlSize(.regular).disabled(model.isBusy || HandoffGate.blockedByUnvalidatedClaude(snapshot,
                                 source: model.currentDesktopAccount?.id ?? "", target: target.id))
-                            .help("Move the conversation on screen from \(model.currentDesktopAccount?.label ?? "the current account") to \(target.label), then its other idle conversations")
+                            .help("Move every conversation from \(model.currentDesktopAccount?.label ?? "this account") to \(target.label). Replies in progress stop; say “continue” to pick them up.")
                             if let title = model.currentDesktopAccount?.selectedTitle {
-                                // A switch moves the conversation in front and the account's other idle ones;
-                                // say both before you click.
+                                // A switch moves the conversation in front and every other one; say so before you click.
                                 Text(SwitchSummary.moves(title: title, others: model.currentDesktopAccount?.carryCount))
                                     .font(.system(size: 11)).foregroundStyle(.secondary)
                                     .lineLimit(2).truncationMode(.middle)
@@ -182,20 +176,13 @@ struct PopoverView: View {
                     open: { model.launchLogin(account.id) }, prefer: { model.select(account) },
                     rename: { model.rename(account) }, remove: { model.remove(account) },
                     reloadHistory: { model.reloadHistory(account) },
-                    switchHere: { model.moveConversation(to: account) },
-                    canMoveAll: account.isReady && snapshot.accounts.contains { $0.id != account.id && $0.desktopProfileDir != nil }
-                        && !snapshot.accounts.contains { $0.id != account.id &&
-                            HandoffGate.blockedByUnvalidatedClaude(snapshot, source: $0.id, target: account.id) },
-                    moveAll: { model.moveAll(to: account) },
+                    switchHere: { model.switchAccounts(to: account) },
                     reviewContinuity: { model.closePopover?(); model.showPreferences?() })
                     .disabled(model.isBusy)
             }
         }
     }
 
-    private func sourceName(_ snapshot: Snapshot) -> String {
-        snapshot.accounts.first(where: { $0.id == snapshot.handoff?.source })?.label ?? "the original account"
-    }
 }
 
 private struct CompactAccountRow: View {
@@ -211,8 +198,6 @@ private struct CompactAccountRow: View {
     var remove: () -> Void
     var reloadHistory: () -> Void
     var switchHere: () -> Void
-    var canMoveAll: Bool
-    var moveAll: () -> Void
     var reviewContinuity: () -> Void
 
     var body: some View {
@@ -236,10 +221,9 @@ private struct CompactAccountRow: View {
                 Menu {
                     if let email = account.email { Text(email) }
                     if let count = account.historySessionCount { Text("\(count) saved Code sessions") }
-                    if account.isReady && !current { Button("Move current conversation here…", action: switchHere) }
-                    if canMoveAll {
-                        Button("Move all conversations here…", action: moveAll)
-                            .help("Hand every idle conversation in your other accounts to this one. Conversations with running work stay where they are.")
+                    if account.isReady && !current {
+                        Button("Switch here…", action: switchHere)
+                            .help("Move every conversation to this account. Replies in progress stop; say “continue” to pick them up.")
                     }
                     if account.historyPendingReload == true {
                         Button("Reload shared history…", action: reloadHistory)

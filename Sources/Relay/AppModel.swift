@@ -12,13 +12,10 @@ final class AppModel: ObservableObject {
     @Published var toast: String?
     /// Why Switch at usage limit is holding off, shown quietly under the Moves line.
     @Published var holdReason: String?
-    /// Conversations a move left behind, and why.
+    /// What the last switch paused or left behind, and why.
     @Published var notice: String?
-    /// The switch whose wait message is on screen; rechecked so the message clears once its cause does.
-    private var waitingSwitch: WaitingSwitch?
     /// The engine's reason the last automatic attempt waited, shown until the source is no longer limited.
     private var automaticWait: String?
-    private var retryTask: Task<Void, Never>?
     @Published var isBusy = false
     @Published var isRefreshing = false
     @Published var handoffStatus: String?
@@ -465,12 +462,10 @@ final class AppModel: ObservableObject {
             holdReason = nil
             automaticWait = nil
         }
-        await recheckWaitingSwitch()
         guard let snapshot, snapshot.automaticSwitching, desktopVerified, !handoffInProgress,
-              snapshot.handoff?.phase != "preparing",
               Date().timeIntervalSince(lastAutomaticAttempt) > 30,
               let source = currentDesktopAccount,
-              source.selectedSessionId != nil, source.backgroundWork != true, source.unsentDraft != true,
+              source.selectedSessionId != nil, source.unsentDraft != true,
               snapshot.usage[source.id]?.isLimited(at: Date()) == true,
               snapshot.usage[source.id]?.isStale(at: Date()) == false,
               let target = automaticDestination,
@@ -493,136 +488,28 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// A switch's wait message stays only while its cause does: the same read-only
-    /// checks run again, and the message clears or updates to the current reason.
-    private func recheckWaitingSwitch() async {
-        guard let waiting = waitingSwitch,
-              waiting.stillShown(current: waitingSwitch, error: error, busy: isBusy || handoffInProgress) else { return }
-        let outcome = await preflightWait(source: waiting.source, target: waiting.target)
-        // A switch, Move all or another message may have replaced this one while the check ran.
-        guard waiting.stillShown(current: waitingSwitch, error: error, busy: isBusy || handoffInProgress) else { return }
-        if let outcome {
-            error = outcome
-            waitingSwitch = WaitingSwitch(source: waiting.source, target: waiting.target, message: outcome)
-        } else {
-            error = nil
-            waitingSwitch = nil
-        }
-    }
-
-    /// The reason the read-only switch checks would wait now, or nil when they pass.
-    private func preflightWait(source: String, target: String) async -> String? {
-        do {
-            let payload = try JSONSerialization.data(withJSONObject: ["source": source, "target": target])
-            snapshot = try await bridge.request("desktop-handoff-preflight", payload: payload)
-            return nil
-        } catch BridgeError.waiting(let reason) {
-            return reason
-        } catch {
-            return nil
-        }
-    }
-
-    /// Conversations kept for running work can usually move a few minutes later; try once more.
-    private func retryKept(from sourceID: String, to targetID: String) {
-        retryTask?.cancel()
-        retryTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(330))
-            guard let self, !Task.isCancelled, !self.isBusy, !self.handoffInProgress,
-                  let payload = try? JSONSerialization.data(withJSONObject: ["source": sourceID, "target": targetID]),
-                  let result = try? await self.bridge.request("desktop-move-all", payload: payload) else { return }
-            self.snapshot = result
-            guard let summary = result.moveAll,
-                  let source = result.accounts.first(where: { $0.id == sourceID }),
-                  let target = result.accounts.first(where: { $0.id == targetID }) else { return }
-            if !summary.moved.isEmpty { self.showToast(summary.summary(target: target.label)) }
-            self.notice = summary.keptNotice(source: source.label)
-        }
-    }
-
-    /// Hand every idle conversation in the other accounts to `target`.
-    func moveAll(to target: Account) {
-        guard !isPreview, !isBusy, !handoffInProgress, let accounts = snapshot?.accounts else { return }
-        let sources = accounts.filter { $0.id != target.id && $0.desktopProfileDir != nil }
-        guard !sources.isEmpty else { return }
-        Task {
-            isBusy = true
-            error = nil
-            notice = nil
-            waitingSwitch = nil
-            handoffStatus = "Moving conversations to \(target.label)…"
-            defer { isBusy = false; handoffStatus = nil }
-            var moved = 0
-            var kept: [String] = []
-            do {
-                for source in sources {
-                    let payload = try JSONSerialization.data(withJSONObject: ["source": source.id, "target": target.id])
-                    let result = try await bridge.request("desktop-move-all", payload: payload)
-                    snapshot = result
-                    guard let summary = result.moveAll else { continue }
-                    moved += summary.moved.count
-                    if let line = summary.keptNotice(source: source.label) {
-                        kept.append(line)
-                        retryKept(from: source.id, to: target.id)
-                    }
-                }
-                showToast(MoveAllResult.summary(count: moved, target: target.label))
-                notice = kept.isEmpty ? nil : kept.joined(separator: "\n")
-                if snapshot?.accounts.first(where: { $0.id == target.id })?.historyPendingReload == true {
-                    handoffStatus = "Loading newer conversations in \(target.label)…"
-                    if await loadNewerHistory(target, resume: true) == nil {
-                        let later = "\(target.label) lists newer conversations after it reloads: choose Reload shared history… in its ··· menu when nothing is running there."
-                        notice = [notice, later].compactMap { $0 }.joined(separator: "\n")
-                    }
-                }
-            } catch { self.error = error.localizedDescription }
-        }
-    }
-
-    /// After a switch, hand the source's other idle conversations over as well.
-    private func carryOver(from source: Account, to target: Account) async {
-        handoffStatus = "Moving \(source.label)’s other conversations…"
-        do {
-            let payload = try JSONSerialization.data(withJSONObject: ["source": source.id, "target": target.id])
-            let result = try await bridge.request("desktop-move-all", payload: payload)
-            snapshot = result
-            if let summary = result.moveAll {
-                showToast(summary.afterSwitch(target: target.label))
-                notice = summary.keptNotice(source: source.label)
-                if !summary.kept.isEmpty { retryKept(from: source.id, to: target.id) }
-            } else {
-                showToast("Now in \(target.label)")
-            }
-        } catch {
-            showToast("Now in \(target.label)")
-            notice = "The conversation moved, but \(source.label)’s other conversations stayed: \(error.localizedDescription)"
-        }
-        if snapshot?.accounts.first(where: { $0.id == target.id })?.historyPendingReload == true {
-            let later = "\(target.label) lists newer conversations after it reloads: choose Reload shared history… in its ··· menu when nothing is running there."
-            notice = [notice, later].compactMap { $0 }.joined(separator: "\n")
-        }
-    }
-
-    func moveConversation(to target: Account) {
-        guard !isPreview, let source = currentDesktopAccount, source.id != target.id else { return }
-        // An explicit one-conversation move leaves the account's other conversations where they are.
-        Task { _ = await handoff(from: source, to: target, carryOthers: false) }
-    }
-
     func firstDesktopHandoff() {
         guard !isPreview else { return }
         guard let source = currentDesktopAccount, let target = nextDesktopAccount else {
-            error = "Sign in to both accounts and open a local Code conversation in the source account first."
+            error = "Sign in to both accounts first."
             return
         }
         Task { _ = await handoff(from: source, to: target) }
     }
 
-    private func handoff(from source: Account, to target: Account, automatic: Bool = false,
-                         carryOthers: Bool = true) async -> HandoffOutcome {
+    /// The account menu's Switch here: the same switch, to that account.
+    func switchAccounts(to target: Account) {
+        guard !isPreview, let source = currentDesktopAccount, source.id != target.id else { return }
+        Task { _ = await handoff(from: source, to: target) }
+    }
+
+    /// Swap subscriptions: open the other account, then stop and move every conversation the old one runs,
+    /// replies in progress included, and open the one that was on screen with its settings put back.
+    /// Charles, 24 Nov 2026: "Literally pause an active conversations and move EVERYTHING to the other subscription."
+    private func handoff(from source: Account, to target: Account, automatic: Bool = false) async -> HandoffOutcome {
         guard !handoffInProgress, !isBusy else { return .waiting }
-        // Every entry point (button, account menu, automatic) stops here before opening the
-        // other app when this move involves an unchecked Claude build; the panel's notice says why.
+        // Every entry point (button, account menu, automatic) stops here before opening the other app when
+        // this switch involves an unchecked Claude build; the panel's notice says why.
         if let snapshot, HandoffGate.blockedByUnvalidatedClaude(snapshot, source: source.id, target: target.id) {
             return .waiting
         }
@@ -631,7 +518,6 @@ final class AppModel: ObservableObject {
         canCancelHandoff = true
         error = nil
         notice = nil
-        waitingSwitch = nil
         defer {
             handoffInProgress = false
             isBusy = false
@@ -639,9 +525,6 @@ final class AppModel: ObservableObject {
             handoffStatus = nil
             drainWorkspaceOpen()
         }
-        var transactionID: String?
-        var transactionSessionID: String?
-        var sourceNativeID: String?
         do {
             guard DesktopAccess.isTrusted else { throw BridgeError.message("Allow desktop access before switching accounts.") }
             if snapshot?.desktop?.integrationInstalled != true { await perform("configure") }
@@ -661,14 +544,6 @@ final class AppModel: ObservableObject {
             }
             guard signedIn else { throw BridgeError.message("Sign in to \(target.label) in its Claude window, then try again.") }
             if automatic, snapshot?.usage[target.id]?.isLimited(at: Date()) == true { return .waiting }
-            // Restart nothing for a switch that can't go ahead. The conversation it names is the one a lost
-            // reply from prepare is matched against below.
-            let preflight = try JSONSerialization.data(withJSONObject: ["source": source.id, "target": target.id])
-            snapshot = try await bridge.request("desktop-handoff-preflight", payload: preflight)
-            guard let nativeID = snapshot?.accounts.first(where: { $0.id == source.id })?.selectedSessionId else {
-                throw BridgeError.message("Open the source Code conversation before switching accounts.")
-            }
-            sourceNativeID = nativeID
             if snapshot?.accounts.first(where: { $0.id == target.id })?.historyPendingReload == true {
                 let check = try JSONSerialization.data(withJSONObject: ["id": target.id])
                 let blockers = try await bridge.request("desktop-reload-blockers", payload: check).reloadBlockers ?? []
@@ -698,194 +573,108 @@ final class AppModel: ObservableObject {
                     pid = currentPid
                 }
             }
-            handoffStatus = "Moving to \(target.label)…"
-            snapshot = try await bridge.request("desktop-prepare", payload: preflight)
-            guard let transaction = snapshot?.handoff else {
-                throw BridgeError.message("Claude did not create a handoff. The original session is still available.")
-            }
-            transactionID = transaction.id
-            transactionSessionID = transaction.sessionId
-            try DesktopAccess.open(URL(string: "claude://resume?session=" + transaction.sessionId)!, in: pid)
-            var imported = false
-            for _ in 0..<40 {
-                try await Task.sleep(for: .milliseconds(300))
-                if cancelRequested { throw CancellationError() }
-                let observations = await desktopAccess.observe([destination])
-                if observations.first?.sessionId == transaction.nativeSessionId {
-                    let status = try JSONSerialization.data(withJSONObject: ["id": transaction.id])
-                    let result = try await bridge.request("desktop-import-status", payload: status)
-                    if result.handoff?.importReady == true { imported = true; break }
-                }
-            }
-            guard imported else { throw BridgeError.message("Claude hasn’t shown the imported conversation yet. Your original session is still available.") }
-            if transaction.targetToolsNeedRefresh == true {
-                handoffStatus = "Refreshing shared tools…"
-                // Only this guarded, idle destination SDK is refreshed. Other
-                // conversations and both Claude applications keep running. The engine
-                // checks that the destination shows this conversation, so read it first.
-                try await post(desktopAccess.observe([destination]))
-                let refresh = try JSONSerialization.data(withJSONObject: ["id": transaction.id])
-                snapshot = try await bridge.request("desktop-refresh-target-tools", payload: refresh)
-                try DesktopAccess.open(URL(string: "claude://resume?session=" + transaction.sessionId)!, in: pid)
-            }
-            handoffStatus = "Refreshing saved history…"
-            try await desktopAccess.refreshConversation(destination, sessionID: transaction.nativeSessionId)
-            var refreshed = false
-            for _ in 0..<40 {
-                try await Task.sleep(for: .milliseconds(300))
-                if cancelRequested { throw CancellationError() }
-                let observations = await desktopAccess.observe([destination])
-                if observations.first?.sessionId == transaction.nativeSessionId,
-                   observations.first?.hasDraft != nil { refreshed = true; break }
-            }
-            guard refreshed else { throw BridgeError.message("Claude is still loading the saved history. Try the switch again.") }
-            let settingsRequest = try JSONSerialization.data(withJSONObject: ["id": transaction.id])
-            let settingsCheck = try await bridge.request("desktop-import-status", payload: settingsRequest)
-            snapshot = settingsCheck
-            if settingsCheck.handoff?.settingsReady != true {
-                let differs = settingsCheck.handoff?.settingsMismatch
-                if let effort = transaction.effort, SettingsRepair.needsEffort(differs) {
-                    handoffStatus = "Restoring conversation settings…"
-                    try await desktopAccess.restoreEffort(destination, sessionID: transaction.nativeSessionId, effort: effort)
-                }
-                if let mode = transaction.permissionMode, SettingsRepair.needsPermissionMode(differs) {
-                    handoffStatus = "Restoring conversation settings…"
-                    do {
-                        try await desktopAccess.restorePermissionMode(destination, sessionID: transaction.nativeSessionId, mode: mode)
-                    } catch let error as BridgeError {
-                        // A wait still waits. Otherwise the check below names the mode to pick by hand.
-                        if case .waiting = error { throw error }
-                        Self.handoffLogger.error("permission restore failed: \(error.localizedDescription, privacy: .public)")
-                    }
-                }
-            }
-            var settingsSaved = false
-            var mismatch: [String]?
-            for _ in 0..<40 {
-                if cancelRequested { throw CancellationError() }
-                let status = try JSONSerialization.data(withJSONObject: ["id": transaction.id])
-                let result = try await bridge.request("desktop-import-status", payload: status)
-                snapshot = result
-                mismatch = result.handoff?.settingsMismatch
-                if result.handoff?.settingsReady == true { settingsSaved = true; break }
-                try await Task.sleep(for: .milliseconds(200))
-            }
-            guard settingsSaved else {
-                if SettingsRepair.needsPermissionMode(mismatch) {
-                    throw BridgeError.message(SettingsRepair.permissionMessage(mode: transaction.permissionMode,
-                        target: target.label, title: source.selectedTitle))
-                }
-                throw BridgeError.message("Claude hasn’t saved the conversation settings yet. Your original session is still available.")
-            }
-            if cancelRequested { throw CancellationError() }
-            await readUsage(destination)
             if cancelRequested { throw CancellationError() }
             canCancelHandoff = false
-            handoffStatus = "Finishing the switch…"
-            let commit = try JSONSerialization.data(withJSONObject: ["id": transaction.id])
-            snapshot = try await bridge.request("desktop-commit", payload: commit)
-            // Ownership is committed. A later preference/connection error must
-            // never reopen the retired source or roll the conversation back.
-            transactionID = nil
+            handoffStatus = "Moving everything to \(target.label)…"
+            let pair = try JSONSerialization.data(withJSONObject: ["source": source.id, "target": target.id])
+            snapshot = try await bridge.request("desktop-switch", payload: pair)
+            let switched = snapshot?.switched
+            // Everything has moved. What follows opens and repairs the new copy of the conversation that was
+            // on screen; a problem there names what to open by hand and never undoes the switch.
             activeAccountID = target.id
-            do { snapshot = try await bridge.request("desktop-verified") }
-            catch { self.error = "The conversation moved to \(target.label). Refresh Relay to finish verifying automatic switching." }
             automaticFailures = 0
             rejectedDestinations = [:]
-            if carryOthers { await carryOver(from: source, to: target) } else { showToast("Now in \(target.label)") }
+            var reopenIssue: String?
+            if let journal = snapshot?.handoff, journal.phase == "complete", journal.source == source.id,
+               journal.target == target.id {
+                do {
+                    try await openMoved(journal, in: destination, pid: pid, label: target.label, title: source.selectedTitle)
+                } catch {
+                    reopenIssue = error.localizedDescription
+                }
+                await readUsage(destination)
+                if let verified = try? await bridge.request("desktop-verified") { snapshot = verified }
+            } else {
+                _ = NSRunningApplication(processIdentifier: pid)?.activate(options: [])
+            }
+            showToast(switched?.toast(target: target.label) ?? "Now in \(target.label)")
+            let later = snapshot?.accounts.first(where: { $0.id == target.id })?.historyPendingReload == true
+                ? "\(target.label) lists newer conversations after it reloads: choose Reload shared history… in its ··· menu." : nil
+            let lines = [reopenIssue, switched?.pausedNotice, switched?.keptNotice(source: source.label), later].compactMap { $0 }
+            notice = lines.isEmpty ? nil : lines.joined(separator: "\n")
             return .moved
         } catch {
-            let failure = error
-            var recovered: Snapshot?
-            if let transactionID {
-                let cancel = try? JSONSerialization.data(withJSONObject: ["id": transactionID])
-                if let cancel { recovered = try? await bridge.request("desktop-cancel", payload: cancel) }
-            }
-            if recovered == nil { recovered = try? await bridge.request("desktop-snapshot") }
-            var recoveryID = transactionID
-            if recoveryID == nil, let journal = recovered?.handoff, sourceNativeID != nil,
-               journal.source == source.id, journal.target == target.id,
-               journal.sourceNativeSessionId == sourceNativeID {
-                recoveryID = journal.id
-                if journal.phase == "preparing",
-                   let cancel = try? JSONSerialization.data(withJSONObject: ["id": journal.id]) {
-                    recovered = (try? await bridge.request("desktop-cancel", payload: cancel)) ?? recovered
-                }
-            }
-            if let recovered { snapshot = recovered }
-            let owner = recoveryID.map {
-                HandoffRecovery.owner(transactionID: $0, source: source.id, target: target.id, observed: recovered?.handoff)
-            } ?? (recovered != nil && recovered?.handoff?.phase != "preparing" ? .source : .unresolved)
-            if owner == .destination {
-                activeAccountID = target.id
-                self.error = "The conversation moved to \(target.label). Refresh Relay to finish verifying the switch."
-                automaticFailures = 0
-                rejectedDestinations = [:]
-                if carryOthers { await carryOver(from: source, to: target) } else { showToast("Now in \(target.label)") }
-                return .moved
-            }
-            guard owner == .source else {
-                // Show the underlying failure; this message used to hide it.
-                let cause = failure is CancellationError ? "" : " Last error: " + failure.localizedDescription
-                self.error = "Relay couldn’t confirm the conversation’s account. Refresh Relay before continuing." + cause
+            if let current = try? await bridge.request("desktop-snapshot") { snapshot = current }
+            if error is CancellationError {
+                showToast("Switch cancelled")
                 return .waiting
             }
-            if recoveryID != nil, let resume = transactionSessionID ?? recovered?.handoff?.sessionId,
-               let pid = source.desktopPid {
-                try? DesktopAccess.open(URL(string: "claude://resume?session=" + resume)!, in: pid)
-                activeAccountID = source.id
-            }
-            if failure is CancellationError { showToast("Switch cancelled") }
-            else if case BridgeError.waiting = failure {
-                if !automatic {
-                    let message = failure.localizedDescription
-                    self.error = message
-                    // Only a wait the read-only checks can see again is rechecked; others stay until the next try.
-                    let reproduced = await preflightWait(source: source.id, target: target.id) == message
-                    waitingSwitch = reproduced ? WaitingSwitch(source: source.id, target: target.id, message: message) : nil
-                } else {
-                    automaticWait = failure.localizedDescription
-                }
+            if case BridgeError.waiting = error {
+                if automatic { automaticWait = error.localizedDescription } else { self.error = error.localizedDescription }
                 return .waiting
             }
-            else { self.error = failure.localizedDescription }
-            return failure is CancellationError ? .waiting : .failed
+            self.error = error.localizedDescription
+            return .failed
         }
     }
 
-    func recoverHandoff() {
-        guard !isBusy, !isPreview, !handoffInProgress,
-              let handoff = snapshot?.handoff, handoff.phase == "preparing" else { return }
-        Task {
-            isBusy = true
-            error = nil
-            defer { isBusy = false; drainWorkspaceOpen() }
-            do {
-                let cancel = try JSONSerialization.data(withJSONObject: ["id": handoff.id])
-                var recovered = try? await bridge.request("desktop-cancel", payload: cancel)
-                if recovered == nil { recovered = try? await bridge.request("desktop-snapshot") }
-                guard let recovered else {
-                    throw BridgeError.message("Relay couldn’t read the conversation’s account. Refresh Relay before continuing.")
-                }
-                snapshot = recovered
-                let owner = HandoffRecovery.owner(transactionID: handoff.id, source: handoff.source,
-                    target: handoff.target, observed: recovered.handoff)
-                guard owner != .unresolved else {
-                    throw BridgeError.message("The switch is still protected. Refresh Relay before returning to an account.")
-                }
-                let accountID = owner == .source ? handoff.source : handoff.target
-                let opening = try JSONSerialization.data(withJSONObject: ["id": accountID])
-                snapshot = try await bridge.request("desktop-open", payload: opening)
-                guard let account = snapshot?.accounts.first(where: { $0.id == accountID }),
-                      let pid = account.desktopPid,
-                      NSRunningApplication(processIdentifier: pid)?.activate(options: []) == true else {
-                    throw BridgeError.message("The conversation’s account is saved. Open it from Relay to continue.")
-                }
-                activeAccountID = accountID
-                closePopover?()
-                showToast("Continue in \(account.label)")
-            } catch { self.error = error.localizedDescription }
+    /// Open the conversation that was on screen in the account it moved to, then put back the effort and
+    /// permission mode Claude's import drops.
+    private func openMoved(_ journal: DesktopHandoff, in destination: Account, pid: Int32, label: String,
+                           title: String?) async throws {
+        let place = title.map { "“\($0)”" } ?? "the conversation"
+        handoffStatus = "Opening \(place) in \(label)…"
+        try DesktopAccess.open(URL(string: "claude://resume?session=" + journal.sessionId)!, in: pid)
+        let status = try JSONSerialization.data(withJSONObject: ["id": journal.id])
+        var imported = false
+        for _ in 0..<40 {
+            try await Task.sleep(for: .milliseconds(300))
+            if await desktopAccess.observe([destination]).first?.sessionId == journal.nativeSessionId,
+               try await bridge.request("desktop-import-status", payload: status).handoff?.importReady == true {
+                imported = true
+                break
+            }
         }
+        guard imported else { throw BridgeError.message("Everything moved to \(label). Open \(place) there from its sidebar.") }
+        handoffStatus = "Refreshing saved history…"
+        try await desktopAccess.refreshConversation(destination, sessionID: journal.nativeSessionId)
+        var refreshed = false
+        for _ in 0..<40 {
+            try await Task.sleep(for: .milliseconds(300))
+            let observation = await desktopAccess.observe([destination]).first
+            if observation?.sessionId == journal.nativeSessionId, observation?.hasDraft != nil { refreshed = true; break }
+        }
+        guard refreshed else { throw BridgeError.message("Everything moved to \(label). Claude is still loading \(place) there.") }
+        let check = try await bridge.request("desktop-import-status", payload: status)
+        snapshot = check
+        if check.handoff?.settingsReady != true {
+            let differs = check.handoff?.settingsMismatch
+            if let effort = journal.effort, SettingsRepair.needsEffort(differs) {
+                handoffStatus = "Restoring conversation settings…"
+                try await desktopAccess.restoreEffort(destination, sessionID: journal.nativeSessionId, effort: effort)
+            }
+            if let mode = journal.permissionMode, SettingsRepair.needsPermissionMode(differs) {
+                handoffStatus = "Restoring conversation settings…"
+                do {
+                    try await desktopAccess.restorePermissionMode(destination, sessionID: journal.nativeSessionId, mode: mode)
+                } catch {
+                    // The check below names the mode to pick by hand.
+                    Self.handoffLogger.error("permission restore failed: \(error.localizedDescription, privacy: .public)")
+                }
+            }
+        }
+        var mismatch: [String]?
+        for _ in 0..<40 {
+            let result = try await bridge.request("desktop-import-status", payload: status)
+            snapshot = result
+            mismatch = result.handoff?.settingsMismatch
+            if result.handoff?.settingsReady == true { return }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        if SettingsRepair.needsPermissionMode(mismatch) {
+            throw BridgeError.message(SettingsRepair.permissionMessage(mode: journal.permissionMode, target: label, title: title))
+        }
+        throw BridgeError.message("Everything moved to \(label). Check the effort level of \(place) there.")
     }
 
     private func openTerminal(_ args: [String]) {

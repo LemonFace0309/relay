@@ -190,7 +190,7 @@ public struct Snapshot: Codable, Sendable {
     public var sharedTools: SharedToolsStatus?
     public var desktopVersionIssue: String?
     public var automaticSwitchingPaused: Bool?
-    public var moveAll: MoveAllResult?
+    public var switched: SwitchResult?
     /// Conversations a restart of that account's Claude app would interrupt.
     public var reloadBlockers: [String]?
 
