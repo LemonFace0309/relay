@@ -100,14 +100,21 @@ def verify_handoff_transcript(transaction):
         # An exit re-writes the auto-reply ledger; compare unsettled entries with the saved one.
         baseline = (_last_ledger(path, expected["size"]) if any(isinstance(row, dict) and
                     row.get("type") == "artifact-autoreact-ledger" for row in rows) else {})
+        frames = (_last_frame_count(path, expected["size"]) if any(isinstance(row, dict) and
+                  row.get("type") == "frame-link" for row in rows) else 0)
         # Check every row: a failing row can itself be a JSON null.
-        invalid = [row for row in rows if not _idle_transcript_metadata(row, transaction, baseline)]
+        invalid = [row for row in rows if not _idle_transcript_metadata(row, transaction, baseline, frames)]
         valid = bool(rows) and not invalid
         rejected = invalid[0] if invalid else None
         leaves = {row['leafUuid'] for row in rows if isinstance(row, dict) and
             row.get('type') == 'last-prompt' and 'leafUuid' in row} if valid else set()
         if valid and leaves:
             valid = _prefix_has_checkpoint_leaves(path, expected['size'], transaction['sessionId'], leaves)
+        items = _data_flow_items(rows) if valid else set()
+        if valid and items and not _prefix_mentions(path, expected['size'], items):
+            # A record about something new means the conversation moved on during the handoff.
+            valid = False
+            rejected = next(row for row in rows if isinstance(row, dict) and row.get("type") == "data-flow-records")
     except (ValueError, AttributeError, TypeError, RecursionError):
         valid = False
     if not valid:
@@ -270,8 +277,9 @@ def _entry_hint(row):
     return ""
 
 
-def _last_ledger(path, size, limit=8 * 1024 * 1024):
-    """Artifact entries of the last auto-reply ledger saved before size (searched from the end)."""
+def _last_entry(path, size, kind, usable, limit=8 * 1024 * 1024):
+    """The last usable entry of one type saved before size (searched from the end), or None."""
+    marker = json.dumps(kind).encode()
     with path.open("rb") as stream:
         end, carry = size, b""
         while end > 0 and size - end < limit:
@@ -280,17 +288,28 @@ def _last_ledger(path, size, limit=8 * 1024 * 1024):
             lines = (stream.read(end - start) + carry).split(b"\n")
             carry = lines.pop(0) if start > 0 else b""
             for line in reversed(lines):
-                if b'"artifact-autoreact-ledger"' not in line:
+                if marker not in line:
                     continue
                 try:
                     row = json.loads(line)
                 except ValueError:
                     continue
-                if (isinstance(row, dict) and row.get("type") == "artifact-autoreact-ledger" and
-                        isinstance(row.get("artifacts"), dict)):
-                    return row["artifacts"]
+                if isinstance(row, dict) and row.get("type") == kind and usable(row):
+                    return row
             end = start
-    return {}
+    return None
+
+
+def _last_ledger(path, size, limit=8 * 1024 * 1024):
+    """Artifact entries of the last auto-reply ledger saved before size (searched from the end)."""
+    row = _last_entry(path, size, "artifact-autoreact-ledger", lambda r: isinstance(r.get("artifacts"), dict), limit)
+    return row["artifacts"] if row else {}
+
+
+def _last_frame_count(path, size):
+    """The artifact count the last frame-link saved before size recorded; 0 when there is none."""
+    row = _last_entry(path, size, "frame-link", lambda r: type(r.get("artifactCount")) is int)
+    return row["artifactCount"] if row else 0
 
 
 def _settled_or_unchanged(entry, before):
@@ -302,7 +321,60 @@ def _settled_or_unchanged(entry, before):
     return isinstance(before, dict) and strip(entry) == strip(before)
 
 
-def _idle_transcript_metadata(row, transaction, ledger_baseline=None):
+# Claude Code 2.1.330's provenance log: which tool call, reply or notice produced what. Each record
+# names its item; an engine stopped while idle re-flushes records about items already in the history.
+_DATA_FLOW_FIELDS = {"event_id": str, "tool_use_id": str, "response_id": str, "tool_name": str, "mcp_tool_name": str,
+                     "mark_sent_by": str, "listed": list, "touched": dict, "server": dict, "source": dict,
+                     "no_message": bool}
+_DATA_FLOW_ITEMS = ("event_id", "tool_use_id", "response_id")
+
+
+def _data_flow_shaped(row):
+    if type(row.get("v")) is not int or ("snapshot" in row and type(row["snapshot"]) is not bool):
+        return False
+    records = row.get("records")
+    if not isinstance(records, list):
+        return False
+    for record in records:
+        if not isinstance(record, dict) or set(record) - set(_DATA_FLOW_FIELDS):
+            return False
+        if any(type(value) is not _DATA_FLOW_FIELDS[key] for key, value in record.items()):
+            return False
+        if not any(key in record for key in _DATA_FLOW_ITEMS):
+            return False
+        if not all(isinstance(item, str) for item in record.get("listed", [])):
+            return False
+    return True
+
+
+def _data_flow_items(rows):
+    """Every item the appended provenance records name: they must all be in the history already."""
+    items = set()
+    for row in rows:
+        if isinstance(row, dict) and row.get("type") == "data-flow-records":
+            for record in row["records"]:
+                items.update(record[key] for key in _DATA_FLOW_ITEMS if key in record)
+                items.update(record.get("listed", []))
+    return items
+
+
+def _prefix_mentions(path, size, items):
+    """Whether each item appears, as a JSON string, in the transcript's first `size` bytes."""
+    if len(items) > 256:
+        return False
+    needles, found = {json.dumps(item).encode(): item for item in items}, set()
+    with path.open("rb") as stream:
+        remaining_bytes = size
+        while remaining_bytes and len(found) < len(needles):
+            line = stream.readline(remaining_bytes)
+            if not line:
+                break
+            remaining_bytes -= len(line)
+            found.update(item for needle, item in needles.items() if needle in line)
+    return found == set(items)
+
+
+def _idle_transcript_metadata(row, transaction, ledger_baseline=None, frame_count=0):
     """Only inspected native metadata can extend an idle handoff transcript."""
     if not isinstance(row, dict) or row.get("sessionId") != transaction["sessionId"]:
         return False
@@ -328,9 +400,24 @@ def _idle_transcript_metadata(row, transaction, ledger_baseline=None):
         "artifact-comment-monitor": {"v", "artifacts"},
         "artifact-autoreact-ledger": {"v", "accountUuid", "artifacts"},
         "derived-from": {"v", "sessions"},
+        "data-flow-records": {"v", "records", "snapshot"},
+        "data-flow-incomplete": {"v", "codes"},
+        "frame-link": {"artifactCount", "timestamp"},
     }.get(kind)
     if fields is None or set(row) - fields - {"type", "sessionId"}:
         return False
+    if kind == "data-flow-records":
+        # Shape only here; verify_handoff_transcript checks every item it names is already in the history.
+        return _data_flow_shaped(row)
+    if kind == "data-flow-incomplete":
+        # Claude Code 2.1.330 notes provenance it couldn't complete: numeric codes, no text.
+        codes = row.get("codes")
+        return type(row.get("v")) is int and isinstance(codes, list) and all(type(code) is int for code in codes)
+    if kind == "frame-link":
+        # Part of the metadata block Claude Code 2.1.330 writes with each turn and again on exit. On exit it
+        # repeats the last artifact count; a higher count means something new was made.
+        count = row.get("artifactCount")
+        return type(count) is int and count == frame_count and isinstance(row.get("timestamp"), str)
     if kind == 'mode':
         # This is the SDK's coordinator execution flag, not edit permissions.
         return row.get('mode') == 'normal'

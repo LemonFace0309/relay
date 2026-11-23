@@ -930,6 +930,84 @@ class DesktopTests(unittest.TestCase):
         with self.assertRaises(RelayError):
             verify_handoff_transcript(transaction)
 
+    def test_claude_code_2_1_330_idle_metadata_is_accepted_in_its_exact_shape(self):
+        # Seen ending idle transcripts on 23 Nov 2026: the metadata block's frame-link, re-written on exit with
+        # the same artifact count, and a provenance marker.
+        from desktop import verify_handoff_transcript
+        with self.transcript.open("a") as stream:
+            stream.write(json.dumps({"type": "frame-link", "sessionId": self.cli_id, "artifactCount": 2,
+                                     "timestamp": "2026-11-23T10:00:00.000Z"}) + "\n")
+        transaction = self.prepare()
+        prefix = self.transcript.read_bytes()
+        rows = [{"type": "frame-link", "artifactCount": 2, "timestamp": "2026-11-23T11:21:04.508Z"},
+                {"type": "data-flow-incomplete", "v": 1, "codes": [3, 7]}]
+        with self.transcript.open("a") as stream:
+            for row in rows:
+                stream.write(json.dumps(dict(row, sessionId=self.cli_id)) + "\n")
+        verify_handoff_transcript(transaction)
+        malformed = [{"type": "frame-link", "artifactCount": 3, "timestamp": "2026-11-23T11:21:04.508Z"},  # a new artifact
+                     {"type": "frame-link", "artifactCount": "2", "timestamp": "2026-11-23T11:21:04.508Z"},
+                     {"type": "frame-link", "artifactCount": 2, "timestamp": "x", "title": "new"},
+                     {"type": "data-flow-incomplete", "v": 1, "codes": ["3"]},
+                     {"type": "data-flow-incomplete", "v": 1, "codes": [3], "detail": "new text"}]
+        for row in malformed:
+            with self.subTest(row=row):
+                self.transcript.write_bytes(prefix + (json.dumps(dict(row, sessionId=self.cli_id)) + "\n").encode())
+                with self.assertRaises(RelayError):
+                    verify_handoff_transcript(transaction)
+
+    def data_flow(self, *records):
+        return json.dumps({"type": "data-flow-records", "sessionId": self.cli_id, "v": 1, "records": list(records)}) + "\n"
+
+    def test_exit_data_flow_records_about_earlier_items_are_not_new_activity(self):
+        # Claude Code 2.1.330 flushed one of these when Relay stopped an idle source on 23 Nov 2026.
+        from desktop import verify_handoff_transcript
+        event, tool_use, response = "event_" + str(uuid.uuid4()), "toolu_" + uuid.uuid4().hex, "msg_" + uuid.uuid4().hex
+        with self.transcript.open("a") as stream:
+            stream.write(self.data_flow({"tool_name": "RemoteControlLinked", "event_id": event},
+                                        {"tool_name": "Bash", "tool_use_id": tool_use},
+                                        {"response_id": response, "mark_sent_by": self.cli_id, "listed": []}))
+        transaction = self.prepare()
+        with self.transcript.open("a") as stream:
+            stream.write(self.data_flow({"tool_name": "RemoteControlLinked", "event_id": event, "no_message": True},
+                                        {"tool_name": "Bash", "tool_use_id": tool_use,
+                                         "touched": {"kind": "file", "id": None, "action": "read"}},
+                                        {"response_id": response, "listed": [response]}))
+            stream.write(json.dumps({"type": "cost-state", "sessionId": self.cli_id, "totalCostUSD": 0}) + "\n")
+        verify_handoff_transcript(transaction)
+
+    def test_exit_data_flow_records_about_something_new_stop_the_move(self):
+        from desktop import verify_handoff_transcript
+        transaction = self.prepare()
+        with self.transcript.open("a") as stream:
+            stream.write(self.data_flow({"tool_name": "RemoteControlLinked", "event_id": "event_" + str(uuid.uuid4()),
+                                         "no_message": True}))
+        with self.assertRaises(RelayError) as caught:
+            verify_handoff_transcript(transaction)
+        self.assertIn("data-flow-records", str(caught.exception))
+
+    def test_malformed_data_flow_records_stop_the_move(self):
+        from desktop import verify_handoff_transcript
+        tool_use = "toolu_" + uuid.uuid4().hex
+        with self.transcript.open("a") as stream:
+            stream.write(self.data_flow({"tool_name": "Bash", "tool_use_id": tool_use}))
+        transaction = self.prepare()
+        prefix = self.transcript.read_bytes()
+        malformed = [
+            self.data_flow({"tool_name": "Bash", "tool_use_id": tool_use, "content": "new text"}),
+            self.data_flow({"tool_name": "Bash"}),
+            self.data_flow({"tool_name": "Bash", "tool_use_id": 7}),
+            self.data_flow({"response_id": "msg_new", "listed": ["msg_also_new"]}),
+            json.dumps({"type": "data-flow-records", "sessionId": self.cli_id, "v": "1",
+                        "records": [{"tool_name": "Bash", "tool_use_id": tool_use}]}) + "\n",
+            json.dumps({"type": "data-flow-records", "sessionId": self.cli_id, "v": 1, "records": {}}) + "\n",
+        ]
+        for row in malformed:
+            with self.subTest(row=row):
+                self.transcript.write_bytes(prefix + row.encode())
+                with self.assertRaises(RelayError):
+                    verify_handoff_transcript(transaction)
+
     def test_unrecognized_entry_is_named_in_the_handoff_error(self):
         from desktop import verify_handoff_transcript
         transaction = self.prepare()

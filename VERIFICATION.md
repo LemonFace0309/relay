@@ -182,7 +182,14 @@ Claude's Model, permission and Usage controls, recorded the same day (Tasks 6–
 
 A second independent review of this work found no critical issues once checked against the recording. Its findings are fixed, each with a test that failed first. Relay now opens the Usage dialog only in a Claude window in front, with an empty composer and nothing running, and closes whatever it opened. It trusts a dialog reading only after a full walk of the window and two reads that agree. A bare meter number counts only when its scale is clear. A 5-hour button whose reset time has already passed counts as reset, so a stale background window no longer pins an account at 100%.
 
-Automated after these changes: 355 Python tests and 91 Swift tests.
+The first test move on build 25 (charles.liu0309 → c597liu, effort High, Bypass) was cancelled: "The source conversation changed during handoff (new “data-flow-records” entry)". Claude Code 2.1.330, which charles.liu0309's engines run, writes new entries when an idle engine exits.
+- **`data-flow-records`** is a provenance log naming tool calls (`tool_use_id`), replies (`response_id`, `listed`) and Claude's own notices (`event_…`). It is accepted when its shape is exact and every item it names is already in the conversation. One that names something new still cancels.
+- **`data-flow-incomplete`** carries numeric codes only.
+- **`frame-link`** belongs to the metadata block written with each turn and again on exit. It is accepted only when it repeats the last artifact count; a higher count means something new was made.
+
+Replaying the real transcripts, the cancelled move's exit entries and this morning's exits now pass, and the real prompt that followed is still caught.
+
+Automated after these changes: 359 Python tests and 91 Swift tests.
 
 The independent review of the branch found no critical issues and eight important ones. All are fixed with a test that failed first:
 - move-all decided from a stale status, and wrote its records only at the end;
