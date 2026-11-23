@@ -46,8 +46,15 @@ public enum DesktopUsageParser {
            let hour = Int(label[h]), (1...12).contains(hour),
            let minute = Int(label[m]), (0...59).contains(minute) {
             let components = DateComponents(hour: hour % 12 + (label[p].lowercased() == "pm" ? 12 : 0), minute: minute)
-            if let date = calendar.nextDate(after: now, matching: components, matchingPolicy: .nextTime),
-               date.timeIntervalSince(now) <= 6 * 3600 { windows[key]?.resetsAt = date.timeIntervalSince1970 }
+            if let date = calendar.nextDate(after: now, matching: components, matchingPolicy: .nextTime) {
+                if date.timeIntervalSince(now) <= 6 * 3600 {
+                    windows[key]?.resetsAt = date.timeIntervalSince1970
+                } else if let passed = calendar.date(byAdding: .day, value: -1, to: date) {
+                    // A 5-hour window can't reset that far ahead: the time already passed, and a background
+                    // window kept showing it. The window has reset, so the reading is over.
+                    windows[key]?.resetsAt = passed.timeIntervalSince1970
+                }
+            }
         }
         return windows
     }

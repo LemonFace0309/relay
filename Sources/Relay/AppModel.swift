@@ -1,10 +1,12 @@
 import AppKit
 import Combine
 import Foundation
+import OSLog
 import RelayCore
 
 @MainActor
 final class AppModel: ObservableObject {
+    private static let handoffLogger = Logger(subsystem: "com.charles.clauderelay", category: "Handoff")
     @Published var snapshot: Snapshot? { didSet { onSnapshot?() } }
     @Published var error: String?
     @Published var toast: String?
@@ -326,7 +328,8 @@ final class AppModel: ObservableObject {
     /// Read every usage window from the destination's Usage dialog while a switch has that window in front
     /// and nothing is being typed there. Its Usage button shows only one window.
     private func readUsage(_ account: Account) async {
-        guard let reading = await desktopAccess.readUsageDialog(account) else { return }
+        let lastRead = snapshot?.usage[account.id]?.dialog?.values.compactMap(\.observedAt).max()
+        guard let reading = await desktopAccess.readUsageDialog(account, lastRead: lastRead) else { return }
         struct Payload: Encodable {
             let accessibilityEnabled: Bool
             let profiles: [DesktopObservation]
@@ -812,6 +815,7 @@ final class AppModel: ObservableObject {
                     } catch let error as BridgeError {
                         // A wait still waits. Otherwise the check below names the mode to pick by hand.
                         if case .waiting = error { throw error }
+                        Self.handoffLogger.error("permission restore failed: \(error.localizedDescription, privacy: .public)")
                     }
                 }
             }

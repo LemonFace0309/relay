@@ -76,6 +76,7 @@ actor DesktopAccess {
                         trusted = RemoteControlReading.isTrustedFrame(text)
                         primary = false
                         environment = false
+                        usageDialog = false
                         if let session = RemoteControlReading.localSessionID(frameURL: text) { selectedSessions.insert(session) }
                         // Preview/browser frames are untrusted; they cannot impersonate usage controls.
                         if address?.scheme != "file" && !trusted { continue }
@@ -90,8 +91,9 @@ actor DesktopAccess {
                     dialogItems.append(UsageDialogItem(kind: .text, value: text))
                 }
                 if usageDialog && role == "AXLevelIndicator", let raw = attribute(element, kAXValueAttribute) {
-                    let value = (raw as? String) ?? (raw as? NSNumber)?.stringValue ?? ""
-                    dialogItems.append(UsageDialogItem(kind: .meter, label: controlLabel(element), value: value))
+                    func text(_ value: CFTypeRef?) -> String? { (value as? String) ?? (value as? NSNumber)?.stringValue }
+                    dialogItems.append(UsageDialogItem(kind: .meter, label: controlLabel(element), value: text(raw) ?? "",
+                                                       maximum: text(attribute(element, kAXMaxValueAttribute))))
                 }
                 if trusted && primary && role == kAXGroupRole && label == "Environment" { environment = true }
                 if trusted && role == kAXGroupRole && label == "Settings" { environment = false }
@@ -135,9 +137,11 @@ actor DesktopAccess {
                 RemoteControlReading.environmentState(controls: remoteControls, selectedSessionIDs: selectedSessions, expectedSessionID: $0)
             } : nil
             var listed: [String]?
-            if let reading = UsageDialogParser.parse(dialogItems) {
-                windows = reading.windows
-                listed = reading.listed
+            // Only a full read of the window counts: a cut-off walk could miss a row and seem to say it isn't listed.
+            if stack.isEmpty && deferredSidebar.isEmpty, let reading = UsageDialogParser.parse(dialogItems) {
+                let merged = reading.merged(withButton: windows)
+                windows = merged.windows
+                listed = merged.listed
             }
             return DesktopObservation(id: account.id, pid: pid, signedIn: signingIn ? false : codeSurface ? true : nil,
                 sessionId: selectedSessions.count == 1 ? selectedSessions.first : nil,
@@ -616,7 +620,7 @@ actor DesktopAccess {
                 scan.permissionButtons.append(ModelControl(element: element, label: label,
                     enabled: (attribute(element, kAXEnabledAttribute) as? NSNumber)?.boolValue == true))
             }
-            if trusted && primary && !modelMenu && role == kAXGroupRole && PermissionReading.mode(label: label) != nil {
+            if trusted && primary && !modelMenu && role == kAXGroupRole && PermissionReading.isMenuGroup(label: label) {
                 permissionMenu = true
                 scan.permissionMenus.append(element)
             }
@@ -690,7 +694,7 @@ actor DesktopAccess {
             throw BridgeError.message("The destination conversation or model changed before its effort could be restored. The source was kept open.")
         }
         guard scan.drafts == [false], !scan.busy, !scan.background else {
-            throw BridgeError.waiting("The destination has work or a draft in progress. Relay will wait before restoring its effort.")
+            throw BridgeError.waiting("The destination has work or a draft in progress. Relay will wait before restoring its settings.")
         }
         return scan
     }
@@ -754,8 +758,10 @@ actor DesktopAccess {
         for _ in 0..<15 {
             try await Task.sleep(for: .milliseconds(120))
             let observed = try await checkedEffortScan(account, sessionID: sessionID, model: model, phase: .selectionVerify)
-            if EffortReading.displayedEffort(modelLabel: observed.models[0].label) == level,
-               observed.choices.isEmpty || observed.selection(sessionID: sessionID)?.current == level { return }
+            let current = Set(observed.effortLabels).count == 1 ? observed.effortLabels.first : nil
+            if EffortReading.confirms(level: level, modelLabel: observed.models[0].label, choices: observed.choices.map(\.choice),
+                                      selectedSessionIDs: observed.sessions, expectedSessionID: sessionID,
+                                      currentLabel: current) { return }
         }
         throw BridgeError.message("Claude did not confirm the restored effort in its Model control. The source conversation was kept open.")
     }
@@ -805,6 +811,7 @@ actor DesktopAccess {
 
     /// Choose the saved permission mode in the destination conversation's own mode menu. Choosing
     /// "Bypass permissions" there is also what makes Claude keep Bypass (`bypassChosenInApp`).
+    /// Whatever happens after the menu opens, it is closed again.
     func restorePermissionMode(_ account: Account, sessionID: String, mode: String) async throws {
         guard let name = PermissionReading.name(mode: mode) else {
             throw BridgeError.message("Claude’s menu doesn’t offer the saved permission mode. The source conversation was kept open.")
@@ -816,59 +823,94 @@ actor DesktopAccess {
         if PermissionReading.mode(label: scan.permissionButtons[0].label) == mode { return }
         if scan.permissionItems.isEmpty {
             try effortAction(scan.permissionButtons[0].element, phase: .modelMenu, showMenuFallback: true, control: "permission")
-            for _ in 0..<12 {
+        }
+        do {
+            for _ in 0..<12 where scan.permissionItems.isEmpty {
                 try await Task.sleep(for: .milliseconds(120))
                 scan = try await checkedEffortScan(account, sessionID: sessionID, phase: .modelMenu)
-                if !scan.permissionItems.isEmpty { break }
             }
-        }
-        let choices = scan.permissionItems.filter { PermissionReading.mode(menuItem: $0.label) == mode && $0.enabled }
-        guard choices.count == 1 else {
-            throw BridgeError.message("Claude didn’t offer “\(name)” in the destination’s permission menu. The source conversation was kept open.")
-        }
-        try Task.checkCancellation()
-        try effortAction(choices[0].element, phase: .selectionVerify, control: "permission")
-        for _ in 0..<15 {
-            try await Task.sleep(for: .milliseconds(120))
-            let observed = try await checkedEffortScan(account, sessionID: sessionID, phase: .selectionVerify)
-            if observed.permissionButtons.count == 1, PermissionReading.mode(label: observed.permissionButtons[0].label) == mode {
-                if !observed.permissionItems.isEmpty, observed.permissionMenus.count == 1 {
-                    _ = AXUIElementPerformAction(observed.permissionMenus[0], kAXCancelAction as CFString)
+            let choices = scan.permissionItems.filter { PermissionReading.mode(menuItem: $0.label) == mode && $0.enabled }
+            guard choices.count == 1 else {
+                throw BridgeError.message("Claude didn’t offer “\(name)” in the destination’s permission menu. The source conversation was kept open.")
+            }
+            try Task.checkCancellation()
+            try effortAction(choices[0].element, phase: .selectionVerify, control: "permission")
+            for _ in 0..<15 {
+                try await Task.sleep(for: .milliseconds(120))
+                let observed = try await checkedEffortScan(account, sessionID: sessionID, phase: .selectionVerify)
+                if observed.permissionButtons.count == 1, PermissionReading.mode(label: observed.permissionButtons[0].label) == mode {
+                    await closePermissionMenu(account)
+                    return
                 }
-                return
             }
+            throw BridgeError.message("Claude didn’t confirm “\(name)” in the destination conversation. The source conversation was kept open.")
+        } catch {
+            await closePermissionMenu(account)
+            throw error
         }
-        throw BridgeError.message("Claude didn’t confirm “\(name)” in the destination conversation. The source conversation was kept open.")
+    }
+
+    /// Close the permission menu if it's still open: Cancel on its outer group, then a second press of its button.
+    private func closePermissionMenu(_ account: Account) async {
+        for attempt in 0..<4 {
+            guard let app = try? await verifiedApplication(account), let scan = try? effortScan(app),
+                  !scan.permissionItems.isEmpty else { return }
+            if attempt == 3 { break }
+            if attempt < 2, let menu = scan.permissionMenus.first {
+                _ = AXUIElementPerformAction(menu, kAXCancelAction as CFString)
+            } else if let button = scan.permissionButtons.first {
+                _ = AXUIElementPerformAction(button.element, kAXPressAction as CFString)
+            }
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        Self.effortLogger.error("permission menu stayed open")
     }
 
     /// Open Claude's Usage dialog in a window a switch has just brought forward, read every window it lists
     /// through the normal observation, and close it again. A background window doesn't draw the dialog.
-    /// Presses only: where Claude offers no press, its "show menu" action would open a different menu.
-    func readUsageDialog(_ account: Account) async -> DesktopObservation? {
-        guard let app = try? await verifiedApplication(account), let scan = try? effortScan(app),
-              scan.usageButtons.count == 1 else { return nil }
-        let button = scan.usageButtons[0]
-        let alreadyOpen = !scan.usageDialogs.isEmpty
-        if !alreadyOpen {
+    /// It opens only in a Claude window in front with an empty composer and nothing running, by a real press,
+    /// and not again within two minutes of the last reading. A dialog the person opened is read and left open.
+    func readUsageDialog(_ account: Account, lastRead: Double?) async -> DesktopObservation? {
+        guard let pid = account.desktopPid, let app = try? await verifiedApplication(account),
+              let scan = try? effortScan(app), scan.usageButtons.count == 1 else { return nil }
+        var opened = false
+        if scan.usageDialogs.isEmpty {
+            let active = await MainActor.run { NSRunningApplication(processIdentifier: pid)?.isActive == true }
+            let button = scan.usageButtons[0]
             var names: CFArray?
-            guard AXUIElementCopyActionNames(button, &names) == .success,
-                  (names as? [String])?.contains(kAXPressAction) == true,
+            _ = AXUIElementCopyActionNames(button, &names)
+            guard UsageDialogPolicy.mayOpen(appActive: active, drafts: scan.drafts, busy: scan.busy, background: scan.background,
+                                            offersPress: (names as? [String])?.contains(kAXPressAction) == true,
+                                            lastReadAge: lastRead.map { Date().timeIntervalSince1970 - $0 }),
                   AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else { return nil }
+            opened = true
         }
-        var reading: DesktopObservation?
-        for _ in 0..<8 {
+        var previous: UsageDialogReading?
+        var settled: DesktopObservation?
+        for _ in 0..<10 {
             try? await Task.sleep(for: .milliseconds(150))
-            if let observed = observe([account]).first, observed.usageListed != nil { reading = observed; break }
+            guard let observed = observe([account]).first, let listed = observed.usageListed, let usage = observed.usage else {
+                previous = nil
+                continue
+            }
+            let reading = UsageDialogReading(windows: usage, listed: listed)
+            if UsageDialogPolicy.settled(previous: previous, current: reading) != nil { settled = observed; break }
+            previous = reading
         }
-        if !alreadyOpen { await closeUsageDialog(account, button: button) }
-        return reading
+        if opened { await closeUsageDialog(account) }
+        return settled
     }
 
-    private func closeUsageDialog(_ account: Account, button: AXUIElement) async {
-        for attempt in 0..<3 {
-            guard let app = try? await verifiedApplication(account), let scan = try? effortScan(app) else { return }
-            if scan.usageDialogs.isEmpty { return }
-            if attempt == 0 {
+    /// Close what `readUsageDialog` opened, including a press that left the button expanded with nothing drawn.
+    private func closeUsageDialog(_ account: Account) async {
+        for attempt in 0..<5 {
+            guard let app = try? await verifiedApplication(account), let scan = try? effortScan(app),
+                  let button = scan.usageButtons.first else { return }
+            let expanded = (attribute(button, "AXExpanded") as? NSNumber)?.boolValue == true
+            guard UsageDialogPolicy.needsClosing(openedByRelay: true, expanded: expanded,
+                                                 dialogPresent: !scan.usageDialogs.isEmpty) else { return }
+            if attempt == 4 { break }
+            if attempt.isMultiple(of: 2) || scan.usageDialogs.isEmpty {
                 _ = AXUIElementPerformAction(button, kAXPressAction as CFString)
             } else {
                 for dialog in scan.usageDialogs { _ = AXUIElementPerformAction(dialog, kAXCancelAction as CFString) }

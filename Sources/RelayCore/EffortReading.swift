@@ -96,6 +96,17 @@ public enum EffortReading {
         return Selection(current: selected[0], available: available)
     }
 
+    /// Whether a restore took: the Model button shows the level, and a menu that marks its choices agrees.
+    /// An unmarked menu's "Effort …" label can lag while it stays open, so only the button counts there.
+    public static func confirms(level: Level, modelLabel: String, choices: [Choice], selectedSessionIDs: Set<String>,
+                                expectedSessionID: String, currentLabel: String?) -> Bool {
+        guard displayedEffort(modelLabel: modelLabel) == level else { return false }
+        let menu = choices.filter { $0.inEffortMenu && choiceLevel(label: $0.label) != nil }
+        if menu.isEmpty || menu.allSatisfy({ $0.value == nil }) { return true }
+        return selection(choices: choices, selectedSessionIDs: selectedSessionIDs, expectedSessionID: expectedSessionID,
+                         currentLabel: currentLabel)?.current == level
+    }
+
     /// Re-selecting an inherited default can be a no-op in Claude's native menu.
     /// A supported alternate forces a per-session save before restoring it.
     public static func restorationSteps(requested: String, selection: Selection) -> [Level]? {

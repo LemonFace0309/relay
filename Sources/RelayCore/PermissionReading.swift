@@ -22,6 +22,11 @@ public enum PermissionReading {
             .first { label == $0.name || label.hasPrefix($0.name + " ") }?.mode
     }
 
+    /// The open permission menu: a group named after the current mode, holding a group named "Mode".
+    public static func isMenuGroup(label: String) -> Bool {
+        label == "Mode" || mode(label: label) != nil
+    }
+
     /// The name Claude shows for a mode today.
     public static func name(mode: String) -> String? {
         names.first { $0.mode == mode }?.name

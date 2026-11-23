@@ -327,6 +327,14 @@ def status(store, account=None, *, now=None):
         "accounts": [_account_status(store, item, enabled, now) for item in store.state()["accounts"]]}
 
 
+def on_screen_state(account, *, now=None):
+    """The Remote Control state of the conversation on screen, from a reading under five seconds old.
+
+    "connected", "connecting" or "off"; "unknown" without a fresh reading.
+    """
+    return _runtime(account, time.time() if now is None else now)["state"]
+
+
 def assert_handoff_safe(store, account, *, now=None):
     """Require verified Remote Control off immediately before preparing/committing."""
     account = _account(store, account)

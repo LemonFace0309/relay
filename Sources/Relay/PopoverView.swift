@@ -293,10 +293,7 @@ private struct UsageLine: View {
     private var stale: Bool { usage?.isStale(at: now) == true || window?.isOld(at: now) == true }
     private var reset: String {
         guard listed else { return unlisted }
-        guard let window else { return "Not reported" }
-        guard window.current(at: now) != nil else { return "Awaiting report" }
-        guard window.resetsAt != nil else { return window.readAgo(at: now) ?? "" }
-        return window.resetLabel(at: now).replacingOccurrences(of: "Resets in ", with: "Resets ")
+        return window?.detail(at: now) ?? "Not reported"
     }
     private var help: String {
         guard listed else { return "Claude’s Usage panel lists no such limit for this account" }

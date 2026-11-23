@@ -13,7 +13,7 @@ func attr(_ e: AXUIElement, _ n: String) -> AnyObject? { var v: AnyObject?; retu
 func s(_ e: AXUIElement, _ n: String) -> String { (attr(e, n) as? String) ?? "" }
 func kids(_ e: AXUIElement) -> [AXUIElement] { attr(e, kAXChildrenAttribute) as? [AXUIElement] ?? [] }
 func label(_ e: AXUIElement) -> String { [s(e, kAXTitleAttribute), s(e, kAXDescriptionAttribute)].first { !$0.isEmpty } ?? "" }
-let skipped: Set<String> = ["Chat messages", "Artifacts", "Browser", "Terminal", "Files"]
+let skipped: Set<String> = ["Chat messages", "Artifacts", "Browser", "Terminal", "Files", "Sidebar"]
 let sidebarNames: Set<String> = ["Group and sort", "View options", "More navigation items", "New from a template", "Add",
                                  "Idle", "Working", "Done", "Needs input", "Charles Ultra", "Changes", "Connectors", "Environment"]
 struct Entry: Hashable { var role, subrole, label, value, mark, path: String; var enabled, selected: Bool

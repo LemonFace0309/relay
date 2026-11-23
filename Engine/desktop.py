@@ -1086,6 +1086,8 @@ class DesktopStore(Store):
                 for record in self._desktop_engines(account["configDir"]):
                     engines.setdefault(record["sessionId"], []).append((account, record))
             visible = _selected_cli(source)
+            from remote_access import on_screen_state
+            screen = on_screen_state(source)
             moved, kept, started, pinned = [], [], [], set()
             now = time.time()
             claim = {"phase": "preparing", "source": source["id"], "target": target["id"], "movedAt": now}
@@ -1120,6 +1122,8 @@ class DesktopStore(Store):
                         reason = "it has unsent text"
                     if not reason and cli_id == visible and source.get("backgroundWork"):
                         reason = "its window shows background work"
+                    if not reason and cli_id == visible and screen in {"connected", "connecting"}:
+                        reason = "its Remote Control is connected"
                     reason = reason or _remote_reason(record)
                     for engine in mine:
                         reason = reason or describe_work(running_work(engine["pid"], cli_id))

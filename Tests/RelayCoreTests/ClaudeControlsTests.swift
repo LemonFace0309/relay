@@ -5,7 +5,7 @@ import Testing
 /// Control layouts recorded from Claude itself (see the fixtures' notes).
 private struct ControlsFixture: Decodable {
     struct Item: Decodable { var role: String; var label: String; var value: String?; var mark: String? }
-    struct Menu: Decodable { var group: String; var items: [Item] }
+    struct Menu: Decodable { var container: String?; var group: String; var items: [Item] }
     var claude: String
     var buttons: [String: String]
     var modelMenu: Menu
@@ -177,4 +177,123 @@ private func date(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date {
      "dialog":{"five_hour":{"used_percentage":0,"observedAt":1795390000}}}
     """#.utf8))
     #expect(usage.shown("five_hour")?.usedPercentage == 10)
+}
+
+// MARK: Review findings
+
+@Test func thePermissionMenuIsFoundByItsModeGroupOrItsNamedContainer() throws {
+    for version in ["6.28899.6", "6.6395.1"] {
+        let menu = try fixture(version).permissionMenu
+        #expect(PermissionReading.isMenuGroup(label: menu.group))
+        #expect(PermissionReading.isMenuGroup(label: try #require(menu.container)))
+    }
+    #expect(!PermissionReading.isMenuGroup(label: "Model: Opus 5.5 Max 3.5× or more usage"))
+    #expect(!PermissionReading.isMenuGroup(label: "Usage"))
+}
+
+@Test func relayOpensTheUsageDialogOnlyInAnIdleWindowInFront() {
+    func may(active: Bool = true, drafts: [Bool] = [false], busy: Bool = false, background: Bool = false,
+             press: Bool = true, age: TimeInterval? = nil) -> Bool {
+        UsageDialogPolicy.mayOpen(appActive: active, drafts: drafts, busy: busy, background: background,
+                                  offersPress: press, lastReadAge: age)
+    }
+    #expect(may())
+    #expect(may(age: 600))
+    #expect(!may(active: false))
+    #expect(!may(drafts: [true]))
+    #expect(!may(drafts: []))
+    #expect(!may(busy: true))
+    #expect(!may(background: true))
+    #expect(!may(press: false))  // "show menu" would open a different menu
+    #expect(!may(age: 60))       // read less than two minutes ago
+}
+
+@Test func relayClosesWhatItOpenedEvenWhenNothingDrew() {
+    #expect(UsageDialogPolicy.needsClosing(openedByRelay: true, expanded: true, dialogPresent: false))
+    #expect(UsageDialogPolicy.needsClosing(openedByRelay: true, expanded: false, dialogPresent: true))
+    #expect(!UsageDialogPolicy.needsClosing(openedByRelay: true, expanded: false, dialogPresent: false))
+    #expect(!UsageDialogPolicy.needsClosing(openedByRelay: false, expanded: true, dialogPresent: true))
+}
+
+@Test func aUsageDialogReadingCountsOnlyOnceTwoReadsAgree() {
+    let week = UsageDialogReading(windows: ["seven_day": UsageWindow(usedPercentage: 36, resetsAt: 1)], listed: ["seven_day"])
+    let both = UsageDialogReading(windows: ["five_hour": UsageWindow(usedPercentage: 2, resetsAt: nil),
+                                            "seven_day": UsageWindow(usedPercentage: 36, resetsAt: 1)],
+                                  listed: ["five_hour", "seven_day"])
+    #expect(UsageDialogPolicy.settled(previous: nil, current: week) == nil)
+    #expect(UsageDialogPolicy.settled(previous: week, current: both) == nil)
+    #expect(UsageDialogPolicy.settled(previous: both, current: both) == both)
+}
+
+@Test func aBareMeterNumberCountsOnlyWhenItsScaleIsClear() {
+    func read(_ value: String, maximum: String? = nil) -> Double? {
+        UsageDialogParser.parse([.init(kind: .text, value: "Weekly · all models"),
+                                 .init(kind: .meter, label: "Weekly · all models", value: value, maximum: maximum)],
+                                now: date(23, 18), calendar: toronto)?.windows["seven_day"]?.usedPercentage
+    }
+    #expect(read("0") == 0)
+    #expect(read("73") == 73)
+    #expect(read("0.73") == nil)  // 73% as a fraction, or 0.73%?
+    #expect(read("1") == nil)     // 1%, or all of it?
+    #expect(read("0.73", maximum: "1") == 73)
+    #expect(read("1", maximum: "100") == 1)
+    #expect(read("36% used", maximum: "1") == 36)
+}
+
+@Test func aClockOnlyResetNeverBecomesTheWeeksReset() throws {
+    let items: [UsageDialogItem] = [.init(kind: .text, value: "Weekly · all models"),
+                                    .init(kind: .meter, label: "Weekly · all models", value: "40% used"),
+                                    .init(kind: .text, value: "Resets at 9:40 PM")]
+    let reading = try #require(UsageDialogParser.parse(items, now: date(23, 18), calendar: toronto))
+    #expect(reading.windows["seven_day"]?.usedPercentage == 40)
+    #expect(reading.windows["seven_day"]?.resetsAt == nil)
+}
+
+@Test func theDialogKeepsTheButtonsResetWhenItHasNoneOfItsOwn() {
+    let dialog = UsageDialogReading(windows: ["five_hour": UsageWindow(usedPercentage: 12, resetsAt: nil)], listed: ["five_hour"])
+    let button = ["five_hour": UsageWindow(usedPercentage: 12, resetsAt: 1_795_420_000)]
+    #expect(dialog.merged(withButton: button).windows["five_hour"]?.resetsAt == 1_795_420_000)
+    // A button showing a different amount is from another moment; the dialog's reading stands.
+    let other = ["five_hour": UsageWindow(usedPercentage: 40, resetsAt: 1_795_420_000)]
+    #expect(dialog.merged(withButton: other).windows["five_hour"]?.resetsAt == nil)
+    #expect(dialog.merged(withButton: other).listed == ["five_hour"])
+}
+
+@Test func anUnmarkedEffortMenuConfirmsARestoreByTheModelButton() {
+    let unmarked = ["Low", "Medium Recommended", "High", "Extra", "Max 3.5× or more usage"].map {
+        EffortReading.Choice(role: "AXMenuItem", label: $0, value: nil, enabled: true, frameURL: frame, inEffortMenu: true)
+    }
+    func confirms(_ level: EffortReading.Level, button: String, choices: [EffortReading.Choice], current: String?) -> Bool {
+        EffortReading.confirms(level: level, modelLabel: button, choices: choices, selectedSessionIDs: [session],
+                               expectedSessionID: session, currentLabel: current)
+    }
+    // The open menu's "Effort …" label can lag; the Model button is what Claude saved.
+    #expect(confirms(.high, button: "Model: Opus 5.5 High", choices: unmarked, current: "Effort Max"))
+    #expect(!confirms(.high, button: "Model: Opus 5.5 Max 3.5× or more usage", choices: unmarked, current: "Effort High"))
+    #expect(confirms(.high, button: "Model: Opus 5.5 High", choices: [], current: nil))
+    let marked = ["Low", "High", "Max"].map {
+        EffortReading.Choice(role: "AXMenuItem", label: $0, value: $0 == "Max" ? "1" : "0", enabled: true, frameURL: frame, inEffortMenu: true)
+    }
+    // A marked menu must agree with the button.
+    #expect(!confirms(.high, button: "Model: Opus 5.5 High", choices: marked, current: nil))
+}
+
+@Test func anOldReadingShowsItsAgeWhereItsResetWouldBe() {
+    let read = 1_795_396_000.0
+    let window = UsageWindow(usedPercentage: 36, resetsAt: read + 4 * 86_400, observedAt: read)
+    let fresh = Date(timeIntervalSince1970: read + 60)
+    #expect(window.detail(at: fresh) == window.resetLabel(at: fresh).replacingOccurrences(of: "Resets in ", with: "Resets "))
+    #expect(window.detail(at: Date(timeIntervalSince1970: read + 7200)) == "Read 2h ago")
+    #expect(UsageWindow(usedPercentage: 36, resetsAt: nil).detail(at: fresh) == "")
+    #expect(UsageWindow(usedPercentage: 36, resetsAt: read).detail(at: fresh) == "Awaiting report")
+}
+
+@Test func aFiveHourButtonWhoseResetTimeHasPassedHasReset() throws {
+    // A background window still showed this nine hours after 4:10 AM.
+    let stale = try #require(DesktopUsageParser.parse("Usage: 100% of 5-hour limit, Resets at 4:10 AM",
+                                                      now: date(23, 13), calendar: toronto)["five_hour"])
+    #expect(stale.resetsAt == date(23, 4, 10).timeIntervalSince1970)
+    #expect(stale.current(at: date(23, 13)) == nil)
+    let ahead = DesktopUsageParser.parse("Usage: 80% of 5-hour limit, Resets at 4:10 PM", now: date(23, 13), calendar: toronto)
+    #expect(ahead["five_hour"]?.resetsAt == date(23, 16, 10).timeIntervalSince1970)
 }

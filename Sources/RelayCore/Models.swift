@@ -64,6 +64,14 @@ public struct UsageWindow: Codable, Sendable, Equatable {
         return date.timeIntervalSince1970 - observedAt > 900
     }
 
+    /// What the panel shows beside the amount: an old reading's age, otherwise when it resets.
+    public func detail(at date: Date) -> String {
+        if current(at: date) == nil { return "Awaiting report" }
+        if let ago = readAgo(at: date) { return ago }
+        guard resetsAt != nil else { return "" }
+        return resetLabel(at: date).replacingOccurrences(of: "Resets in ", with: "Resets ")
+    }
+
     /// "Read 2h ago" for an old reading, such as one kept from Claude's Usage dialog.
     public func readAgo(at date: Date) -> String? {
         guard isOld(at: date), let observedAt else { return nil }

@@ -377,6 +377,21 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(read_json(path)["permittedConfig"], self.target["configDir"])
         self.assertFalse(process_alive(stale["pid"]))
 
+    def test_move_all_keeps_the_conversation_on_screen_while_its_remote_control_is_connected(self):
+        from storage import process_alive
+        import remote_access
+        version = sorted(remote_access.VERIFIED_DESKTOP_VERSIONS)[0]
+        self.store.mutate(lambda s: [a.update(desktopVersion=version, desktopPid=os.getpid(), desktopObserved=True)
+                                     for a in s["accounts"] if a["id"] == "default"])
+        on_screen = self.engine_in(self.default, self.cli_id)  # the selected conversation
+        other = self.engine_in(self.default, self.saved_conversation("Elsewhere"))
+        remote_access.record_observation(self.store, "default", session_id=self.native_id, pid=os.getpid(), enabled=True)
+        with patch("desktop.running_work", return_value=self.IDLE):
+            result = self.store.move_all("default", self.target["id"])
+        self.assertTrue(process_alive(on_screen["pid"]))
+        self.assertFalse(process_alive(other["pid"]))
+        self.assertEqual([k["reason"] for k in result["kept"]], ["its Remote Control is connected"])
+
     def test_move_all_needs_no_on_screen_switch_reading_where_claude_shows_the_switch(self):
         from storage import process_alive
         from remote_access import VERIFIED_DESKTOP_VERSIONS

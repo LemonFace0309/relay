@@ -114,7 +114,10 @@ def _dialog_windows(previous, now):
     for name in ("five_hour", "seven_day"):
         window = live_window(dialog.get(name), now) if isinstance(dialog, dict) else None
         observed = window.get("observedAt") if window else None
-        if window and finite_number(observed) and 0 <= now - observed <= USAGE_DIALOG_KEEP_SECONDS:
+        # A 5-hour window with no reset time ("Starts with your first message") says nothing after five hours.
+        limit = 5 * 3600 if name == "five_hour" and not finite_number(window and window.get("resets_at")) \
+            else USAGE_DIALOG_KEEP_SECONDS
+        if window and finite_number(observed) and 0 <= now - observed <= limit:
             kept[name] = window
     return kept
 
@@ -379,7 +382,8 @@ class Store:
                 except RelayError:
                     previous = {}
                 for name in ("five_hour", "seven_day"):
-                    carried = None if name in snapshot else _carried_window(previous, name, now)
+                    # A full dialog read lists every window there is; one it leaves out isn't carried.
+                    carried = None if name in snapshot or full else _carried_window(previous, name, now)
                     if carried:
                         snapshot[name] = carried
                 if full:

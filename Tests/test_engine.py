@@ -206,6 +206,27 @@ class EngineTests(unittest.TestCase):
         self.dialog(week={"used_percentage": 36})
         self.assertEqual(self.usage()["listed"], ["seven_day"])
 
+    def test_a_dialog_five_hour_window_without_a_reset_shows_for_five_hours_at_most(self):
+        # "Starts with your first message": no reset time, and no use showing it once a window could have come and gone.
+        now = time.time()
+        self.dialog(five={"used_percentage": 0}, week={"used_percentage": 10, "resets_at": now + 5 * 86400}, at=now)
+        with patch("storage.time.time", return_value=now + 4 * 3600):
+            self.store.write_usage(self.account(), {"rate_limits": {"seven_day": {"used_percentage": 11}}})
+        self.assertIn("five_hour", self.usage()["dialog"])
+        with patch("storage.time.time", return_value=now + 6 * 3600):
+            self.store.write_usage(self.account(), {"rate_limits": {"seven_day": {"used_percentage": 12}}})
+        self.assertNotIn("five_hour", self.usage()["dialog"])
+        self.assertIn("seven_day", self.usage()["dialog"])
+
+    def test_a_full_dialog_read_drops_a_window_it_does_not_list(self):
+        # Switching must not keep using a 5-hour window the panel says the account doesn't have.
+        now = time.time()
+        self.store.write_usage(self.account(), {"rate_limits": {"five_hour": {
+            "used_percentage": 50, "resets_at": now + 3600}}})
+        self.dialog(week={"used_percentage": 36})
+        self.assertNotIn("five_hour", self.usage())
+        self.assertEqual(self.usage()["listed"], ["seven_day"])
+
     def test_atomic_private_storage_and_corruption_is_visible(self):
         self.store.initialize()
         self.assertEqual(self.store.state_path.stat().st_mode & 0o777, 0o600)

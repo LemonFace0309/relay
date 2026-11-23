@@ -180,7 +180,9 @@ Claude's Model, permission and Usage controls, recorded the same day (Tasks 6–
 - **Usage.** Each window's Usage button shows one window: weekly on charles.liu0309, the 5-hour one on c597liu. The Usage dialog lists them all as meters ("36% used" on 6.28899.6, a bare number on 6.6395.1), each with a reset line or "Starts with your first message". charles.liu0309's dialog lists no 5-hour limit at all, only the week and usage credits. Claude keeps no usage numbers on disk: its usage history file is sampled hours apart, with no reset times, and its logs carry none. A background window doesn't draw the dialog: c597liu's button stayed "expanded" with nothing inside after the earlier probe pressed it. So Relay reads the dialog only when it is open in a window, and during a switch while the destination is in front. Dialog windows are kept, for display only, until they reset.
 - **Drafts (Task 9) not done.** Checking whether Claude keeps text Relay places in a composer means typing into a Claude window, which an agent shouldn't do in the app it runs in. Switches keep the message that names the conversation with unsent text.
 
-Automated after these changes: 352 Python tests and 81 Swift tests.
+A second independent review of this work found no critical issues once checked against the recording. Its findings are fixed, each with a test that failed first. Relay now opens the Usage dialog only in a Claude window in front, with an empty composer and nothing running, and closes whatever it opened. It trusts a dialog reading only after a full walk of the window and two reads that agree. A bare meter number counts only when its scale is clear. A 5-hour button whose reset time has already passed counts as reset, so a stale background window no longer pins an account at 100%.
+
+Automated after these changes: 355 Python tests and 91 Swift tests.
 
 The independent review of the branch found no critical issues and eight important ones. All are fixed with a test that failed first:
 - move-all decided from a stale status, and wrote its records only at the end;
