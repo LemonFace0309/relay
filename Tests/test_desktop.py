@@ -143,28 +143,28 @@ class DesktopTests(unittest.TestCase):
         atomic_json(path, fields)
         return path
 
-    def test_move_all_stops_idle_engines_and_keeps_working_ones(self):
+    def nothing_on_screen(self):
+        self.store.mutate(lambda s: [a.update(selectedSessionId=None) for a in s["accounts"] if a["id"] == "default"])
+
+    def test_switch_stops_replying_and_working_conversations_and_lists_them_as_paused(self):
+        # Charles, 24 Nov 2026: "Literally pause an active conversations and move EVERYTHING to the other subscription."
         from storage import process_alive
         quiet, replying, building = (self.saved_conversation(t) for t in ("Quiet", "Replying", "Building"))
-        idle = self.engine_in(self.default, quiet)
-        busy = self.engine_in(self.default, replying, status="busy")
-        working = self.engine_in(self.default, building)
-        work = lambda pid, session_id, **_: {"commands": int(pid == working["pid"]), "openTasks": 0, "recentTasks": 0}
+        engines = [self.engine_in(self.default, quiet), self.engine_in(self.default, replying, status="busy"),
+                   self.engine_in(self.default, building)]
+        work = lambda pid, session_id, **_: {"commands": int(pid == engines[2]["pid"]), "openTasks": 0, "recentTasks": 0}
         with patch("desktop.running_work", side_effect=work):
-            result = self.store.move_all("default", self.target["id"])
-        self.assertFalse(process_alive(idle["pid"]))
-        self.assertTrue(process_alive(busy["pid"]))
-        self.assertTrue(process_alive(working["pid"]))
-        self.assertEqual(result["moved"], ["Quiet"])
-        kept = {entry["title"]: entry["reason"] for entry in result["kept"]}
-        self.assertIn("replying", kept["Replying"])
-        self.assertEqual(kept["Building"], "a command running in the background")
-        self.assertEqual(read_json(self.store.root / "conversation-guards" / (quiet + ".json"))["permittedConfig"],
-                         self.target["configDir"])
-        self.assertFalse((self.store.root / "conversation-guards" / (replying + ".json")).exists())
+            result = self.store.switch_accounts("default", self.target["id"])
+        self.assertEqual([process_alive(e["pid"]) for e in engines], [False, False, False])
+        self.assertTrue({"Quiet", "Replying", "Building"} <= set(result["moved"]))
+        self.assertEqual((result["paused"], result["kept"]), (["Replying"], []))
+        for cli_id in (quiet, replying, building):
+            self.assertEqual(read_json(self.store.root / "conversation-guards" / (cli_id + ".json"))["permittedConfig"],
+                             self.target["configDir"])
         self.assertEqual(self.store.state()["preferredAccountId"], self.target["id"])
 
-    def test_move_all_points_owner_records_at_destination(self):
+
+    def test_switch_points_owner_records_at_destination(self):
         source_config = self.store.account("default")["configDir"]
         finished = self.saved_conversation("Finished earlier")
         undone = self.saved_conversation("Cancelled earlier")
@@ -173,7 +173,7 @@ class DesktopTests(unittest.TestCase):
         atomic_json(self.store.guard_path, {"id": "old", "phase": "cancelled", "sessionId": undone,
                                             "permittedConfig": source_config, "source": "default", "target": self.target["id"]})
         with patch("desktop.running_work", return_value={"commands": 0, "openTasks": 0, "recentTasks": 0}):
-            result = self.store.move_all("default", self.target["id"])
+            result = self.store.switch_accounts("default", self.target["id"])
         for cli_id in (finished, undone):
             record = read_json(self.store.root / "conversation-guards" / (cli_id + ".json"))
             self.assertEqual((record["phase"], record["permittedConfig"]), ("complete", self.target["configDir"]))
@@ -183,29 +183,76 @@ class DesktopTests(unittest.TestCase):
             self.assertIsNone(guard_prompt(self.store, {"session_id": undone}))
         with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": source_config}):
             self.assertIn("other Claude account", guard_prompt(self.store, {"session_id": undone}))
-        self.assertEqual(result["owners"], 2)
+        self.assertEqual(result["owners"], 3)  # the two earlier ones and the one on screen
 
-    def test_move_all_stops_stale_idle_destination_copies(self):
+    def test_switch_stops_stale_idle_destination_copies(self):
         from storage import process_alive
         shared = self.saved_conversation("Shared")
         source = self.engine_in(self.default, shared)
         stale = self.engine_in(self.target["configDir"], shared)
         with patch("desktop.running_work", return_value={"commands": 0, "openTasks": 0, "recentTasks": 0}):
-            self.store.move_all("default", self.target["id"])
+            self.store.switch_accounts("default", self.target["id"])
         self.assertFalse(process_alive(source["pid"]))
         self.assertFalse(process_alive(stale["pid"]))
 
-    def test_move_all_leaves_destination_owned_and_preparing_records_alone(self):
+    def test_switch_leaves_destination_owned_and_preparing_records_alone(self):
         mine = self.saved_conversation("Already moved")
         path = self.guard(mine, phase="complete", permittedConfig=self.target["configDir"], source="default",
                           target=self.target["id"])
         before = path.read_bytes()
         with patch("desktop.running_work", return_value={"commands": 0, "openTasks": 0, "recentTasks": 0}):
-            self.store.move_all("default", self.target["id"])
+            self.store.switch_accounts("default", self.target["id"])
         self.assertEqual(path.read_bytes(), before)
-        self.prepare()
+        atomic_json(self.store.guard_path, {"id": "other", "phase": "preparing", "sessionId": str(uuid.uuid4())})
         with self.assertRaises(RelayError):
-            self.store.move_all("default", self.target["id"])
+            self.store.switch_accounts("default", self.target["id"])
+
+    def test_switch_moves_the_conversation_on_screen_without_an_engine(self):
+        result = self.store.switch_accounts("default", self.target["id"])
+        journal = read_json(self.store.guard_path)
+        self.assertEqual((journal["phase"], journal["sessionId"], journal["source"], journal["target"]),
+                         ("complete", self.cli_id, "default", self.target["id"]))
+        self.assertEqual((journal["nativeSessionId"], journal["sourceNativeSessionId"], journal["model"],
+                          journal["permissionMode"]), ("local_" + self.cli_id, self.native_id, "sonnet", "plan"))
+        record = read_json(self.store.root / "conversation-guards" / (self.cli_id + ".json"))
+        self.assertEqual((record["phase"], record["permittedConfig"]), ("complete", self.target["configDir"]))
+        self.assertEqual(self.store.state()["workspace"]["cliSessionId"], self.cli_id)
+        self.assertEqual(result["moved"], [self.base.name])
+        with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": self.store.account("default")["configDir"]}):
+            self.assertIn("other Claude account", guard_prompt(self.store, {"session_id": self.cli_id}))
+
+    def test_switch_opens_the_destination_copy_it_already_has(self):
+        existing = "local_" + str(uuid.uuid4())
+        atomic_json(Path(self.target["desktopProfileDir"]) / "claude-code-sessions" / self.target["desktopAccountUuid"]
+                    / str(uuid.uuid4()) / (existing + ".json"),
+                    {"sessionId": existing, "cliSessionId": self.cli_id, "cwd": str(self.base)})
+        self.store.switch_accounts("default", self.target["id"])
+        self.assertEqual(read_json(self.store.guard_path)["nativeSessionId"], existing)
+
+    def test_switch_stops_destination_copies_whatever_they_are_doing(self):
+        from storage import process_alive
+        shared = self.saved_conversation("Shared")
+        self.engine_in(self.default, shared)
+        replying_copy = self.engine_in(self.target["configDir"], shared, status="busy")
+        self.store.switch_accounts("default", self.target["id"])
+        self.assertFalse(process_alive(replying_copy["pid"]))
+
+    def test_import_status_reads_the_finished_switch(self):
+        self.store.switch_accounts("default", self.target["id"])
+        journal = read_json(self.store.guard_path)
+        self.assertFalse(self.store.import_status(journal["id"])["handoff"]["importReady"])
+        destination = self.import_target_fixture(journal)
+        status = self.store.import_status(journal["id"])["handoff"]
+        self.assertEqual((status["importReady"], status["settingsReady"]), (True, True))
+        atomic_json(destination, dict(read_json(destination), permissionMode="acceptEdits"))
+        self.assertEqual(self.store.import_status(journal["id"])["handoff"]["settingsMismatch"], ["permissionMode"])
+
+    def test_switch_turns_automatic_switching_back_on_after_a_failure_pause(self):
+        self.store.mutate(lambda s: s.update(automaticSwitching=False, automaticSwitchingPaused=True))
+        self.store.switch_accounts("default", self.target["id"])
+        state = self.store.state()
+        self.assertTrue(state["automaticSwitching"])
+        self.assertNotIn("automaticSwitchingPaused", state)
 
     def test_reload_blockers_lists_busy_and_working_conversations(self):
         config = self.store.account("default")["configDir"]
@@ -221,25 +268,27 @@ class DesktopTests(unittest.TestCase):
 
     IDLE = {"commands": 0, "openTasks": 0, "recentTasks": 0}
 
-    def test_move_all_rechecks_each_engine_before_stopping_it(self):
+    def test_switch_never_stops_an_engine_whose_record_changed(self):
         from storage import process_alive
         one = self.engine_in(self.default, self.saved_conversation("First"))
         two = self.engine_in(self.default, self.saved_conversation("Second"))
-        flipped = []
+        changed, real_kill = [], os.kill
 
-        def work(pid, session_id, **_):
-            if not flipped:  # A turn starts in the other conversation while this one is checked.
+        def kill(pid, sig):
+            if sig == signal.SIGTERM and not changed:  # Claude restarts the other engine meanwhile.
                 other = two if pid == one["pid"] else one
-                atomic_json(Path(self.default) / "sessions" / (str(other["pid"]) + ".json"), dict(other, status="busy"))
-                flipped.append(other)
-            return self.IDLE
-        with patch("desktop.running_work", side_effect=work):
-            result = self.store.move_all("default", self.target["id"])
-        self.assertTrue(process_alive(flipped[0]["pid"]))
-        self.assertEqual(len(result["moved"]), 1)
-        self.assertFalse((self.store.root / "conversation-guards" / (flipped[0]["sessionId"] + ".json")).exists())
+                atomic_json(Path(self.default) / "sessions" / (str(other["pid"]) + ".json"),
+                            dict(other, procStart="Mon Jan  1 00:00:00 2001"))
+                changed.append(other)
+            return real_kill(pid, sig)
+        with patch("desktop.os.kill", side_effect=kill):
+            result = self.store.switch_accounts("default", self.target["id"])
+        self.assertTrue(process_alive(changed[0]["pid"]))
+        self.assertIn("Claude restarted it", [k["reason"] for k in result["kept"]])
+        self.assertFalse((self.store.root / "conversation-guards" / (changed[0]["sessionId"] + ".json")).exists())
 
-    def test_move_all_writes_the_record_before_stopping(self):
+
+    def test_switch_writes_the_record_before_stopping(self):
         quiet = self.saved_conversation("Quiet")
         self.engine_in(self.default, quiet)
         seen, real_kill = {}, os.kill
@@ -249,11 +298,11 @@ class DesktopTests(unittest.TestCase):
                 seen["record"] = read_json(self.store.root / "conversation-guards" / (quiet + ".json"), {})
             return real_kill(pid, sig)
         with patch("desktop.running_work", return_value=self.IDLE), patch("desktop.os.kill", side_effect=kill):
-            self.store.move_all("default", self.target["id"])
+            self.store.switch_accounts("default", self.target["id"])
         self.assertEqual(seen["record"].get("phase"), "preparing")
         self.assertEqual(read_json(self.store.root / "conversation-guards" / (quiet + ".json"))["phase"], "complete")
 
-    def test_move_all_restores_the_record_when_an_engine_does_not_stop(self):
+    def test_switch_restores_the_record_when_an_engine_does_not_stop(self):
         from storage import process_alive
         stubborn = self.saved_conversation("Stubborn")
         engine = self.engine_in(self.default, stubborn)
@@ -263,32 +312,34 @@ class DesktopTests(unittest.TestCase):
         ignore_term = lambda pid, sig: None if sig == signal.SIGTERM else real_kill(pid, sig)
         with patch("desktop.running_work", return_value=self.IDLE), patch("desktop.os.kill", side_effect=ignore_term), \
                 patch.object(DesktopStore, "STOP_SECONDS", 0.3):
-            result = self.store.move_all("default", self.target["id"])
+            result = self.store.switch_accounts("default", self.target["id"])
         self.assertTrue(process_alive(engine["pid"]))
         self.assertEqual(path.read_bytes(), before)
         self.assertEqual(result["kept"], [{"title": "Stubborn", "reason": "it didn’t stop"}])
 
-    def test_move_all_finishes_what_it_started_when_a_check_fails(self):
+    def test_switch_finishes_what_it_started_when_a_check_fails(self):
         from storage import process_alive
         one = self.engine_in(self.default, self.saved_conversation("One"))
         two = self.engine_in(self.default, self.saved_conversation("Two"))
-        calls = []
+        real, calls = DesktopStore._engine_now, []
 
-        def work(pid, session_id, **_):
-            calls.append(pid)
-            if len(calls) == 4:
-                raise OSError("lsof failed")
-            return self.IDLE
-        with patch("desktop.running_work", side_effect=work):
+        def check(store, record):
+            calls.append(record["pid"])
+            if len(calls) == 2:
+                raise OSError("ps failed")
+            return real(store, record)
+        with patch.object(DesktopStore, "_engine_now", check):
             with self.assertRaises(OSError):
-                self.store.move_all("default", self.target["id"])
+                self.store.switch_accounts("default", self.target["id"])
         stopped = [e for e in (one, two) if not process_alive(e["pid"])]
         self.assertEqual(len(stopped), 1)
         for engine in (one, two):
             record = read_json(self.store.root / "conversation-guards" / (engine["sessionId"] + ".json"), {})
             self.assertEqual(record.get("phase"), "complete" if engine in stopped else None)
 
-    def test_move_all_leaves_conversations_owned_elsewhere(self):
+
+    def test_switch_leaves_conversations_owned_elsewhere(self):
+        self.nothing_on_screen()
         from storage import process_alive
         third = self.saved_conversation("Third account")
         other = self.guard(third, phase="complete", permittedConfig=str(self.base / "third"), source="default",
@@ -296,12 +347,13 @@ class DesktopTests(unittest.TestCase):
         before = other.read_bytes()
         engine = self.engine_in(self.default, third)
         with patch("desktop.running_work", return_value=self.IDLE):
-            result = self.store.move_all("default", self.target["id"])
+            result = self.store.switch_accounts("default", self.target["id"])
         self.assertTrue(process_alive(engine["pid"]))
         self.assertEqual(other.read_bytes(), before)
         self.assertEqual(result["moved"], [])
 
-    def test_move_all_closes_source_copies_of_conversations_the_destination_owns(self):
+    def test_switch_closes_source_copies_of_conversations_the_destination_owns(self):
+        self.nothing_on_screen()
         from storage import process_alive
         quiet, working = self.saved_conversation("Already moved"), self.saved_conversation("Still building")
         records = [self.guard(cli_id, phase="complete", permittedConfig=self.target["configDir"], source="default",
@@ -312,56 +364,54 @@ class DesktopTests(unittest.TestCase):
         building = self.engine_in(self.default, working)
         work = lambda pid, session_id, **_: {"commands": int(pid == building["pid"]), "openTasks": 0, "recentTasks": 0}
         with patch("desktop.running_work", side_effect=work):
-            result = self.store.move_all("default", self.target["id"])
+            result = self.store.switch_accounts("default", self.target["id"])
         self.assertFalse(process_alive(leftover["pid"]))
         self.assertTrue(process_alive(owner_copy["pid"]))  # The destination's own copy keeps working.
-        self.assertTrue(process_alive(building["pid"]))
+        self.assertFalse(process_alive(building["pid"]))
         self.assertEqual([path.read_bytes() for path in records], before)
-        self.assertEqual(result["moved"], ["Already moved"])
-        self.assertEqual(result["kept"], [{"title": "Still building", "reason": "a command running in the background"}])
+        self.assertEqual((result["moved"], result["kept"]), (["Already moved", "Still building"], []))
 
-    def test_move_all_stops_destination_copies_of_conversations_it_reassigns(self):
+    def test_switch_stops_destination_copies_of_conversations_it_reassigns(self):
         from storage import process_alive
         earlier = self.saved_conversation("Cancelled earlier")
         path = self.guard(earlier, phase="cancelled", permittedConfig=self.store.account("default")["configDir"],
                           source="default", target=self.target["id"])
         stale = self.engine_in(self.target["configDir"], earlier)
         with patch("desktop.running_work", return_value=self.IDLE):
-            self.store.move_all("default", self.target["id"])
+            self.store.switch_accounts("default", self.target["id"])
         self.assertEqual(read_json(path)["permittedConfig"], self.target["configDir"])
         self.assertFalse(process_alive(stale["pid"]))
 
-    def test_move_all_moves_the_conversation_on_screen(self):
+    def test_switch_moves_the_conversation_on_screen(self):
         from storage import process_alive
         on_screen = self.engine_in(self.default, self.cli_id)  # the selected conversation
         other = self.engine_in(self.default, self.saved_conversation("Elsewhere"))
         with patch("desktop.running_work", return_value=self.IDLE):
-            result = self.store.move_all("default", self.target["id"])
+            result = self.store.switch_accounts("default", self.target["id"])
         self.assertFalse(process_alive(on_screen["pid"]))
         self.assertFalse(process_alive(other["pid"]))
         self.assertEqual(result["kept"], [])
 
-    def test_move_all_never_stops_terminal_sessions(self):
+    def test_switch_never_stops_terminal_sessions(self):
         from storage import process_alive
         shared = self.saved_conversation("Shared")
         self.engine_in(self.default, shared)
         terminal = self.engine_in(self.target["configDir"], shared, entrypoint="cli")
         with patch("desktop.running_work", return_value=self.IDLE):
-            self.store.move_all("default", self.target["id"])
+            self.store.switch_accounts("default", self.target["id"])
         self.assertTrue(process_alive(terminal["pid"]))
 
-    def test_move_all_keeps_a_conversation_while_any_of_its_engines_is_busy(self):
+    def test_switch_stops_every_engine_of_a_conversation(self):
         from storage import process_alive
         shared = self.saved_conversation("Twice open")
-        idle = self.engine_in(self.default, shared)
-        self.engine_in(self.default, shared, status="busy")
-        with patch("desktop.running_work", return_value=self.IDLE):
-            result = self.store.move_all("default", self.target["id"])
-        self.assertTrue(process_alive(idle["pid"]))
-        self.assertFalse((self.store.root / "conversation-guards" / (shared + ".json")).exists())
-        self.assertEqual([k["title"] for k in result["kept"]], ["Twice open"])
+        idle, busy = self.engine_in(self.default, shared), self.engine_in(self.default, shared, status="busy")
+        result = self.store.switch_accounts("default", self.target["id"])
+        self.assertFalse(process_alive(idle["pid"]) or process_alive(busy["pid"]))
+        self.assertEqual(read_json(self.store.root / "conversation-guards" / (shared + ".json"))["phase"], "complete")
+        self.assertEqual((result["kept"], result["paused"]), ([], ["Twice open"]))
 
-    def test_move_all_keeps_worktree_and_linked_conversations(self):
+
+    def test_switch_keeps_worktree_and_linked_conversations(self):
         from storage import process_alive
         cli_id, native_id = str(uuid.uuid4()), "local_" + str(uuid.uuid4())
         atomic_json(self.original / "claude-code-sessions" / self.account_uuid / str(uuid.uuid4()) / (native_id + ".json"),
@@ -369,38 +419,39 @@ class DesktopTests(unittest.TestCase):
                      "worktreePath": str(self.base / "wt")})
         engine = self.engine_in(self.default, cli_id)
         with patch("desktop.running_work", return_value=self.IDLE):
-            result = self.store.move_all("default", self.target["id"])
+            result = self.store.switch_accounts("default", self.target["id"])
         self.assertTrue(process_alive(engine["pid"]))
         self.assertIn("worktree", result["kept"][0]["reason"])
 
-    def test_move_all_waits_for_relay_to_check_a_new_claude_version(self):
+    def test_switch_waits_for_relay_to_check_a_new_claude_version(self):
         from storage import process_alive
         engine = self.engine_in(self.default, self.saved_conversation("New build"))
         self.store.mutate(lambda s: [a.update(desktopVersion="999.0") for a in s["accounts"] if a["id"] == "default"])
         with patch("desktop.running_work", return_value=self.IDLE):
             with self.assertRaises(RelayError) as caught:
-                self.store.move_all("default", self.target["id"])
+                self.store.switch_accounts("default", self.target["id"])
         self.assertIn("999.0", str(caught.exception))
         self.assertTrue(process_alive(engine["pid"]))
 
-    def test_move_all_rewrites_the_journal_as_a_move_to_the_target(self):
+    def test_switch_rewrites_the_journal_as_a_move_to_the_target(self):
         undone = self.saved_conversation("Cancelled earlier")
         source_config = self.store.account("default")["configDir"]
         atomic_json(self.store.guard_path, {"id": "old", "phase": "cancelled", "sessionId": undone,
                                             "permittedConfig": source_config, "source": self.target["id"], "target": "default"})
         self.guard(undone, phase="cancelled", permittedConfig=source_config, source=self.target["id"], target="default")
         with patch("desktop.running_work", return_value=self.IDLE):
-            self.store.move_all("default", self.target["id"])
+            self.store.switch_accounts("default", self.target["id"])
         journal = read_json(self.store.guard_path)
         self.assertEqual((journal["phase"], journal["source"], journal["target"], journal["permittedConfig"]),
                          ("complete", "default", self.target["id"], self.target["configDir"]))
 
-    def test_move_all_works_with_destination_app_closed(self):
+    def test_switch_works_with_destination_app_closed(self):
+        self.nothing_on_screen()
         from storage import process_alive
         self.store.mutate(lambda s: [a.update(desktopPid=None) for a in s["accounts"] if a["id"] == self.target["id"]])
         engine = self.engine_in(self.default, self.saved_conversation("While closed"))
         with patch("desktop.running_work", return_value={"commands": 0, "openTasks": 0, "recentTasks": 0}):
-            result = self.store.move_all("default", self.target["id"])
+            result = self.store.switch_accounts("default", self.target["id"])
         self.assertFalse(process_alive(engine["pid"]))
         self.assertEqual(result["moved"], ["While closed"])
 
@@ -689,7 +740,7 @@ class DesktopTests(unittest.TestCase):
         self.engine_in(self.default, theirs)
         self.store.observe({"accessibilityEnabled": True, "profiles": [
             {"id": "default", "sessionId": self.native_id, "signedIn": True}]})
-        self.assertEqual(self.store.account("default")["carryCount"], 2)
+        self.assertEqual(self.store.account("default")["carryCount"], 3)  # the one replying moves too
 
     def test_observed_usage_dialog_records_which_windows_claude_lists(self):
         week = {"used_percentage": 36, "resets_at": time.time() + 86400}

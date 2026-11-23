@@ -191,8 +191,8 @@ def _records_for_cli(account, wanted):
     return records
 
 
-def _selected_cli(account):
-    """The CLI session behind the conversation open in this account's front window."""
+def _selected_record(account):
+    """The saved record of the conversation open in this account's front window, or None."""
     session_id = (account or {}).get("selectedSessionId")
     if not isinstance(session_id, str) or not session_id.startswith("local_") or not account.get("desktopProfileDir") \
             or not account.get("desktopAccountUuid"):
@@ -204,8 +204,13 @@ def _selected_cli(account):
         except RelayError:
             continue
         if isinstance(record, dict):
-            return record.get("cliSessionId")
+            return record
     return None
+
+
+def _selected_cli(account):
+    """The CLI session behind the conversation open in this account's front window."""
+    return (_selected_record(account) or {}).get("cliSessionId")
 
 
 def _moving_draft_issue(source, target, cli_id):
@@ -1023,7 +1028,7 @@ class DesktopStore(Store):
         return dict(self.snapshot(), handoff=transaction)
 
     STOP_SECONDS = 8
-    # The conversation kinds a single switch refuses (selected_record); move_all keeps them too.
+    # The conversation kinds that cannot move: a switch leaves them where they are and says why.
     EXCLUDED_KINDS = (
         (("sshConfig", "wslConfig", "sshRemoteProcessId", "sshReattach", "remoteControlSpawn"), "it runs on another machine"),
         (("worktreePath", "worktreeLazy", "parentSessionId", "sideSessionNotes", "spawnedFrom",
@@ -1054,15 +1059,17 @@ class DesktopStore(Store):
             return None  # A stale record whose pid now belongs to another process.
         return dict(record, recordPath=str(path))
 
-    def _still_idle(self, record):
-        """Re-read an engine's record just before stopping it: same process, still idle, still Claude Code."""
-        fresh = self._verified_engine(Path(record["recordPath"]))
-        if not fresh or fresh["pid"] != record["pid"] or fresh.get("procStart") != record.get("procStart") \
-                or fresh.get("status") != "idle":
+    def _engine_now(self, record):
+        """The engine Claude recorded, re-read just before it is stopped: the same live Claude Code process,
+        None once it has exited, or False when its record or process changed (Relay never stops that one)."""
+        if not process_alive(record["pid"]):
             return None
+        fresh = self._verified_engine(Path(record["recordPath"]))
+        if not fresh or fresh["pid"] != record["pid"] or fresh.get("procStart") != record.get("procStart"):
+            return False
         command = subprocess.run(["/bin/ps", "-p", str(fresh["pid"]), "-o", "comm="],
             capture_output=True, text=True, timeout=3).stdout.strip()
-        return fresh if command.lower().endswith("/claude") else None
+        return fresh if command.lower().endswith("/claude") else False
 
     def _owner(self, cli_id, journal):
         """The config folder Relay's owner record names for this conversation; "moving" or "unreadable" otherwise."""
@@ -1103,24 +1110,19 @@ class DesktopStore(Store):
         return owners
 
     def _carry_count(self, account, owners):
-        """How many other conversations a switch from this account would take along: the ones it owns, and
-        idle ones open in it that no other account owns. Busy ones stay, and the one on screen is the switch's own."""
+        """How many other conversations a switch from this account takes along: the ones it owns, and every
+        one open in its app that no other account owns, replying or not. The one on screen is the switch's own."""
         configs = {account["configDir"], str(Path(account["configDir"]).resolve())}
         carried = {cli_id for cli_id, owner in owners.items() if owner in configs}
-        busy = set()
         for path in (Path(account["configDir"]) / "sessions").glob("*.json"):
             try:
                 record = read_json(path, {})
             except RelayError:
                 continue
             session = record.get("sessionId") if isinstance(record, dict) else None
-            if not isinstance(session, str) or not process_alive(record.get("pid")):
-                continue
-            if record.get("status") != "idle":
-                busy.add(session)
-            elif record.get("entrypoint") == "claude-desktop" and owners.get(session) in {None} | configs:
+            if isinstance(session, str) and process_alive(record.get("pid")) and \
+                    record.get("entrypoint") == "claude-desktop" and owners.get(session) in {None, "moving", "unreadable"} | configs:
                 carried.add(session)
-        carried -= busy
         carried.discard(_selected_cli(account))
         return len(carried)
 
@@ -1137,25 +1139,29 @@ class DesktopStore(Store):
                 busy.append(_title_for_cli(account, record["sessionId"]) or "A conversation")
         return busy
 
-    def move_all(self, source_id, target_id):
-        """Hand every idle conversation the source account owns to the target account.
-
-        Each conversation is handled like a single switch: claim it with a
-        "preparing" record (neither account accepts prompts), re-read its engine
-        and check for running work, then stop it. Every claimed conversation
-        ends complete or restored, even if a later check fails. A conversation
-        the target already owns only has the source's leftover copy closed;
-        ones a third account owns are left alone. Kept ones come back with the reason.
+    def switch_accounts(self, source_id, target_id):
+        """Swap subscriptions: stop every conversation the source's app runs, mid-reply ones too, and hand all of
+        them to the target with the one on screen (Charles, 24 Nov 2026: "Literally pause an active conversations
+        and move EVERYTHING to the other subscription"). Stopped first, so each transcript is final before
+        anything opens in the target. Comes back with what moved, what was paused mid-reply, and what stayed and why.
         """
         source, target = self.account(source_id), self.account(target_id)
-        if not source or not target or source_id == target_id:
-            raise RelayError("Choose two different connected accounts.")
+        if not source or not target or source_id == target_id or not target.get("loggedIn") or target.get("duplicateOf"):
+            raise RelayError("Connect a different Claude subscription before switching.")
         for account in (source, target):
             version = account.get("desktopVersion")
             if version and not desktop_version_supported(version):
                 raise RelayError("Claude %s in %s hasn’t been checked with Relay yet, so moves are paused until Relay "
                                  "is updated." % (version, account["label"]))
-        # Remote Control never holds up a move (Charles, 23 Nov 2026): "I just simply want all conversations moved."
+            if account.get("toolSetupIssue"):
+                raise RelayError("Finish workspace setup for %s in Relay Settings before switching." % account["label"])
+            if account.get("continuityIssues"):
+                raise RelayError("Review the shared memory folders for %s in Relay before switching." % account["label"])
+            environment = read_json(Path(account["desktopProfileDir"]) / "ccd-environment-config.json", {})
+            if environment.get("envVars") or environment.get("scopedEnvVars"):
+                raise RelayError("%s has saved Code environment overrides. Relay cannot verify its conversation "
+                                 "storage without reading encrypted settings." % account["label"])
+        self.reconcile_guard()  # The journal's conversation keeps its own owner record from here on.
         with locked(self.root / "handoff.lock"):
             journal = read_json(self.guard_path, {})
             if journal.get("phase") == "preparing":
@@ -1166,9 +1172,14 @@ class DesktopStore(Store):
             for account in self.state()["accounts"]:
                 for record in self._desktop_engines(account["configDir"]):
                     engines.setdefault(record["sessionId"], []).append((account, record))
-            source_clis = {cli_id for cli_id, holders in engines.items()
-                           if any(account["id"] == source["id"] for account, _ in holders)}
-            catalog = _records_for_cli(source, source_clis)
+            visible = _selected_record(source) or {}
+            visible_cli = visible.get("cliSessionId")
+            if not isinstance(visible_cli, str) or not re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", visible_cli):
+                visible_cli = None
+            order = [cli_id for cli_id, holders in engines.items() if any(a["id"] == source["id"] for a, _ in holders)]
+            if visible_cli and visible_cli not in order:
+                order.append(visible_cli)  # On screen with no engine running: it moves all the same.
+            catalog = _records_for_cli(source, set(order))
 
             def title(cli_id):
                 record = catalog.get(cli_id) or {}
@@ -1177,43 +1188,27 @@ class DesktopStore(Store):
                     name = Path(record["cwd"]).name
                 return name.strip()[:80] or "Untitled conversation"
 
-            visible = _selected_cli(source)
-            moved, kept, started, pinned = [], [], [], set()
+            moved, paused, kept, started, pinned, moved_ids = [], [], [], [], set(), set()
             now = time.time()
             claim = {"phase": "preparing", "source": source["id"], "target": target["id"], "movedAt": now}
             done = {"phase": "complete", "permittedConfig": target["configDir"], "source": source["id"],
                     "target": target["id"], "movedAt": now}
             try:
-                for cli_id, holders in engines.items():
+                for cli_id in order:
+                    holders = engines.get(cli_id, [])
                     mine = [record for account, record in holders if account["id"] == source["id"]]
-                    if not mine:
-                        continue
                     owner = self._owner(cli_id, journal)
                     # Already the target's: the source refuses its prompts, so only the copy left there closes.
                     leftover = owner in target_configs
                     if not leftover and owner not in (None, "moving", "unreadable") and owner not in source_configs:
                         continue  # Owned by a third account: not the source's to give away.
-                    reason = {"moving": "Relay is already moving it",
-                              "unreadable": "its handoff record couldn’t be read"}.get(owner)
                     record = catalog.get(cli_id) or {}
-                    for keys, why in self.EXCLUDED_KINDS:
-                        if not reason and any(record.get(key) for key in keys):
-                            reason = why
+                    reason = next((why for keys, why in self.EXCLUDED_KINDS if any(record.get(key) for key in keys)), None)
                     third = [account["label"] for account, _ in holders if account["id"] not in (source["id"], target["id"])]
                     if not reason and third:
                         reason = "it’s also open in %s" % third[0]
                     if not reason and any(r.get("entrypoint") != "claude-desktop" for r in mine):
                         reason = "it’s open in a terminal"
-                    # The target may be replying in a conversation it owns; that doesn't hold back its leftover.
-                    replying = mine if leftover else [r for _, r in holders]
-                    if not reason and any(r.get("status") != "idle" for r in replying):
-                        reason = "Claude is still replying"
-                    if not reason and cli_id == visible and source.get("unsentDraft"):
-                        reason = "it has unsent text"
-                    if not reason and cli_id == visible and source.get("backgroundWork"):
-                        reason = "its window shows background work"
-                    for engine in mine:
-                        reason = reason or describe_work(running_work(engine["pid"], cli_id))
                     if reason:
                         kept.append({"title": title(cli_id), "reason": reason})
                         continue
@@ -1223,56 +1218,85 @@ class DesktopStore(Store):
                     if not leftover:
                         atomic_json(self.root / "conversation-guards" / (cli_id + ".json"), claim)
                     try:
-                        fresh = [self._still_idle(engine) for engine in mine]
-                        problem = None if all(fresh) else "Claude started replying"
-                        for engine in fresh if not problem else []:
-                            problem = problem or describe_work(running_work(engine["pid"], cli_id))
-                        if problem:
+                        current = [self._engine_now(engine) for engine in mine]
+                        if any(engine is False for engine in current):
                             if not leftover:
                                 self._restore_guard(cli_id, previous)
-                            kept.append({"title": title(cli_id), "reason": problem})
+                            kept.append({"title": title(cli_id), "reason": "Claude restarted it"})
                             continue
-                        for engine in fresh:
+                        current = [engine for engine in current if engine]
+                        for engine in current:
                             os.kill(engine["pid"], signal.SIGTERM)
                     except BaseException:
                         if not leftover:
                             self._restore_guard(cli_id, previous)
                         raise
-                    started.append((cli_id, fresh, previous, not leftover))
+                    started.append((cli_id, current, previous, not leftover, any(r.get("status") != "idle" for r in mine)))
             finally:
                 # Every claimed conversation ends complete or restored, even when a later check failed.
                 deadline = time.monotonic() + self.STOP_SECONDS
-                while time.monotonic() < deadline and any(process_alive(e["pid"]) for _, fresh, _, _ in started for e in fresh):
+                while time.monotonic() < deadline and any(process_alive(e["pid"]) for _, current, *_ in started for e in current):
                     time.sleep(0.1)
-                for cli_id, fresh, previous, claimed in started:
-                    if any(process_alive(engine["pid"]) for engine in fresh):
+                for cli_id, current, previous, claimed, replying in started:
+                    if any(process_alive(engine["pid"]) for engine in current):
                         if claimed:
                             self._restore_guard(cli_id, previous)
                         kept.append({"title": title(cli_id), "reason": "it didn’t stop"})
-                    else:
-                        if claimed:
-                            atomic_json(self.root / "conversation-guards" / (cli_id + ".json"), done)
-                            pinned.add(cli_id)
-                        moved.append(title(cli_id))
+                        continue
+                    if claimed:
+                        atomic_json(self.root / "conversation-guards" / (cli_id + ".json"), done)
+                        pinned.add(cli_id)
+                    moved_ids.add(cli_id)
+                    moved.append(title(cli_id))
+                    if replying:
+                        paused.append(title(cli_id))
             # Earlier switches that left conversations with the source now name the target.
-            kept_ids = source_clis - pinned
+            kept_ids = set(order) - pinned
             for path in (self.root / "conversation-guards").glob("*.json"):
                 if path.stem in pinned or path.stem in kept_ids or self._owner(path.stem, {}) not in source_configs:
                     continue
                 atomic_json(path, done)
                 pinned.add(path.stem)
-            # An idle copy already open in the target may have loaded the conversation before the
-            # source's last turns. Stop it so the next prompt there starts from the transcript.
+            # A copy the target had open of these may have loaded them before their last turns, or be replying
+            # from that: stop it, so the next prompt there starts from the saved transcript.
+            stopping = []
             for cli_id in pinned:
                 for account, engine in engines.get(cli_id, []):
                     if account["id"] == target["id"] and engine.get("entrypoint") == "claude-desktop":
-                        fresh = self._still_idle(engine)
-                        if fresh and not describe_work(running_work(fresh["pid"], cli_id, tasks=False)):
-                            os.kill(fresh["pid"], signal.SIGTERM)
-            if journal.get("sessionId") in pinned:
+                        current = self._engine_now(engine)
+                        if current:
+                            os.kill(current["pid"], signal.SIGTERM)
+                            stopping.append(current)
+            deadline = time.monotonic() + self.STOP_SECONDS
+            while time.monotonic() < deadline and any(process_alive(engine["pid"]) for engine in stopping):
+                time.sleep(0.1)
+            native = None
+            if visible_cli in moved_ids:
+                # What the app opens in the target and checks its copy against.
+                existing = _records_for_cli(target, {visible_cli}).get(visible_cli)
+                native = existing.get("sessionId") if existing and not existing.get("isArchived") and \
+                    str(existing.get("sessionId", "")).startswith("local_") else "local_" + visible_cli
+                atomic_json(self.guard_path, dict(done, id=uuid.uuid4().hex, sessionId=visible_cli,
+                    nativeSessionId=native, sourceNativeSessionId=visible.get("sessionId"), cwd=visible.get("cwd"),
+                    model=visible.get("model"), effort=visible.get("effort"), permissionMode=visible.get("permissionMode"),
+                    bypassChosenInApp=visible.get("bypassChosenInApp") is True,
+                    targetAccountUuid=target.get("desktopAccountUuid"), completedAt=time.time()))
+            elif journal.get("sessionId") in pinned:
                 atomic_json(self.guard_path, dict(journal, **done))
-            self.mutate(lambda state: state.update(preferredAccountId=target["id"]))
-        return {"moved": sorted(moved), "kept": kept, "owners": len(pinned)}
+            limited = remaining(self.usages().get(target["id"], {}), time.time()) == 0
+
+            def finish(state):
+                state["preferredAccountId"] = target["id"]
+                if native:
+                    state["workspace"] = {"accountId": target["id"], "nativeSessionId": native,
+                                          "cliSessionId": visible_cli, "updatedAt": time.time()}
+                # Relay paused automatic switching after failed attempts; a switch that completes shows the cause
+                # is gone. A user's "off" stays off, and one into an account at its limit must not bounce back.
+                if state.get("automaticSwitchingPaused") and not limited:
+                    state.pop("automaticSwitchingPaused")
+                    state["automaticSwitching"] = True
+            self.mutate(finish)
+        return {"moved": sorted(moved), "paused": sorted(paused), "kept": kept, "owners": len(pinned)}
 
     def set_automatic(self, enabled, paused=False):
         if enabled and not self.state()["desktop"].get("handoffVerified"):
@@ -1288,7 +1312,7 @@ class DesktopStore(Store):
 
     def import_status(self, transaction_id):
         transaction = read_json(self.guard_path, {})
-        if transaction.get("id") != transaction_id or transaction.get("phase") != "preparing":
+        if transaction.get("id") != transaction_id or transaction.get("phase") not in {"preparing", "complete"}:
             raise RelayError("This handoff is no longer current.")
         target = self.account(transaction["target"])
         ready = False
@@ -1435,9 +1459,9 @@ def desktop_api(action, payload):
         return store.commit_handoff(payload["id"])
     elif action == "reload-blockers":
         return dict(store.snapshot(), reloadBlockers=store.reload_blockers(payload.get("id")))
-    elif action == "move-all":
-        result = store.move_all(payload.get("source"), payload.get("target"))
-        return dict(store.snapshot(), moveAll=result)
+    elif action == "switch":
+        result = store.switch_accounts(payload.get("source"), payload.get("target"))
+        return dict(store.snapshot(), switched=result)
     elif action == "import-status":
         return store.import_status(payload["id"])
     elif action == "cancel":
