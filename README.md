@@ -27,7 +27,7 @@ Version 0.1.3 fixes a prompt-guard deadlock when browsing the same mirrored conv
 4. Choose **Switch to [account]**. Relay stops every conversation in the current account, moves them all, then opens the conversation that was on screen in the other account with its effort and permission mode. It refreshes that copy through Claude’s native Reload action, so it shows the latest history.
 5. After the first switch, enable **Switch at usage limit**. It switches while Claude or Relay is in front, but not while you're typing a message on screen.
 
-Open activates a named account. Open by default sets the preference for a new workspace. The app shortcut returns to your actual current workspace, even if it contains a draft or the account has reached a limit. It does not move or resubmit work. Use an account's options → Move current conversation here for an explicit move. If a move is interrupted, use Return to the original account.
+Open activates a named account. Open by default sets the preference for a new workspace. The app shortcut returns to your actual current workspace, even if it contains a draft or the account has reached a limit. It does not move or resubmit work. Use an account's options → Switch here to move everything to that account.
 
 App-launch shortcuts should target **Claude Workspace.app**, kept beside **Claude Relay.app**. The launcher stays resident to handle repeated shortcuts and has no independent account or history. It forwards uncertain/cold launches to Relay's full resolver. Other launchers can open `claude-relay://open`; this fixed action accepts no prompt or command payload. Starting Relay at login, or with `--background`, keeps it in the menu bar.
 

@@ -59,13 +59,13 @@ Launch Palette's Right Command + C mapping targets the installed Claude Workspac
 
 `agent-memory` and `agent-memory-local` join the existing shared roots. `DesktopStore.audit_continuity` upgrades missing links and preserves conflicting directories. Conflicting profiles are excluded from automatic destinations. All 35 real project memory folders and both agent-memory roots passed file-identity checks and temporary cross-profile write/update tests.
 
-The account-pool selector supports later accounts, prefers fresh reported usage over unknown usage, and excludes exhausted, blocked, duplicate and conflicting profiles. Failed automatic destinations receive a two-minute cooldown. Busy SDKs, drafts and background work are typed wait conditions. Verified idle third-profile history observers do not block a move; terminal, busy and duplicate active writers still do.
+The account-pool selector supports later accounts, prefers fresh reported usage over unknown usage, and excludes exhausted, blocked, duplicate and conflicting profiles. Failed automatic destinations receive a two-minute cooldown. A switch stops busy engines and background work; only a draft typed on screen holds an automatic one. A conversation also open in a terminal, open in a third account, or whose engine Relay can't match to Claude's record stays where it is.
 
 See docs/Seamless-workspace.md for the continuity contract and docs/superpowers/plans/2026-11-19-seamless-workspace.md for the implementation plan. Preserve those distinctions: local shared memory is not cloud Chat memory, a hotkey focus is not a handoff, and saved monitor checkpoints are not running workers.
 
 ## Recovery — version 0.1.3
 
-The two idle copies of an unhanded mirrored conversation must not block each other. `history.conflicting_writer` verifies OS process start times, blocks on foreign busy writers, then permits the oldest verified idle engine. Explicit conversation ownership and handoff journals remain authoritative. Preparation can reuse an idle destination SDK for the exact session; active, terminal and duplicate writers remain disallowed.
+The two idle copies of an unhanded mirrored conversation must not block each other. `history.conflicting_writer` verifies OS process start times, blocks on foreign busy writers, then permits the oldest verified idle engine. Explicit conversation ownership and handoff journals remain authoritative, except that a switch's `preparing` claim outranks the journal of the last move. A switch stops every desktop copy the target had open of what it moves; terminal writers keep a conversation where it is.
 
 The user-reported Duolingo prompt block was recovered in the second account. Charles explicitly requested starting that blocked job; it was submitted there with the original request's approval-before-rescheduling condition. Do not resubmit it or restart either Claude app while its work runs. Automatic switching was restored after maintenance.
 

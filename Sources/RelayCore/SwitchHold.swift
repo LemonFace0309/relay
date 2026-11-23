@@ -42,6 +42,13 @@ public struct SwitchResult: Codable, Sendable, Equatable {
     public var moved: [String]
     public var paused: [String]
     public var kept: [KeptConversation]
+    /// The journal entry of the conversation this switch moved from the screen; nil when it moved none.
+    public var opened: String?
+
+    /// After the move, a problem opening its copy in the other account: everything has moved regardless.
+    public static func reopenFailed(target: String, title: String?) -> String {
+        "Everything moved to \(target). Open \(title.map { "“\($0)”" } ?? "the conversation") there from its sidebar."
+    }
 
     public func toast(target: String) -> String {
         switch moved.count {

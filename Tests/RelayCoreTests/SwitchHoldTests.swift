@@ -95,3 +95,15 @@ private func switched(_ json: String) throws -> SwitchResult {
     #expect(snapshot.switched?.paused == ["A"])
     #expect(snapshot.switched?.kept.first?.reason == "it runs on another machine")
 }
+
+@Test func switchNamesTheConversationItOpensThisTime() throws {
+    #expect(try switched(#"{"moved":["A"],"paused":[],"kept":[],"opened":"j1"}"#).opened == "j1")
+    #expect(try switched(#"{"moved":[],"paused":[],"kept":[],"opened":null}"#).opened == nil)
+}
+
+@Test func aProblemAfterTheMoveSaysEverythingMoved() {
+    #expect(SwitchResult.reopenFailed(target: "c597liu", title: "Share workout")
+            == "Everything moved to c597liu. Open “Share workout” there from its sidebar.")
+    #expect(SwitchResult.reopenFailed(target: "c597liu", title: nil)
+            == "Everything moved to c597liu. Open the conversation there from its sidebar.")
+}

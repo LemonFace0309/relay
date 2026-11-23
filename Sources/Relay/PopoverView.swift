@@ -38,7 +38,7 @@ struct PopoverView: View {
                                 .labelsHidden().toggleStyle(.switch).controlSize(.small)
                                 .disabled(model.isBusy || !model.desktopVerified)
                         }
-                        .help(model.desktopVerified ? "Waits for the open local conversation to finish its turn before switching" : "Complete one switch below to enable automatic switching")
+                        .help(model.desktopVerified ? "Switches every conversation when this account reaches its limit. Replies in progress stop; it waits only while you’re typing." : "Complete one switch below to enable automatic switching")
                         if snapshot.automaticSwitchingPaused == true && !snapshot.automaticSwitching {
                             Text("Paused after failed switches. It turns back on after your next successful switch to an account with usage left.")
                                 .font(.system(size: 11)).foregroundStyle(.secondary)

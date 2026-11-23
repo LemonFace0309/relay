@@ -10,7 +10,7 @@ Foreground observations persist a minimal workspace pointer. Background polls ca
 
 Every Desktop profile shares the canonical projects tree, user instructions, skills, plans and file history, including project memory and both agent-memory roots. Audits repair absent links but retain independent conflicting data. These are shared files, not periodic memory copies. The live audit verified 35 project memory directories and write/read/update continuity across both real profiles. Cloud-account memory and already-loaded model context remain distinct.
 
-Account-pool selection is independent of account count. It skips known limits, blocked/duplicate accounts and memory conflicts, ranks fresh reported usage before unknown reports, and cools failed destinations for 120 seconds. A busy source is a typed wait condition. Additional verified idle Desktop history observers are retained and protected by the prompt guard; they are not retired or treated as terminal writers.
+Account-pool selection is independent of account count. It skips known limits, blocked/duplicate accounts and memory conflicts, ranks fresh reported usage before unknown reports, and cools failed destinations for 120 seconds. A switch stops a busy source rather than waiting for it; only a draft typed on screen holds an automatic one.
 
 ## Verified
 
@@ -34,7 +34,7 @@ Native records are cached by device, inode, size, mtime and ctime so unchanged h
 
 The native manager loads the catalog at app startup. Pending additions expose **Reload shared history…** in that account's options. Open remains a plain account activation. Reload requests normal native Quit, waits for termination, reopens that exact account, and resumes its selected CLI conversation. It never force-quits. Original active work is not restarted merely because a new record was mirrored.
 
-The prompt guard prevents concurrent writes through mirrored profiles. Before an explicit handoff, two idle native engines choose the oldest verified process as owner rather than blocking each other. A foreign busy engine always blocks a competing prompt. PID start times are verified against the OS, so stale records for reused PIDs do not claim ownership. Normal Relay handoffs retain their stricter transaction and process identity checks and assign an explicit owner.
+The prompt guard prevents concurrent writes through mirrored profiles. Before an explicit handoff, two idle native engines choose the oldest verified process as owner rather than blocking each other. A foreign busy engine always blocks a competing prompt. PID start times are verified against the OS, so stale records for reused PIDs do not claim ownership. A switch claims each conversation before it looks for engines, stops only engines whose process it can match to Claude's record, and assigns an explicit owner.
 
 All 48 historical content-calendar check-ins were archived through Claude's native Archive action in both accounts on 19 November 2026. The original hourly schedule was already disabled and remains disabled. The second account's sidebar had shown these as ordinary chats because the earlier projection omitted their scheduled-run provenance; version 0.1.3 corrects that projection.
 
@@ -52,9 +52,9 @@ Existing native view IDs may differ from CLI UUIDs; lookup uses the exact CLI UU
 
 After focusing the destination’s Prompt control, native View → Reload refreshes the renderer. This avoids a focused Browser pane intercepting Reload and makes an already-open view read the updated on-disk history. Electron queues Reload: the old page can appear ready before unloading. Relay waits for the native web area's identity to change and for the expected conversation, enabled Model control and empty Prompt to return. It does not restart the app or unrelated engines.
 
-Model, effort, permission mode, cwd, target identity and all live writers are checked before stopping the exact original idle engine. The process start time protects against PID reuse. A completed journal permits prompts only from the destination config root. Interrupted/cancelled moves return to the source.
+A switch stops every engine the source's app runs for a conversation, mid-reply ones included, after checking the process start time and binary against Claude's record (PID reuse). A completed record permits prompts only from the destination config root. A conversation whose engine won't stop or can't be checked returns to the source.
 
-An existing idle destination SDK can be reused for its exact conversation even before a handoff journal exists. Active destination work, terminal writers and duplicate destination engines still block preparation.
+Copies the destination had open of what moved are stopped whatever they were doing, so its next prompt starts from the saved transcript. Terminal writers keep the conversation where it is.
 
 ## Version and lifecycle limits
 

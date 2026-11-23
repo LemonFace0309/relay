@@ -393,15 +393,6 @@ final class AppModel: ObservableObject {
 
     /// Restart `account`'s Claude app when it hasn't listed newer shared history and nothing
     /// runs in it. Returns the reopened account, or nil when it was left alone.
-    private func loadNewerHistory(_ account: Account, resume: Bool) async -> Account? {
-        guard let current = snapshot?.accounts.first(where: { $0.id == account.id }),
-              current.historyPendingReload == true,
-              let check = try? JSONSerialization.data(withJSONObject: ["id": account.id]),
-              let blockers = try? await bridge.request("desktop-reload-blockers", payload: check).reloadBlockers,
-              blockers.isEmpty else { return nil }
-        return try? await relaunch(current, resume: resume)
-    }
-
     func chooseProject() {
         requestWorkspaceOpen()
     }
@@ -585,12 +576,16 @@ final class AppModel: ObservableObject {
             automaticFailures = 0
             rejectedDestinations = [:]
             var reopenIssue: String?
-            if let journal = snapshot?.handoff, journal.phase == "complete", journal.source == source.id,
-               journal.target == target.id {
+            // Only the conversation this switch moved: the journal can still name one from an earlier switch.
+            if let opened = switched?.opened, let journal = snapshot?.handoff, journal.id == opened {
                 do {
                     try await openMoved(journal, in: destination, pid: pid, label: target.label, title: source.selectedTitle)
+                } catch let issue as ReopenIssue {
+                    reopenIssue = issue.message
                 } catch {
-                    reopenIssue = error.localizedDescription
+                    // Messages from the window helpers describe the old flow ("kept open"); the move has happened.
+                    Self.handoffLogger.error("opening the moved conversation failed: \(error.localizedDescription, privacy: .public)")
+                    reopenIssue = SwitchResult.reopenFailed(target: target.label, title: source.selectedTitle)
                 }
                 await readUsage(destination)
                 if let verified = try? await bridge.request("desktop-verified") { snapshot = verified }
@@ -618,6 +613,9 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// What to tell you when the conversation that moved couldn't be opened or repaired in its new account.
+    private struct ReopenIssue: Error { let message: String }
+
     /// Open the conversation that was on screen in the account it moved to, then put back the effort and
     /// permission mode Claude's import drops.
     private func openMoved(_ journal: DesktopHandoff, in destination: Account, pid: Int32, label: String,
@@ -635,7 +633,7 @@ final class AppModel: ObservableObject {
                 break
             }
         }
-        guard imported else { throw BridgeError.message("Everything moved to \(label). Open \(place) there from its sidebar.") }
+        guard imported else { throw ReopenIssue(message: SwitchResult.reopenFailed(target: label, title: title)) }
         handoffStatus = "Refreshing saved history…"
         try await desktopAccess.refreshConversation(destination, sessionID: journal.nativeSessionId)
         var refreshed = false
@@ -644,7 +642,7 @@ final class AppModel: ObservableObject {
             let observation = await desktopAccess.observe([destination]).first
             if observation?.sessionId == journal.nativeSessionId, observation?.hasDraft != nil { refreshed = true; break }
         }
-        guard refreshed else { throw BridgeError.message("Everything moved to \(label). Claude is still loading \(place) there.") }
+        guard refreshed else { throw ReopenIssue(message: "Everything moved to \(label). Claude is still loading \(place) there.") }
         let check = try await bridge.request("desktop-import-status", payload: status)
         snapshot = check
         if check.handoff?.settingsReady != true {
@@ -672,9 +670,9 @@ final class AppModel: ObservableObject {
             try await Task.sleep(for: .milliseconds(200))
         }
         if SettingsRepair.needsPermissionMode(mismatch) {
-            throw BridgeError.message(SettingsRepair.permissionMessage(mode: journal.permissionMode, target: label, title: title))
+            throw ReopenIssue(message: SettingsRepair.permissionMessage(mode: journal.permissionMode, target: label, title: title))
         }
-        throw BridgeError.message("Everything moved to \(label). Check the effort level of \(place) there.")
+        throw ReopenIssue(message: "Everything moved to \(label). Check the effort level of \(place) there.")
     }
 
     private func openTerminal(_ args: [String]) {

@@ -104,7 +104,7 @@ def main():
             print(json.dumps({"ok": True, "data": data}, ensure_ascii=False, allow_nan=False))
         except (RelayError, OSError, ValueError, subprocess.TimeoutExpired) as error:
             print(json.dumps({"ok": False, "retryable": getattr(error, "retryable", False), "error": str(error) if isinstance(error, RelayError)
-                              else "The desktop operation did not finish. Your conversations were kept."}))
+                              else "The desktop operation did not finish. Refresh Relay to see where your conversations are."}))
         return 0
     if command in {"hook", "statusline"}:
         from hooks import input_json, handle_event, handle_statusline
