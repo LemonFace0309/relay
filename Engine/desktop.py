@@ -219,18 +219,6 @@ def _work_issue(account, cli_id, pid, *, title_account=None, tasks=True):
         place, description, label)
 
 
-def _remote_reason(record):
-    """Why Move all leaves a conversation open, from Claude's own Remote Control flags for it.
-
-    These flags only ever keep a conversation open; they never prove Remote Control is off.
-    """
-    if record.get("steeredByRemoteClient") is True:
-        return "a phone is using it through Remote Control"
-    if record.get("remoteControlUserEnabled") is True:
-        return "its Remote Control is on"
-    return None
-
-
 def _conversation_title(account, session_id):
     """The name Claude's sidebar shows: the title, or the folder of an untitled chat."""
     if not isinstance(session_id, str) or not session_id.startswith("local_"):
@@ -877,9 +865,6 @@ class DesktopStore(Store):
         source, target = self.account(source_id), self.account(target_id)
         if not source or not target or source_id == target_id or not target.get("loggedIn") or target.get("duplicateOf"):
             raise RelayError("Connect a different Claude subscription before switching.")
-        if self.state().get("remoteAccess", {}).get("version") == 1:
-            from remote_access import assert_handoff_safe
-            assert_handoff_safe(self, source)
         for account in (source, target):
             if account.get('toolSetupIssue') or account.get('remoteSetupIssue'):
                 raise RelayError('Finish workspace setup for %s in Relay Settings before switching.' % account['label'])
@@ -973,11 +958,8 @@ class DesktopStore(Store):
             issue = _moving_draft_issue(source, target, transaction["sessionId"])
             if issue:
                 raise RelayError(issue + " Both accounts were kept open.", retryable=True)
-            if self.state().get('remoteAccess', {}).get('version') == 1:
-                if not source or source.get('selectedSessionId') != transaction.get('sourceNativeSessionId'):
-                    raise RelayError('The source conversation changed during handoff. No process was stopped.', retryable=True)
-                from remote_access import assert_handoff_safe
-                assert_handoff_safe(self, source)
+            # Remote Control never holds up a move (Charles, 23 Nov 2026), so neither the screen's Remote Control
+            # reading nor what the source window shows now is checked here.
             records = Path(target["desktopProfileDir"]) / "claude-code-sessions" / target["desktopAccountUuid"]
             imported = [read_json(p, {}) for p in records.glob("*/" + transaction["nativeSessionId"] + ".json")]
             imported = [r for r in imported if r.get("cliSessionId") == transaction["sessionId"]]
@@ -1004,8 +986,6 @@ class DesktopStore(Store):
                     capture_output=True, text=True, timeout=3).stdout.strip()
                 if not command.lower().endswith("/claude"):
                     raise RelayError("The source process identity could not be verified. No process was stopped.")
-                if self.state().get('remoteAccess', {}).get('version') == 1:
-                    assert_handoff_safe(self, source)
                 # A command can start after the checks above; this is the last look before stopping.
                 issue = _work_issue(source, transaction["sessionId"], process["pid"])
                 if issue:
@@ -1179,12 +1159,7 @@ class DesktopStore(Store):
             if version and not desktop_version_supported(version):
                 raise RelayError("Claude %s in %s hasn’t been checked with Relay yet, so moves are paused until Relay "
                                  "is updated." % (version, account["label"]))
-        if self.state().get("remoteAccess", {}).get("version") == 1:
-            from remote_access import assert_handoff_safe, switch_readable
-            # Where Claude shows a switch per conversation, Relay can read only the one on screen,
-            # which is rarely one this stops; each conversation's own flags decide below instead.
-            if not switch_readable(source):
-                assert_handoff_safe(self, source)
+        # Remote Control never holds up a move (Charles, 23 Nov 2026): "I just simply want all conversations moved."
         with locked(self.root / "handoff.lock"):
             journal = read_json(self.guard_path, {})
             if journal.get("phase") == "preparing":
@@ -1205,8 +1180,6 @@ class DesktopStore(Store):
                 for record in self._desktop_engines(account["configDir"]):
                     engines.setdefault(record["sessionId"], []).append((account, record))
             visible = _selected_cli(source)
-            from remote_access import on_screen_state
-            screen = on_screen_state(source)
             moved, kept, started, pinned = [], [], [], set()
             now = time.time()
             claim = {"phase": "preparing", "source": source["id"], "target": target["id"], "movedAt": now}
@@ -1241,9 +1214,6 @@ class DesktopStore(Store):
                         reason = "it has unsent text"
                     if not reason and cli_id == visible and source.get("backgroundWork"):
                         reason = "its window shows background work"
-                    if not reason and cli_id == visible and screen in {"connected", "connecting"}:
-                        reason = "its Remote Control is connected"
-                    reason = reason or _remote_reason(record)
                     for engine in mine:
                         reason = reason or describe_work(running_work(engine["pid"], cli_id))
                     if reason:
@@ -1295,12 +1265,8 @@ class DesktopStore(Store):
                 atomic_json(path, done)
                 pinned.add(path.stem)
             # An idle copy already open in the target may have loaded the conversation before the
-            # source's last turns. Stop it so the next prompt there starts from the transcript,
-            # unless Claude says a phone can reach it there.
-            target_catalog = self._catalog(target)
+            # source's last turns. Stop it so the next prompt there starts from the transcript.
             for cli_id in pinned:
-                if _remote_reason(target_catalog.get(cli_id) or {}):
-                    continue
                 for account, engine in engines.get(cli_id, []):
                     if account["id"] == target["id"] and engine.get("entrypoint") == "claude-desktop":
                         fresh = self._still_idle(engine)

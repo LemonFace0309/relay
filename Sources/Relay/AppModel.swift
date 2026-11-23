@@ -709,15 +709,19 @@ final class AppModel: ObservableObject {
                     throw BridgeError.message("Open the source Code conversation before switching accounts.")
                 }
                 sourceNativeID = nativeID
-                // Claude 6.28899.x hides this switch; the engine checks its Remote Control log instead.
+                // Remote Control never holds up a move (Charles, 23 Nov 2026). Where Claude shows that the
+                // switch is on, Relay turns it off here and back on in the destination; otherwise it leaves it.
                 reconnectRemote = source.readsRemoteControlSwitch
-                    ? try await desktopAccess.remoteControlState(source, sessionID: nativeID) : false
+                    ? ((try? await desktopAccess.remoteControlState(source, sessionID: nativeID)) ?? false) : false
                 if reconnectRemote {
                     handoffStatus = "Reconnecting Remote Control…"
-                    disconnectedRemote = true
-                    try await desktopAccess.setRemoteControl(source, sessionID: nativeID, enabled: false)
+                    if (try? await desktopAccess.setRemoteControl(source, sessionID: nativeID, enabled: false)) != nil {
+                        disconnectedRemote = true
+                    } else {
+                        reconnectRemote = false
+                    }
                 }
-                try await recordHandoffObservation([source, destination])
+                try? await recordHandoffObservation([source, destination])
             }
             if snapshot?.accounts.first(where: { $0.id == target.id })?.historyPendingReload == true {
                 if snapshot?.remoteAccess == nil {
@@ -781,9 +785,9 @@ final class AppModel: ObservableObject {
                 // Only this guarded, idle destination SDK is refreshed. Other
                 // conversations and both Claude applications keep running.
                 if destination.readsRemoteControlSwitch {
-                    try await desktopAccess.setRemoteControl(destination, sessionID: transaction.nativeSessionId, enabled: false)
+                    _ = try? await desktopAccess.setRemoteControl(destination, sessionID: transaction.nativeSessionId, enabled: false)
                 }
-                try await recordHandoffObservation([source, destination])
+                try? await recordHandoffObservation([source, destination])
                 let refresh = try JSONSerialization.data(withJSONObject: ["id": transaction.id])
                 snapshot = try await bridge.request("desktop-refresh-target-tools", payload: refresh)
                 try DesktopAccess.open(URL(string: "claude://resume?session=" + transaction.sessionId)!, in: pid)
@@ -842,14 +846,7 @@ final class AppModel: ObservableObject {
             if cancelRequested { throw CancellationError() }
             canCancelHandoff = false
             handoffStatus = "Finishing the switch…"
-            if snapshot?.remoteAccess != nil {
-                guard let sourceNativeID else { throw BridgeError.message("The original conversation changed during the switch.") }
-                if source.readsRemoteControlSwitch,
-                   try await desktopAccess.remoteControlState(source, sessionID: sourceNativeID) != false {
-                    throw BridgeError.waiting("Remote Control reconnected in the source account. Relay kept it open.")
-                }
-                try await recordHandoffObservation([source, destination])
-            }
+            if snapshot?.remoteAccess != nil { try? await recordHandoffObservation([source, destination]) }
             let commit = try JSONSerialization.data(withJSONObject: ["id": transaction.id])
             snapshot = try await bridge.request("desktop-commit", payload: commit)
             // Ownership is committed. A later preference/connection error must
@@ -859,12 +856,9 @@ final class AppModel: ObservableObject {
             activeAccountID = target.id
             do { snapshot = try await bridge.request("desktop-verified") }
             catch { self.error = "The conversation moved to \(target.label). Refresh Relay to finish verifying automatic switching." }
-            if sourceNativeID != nil, destination.readsRemoteControlSwitch {
-                do {
-                    try await desktopAccess.setRemoteControl(destination, sessionID: transaction.nativeSessionId, enabled: reconnectRemote)
-                } catch {
-                    self.error = "The conversation moved to \(target.label). Review Remote Control in that Claude window to restore this conversation’s setting."
-                }
+            if reconnectRemote, destination.readsRemoteControlSwitch {
+                // Best effort: turn it back on where it was on, so a phone can follow.
+                _ = try? await desktopAccess.setRemoteControl(destination, sessionID: transaction.nativeSessionId, enabled: true)
             }
             disconnectedRemote = false
             automaticFailures = 0
@@ -897,14 +891,9 @@ final class AppModel: ObservableObject {
                 disconnectedRemote = false
                 activeAccountID = target.id
                 self.error = "The conversation moved to \(target.label). Refresh Relay to finish verifying the switch."
-                if let destination = recovered?.accounts.first(where: { $0.id == target.id }),
-                   destination.readsRemoteControlSwitch,
-                   let journal = recovered?.handoff, sourceNativeID != nil {
-                    do {
-                        try await desktopAccess.setRemoteControl(destination, sessionID: journal.nativeSessionId, enabled: reconnectRemote)
-                    } catch {
-                        self.error = "The conversation moved to \(target.label). Review Remote Control in that Claude window."
-                    }
+                if reconnectRemote, let destination = recovered?.accounts.first(where: { $0.id == target.id }),
+                   destination.readsRemoteControlSwitch, let journal = recovered?.handoff {
+                    _ = try? await desktopAccess.setRemoteControl(destination, sessionID: journal.nativeSessionId, enabled: true)
                 }
                 automaticFailures = 0
                 rejectedDestinations = [:]
@@ -985,10 +974,9 @@ final class AppModel: ObservableObject {
                 }
                 activeAccountID = accountID
                 closePopover?()
-                if let restore = recovered.handoff?.sourceRemoteWasEnabled, account.readsRemoteControlSwitch,
+                if recovered.handoff?.sourceRemoteWasEnabled == true, account.readsRemoteControlSwitch,
                    let sessionID = owner == .source ? recovered.handoff?.sourceNativeSessionId : recovered.handoff?.nativeSessionId {
-                    do { try await desktopAccess.setRemoteControl(account, sessionID: sessionID, enabled: restore) }
-                    catch { self.error = "Returned to \(account.label). Review Remote Control in the saved conversation." }
+                    _ = try? await desktopAccess.setRemoteControl(account, sessionID: sessionID, enabled: true)
                 }
                 showToast("Continue in \(account.label)")
             } catch { self.error = error.localizedDescription }

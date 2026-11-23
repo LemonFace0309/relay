@@ -99,7 +99,8 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(caught.exception.retryable)
         self.assertFalse(self.store.guard_path.exists())
 
-    def test_remote_switch_must_still_be_off_at_commit(self):
+    def test_a_conversation_with_remote_control_on_still_moves(self):
+        # Charles, 23 Nov 2026: Remote Control must never hold up a move, even with a phone attached.
         import remote_access
         transaction = self.prepare()
         self.import_target_fixture(transaction)
@@ -107,12 +108,18 @@ class DesktopTests(unittest.TestCase):
         self.store.mutate(lambda s: s['accounts'][0].update(desktopPid=os.getpid(), desktopObserved=True))
         remote_access.record_observation(self.store, 'default', session_id=self.native_id,
             pid=os.getpid(), enabled=True)
-        with patch('desktop.os.kill') as killing:
-            with self.assertRaises(RelayError) as caught:
-                self.store.commit_handoff(transaction['id'])
-        self.assertTrue(caught.exception.retryable)
-        self.assertFalse(any(call.args[1] == 15 for call in killing.call_args_list))
-        self.assertEqual(read_json(self.store.guard_path)['phase'], 'preparing')
+        self.assertEqual(self.store.commit_handoff(transaction['id'])['handoff']['phase'], 'complete')
+
+    def test_a_switch_goes_ahead_where_claude_hides_the_remote_control_state(self):
+        # c597liu's Claude shows the switch without saying whether it's on; every switch from it failed.
+        from remote_access import VERIFIED_DESKTOP_VERSIONS
+        version = sorted(VERIFIED_DESKTOP_VERSIONS)[0]
+        self.store.mutate(lambda s: s.update(remoteAccess={'version': 1, 'enabled': True}))
+        self.store.mutate(lambda s: [a.update(desktopVersion=version, desktopPid=os.getpid(), desktopObserved=True)
+                                     for a in s['accounts'] if a['id'] == 'default'])
+        with patch.object(self.store, 'live_cli', return_value=None):
+            self.store.preflight_handoff('default', self.target['id'])
+        self.assertEqual(self.commit_a_move()['phase'], 'complete')
 
     def fake_engine(self, cli_id=None, status="idle", entrypoint="claude-desktop"):
         """A real process whose command ends in /claude, shaped like Claude Code's session record.
@@ -335,7 +342,8 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(result["moved"], ["Already moved"])
         self.assertEqual(result["kept"], [{"title": "Still building", "reason": "a command running in the background"}])
 
-    def test_move_all_keeps_conversations_with_remote_control_on(self):
+    def test_move_all_moves_conversations_with_remote_control_on(self):
+        # Charles, 23 Nov 2026: "Idc if it's active on my phone atm. I just simply want all conversations moved."
         from storage import process_alive
         steered = self.saved_conversation("Phone driving", steeredByRemoteClient=True)
         enabled = self.saved_conversation("Remote on", remoteControlUserEnabled=True)
@@ -343,16 +351,11 @@ class DesktopTests(unittest.TestCase):
         engines = {cli_id: self.engine_in(self.default, cli_id) for cli_id in (steered, enabled, plain)}
         with patch("desktop.running_work", return_value=self.IDLE):
             result = self.store.move_all("default", self.target["id"])
-        self.assertEqual(result["moved"], ["Plain"])
-        self.assertEqual({k["title"]: k["reason"] for k in result["kept"]},
-                         {"Phone driving": "a phone is using it through Remote Control",
-                          "Remote on": "its Remote Control is on"})
-        self.assertTrue(process_alive(engines[steered]["pid"]) and process_alive(engines[enabled]["pid"]))
-        self.assertFalse(process_alive(engines[plain]["pid"]))
-        for cli_id in (steered, enabled):
-            self.assertFalse((self.store.root / "conversation-guards" / (cli_id + ".json")).exists())
+        self.assertEqual(result["moved"], ["Phone driving", "Plain", "Remote on"])
+        self.assertEqual(result["kept"], [])
+        self.assertFalse(any(process_alive(engine["pid"]) for engine in engines.values()))
 
-    def test_move_all_leaves_a_destination_copy_a_phone_is_using(self):
+    def test_move_all_stops_a_stale_destination_copy_a_phone_is_using(self):
         from storage import process_alive
         shared = self.saved_conversation("Shared")
         source = self.engine_in(self.default, shared)
@@ -364,7 +367,7 @@ class DesktopTests(unittest.TestCase):
         with patch("desktop.running_work", return_value=self.IDLE):
             self.store.move_all("default", self.target["id"])
         self.assertFalse(process_alive(source["pid"]))
-        self.assertTrue(process_alive(phone["pid"]))
+        self.assertFalse(process_alive(phone["pid"]))
 
     def test_move_all_stops_destination_copies_of_conversations_it_reassigns(self):
         from storage import process_alive
@@ -377,7 +380,7 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(read_json(path)["permittedConfig"], self.target["configDir"])
         self.assertFalse(process_alive(stale["pid"]))
 
-    def test_move_all_keeps_the_conversation_on_screen_while_its_remote_control_is_connected(self):
+    def test_move_all_moves_the_conversation_on_screen_even_with_remote_control_connected(self):
         from storage import process_alive
         import remote_access
         version = sorted(remote_access.VERIFIED_DESKTOP_VERSIONS)[0]
@@ -388,9 +391,9 @@ class DesktopTests(unittest.TestCase):
         remote_access.record_observation(self.store, "default", session_id=self.native_id, pid=os.getpid(), enabled=True)
         with patch("desktop.running_work", return_value=self.IDLE):
             result = self.store.move_all("default", self.target["id"])
-        self.assertTrue(process_alive(on_screen["pid"]))
+        self.assertFalse(process_alive(on_screen["pid"]))
         self.assertFalse(process_alive(other["pid"]))
-        self.assertEqual([k["reason"] for k in result["kept"]], ["its Remote Control is connected"])
+        self.assertEqual(result["kept"], [])
 
     def test_move_all_needs_no_on_screen_switch_reading_where_claude_shows_the_switch(self):
         from storage import process_alive
@@ -436,16 +439,15 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(process_alive(engine["pid"]))
         self.assertIn("worktree", result["kept"][0]["reason"])
 
-    def test_move_all_waits_when_a_phone_may_be_connected(self):
+    def test_move_all_never_waits_on_remote_control(self):
         from storage import process_alive
         engine = self.engine_in(self.default, self.saved_conversation("Phone"))
         self.store.mutate(lambda s: s.update(remoteAccess={"version": 1, "enabled": True}))
         with patch("remote_access.assert_handoff_safe", side_effect=RelayError("A phone is connected.", retryable=True)), \
                 patch("desktop.running_work", return_value=self.IDLE):
-            with self.assertRaises(RelayError) as caught:
-                self.store.move_all("default", self.target["id"])
-        self.assertTrue(caught.exception.retryable)
-        self.assertTrue(process_alive(engine["pid"]))
+            result = self.store.move_all("default", self.target["id"])
+        self.assertEqual(result["moved"], ["Phone"])
+        self.assertFalse(process_alive(engine["pid"]))
 
     def test_move_all_waits_for_relay_to_check_a_new_claude_version(self):
         from storage import process_alive
@@ -591,18 +593,15 @@ class DesktopTests(unittest.TestCase):
         atomic_json(destination, record)
         self.assertEqual(self.store.import_status(transaction["id"])["handoff"]["settingsMismatch"], ["permissionMode"])
 
-    def test_remote_observation_is_invalid_after_source_selection_changes(self):
-        import remote_access
+    def test_a_switch_completes_after_the_source_window_moves_on_to_another_conversation(self):
+        # The move is of the conversation the switch started with; what the window shows later doesn't matter
+        # now that no Remote Control reading of the screen is needed.
         transaction = self.prepare()
         self.import_target_fixture(transaction)
         self.store.mutate(lambda s: s.update(remoteAccess={'version': 1, 'enabled': True}))
         self.store.mutate(lambda s: s['accounts'][0].update(desktopPid=os.getpid(), desktopObserved=True,
             selectedSessionId='local_' + str(uuid.uuid4())))
-        account = self.store.account('default')
-        remote_access.record_observation(self.store, 'default', session_id=account['selectedSessionId'],
-            pid=os.getpid(), enabled=False)
-        with self.assertRaises(RelayError):
-            self.store.commit_handoff(transaction['id'])
+        self.assertEqual(self.store.commit_handoff(transaction['id'])['handoff']['phase'], 'complete')
 
     def test_guard_uses_an_immutable_helper_outside_the_application_bundle(self):
         import shlex
