@@ -19,7 +19,6 @@ import time
 import uuid
 
 from storage import RelayError, atomic_json, identifier, locked, read_json
-from remote_access import assert_handoff_safe
 
 
 MAX_RUNTIME_RECORDS = 4096
@@ -253,7 +252,6 @@ def refresh_target(store, transaction_id):
         if transaction.get("id") != transaction_id or transaction.get("phase") != "preparing":
             raise _failure("This handoff is no longer current. No session was stopped.")
         target, accounts, session = _scope(store, transaction, selection=True)
-        assert_handoff_safe(store, target)
         configured = _configuration(target, transaction, captured=transaction.get("targetToolsNeedRefresh") is True)
         if transaction.get("targetToolsNeedRefresh") is not True or configured is None:
             return transaction
@@ -262,7 +260,7 @@ def refresh_target(store, transaction_id):
             return transaction
         if transaction.get("targetToolsRefresh") is not None:
             raise _failure("The destination is still loading the updated tools. Relay kept the source conversation open; wait for the destination session, then retry.")
-        # Repeat metadata, selection, generation, Remote OFF, and kernel identity
+        # Repeat metadata, selection, generation, and kernel identity
         # checks immediately before the one permitted signal.
         current = read_json(path, {})
         if current != transaction:
@@ -275,7 +273,6 @@ def refresh_target(store, transaction_id):
         with locked(Path(store.state_lock)):
             target, _, _ = _scope(store, current, selection=True)
             _configuration(target, current, captured=True)
-            assert_handoff_safe(store, target)
             if not _same_process(process, _process(process["pid"])):
                 raise _failure("The destination SDK changed before refresh. No session was stopped.")
             started = time.time()

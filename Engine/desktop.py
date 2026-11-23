@@ -156,14 +156,39 @@ def _title_for_cli(account, cli_id):
                     continue
                 if isinstance(record, dict) and record.get("cliSessionId") == cli_id:
                     return _conversation_title(account, session_id)
+    record = _records_for_cli(account, {cli_id}).get(cli_id)
+    return _conversation_title(account, record.get("sessionId")) if record else None
+
+
+_CLI_SESSION_KEY = re.compile(rb'"cliSessionId"\s*:\s*"([^"\\]*)"')
+
+
+def _records_for_cli(account, wanted):
+    """The account's saved conversation records for the wanted CLI sessions, by CLI session."""
+    records = {}
+    if not wanted or not account or not account.get("desktopProfileDir") or not account.get("desktopAccountUuid"):
+        return records
+    root = Path(account["desktopProfileDir"]) / "claude-code-sessions" / account["desktopAccountUuid"]
     for path in root.glob("*/local_*.json"):
+        # Records run to hundreds of KB, and each names its own CLI session near the top. With only the
+        # opening brace before it, the key is top-level, so an unwanted record is skipped unparsed.
+        try:
+            with path.open("rb") as stream:
+                head = stream.read(4096)
+        except OSError:
+            continue
+        key = _CLI_SESSION_KEY.search(head)
+        if key and head.count(b"{", 0, key.start()) == 1 and b"[" not in head[:key.start()] \
+                and key.group(1).decode("utf-8", "replace") not in wanted:
+            continue
         try:
             record = read_json(path, {})
         except RelayError:
             continue
-        if isinstance(record, dict) and record.get("cliSessionId") == cli_id:
-            return _conversation_title(account, record.get("sessionId"))
-    return None
+        cli_id = record.get("cliSessionId") if isinstance(record, dict) else None
+        if isinstance(cli_id, str) and cli_id in wanted:
+            records.setdefault(cli_id, record)
+    return records
 
 
 def _selected_cli(account):
@@ -174,7 +199,10 @@ def _selected_cli(account):
         return None
     root = Path(account["desktopProfileDir"]) / "claude-code-sessions" / account["desktopAccountUuid"]
     for path in root.glob("*/" + session_id + ".json"):
-        record = read_json(path, {})
+        try:
+            record = read_json(path, {})
+        except RelayError:
+            continue
         if isinstance(record, dict):
             return record.get("cliSessionId")
     return None
@@ -311,28 +339,17 @@ def _settled_or_unchanged(entry, before):
 
 # Claude Code 2.1.330's provenance log: which tool call, reply or notice produced what. Each record
 # names its item; an engine stopped while idle re-flushes records about items already in the history.
-_DATA_FLOW_FIELDS = {"event_id": str, "tool_use_id": str, "response_id": str, "tool_name": str, "mcp_tool_name": str,
-                     "mark_sent_by": str, "listed": list, "touched": dict, "server": dict, "source": dict,
-                     "no_message": bool}
+_DATA_FLOW_RECORD = {"event_id": (str,), "tool_use_id": (str,), "response_id": (str,), "tool_name": (str,),
+                     "mcp_tool_name": (str,), "mark_sent_by": (str,), "listed": (list,), "touched": (dict,),
+                     "server": (dict,), "source": (dict,), "no_message": (bool,)}
 _DATA_FLOW_ITEMS = ("event_id", "tool_use_id", "response_id")
 
 
 def _data_flow_shaped(row):
-    if type(row.get("v")) is not int or ("snapshot" in row and type(row["snapshot"]) is not bool):
-        return False
     records = row.get("records")
-    if not isinstance(records, list):
-        return False
-    for record in records:
-        if not isinstance(record, dict) or set(record) - set(_DATA_FLOW_FIELDS):
-            return False
-        if any(type(value) is not _DATA_FLOW_FIELDS[key] for key, value in record.items()):
-            return False
-        if not any(key in record for key in _DATA_FLOW_ITEMS):
-            return False
-        if not all(isinstance(item, str) for item in record.get("listed", [])):
-            return False
-    return True
+    return type(row.get("v")) is int and type(row.get("snapshot", False)) is bool and isinstance(records, list) and all(
+        _shaped(record, _DATA_FLOW_RECORD) and any(key in record for key in _DATA_FLOW_ITEMS)
+        and all(isinstance(item, str) for item in record.get("listed", [])) for record in records)
 
 
 def _data_flow_items(rows):
@@ -346,20 +363,26 @@ def _data_flow_items(rows):
     return items
 
 
-def _prefix_mentions(path, size, items):
+def _prefix_mentions(path, size, items, tail=8 * 1024 * 1024):
     """Whether each item appears, as a JSON string, in the transcript's first `size` bytes."""
     if len(items) > 256:
         return False
-    needles, found = {json.dumps(item).encode(): item for item in items}, set()
+    missing = {json.dumps(item).encode() for item in items}
     with path.open("rb") as stream:
-        remaining_bytes = size
-        while remaining_bytes and len(found) < len(needles):
+        # An exit re-flushes records about recent items: search the newest bytes first, the rest only for misses.
+        start = max(0, size - tail)
+        stream.seek(start)
+        newest = stream.read(size - start)
+        missing = {needle for needle in missing if needle not in newest}
+        stream.seek(0)
+        remaining_bytes = size if start else 0
+        while remaining_bytes and missing:
             line = stream.readline(remaining_bytes)
             if not line:
                 break
             remaining_bytes -= len(line)
-            found.update(item for needle, item in needles.items() if needle in line)
-    return found == set(items)
+            missing = {needle for needle in missing if needle not in line}
+    return not missing
 
 
 def _idle_transcript_metadata(row, transaction, ledger_baseline=None, frame_count=0):
@@ -587,7 +610,10 @@ class DesktopStore(Store):
     def refresh_desktop(self):
         processes = desktop_processes()
         def update(state):
+            state.pop("remoteAccess", None)  # Relay stopped coordinating Remote Control in 0.3.5.
             for account in state["accounts"]:
+                for key in ("remoteControlMethod", "remoteControlObservation", "remoteSetupIssue"):
+                    account.pop(key, None)
                 directory = Path(account["desktopProfileDir"])
                 config = read_json(directory / "config.json", {})
                 identity = config.get("lastKnownAccountUuid")
@@ -622,11 +648,6 @@ class DesktopStore(Store):
                 # None means unknown (unreadable); only a known unvalidated build blocks a move.
                 account["desktopVersionValidated"] = (desktop_version_supported(account["desktopVersion"])
                                                       if account["desktopVersion"] else None)
-                # "log": this Claude hides its per-conversation Remote Control switch; the app skips
-                # the switch steps and the engine checks Claude's Remote Control log instead.
-                from remote_access import switch_readable
-                account["remoteControlMethod"] = (("switch" if switch_readable(account) else "log")
-                                                  if account["desktopVersion"] else None)
             state["desktop"]["version"] = desktop_version()
             state["desktop"]["versionValidated"] = (desktop_version_supported(state["desktop"]["version"])
                                                     if state["desktop"]["version"] else None)
@@ -653,18 +674,12 @@ class DesktopStore(Store):
         self.mutate(lambda s: [a.update(desktopProfileDir=str(directory), desktopObserved=False)
                               for a in s["accounts"] if a["id"] == account["id"]])
         from shared_tools import provision_account
-        from remote_access import provision_account as provision_remote
         # Return the created identity even if optional workspace provisioning
         # needs repair; retrying Add must never create a duplicate profile.
         try:
             provision_account(self, account["id"])
         except (RelayError, OSError):
             self.mutate(lambda s: [a.update(toolSetupIssue='Sync shared tools in Relay Settings to finish setup.')
-                for a in s['accounts'] if a['id'] == account['id']])
-        try:
-            provision_remote(self, account["id"])
-        except (RelayError, OSError):
-            self.mutate(lambda s: [a.update(remoteSetupIssue='Review Remote Control in Relay Settings to finish setup.')
                 for a in s['accounts'] if a['id'] == account['id']])
         return self.account(account["id"])
 
@@ -749,15 +764,9 @@ class DesktopStore(Store):
                     else:
                         seen_identities[identity] = account["id"]
         self.mutate(update)
-        from remote_access import record_observation
-        for observation in payload.get("profiles", []):
-            account = self.account(observation.get("id"))
-            if account and account.get("desktopObserved"):
-                record_observation(self, account, session_id=account.get("selectedSessionId"),
-                    pid=observation.get("pid"), enabled=observation.get("remoteControlEnabled"),
-                    connecting=observation.get("remoteControlConnecting") is True)
-        counts = {account["id"]: self._carry_count(account) for account in
-                  (self.account(o.get("id")) for o in payload.get("profiles", [])) if account}
+        observed = [account for account in (self.account(o.get("id")) for o in payload.get("profiles", [])) if account]
+        owners = self._owners() if observed else {}
+        counts = {account["id"]: self._carry_count(account, owners) for account in observed}
         if counts:
             self.mutate(lambda state: [a.update(carryCount=counts[a["id"]]) for a in state["accounts"] if a["id"] in counts])
         self.synchronize_history()
@@ -845,7 +854,7 @@ class DesktopStore(Store):
         return records[0] if records else None
 
     def preflight_handoff(self, source_id, target_id):
-        """Readiness before temporarily disconnecting a native Remote Control lease."""
+        """The read-only checks a switch makes before anything in Claude is touched."""
         source, target = self.account(source_id), self.account(target_id)
         if not source or not target or source_id == target_id or not target.get('loggedIn') or target.get('duplicateOf'):
             raise RelayError('Connect a different Claude subscription before switching.')
@@ -856,9 +865,7 @@ class DesktopStore(Store):
         self.live_cli(source, record['cliSessionId'], allowed_target=Path(target['configDir']))
         return self.snapshot()
 
-    def prepare_handoff(self, source_id, target_id, source_remote_enabled=None):
-        if source_remote_enabled is not None and type(source_remote_enabled) is not bool:
-            raise RelayError('The original Remote Control setting could not be verified. No session was stopped.')
+    def prepare_handoff(self, source_id, target_id):
         self.reconcile_guard()
         if not desktop_version_supported(desktop_version()):
             raise RelayError("This Claude app version has not been validated for desktop handoff. Automatic switching is off.")
@@ -866,7 +873,7 @@ class DesktopStore(Store):
         if not source or not target or source_id == target_id or not target.get("loggedIn") or target.get("duplicateOf"):
             raise RelayError("Connect a different Claude subscription before switching.")
         for account in (source, target):
-            if account.get('toolSetupIssue') or account.get('remoteSetupIssue'):
+            if account.get('toolSetupIssue'):
                 raise RelayError('Finish workspace setup for %s in Relay Settings before switching.' % account['label'])
             if account.get("continuityIssues"):
                 raise RelayError("Review the shared memory folders for %s in Relay before switching." % account["label"])
@@ -922,7 +929,6 @@ class DesktopStore(Store):
             "sourceNativeSessionId": record["sessionId"], "startedAt": time.time(),
             "sourceLastAssistantUuidPresent": 'lastAssistantUuid' in record,
             "sourceLastAssistantUuid": record.get('lastAssistantUuid'),
-            "sourceRemoteWasEnabled": source_remote_enabled,
             "targetAccountUuid": target.get("desktopAccountUuid")}
         from session_tools import needs_refresh
         transaction['targetToolsConfiguredAt'] = target.get('toolsConfiguredAt')
@@ -1085,33 +1091,23 @@ class DesktopStore(Store):
             temporary.write_bytes(previous)
             os.replace(temporary, path)
 
-    def _catalog(self, account):
-        """The account's saved conversation records, by CLI session."""
-        records = {}
-        if not account.get("desktopProfileDir") or not account.get("desktopAccountUuid"):
-            return records
-        root = Path(account["desktopProfileDir"]) / "claude-code-sessions" / account["desktopAccountUuid"]
-        for path in root.glob("*/local_*.json"):
-            try:
-                record = read_json(path, {})
-            except RelayError:
-                continue
-            if isinstance(record, dict) and isinstance(record.get("cliSessionId"), str):
-                records.setdefault(record["cliSessionId"], record)
-        return records
-
-    def _carry_count(self, account):
-        """How many other conversations a switch from this account would take along: the ones it owns, and
-        idle ones open in it that no other account owns. Busy ones stay, and the one on screen is the switch's own."""
+    def _owners(self):
+        """Who each conversation with an owner record belongs to, read once per observation."""
         try:
             journal = read_json(self.guard_path, {})
         except RelayError:
             journal = {}
+        owners = {path.stem: self._owner(path.stem, journal) for path in (self.root / "conversation-guards").glob("*.json")}
+        if isinstance(journal.get("sessionId"), str):
+            owners[journal["sessionId"]] = self._owner(journal["sessionId"], journal)
+        return owners
+
+    def _carry_count(self, account, owners):
+        """How many other conversations a switch from this account would take along: the ones it owns, and
+        idle ones open in it that no other account owns. Busy ones stay, and the one on screen is the switch's own."""
         configs = {account["configDir"], str(Path(account["configDir"]).resolve())}
-        carried, busy = set(), set()
-        for path in (self.root / "conversation-guards").glob("*.json"):
-            if self._owner(path.stem, journal) in configs:
-                carried.add(path.stem)
+        carried = {cli_id for cli_id, owner in owners.items() if owner in configs}
+        busy = set()
         for path in (Path(account["configDir"]) / "sessions").glob("*.json"):
             try:
                 record = read_json(path, {})
@@ -1122,7 +1118,7 @@ class DesktopStore(Store):
                 continue
             if record.get("status") != "idle":
                 busy.add(session)
-            elif record.get("entrypoint") == "claude-desktop" and self._owner(session, journal) in {None} | configs:
+            elif record.get("entrypoint") == "claude-desktop" and owners.get(session) in {None} | configs:
                 carried.add(session)
         carried -= busy
         carried.discard(_selected_cli(account))
@@ -1166,7 +1162,13 @@ class DesktopStore(Store):
                 raise RelayError("Another switch is in progress. Try again when it finishes.", retryable=True)
             source_configs = {source["configDir"], str(Path(source["configDir"]).resolve())}
             target_configs = {target["configDir"], str(Path(target["configDir"]).resolve())}
-            catalog = self._catalog(source)
+            engines = {}
+            for account in self.state()["accounts"]:
+                for record in self._desktop_engines(account["configDir"]):
+                    engines.setdefault(record["sessionId"], []).append((account, record))
+            source_clis = {cli_id for cli_id, holders in engines.items()
+                           if any(account["id"] == source["id"] for account, _ in holders)}
+            catalog = _records_for_cli(source, source_clis)
 
             def title(cli_id):
                 record = catalog.get(cli_id) or {}
@@ -1175,10 +1177,6 @@ class DesktopStore(Store):
                     name = Path(record["cwd"]).name
                 return name.strip()[:80] or "Untitled conversation"
 
-            engines = {}
-            for account in self.state()["accounts"]:
-                for record in self._desktop_engines(account["configDir"]):
-                    engines.setdefault(record["sessionId"], []).append((account, record))
             visible = _selected_cli(source)
             moved, kept, started, pinned = [], [], [], set()
             now = time.time()
@@ -1257,8 +1255,7 @@ class DesktopStore(Store):
                             pinned.add(cli_id)
                         moved.append(title(cli_id))
             # Earlier switches that left conversations with the source now name the target.
-            kept_ids = {cli_id for cli_id, holders in engines.items()
-                        if any(account["id"] == source["id"] for account, _ in holders)} - pinned
+            kept_ids = source_clis - pinned
             for path in (self.root / "conversation-guards").glob("*.json"):
                 if path.stem in pinned or path.stem in kept_ids or self._owner(path.stem, {}) not in source_configs:
                     continue
@@ -1427,11 +1424,8 @@ def desktop_api(action, payload):
         from shared_tools import set_enabled, provision_all
         set_enabled(store, payload.get("id"), payload.get("enabled") is True)
         provision_all(store)
-    elif action == "remote-access":
-        from remote_access import configure
-        configure(store, payload.get("enabled"))
     elif action == "prepare":
-        return store.prepare_handoff(payload["source"], payload["target"], payload.get('sourceRemoteWasEnabled'))
+        return store.prepare_handoff(payload["source"], payload["target"])
     elif action == "handoff-preflight":
         return store.preflight_handoff(payload["source"], payload["target"])
     elif action == "refresh-target-tools":

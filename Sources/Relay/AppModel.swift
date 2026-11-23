@@ -148,22 +148,6 @@ final class AppModel: ObservableObject {
         Task { await perform("shared-tool-enabled", values: ["id": tool.id, "enabled": enabled]) }
     }
 
-    func remoteAccess(_ enabled: Bool) {
-        guard !isBusy, !isPreview, !handoffInProgress else { return }
-        Task {
-            isBusy = true
-            error = nil
-            defer { isBusy = false; drainWorkspaceOpen() }
-            do {
-                let payload = try JSONSerialization.data(withJSONObject: ["enabled": enabled])
-                snapshot = try await bridge.request("desktop-remote-access", payload: payload)
-                for account in snapshot?.accounts ?? [] where account.desktopPid != nil {
-                    try await desktopAccess.setRemoteControlDefault(account, enabled: enabled)
-                }
-                snapshot = try await bridge.request("desktop-refresh")
-            } catch { self.error = error.localizedDescription }
-        }
-    }
     func remove(_ account: Account) {
         let alert = NSAlert()
         alert.messageText = "Remove \(account.label) from Relay?"
@@ -330,29 +314,21 @@ final class AppModel: ObservableObject {
     private func readUsage(_ account: Account) async {
         let lastRead = snapshot?.usage[account.id]?.dialog?.values.compactMap(\.observedAt).max()
         guard let reading = await desktopAccess.readUsageDialog(account, lastRead: lastRead) else { return }
-        struct Payload: Encodable {
-            let accessibilityEnabled: Bool
-            let profiles: [DesktopObservation]
-        }
-        if let data = try? JSONEncoder().encode(Payload(accessibilityEnabled: true, profiles: [reading])),
-           let result = try? await bridge.request("desktop-observe", payload: data) {
-            snapshot = result
-        }
+        try? await post([reading])
     }
 
     private func rememberForeground(_ account: Account) async {
         guard DesktopAccess.isTrusted, !handoffInProgress else { return }
         let observations = await desktopAccess.observe([account])
         guard activeAccountID == account.id, !handoffInProgress else { return }
-        struct Payload: Encodable {
-            let accessibilityEnabled: Bool
-            let profiles: [DesktopObservation]
-            let activeAccountId: String
-        }
-        if let data = try? JSONEncoder().encode(Payload(accessibilityEnabled: true, profiles: observations, activeAccountId: account.id)),
-           let result = try? await bridge.request("desktop-observe", payload: data) {
-            snapshot = result
-        }
+        try? await post(observations, foreground: account.id)
+    }
+
+    /// Hands what Relay read from Claude's windows to the engine and keeps the snapshot it returns.
+    private func post(_ observations: [DesktopObservation], foreground: String? = nil) async throws {
+        struct Payload: Encodable { let accessibilityEnabled: Bool; let profiles: [DesktopObservation]; let activeAccountId: String? }
+        let data = try JSONEncoder().encode(Payload(accessibilityEnabled: true, profiles: observations, activeAccountId: foreground))
+        snapshot = try await bridge.request("desktop-observe", payload: data)
     }
 
     func reloadHistory(_ account: Account) {
@@ -479,13 +455,9 @@ final class AppModel: ObservableObject {
             return
         }
         let observations = await desktopAccess.observe(accounts)
-        struct Payload: Encodable { let accessibilityEnabled: Bool; let profiles: [DesktopObservation]; let activeAccountId: String? }
-        do {
-            let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-            let focused = handoffInProgress ? nil : accounts.first(where: { $0.desktopPid == front })?.id
-            let data = try JSONEncoder().encode(Payload(accessibilityEnabled: true, profiles: observations, activeAccountId: focused))
-            snapshot = try await bridge.request("desktop-observe", payload: data)
-        } catch { self.error = error.localizedDescription }
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let focused = handoffInProgress ? nil : accounts.first(where: { $0.desktopPid == front })?.id
+        do { try await post(observations, foreground: focused) } catch { self.error = error.localizedDescription }
         if let snapshot, snapshot.automaticSwitching, desktopVerified, automaticDestination != nil,
            let source = currentDesktopAccount, snapshot.usage[source.id]?.isLimited(at: Date()) == true {
             holdReason = SwitchHold.reason(source: source) ?? automaticWait.map(SwitchHold.waiting)
@@ -518,15 +490,6 @@ final class AppModel: ObservableObject {
                 await perform("automatic", values: ["enabled": false, "paused": true])
                 error = reason + "\nAutomatic switching is paused. It turns back on after your next successful switch to an account with usage left."
             }
-        }
-    }
-
-    /// Developer probe for a Claude UI change; see DesktopAccess.probeRemoteControl.
-    func probeRemoteControl(accountID: String, sessionID: String) {
-        Task {
-            for _ in 0..<40 where snapshot == nil { try? await Task.sleep(for: .milliseconds(250)) }
-            guard let account = snapshot?.accounts.first(where: { $0.id == accountID }) else { return }
-            await desktopAccess.probeRemoteControl(account, expectedSessionID: sessionID)
         }
     }
 
@@ -678,8 +641,6 @@ final class AppModel: ObservableObject {
         }
         var transactionID: String?
         var transactionSessionID: String?
-        var reconnectRemote = false
-        var disconnectedRemote = false
         var sourceNativeID: String?
         do {
             guard DesktopAccess.isTrusted else { throw BridgeError.message("Allow desktop access before switching accounts.") }
@@ -694,41 +655,21 @@ final class AppModel: ObservableObject {
             for _ in 0..<40 {
                 if cancelRequested { throw CancellationError() }
                 let observations = await desktopAccess.observe([source, destination])
-                struct ObservationPayload: Encodable { let accessibilityEnabled: Bool; let profiles: [DesktopObservation] }
-                let data = try JSONEncoder().encode(ObservationPayload(accessibilityEnabled: true, profiles: observations))
-                snapshot = try await bridge.request("desktop-observe", payload: data)
+                try await post(observations)
                 if observations.first(where: { $0.id == destination.id })?.signedIn == true { signedIn = true; break }
                 try await Task.sleep(for: .milliseconds(300))
             }
             guard signedIn else { throw BridgeError.message("Sign in to \(target.label) in its Claude window, then try again.") }
             if automatic, snapshot?.usage[target.id]?.isLimited(at: Date()) == true { return .waiting }
-            if snapshot?.remoteAccess != nil {
-                let preflight = try JSONSerialization.data(withJSONObject: ["source": source.id, "target": target.id])
-                snapshot = try await bridge.request("desktop-handoff-preflight", payload: preflight)
-                guard let nativeID = snapshot?.accounts.first(where: { $0.id == source.id })?.selectedSessionId else {
-                    throw BridgeError.message("Open the source Code conversation before switching accounts.")
-                }
-                sourceNativeID = nativeID
-                // Remote Control never holds up a move (Charles, 23 Nov 2026). Where Claude shows that the
-                // switch is on, Relay turns it off here and back on in the destination; otherwise it leaves it.
-                reconnectRemote = source.readsRemoteControlSwitch
-                    ? ((try? await desktopAccess.remoteControlState(source, sessionID: nativeID)) ?? false) : false
-                if reconnectRemote {
-                    handoffStatus = "Reconnecting Remote Control…"
-                    if (try? await desktopAccess.setRemoteControl(source, sessionID: nativeID, enabled: false)) != nil {
-                        disconnectedRemote = true
-                    } else {
-                        reconnectRemote = false
-                    }
-                }
-                try? await recordHandoffObservation([source, destination])
+            // Restart nothing for a switch that can't go ahead. The conversation it names is the one a lost
+            // reply from prepare is matched against below.
+            let preflight = try JSONSerialization.data(withJSONObject: ["source": source.id, "target": target.id])
+            snapshot = try await bridge.request("desktop-handoff-preflight", payload: preflight)
+            guard let nativeID = snapshot?.accounts.first(where: { $0.id == source.id })?.selectedSessionId else {
+                throw BridgeError.message("Open the source Code conversation before switching accounts.")
             }
+            sourceNativeID = nativeID
             if snapshot?.accounts.first(where: { $0.id == target.id })?.historyPendingReload == true {
-                if snapshot?.remoteAccess == nil {
-                    // Restart nothing for a switch that can't go ahead.
-                    let preflight = try JSONSerialization.data(withJSONObject: ["source": source.id, "target": target.id])
-                    snapshot = try await bridge.request("desktop-handoff-preflight", payload: preflight)
-                }
                 let check = try JSONSerialization.data(withJSONObject: ["id": target.id])
                 let blockers = try await bridge.request("desktop-reload-blockers", payload: check).reloadBlockers ?? []
                 if blockers.isEmpty {
@@ -758,10 +699,7 @@ final class AppModel: ObservableObject {
                 }
             }
             handoffStatus = "Moving to \(target.label)…"
-            var preparation: [String: Any] = ["source": source.id, "target": target.id]
-            if sourceNativeID != nil { preparation["sourceRemoteWasEnabled"] = reconnectRemote }
-            let data = try JSONSerialization.data(withJSONObject: preparation)
-            snapshot = try await bridge.request("desktop-prepare", payload: data)
+            snapshot = try await bridge.request("desktop-prepare", payload: preflight)
             guard let transaction = snapshot?.handoff else {
                 throw BridgeError.message("Claude did not create a handoff. The original session is still available.")
             }
@@ -783,11 +721,9 @@ final class AppModel: ObservableObject {
             if transaction.targetToolsNeedRefresh == true {
                 handoffStatus = "Refreshing shared tools…"
                 // Only this guarded, idle destination SDK is refreshed. Other
-                // conversations and both Claude applications keep running.
-                if destination.readsRemoteControlSwitch {
-                    _ = try? await desktopAccess.setRemoteControl(destination, sessionID: transaction.nativeSessionId, enabled: false)
-                }
-                try? await recordHandoffObservation([source, destination])
+                // conversations and both Claude applications keep running. The engine
+                // checks that the destination shows this conversation, so read it first.
+                try await post(desktopAccess.observe([destination]))
                 let refresh = try JSONSerialization.data(withJSONObject: ["id": transaction.id])
                 snapshot = try await bridge.request("desktop-refresh-target-tools", payload: refresh)
                 try DesktopAccess.open(URL(string: "claude://resume?session=" + transaction.sessionId)!, in: pid)
@@ -846,21 +782,14 @@ final class AppModel: ObservableObject {
             if cancelRequested { throw CancellationError() }
             canCancelHandoff = false
             handoffStatus = "Finishing the switch…"
-            if snapshot?.remoteAccess != nil { try? await recordHandoffObservation([source, destination]) }
             let commit = try JSONSerialization.data(withJSONObject: ["id": transaction.id])
             snapshot = try await bridge.request("desktop-commit", payload: commit)
             // Ownership is committed. A later preference/connection error must
             // never reopen the retired source or roll the conversation back.
             transactionID = nil
-            disconnectedRemote = false
             activeAccountID = target.id
             do { snapshot = try await bridge.request("desktop-verified") }
             catch { self.error = "The conversation moved to \(target.label). Refresh Relay to finish verifying automatic switching." }
-            if reconnectRemote, destination.readsRemoteControlSwitch {
-                // Best effort: turn it back on where it was on, so a phone can follow.
-                _ = try? await desktopAccess.setRemoteControl(destination, sessionID: transaction.nativeSessionId, enabled: true)
-            }
-            disconnectedRemote = false
             automaticFailures = 0
             rejectedDestinations = [:]
             if carryOthers { await carryOver(from: source, to: target) } else { showToast("Now in \(target.label)") }
@@ -888,20 +817,14 @@ final class AppModel: ObservableObject {
                 HandoffRecovery.owner(transactionID: $0, source: source.id, target: target.id, observed: recovered?.handoff)
             } ?? (recovered != nil && recovered?.handoff?.phase != "preparing" ? .source : .unresolved)
             if owner == .destination {
-                disconnectedRemote = false
                 activeAccountID = target.id
                 self.error = "The conversation moved to \(target.label). Refresh Relay to finish verifying the switch."
-                if reconnectRemote, let destination = recovered?.accounts.first(where: { $0.id == target.id }),
-                   destination.readsRemoteControlSwitch, let journal = recovered?.handoff {
-                    _ = try? await desktopAccess.setRemoteControl(destination, sessionID: journal.nativeSessionId, enabled: true)
-                }
                 automaticFailures = 0
                 rejectedDestinations = [:]
                 if carryOthers { await carryOver(from: source, to: target) } else { showToast("Now in \(target.label)") }
                 return .moved
             }
             guard owner == .source else {
-                disconnectedRemote = false
                 // Show the underlying failure; this message used to hide it.
                 let cause = failure is CancellationError ? "" : " Last error: " + failure.localizedDescription
                 self.error = "Relay couldn’t confirm the conversation’s account. Refresh Relay before continuing." + cause
@@ -912,15 +835,9 @@ final class AppModel: ObservableObject {
                 try? DesktopAccess.open(URL(string: "claude://resume?session=" + resume)!, in: pid)
                 activeAccountID = source.id
             }
-            var remoteRecoveryIssue: String?
-            if disconnectedRemote, let sourceNativeID {
-                do { try await desktopAccess.setRemoteControl(source, sessionID: sourceNativeID, enabled: true) }
-                catch { remoteRecoveryIssue = "Turn Remote Control back on in \(source.label)." }
-            }
             if failure is CancellationError { showToast("Switch cancelled") }
             else if case BridgeError.waiting = failure {
-                if let remoteRecoveryIssue { self.error = remoteRecoveryIssue }
-                else if !automatic {
+                if !automatic {
                     let message = failure.localizedDescription
                     self.error = message
                     // Only a wait the read-only checks can see again is rechecked; others stay until the next try.
@@ -932,16 +849,8 @@ final class AppModel: ObservableObject {
                 return .waiting
             }
             else { self.error = failure.localizedDescription }
-            if let remoteRecoveryIssue { self.error = (self.error.map { $0 + " " } ?? "") + remoteRecoveryIssue }
             return failure is CancellationError ? .waiting : .failed
         }
-    }
-
-    private func recordHandoffObservation(_ accounts: [Account]) async throws {
-        struct Payload: Encodable { let accessibilityEnabled: Bool; let profiles: [DesktopObservation] }
-        let observations = await desktopAccess.observe(accounts)
-        let data = try JSONEncoder().encode(Payload(accessibilityEnabled: true, profiles: observations))
-        snapshot = try await bridge.request("desktop-observe", payload: data)
     }
 
     func recoverHandoff() {
@@ -974,10 +883,6 @@ final class AppModel: ObservableObject {
                 }
                 activeAccountID = accountID
                 closePopover?()
-                if recovered.handoff?.sourceRemoteWasEnabled == true, account.readsRemoteControlSwitch,
-                   let sessionID = owner == .source ? recovered.handoff?.sourceNativeSessionId : recovered.handoff?.nativeSessionId {
-                    _ = try? await desktopAccess.setRemoteControl(account, sessionID: sessionID, enabled: true)
-                }
                 showToast("Continue in \(account.label)")
             } catch { self.error = error.localizedDescription }
         }

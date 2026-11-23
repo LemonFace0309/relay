@@ -67,30 +67,27 @@ public enum EffortReading {
         guard selectedSessionIDs == [expectedSessionID] else { return nil }
         let candidates = choices.filter {
             $0.inEffortMenu && ["AXMenuItem", "AXRadioButton"].contains($0.role) &&
-                RemoteControlReading.localSessionID(frameURL: $0.frameURL) == expectedSessionID &&
+                NativeReading.localSessionID(frameURL: $0.frameURL) == expectedSessionID &&
                 choiceLevel(label: $0.label) != nil
         }
-        if !candidates.isEmpty, candidates.allSatisfy({ $0.value == nil }) {
-            guard let current = currentLabel.flatMap({ currentLevel(effortLabel: $0) }) else { return nil }
-            var seen = Set<Level>()
-            var available = Set<Level>()
-            for candidate in candidates {
-                guard let level = choiceLevel(label: candidate.label), seen.insert(level).inserted else { return nil }
-                if candidate.enabled { available.insert(level) }
-            }
-            return available.contains(current) ? Selection(current: current, available: available) : nil
-        }
+        // Claude 6.28899.6 marks no choice; the "Effort …" label then names the current level.
+        let unmarked = !candidates.isEmpty && candidates.allSatisfy { $0.value == nil }
         var seen = Set<Level>()
         var available = Set<Level>()
         var selected: [Level] = []
         for candidate in candidates {
-            guard let level = choiceLevel(label: candidate.label), seen.insert(level).inserted,
-                  let checked = RemoteControlReading.switchValue(candidate.value) else { return nil }
+            guard let level = choiceLevel(label: candidate.label), seen.insert(level).inserted else { return nil }
             if candidate.enabled { available.insert(level) }
+            if unmarked { continue }
+            guard let checked = NativeReading.switchValue(candidate.value) else { return nil }
             if checked {
                 guard candidate.enabled else { return nil }
                 selected.append(level)
             }
+        }
+        if unmarked {
+            guard let current = currentLabel.flatMap({ currentLevel(effortLabel: $0) }), available.contains(current) else { return nil }
+            return Selection(current: current, available: available)
         }
         guard selected.count == 1 else { return nil }
         return Selection(current: selected[0], available: available)

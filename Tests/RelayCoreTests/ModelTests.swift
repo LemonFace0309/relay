@@ -167,9 +167,3 @@ private func routingUsage(_ percentage: Double, now: Date, stale: Bool = false) 
     #expect(HandoffGate.blockedByUnvalidatedClaude(snapshot, source: "a", target: "b"))
 }
 
-@Test func switchlessClaudeSkipsTheRemoteControlSwitch() throws {
-    let account = try JSONDecoder().decode(Account.self, from: Data(#"{"id":"a","label":"A","configDir":"/tmp/a","loggedIn":true,"remoteControlMethod":"log"}"#.utf8))
-    #expect(!account.readsRemoteControlSwitch)
-    let older = try JSONDecoder().decode(Account.self, from: Data(#"{"id":"b","label":"B","configDir":"/tmp/b","loggedIn":true,"remoteControlMethod":"switch"}"#.utf8))
-    #expect(older.readsRemoteControlSwitch)
-}

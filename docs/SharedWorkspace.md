@@ -75,14 +75,9 @@ coordination contract for agents; it is not a browser security sandbox.
 
 ## Remote Control
 
-Use Claude's own phone app and switch to the Claude account that owns the session.
-The local machine and its tools continue to do the work. Each profile has its own
-native Remote Control connection; no Relay phone app or public Relay server exists.
-Auto-connect is a default for future eligible sessions, not proof of an active
-connection. Relay preflights idle work, disconnects the verified source switch,
-requires a fresh off reading before retirement, then reconnects the destination.
-Failure attempts to restore the source link. Historical bridge IDs are not
-liveness evidence. See [RemoteControl.md](RemoteControl.md).
+Relay doesn't manage Remote Control. Each profile keeps its own native connection.
+A switch stops the conversation's engine in the old account, which ends any phone
+link to it; on the phone, open the conversation in the account it moved to.
 
 ## Launcher
 

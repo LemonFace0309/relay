@@ -215,10 +215,13 @@ def synchronize(store):
                 "local_" + key if _uuid(key) else key for key in sources}
             aliases = {record["sessionId"]: identities[key] for inventory in [*inventories.values(), older]
                 for key, (_, record) in inventory.items() if key in identities}
+            open_app = process_alive(account.get("desktopPid"))
             for key, (_, source_id, source) in sources.items():
                 if source_id == account_id or key in previous["deleted"]:
                     continue
                 current = records.get(key)
+                if current and open_app and account_id in stale:
+                    continue  # An open app's copies can only be offered a reload, and it already is.
                 copied = dict(_history(source), sessionId=identities[key])
                 for relation in ("parentSessionId", "displayParentSessionId", "forkedFromSessionId"):
                     if isinstance(copied.get(relation), str):
@@ -228,25 +231,26 @@ def synchronize(store):
                     mirror = mirrors.get(key)
                     if not mirror:
                         continue
-                    if _digest(record) != mirror["digest"]:
+                    digest = _digest(record)
+                    if digest != mirror["digest"]:
                         # That app changed its copy; opening it is enough. Never replace
                         # what it owns, but fill in a title it never had.
                         if _blank(record.get("title")) and not _blank(copied.get("title")):
-                            if process_alive(account.get("desktopPid")):
+                            if open_app:
                                 stale.add(account_id)
                             else:
                                 atomic_json(path, dict(record, title=copied["title"]))
                                 changed.add(account_id)
                         continue
-                    if _digest(copied) == _digest(record):
-                        continue
                     # An app that is open owns its in-memory record. Never race
                     # its writes; offer a reload so the copy refreshes once it closes.
                     # Only a changed name or archive state is worth quitting Claude for;
                     # activity times change every turn.
-                    if process_alive(account.get("desktopPid")):
+                    if open_app:
                         if _sidebar_identity(copied) != _sidebar_identity(record):
                             stale.add(account_id)
+                        continue
+                    if _digest(copied) == digest:
                         continue
                     atomic_json(path, copied)
                 else:

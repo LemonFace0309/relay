@@ -10,6 +10,8 @@ relay_app_dir="$relay_build_dir/signing/RelayBundle"
 cd "$relay_source_dir"
 swift build --build-system native -c release --scratch-path "$relay_build_dir"
 relay_binary_dir="$(swift build --build-system native -c release --scratch-path "$relay_build_dir" --show-bin-path)"
+# Start the engine folder empty so modules deleted from the source stop shipping.
+rm -rf "$relay_app_dir/Contents/Resources/Engine"
 mkdir -p "$relay_app_dir/Contents/MacOS" "$relay_app_dir/Contents/Resources/Engine"
 cp "$relay_binary_dir/Relay" "$relay_app_dir/Contents/MacOS/Relay"
 cp "$relay_source_dir"/Engine/*.py "$relay_app_dir/Contents/Resources/Engine/"
@@ -28,7 +30,7 @@ app=Path(sys.argv[1])
 info={
  'CFBundleName':'Claude Relay','CFBundleDisplayName':'Relay','CFBundleIdentifier':'com.charles.clauderelay',
  'CFBundleExecutable':'Relay','CFBundlePackageType':'APPL','CFBundleShortVersionString':'0.3.5',
- 'CFBundleVersion':'27','LSMinimumSystemVersion':'14.0','LSUIElement':True,
+ 'CFBundleVersion':'28','LSMinimumSystemVersion':'14.0','LSUIElement':True,
  'CFBundleURLTypes':[{'CFBundleURLName':'Relay workspace','CFBundleURLSchemes':['claude-relay'],'CFBundleTypeRole':'Viewer'}],
  'CFBundleIconFile':'Relay.icns',
  'NSHighResolutionCapable':True,'NSPrincipalClass':'NSApplication',
@@ -49,7 +51,7 @@ from pathlib import Path
 import plistlib,sys
 info={'CFBundleName':'Claude Workspace','CFBundleDisplayName':'Claude Workspace',
  'CFBundleIdentifier':'com.charles.clauderelay.launcher','CFBundleExecutable':'Relay',
- 'CFBundlePackageType':'APPL','CFBundleShortVersionString':'0.3.5','CFBundleVersion':'27',
+ 'CFBundlePackageType':'APPL','CFBundleShortVersionString':'0.3.5','CFBundleVersion':'28',
  'LSMinimumSystemVersion':'14.0','LSUIElement':True,'CFBundleIconFile':'Relay.icns',
  'NSPrincipalClass':'NSApplication','NSHighResolutionCapable':True}
 with (Path(sys.argv[1])/'Contents/Info.plist').open('wb') as f:plistlib.dump(info,f)

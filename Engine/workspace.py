@@ -71,7 +71,7 @@ def resolve_account(store):
     usage = {a["id"]: read_json(store.usage / (a["id"] + ".json"), {}) for a in accounts}
     candidates = [a for a in accounts if eligible(a, usage[a["id"]], now) and
                   not a.get("desktopIsolationError") and not a.get("continuityIssues") and
-                  not a.get('toolSetupIssue') and not a.get('remoteSetupIssue')]
+                  not a.get('toolSetupIssue')]
     known = [a for a in candidates if remaining(usage[a["id"]], now) is not None and
              now - usage[a["id"]].get("updatedAt", 0) <= 900]
     pool = known or candidates

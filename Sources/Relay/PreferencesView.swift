@@ -98,14 +98,6 @@ struct PreferencesView: View {
                     .font(.system(size: 12)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Section {
-                Toggle("Connect new Code sessions", isOn: Binding(
-                    get: { model.snapshot?.remoteAccess?.enabled == true }, set: model.remoteAccess))
-            } header: { Text("Remote Control") } footer: {
-                Text("Use the conversation’s account in Claude on your phone.")
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
             Section("Accounts") {
                 ForEach(model.snapshot?.accounts ?? []) { account in
                     HStack {
@@ -117,7 +109,7 @@ struct PreferencesView: View {
                                 Text("Shared folders need review: " + issues.joined(separator: ", "))
                                     .font(.system(size: 12)).foregroundStyle(.orange)
                             }
-                            if let issue = account.toolSetupIssue ?? account.remoteSetupIssue {
+                            if let issue = account.toolSetupIssue {
                                 Text(issue).font(.system(size: 12)).foregroundStyle(.orange)
                                     .fixedSize(horizontal: false, vertical: true)
                             }

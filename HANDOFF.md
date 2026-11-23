@@ -41,7 +41,7 @@ established; missing state must not be represented as preserved.
 
 `Engine/tool_proxy.py` is a dependency-free stdio MCP proxy. Aside browser calls are serialized across processes. Verified SDK ancestry binds durable tab IDs to the conversation; initially missing runtime evidence can upgrade later without losing claims. Browser REPL variables remain with the persistent conversation worker. Other tool transports stay native. Serialized policies reject asynchronous MCP tasks until a lifecycle adapter exists. The managed relay-workspace skill guides agents to the coordinated local Aside server.
 
-Remote Control uses native settings and exact Environment switches. Shared defaults alone do not prove an active link. Fresh switch observations bind to account UUID, selected native session and verified PID. Handoff preflights idle work before disconnecting; prepare/commit require a fresh off reading. Reconnect the destination after commit, or restore the source after failure. Once ownership commits, a later preference error must never reopen the retired source. The phone uses Claude's own account/conversation navigation; no Relay phone UI or public server is present.
+Relay doesn't coordinate Remote Control (removed in 0.3.5; Charles, 23 Nov 2026: it must never hold up a move). Stopping the source engine ends any phone link, and the phone reopens the conversation in the account it moved to. `refresh_desktop` drops what older builds kept for it: `remoteAccess`, `remoteControlMethod`, `remoteControlObservation` and `remoteSetupIssue`. Once ownership commits, a later error must never reopen the retired source.
 
 Native Reload is asynchronous: wait for replacement of the exact conversation's AXWebArea, then verify the same session/model, enabled Model control, empty Prompt and idle work. Seeing the old page after View → Reload is not completion. If an import omitted saved effort, restore it through the verified Model → Effort menu and poll the saved native record before commit. Skip that interaction when all saved settings already match. Known usage annotations in Model labels must not change model identity.
 
@@ -53,7 +53,7 @@ The SDK flushes `mode: normal` as its ordinary/non-coordinator flag. Its reader 
 
 Aside closes its REPL and owned tabs on MCP EOF/termination. Its default idle expiry also closes that REPL. A persistent conversation worker is required; saving target IDs alone is insufficient. Keep browser workers independent of SDK process groups, isolate REPLs by verified conversation UUID, and retain old workers while their configuration remains compatible. Do not silently kill a useful worker during app updates or definition changes.
 
-Read `docs/SharedWorkspace.md`, `docs/ToolProxy.md` and `docs/RemoteControl.md` for extension points and validation boundaries.
+Read `docs/SharedWorkspace.md` and `docs/ToolProxy.md` for extension points and validation boundaries.
 
 ## Seamless workspace
 

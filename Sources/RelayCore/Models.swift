@@ -19,9 +19,6 @@ public struct Account: Codable, Identifiable, Sendable, Equatable {
     public var selectedSessionId: String?
     public var selectedTitle: String?
     public var desktopVersionValidated: Bool?
-    /// "log" when this Claude hides its per-conversation Remote Control switch.
-    public var remoteControlMethod: String?
-    public var readsRemoteControlSwitch: Bool { remoteControlMethod != "log" }
     public var backgroundWork: Bool?
     public var desktopIsolationError: Bool?
     public var desktopVersion: String?
@@ -33,7 +30,6 @@ public struct Account: Codable, Identifiable, Sendable, Equatable {
     public var carryCount: Int?
     public var continuityIssues: [String]?
     public var toolSetupIssue: String?
-    public var remoteSetupIssue: String?
 
     public var planName: String {
         guard let value = plan ?? subscriptionType, !value.isEmpty else { return "Claude subscription" }
@@ -45,7 +41,7 @@ public struct Account: Codable, Identifiable, Sendable, Equatable {
         return String(email[..<separator].prefix(2)) + "•••" + email[separator...]
     }
 
-    public var isReady: Bool { loggedIn && duplicateOf == nil && authError == nil && desktopIsolationError != true && (continuityIssues ?? []).isEmpty && toolSetupIssue == nil && remoteSetupIssue == nil }
+    public var isReady: Bool { loggedIn && duplicateOf == nil && authError == nil && desktopIsolationError != true && (continuityIssues ?? []).isEmpty && toolSetupIssue == nil }
 }
 
 public struct UsageWindow: Codable, Sendable, Equatable {
@@ -192,7 +188,6 @@ public struct Snapshot: Codable, Sendable {
     public var launchSessionId: String?
     public var launchNeedsReady: Bool?
     public var sharedTools: SharedToolsStatus?
-    public var remoteAccess: RemoteAccessPolicy?
     public var desktopVersionIssue: String?
     public var automaticSwitchingPaused: Bool?
     public var moveAll: MoveAllResult?
@@ -262,11 +257,6 @@ public struct SharedTool: Codable, Identifiable, Sendable {
     public var optOutAccountIds: [String]
 }
 
-public struct RemoteAccessPolicy: Codable, Sendable {
-    public var version: Int
-    public var enabled: Bool
-}
-
 public struct WorkspacePointer: Codable, Sendable {
     public var accountId: String
     public var nativeSessionId: String?
@@ -279,7 +269,6 @@ public struct DesktopHandoff: Codable, Sendable {
     public var sessionId: String
     public var nativeSessionId: String
     public var sourceNativeSessionId: String?
-    public var sourceRemoteWasEnabled: Bool?
     public var source: String
     public var target: String
     public var effort: String?

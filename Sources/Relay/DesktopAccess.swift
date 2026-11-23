@@ -7,15 +7,12 @@ import RelayCore
 
 struct DesktopObservation: Codable, Sendable {
     var id: String
-    var pid: Int32? = nil
     var signedIn: Bool?
     var sessionId: String?
     var backgroundWork: Bool
     var usage: [String: UsageWindow]?
     var plan: String?
     var hasDraft: Bool?
-    var remoteControlEnabled: Bool? = nil
-    var remoteControlConnecting: Bool? = nil
     /// Every limit window Claude's Usage dialog lists, when the dialog was open; `usage` then holds all of them.
     var usageListed: [String]? = nil
 }
@@ -44,8 +41,8 @@ actor DesktopAccess {
             guard let focused else { return nil }
             guard CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
             let window = unsafeDowncast(focused, to: AXUIElement.self)
-            var stack: [(AXUIElement, Bool, Bool, String?, Bool, Bool)] = [(window, false, false, nil, false, false)]
-            var deferredSidebar: [(AXUIElement, Bool, Bool, String?, Bool, Bool)] = []
+            var stack: [(AXUIElement, Bool, Bool, Bool)] = [(window, false, false, false)]
+            var deferredSidebar: [(AXUIElement, Bool, Bool, Bool)] = []
             var visited = 0
             var codeSurface = false
             var signingIn = false
@@ -55,16 +52,13 @@ actor DesktopAccess {
             var background = false
             var plan: String?
             var hasDraft: Bool?
-            var remoteControls: [RemoteControlReading.Control] = []
             let deadline = ContinuousClock.now.advanced(by: .seconds(2))
             while visited < 9_000, ContinuousClock.now < deadline,
-                  let (element, inheritedTrust, inheritedPrimary, inheritedURL, inheritedEnvironment, inheritedDialog) = stack.popLast() ?? deferredSidebar.popLast() {
+                  let (element, inheritedTrust, inheritedPrimary, inheritedDialog) = stack.popLast() ?? deferredSidebar.popLast() {
                 visited += 1
                 let role = string(element, kAXRoleAttribute) ?? ""
                 var trusted = inheritedTrust
                 var primary = inheritedPrimary
-                var frameURL = inheritedURL
-                var environment = inheritedEnvironment
                 var usageDialog = inheritedDialog
                 let label = [kAXGroupRole, kAXButtonRole, kAXPopUpButtonRole, kAXRadioButtonRole, kAXTextAreaRole].contains(role) ? controlLabel(element) : ""
                 // Read only controls and the selected local URL. No chat contents are collected.
@@ -72,12 +66,10 @@ actor DesktopAccess {
                     if let url = attribute(element, kAXURLAttribute) {
                         let text = String(describing: url)
                         let address = URL(string: text)
-                        frameURL = text
-                        trusted = RemoteControlReading.isTrustedFrame(text)
+                        trusted = NativeReading.isTrustedFrame(text)
                         primary = false
-                        environment = false
                         usageDialog = false
-                        if let session = RemoteControlReading.localSessionID(frameURL: text) { selectedSessions.insert(session) }
+                        if let session = NativeReading.localSessionID(frameURL: text) { selectedSessions.insert(session) }
                         // Preview/browser frames are untrusted; they cannot impersonate usage controls.
                         if address?.scheme != "file" && !trusted { continue }
                     } else { continue }
@@ -94,11 +86,6 @@ actor DesktopAccess {
                     func text(_ value: CFTypeRef?) -> String? { (value as? String) ?? (value as? NSNumber)?.stringValue }
                     dialogItems.append(UsageDialogItem(kind: .meter, label: controlLabel(element), value: text(raw) ?? "",
                                                        maximum: text(attribute(element, kAXMaxValueAttribute))))
-                }
-                if trusted && primary && role == kAXGroupRole && label == "Environment" { environment = true }
-                if trusted && role == kAXGroupRole && label == "Settings" { environment = false }
-                if trusted && environment && ["AXCheckBox", "AXSwitch"].contains(role), controlLabel(element) == "Remote Control" {
-                    remoteControls.append(remoteControl(element, frameURL: frameURL, scope: .environment))
                 }
                 if trusted && [kAXButtonRole, kAXPopUpButtonRole, kAXRadioButtonRole].contains(role) {
                     if primary && role == kAXPopUpButtonRole && label.hasPrefix("Usage:") {
@@ -127,15 +114,12 @@ actor DesktopAccess {
                 }
                 if let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] {
                     if role == kAXGroupRole && label == "Sidebar" {
-                        deferredSidebar.append(contentsOf: children.reversed().map { ($0, trusted, primary, frameURL, environment, usageDialog) })
+                        deferredSidebar.append(contentsOf: children.reversed().map { ($0, trusted, primary, usageDialog) })
                     } else {
-                        stack.append(contentsOf: children.reversed().map { ($0, trusted, primary, frameURL, environment, usageDialog) })
+                        stack.append(contentsOf: children.reversed().map { ($0, trusted, primary, usageDialog) })
                     }
                 }
             }
-            let remoteState = stack.isEmpty && deferredSidebar.isEmpty ? selectedSessions.first.flatMap {
-                RemoteControlReading.environmentState(controls: remoteControls, selectedSessionIDs: selectedSessions, expectedSessionID: $0)
-            } : nil
             var listed: [String]?
             // Only a full read of the window counts: a cut-off walk could miss a row and seem to say it isn't listed.
             if stack.isEmpty && deferredSidebar.isEmpty, let reading = UsageDialogParser.parse(dialogItems) {
@@ -143,136 +127,11 @@ actor DesktopAccess {
                 windows = merged.windows
                 listed = merged.listed
             }
-            return DesktopObservation(id: account.id, pid: pid, signedIn: signingIn ? false : codeSurface ? true : nil,
+            return DesktopObservation(id: account.id, signedIn: signingIn ? false : codeSurface ? true : nil,
                 sessionId: selectedSessions.count == 1 ? selectedSessions.first : nil,
                 backgroundWork: background, usage: windows.isEmpty ? nil : windows, plan: plan, hasDraft: hasDraft,
-                remoteControlEnabled: remoteState, remoteControlConnecting: remoteState == nil ? nil : false,
                 usageListed: listed)
         }
-    }
-
-    private struct NativeControl {
-        var element: AXUIElement
-        var reading: RemoteControlReading.Control
-    }
-
-    private struct RemoteScan {
-        var sessions = Set<String>()
-        var controls: [NativeControl] = []
-        var railSwitches: [AXUIElement] = []
-        var codeSettingsButtons: [AXUIElement] = []
-        var settingsCloseButtons: [AXUIElement] = []
-        var settingsPresent = false
-        var approvalPresent = false
-        /// Labels of sections and switches seen outside the sidebar, for diagnosing a Claude UI change.
-        var outline: [String] = []
-
-        var readings: [RemoteControlReading.Control] { controls.map(\.reading) }
-    }
-
-    private func remoteControl(_ element: AXUIElement, frameURL: String?,
-                               scope: RemoteControlReading.Scope) -> RemoteControlReading.Control {
-        let enabled = (attribute(element, kAXEnabledAttribute) as? NSNumber)?.boolValue
-        let value = enabled == false ? nil : attribute(element, kAXValueAttribute).map(String.init(describing:))
-        return .init(role: string(element, kAXRoleAttribute) ?? "", label: controlLabel(element),
-                     value: value, frameURL: frameURL, scope: scope)
-    }
-
-    private func remoteScan(_ app: AXUIElement) throws -> RemoteScan {
-        guard let raw = attribute(app, kAXFocusedWindowAttribute) ?? attribute(app, kAXMainWindowAttribute),
-              CFGetTypeID(raw) == AXUIElementGetTypeID() else {
-            throw BridgeError.message("Open the selected Claude account’s window and try again.")
-        }
-        var stack: [(AXUIElement, String?, Bool, Bool, Bool, Bool)] = [
-            (unsafeDowncast(raw, to: AXUIElement.self), nil, false, false, false, false)
-        ]
-        var scan = RemoteScan()
-        var visited = 0
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-        while visited < 9_000, ContinuousClock.now < deadline,
-              let (element, inheritedURL, inheritedPrimary, inheritedEnvironment, inheritedSettings, inheritedSidebar) = stack.popLast() {
-            visited += 1
-            let role = string(element, kAXRoleAttribute) ?? ""
-            let label = [kAXGroupRole, kAXButtonRole, kAXCheckBoxRole, "AXSwitch", "AXDialog", "AXSheet"].contains(role)
-                ? controlLabel(element) : ""
-            var frameURL = inheritedURL
-            var primary = inheritedPrimary
-            var environment = inheritedEnvironment
-            var settings = inheritedSettings
-            var sidebar = inheritedSidebar
-            if role == "AXWebArea" {
-                guard let rawURL = attribute(element, kAXURLAttribute) else { continue }
-                let address = String(describing: rawURL)
-                frameURL = address
-                primary = false
-                environment = false
-                settings = false
-                if !RemoteControlReading.isTrustedFrame(address) {
-                    if URL(string: address)?.scheme != "file" { continue }
-                } else if !sidebar, let session = RemoteControlReading.localSessionID(frameURL: address) {
-                    scan.sessions.insert(session)
-                }
-            }
-            let trusted = RemoteControlReading.isTrustedFrame(frameURL)
-            if role == kAXGroupRole && ["Chat messages", "Browser", "Artifacts", "Terminal", "Files"].contains(label) {
-                continue
-            }
-            if role == kAXGroupRole && label == "Sidebar" { sidebar = true }
-            if sidebar {
-                // The native Code settings launcher lives in the sidebar footer.
-                // Ignore every other sidebar control and never collect remote
-                // state, session identities, or chat contents from this branch.
-                if trusted && role == kAXButtonRole && label == "Code settings" {
-                    scan.codeSettingsButtons.append(element)
-                }
-                if let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] {
-                    stack.append(contentsOf: children.reversed().map { ($0, frameURL, false, false, false, true) })
-                }
-                continue
-            }
-            if trusted, !label.isEmpty, scan.outline.count < 160,
-               [kAXGroupRole, kAXCheckBoxRole, "AXSwitch", "AXDialog", "AXSheet"].contains(role) {
-                scan.outline.append(role.replacingOccurrences(of: "AX", with: "") + ":" + label +
-                    (primary ? "[primary]" : "") + (environment ? "[environment]" : ""))
-            }
-            if trusted && role == kAXGroupRole && label == "Primary pane" { primary = true }
-            if trusted && primary && role == kAXGroupRole && label == "Environment" && !settings { environment = true }
-            if trusted && [kAXGroupRole, "AXDialog"].contains(role) && label == "Settings" {
-                settings = true
-                environment = false
-                scan.settingsPresent = true
-            }
-            if trusted && role == kAXButtonRole && label == "Enable Remote Control" { scan.approvalPresent = true }
-            if trusted && ["AXDialog", "AXSheet"].contains(role) && label == "Enable Remote Control" {
-                scan.approvalPresent = true
-            }
-            if trusted && [kAXCheckBoxRole, "AXSwitch"].contains(role) {
-                if label == "Remote Control", environment && !settings {
-                    scan.controls.append(NativeControl(element: element,
-                        reading: remoteControl(element, frameURL: frameURL, scope: .environment)))
-                }
-                if label == "Connect new sessions to Remote Control", settings {
-                    scan.controls.append(NativeControl(element: element,
-                        reading: remoteControl(element, frameURL: frameURL, scope: .codeSettings)))
-                }
-                if label == "Session rail", primary && !settings,
-                   RemoteControlReading.localSessionID(frameURL: frameURL) != nil {
-                    scan.railSwitches.append(element)
-                }
-            }
-            if trusted && role == kAXButtonRole {
-                if label == "Code settings" { scan.codeSettingsButtons.append(element) }
-                if label == "Close", settings && RemoteControlReading.isCodeSettingsFrame(frameURL) {
-                    scan.settingsCloseButtons.append(element)
-                }
-            }
-            if let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] {
-                stack.append(contentsOf: children.reversed().map { ($0, frameURL, primary, environment, settings, sidebar) })
-            }
-        }
-        // A partial walk cannot establish uniqueness or authorize a press.
-        guard stack.isEmpty else { throw BridgeError.message("Claude’s native controls could not be verified. Try again after its window finishes loading.") }
-        return scan
     }
 
     private func matchesProfile(_ account: Account, pid: Int32) -> Bool {
@@ -289,7 +148,7 @@ actor DesktopAccess {
         }
         let original = FileManager.default.homeDirectoryForCurrentUser
             .appending(path: "Library/Application Support/Claude").path
-        return RemoteControlReading.matchesProfile(arguments: context.arguments, expectedDirectory: directory,
+        return NativeReading.matchesProfile(arguments: context.arguments, expectedDirectory: directory,
             defaultDirectory: original, isDefault: account.isDefault == true)
     }
 
@@ -302,218 +161,6 @@ actor DesktopAccess {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.4)
         return app
-    }
-
-    private func requireSession(_ scan: RemoteScan, sessionID: String) throws {
-        guard scan.sessions == [sessionID] else {
-            throw BridgeError.message("The selected Claude conversation changed. Relay kept it open.")
-        }
-        if scan.approvalPresent { throw remoteApprovalError() }
-    }
-
-    private func remoteApprovalError() -> BridgeError {
-        .message("Claude needs your one-time Remote Control approval in this account. Review it in Claude; Relay did not accept it.")
-    }
-
-    private func press(_ element: AXUIElement) throws {
-        guard (attribute(element, kAXEnabledAttribute) as? NSNumber)?.boolValue != false,
-              AXUIElementPerformAction(element, kAXPressAction as CFString) == .success else {
-            throw BridgeError.message("Claude’s native Remote Control control is unavailable. The conversation was kept open.")
-        }
-    }
-
-    func remoteControlState(_ account: Account, sessionID: String) async throws -> Bool {
-        try Task.checkCancellation()
-        let app = try await verifiedApplication(account)
-        var scan = try remoteScan(app)
-        try requireSession(scan, sessionID: sessionID)
-        if let value = RemoteControlReading.environmentState(controls: scan.readings,
-            selectedSessionIDs: scan.sessions, expectedSessionID: sessionID) { return value }
-        guard scan.railSwitches.count == 1,
-              RemoteControlReading.switchValue(attribute(scan.railSwitches[0], kAXValueAttribute).map(String.init(describing:))) == false else {
-            let detail = scan.controls.map { control -> String in
-                let r = control.reading
-                let enabled = (attribute(control.element, kAXEnabledAttribute) as? NSNumber)?.boolValue
-                let raw = attribute(control.element, kAXValueAttribute).map(String.init(describing:)) ?? "nil"
-                let path = (r.frameURL.flatMap { URL(string: $0)?.path } ?? "nil")
-                    .replacingOccurrences(of: #"[0-9a-fA-F-]{36}"#, with: "<id>", options: .regularExpression)
-                var names: CFArray?
-                AXUIElementCopyAttributeNames(control.element, &names)
-                let attributes = ((names as? [String]) ?? []).compactMap { name -> String? in
-                    guard let value = attribute(control.element, name) else { return name + "=nil" }
-                    if let text = value as? String { return name + "=" + String(text.prefix(60)) }
-                    if let number = value as? NSNumber { return name + "=" + number.stringValue }
-                    if let list = value as? [String] { return name + "=" + list.joined(separator: ",").prefix(80) }
-                    return name + "=(" + String(describing: CFGetTypeID(value)) + ")"
-                }.joined(separator: " ")
-                return "\(r.scope) attrs[\(attributes)] enabled=\(enabled.map(String.init) ?? "nil") value=\(raw) frame=\(path) " +
-                    "matches=\(RemoteControlReading.localSessionID(frameURL: r.frameURL) == sessionID) " +
-                    "selected=\(scan.sessions == [sessionID])"
-            }
-            let summary = "sessions=\(scan.sessions.count) controls=\(detail.joined(separator: "; ")) rails=\(scan.railSwitches.count) " +
-                "railValue=\(scan.railSwitches.first.flatMap { attribute($0, kAXValueAttribute) }.map(String.init(describing:)) ?? "nil")"
-            Self.effortLogger.error("remote control not found: \(summary, privacy: .public)")
-            throw BridgeError.message("Open this conversation’s Environment card in Claude to verify Remote Control.")
-        }
-        try press(scan.railSwitches[0])
-        for _ in 0..<10 {
-            try await Task.sleep(for: .milliseconds(150))
-            let current = try await verifiedApplication(account)
-            scan = try remoteScan(current)
-            try requireSession(scan, sessionID: sessionID)
-            if let value = RemoteControlReading.environmentState(controls: scan.readings,
-                selectedSessionIDs: scan.sessions, expectedSessionID: sessionID) { return value }
-        }
-        throw BridgeError.message("Claude’s Environment card did not expose a verified Remote Control switch.")
-    }
-
-    func setRemoteControl(_ account: Account, sessionID: String, enabled: Bool) async throws {
-        if try await remoteControlState(account, sessionID: sessionID) == enabled { return }
-        let app = try await verifiedApplication(account)
-        let scan = try remoteScan(app)
-        try requireSession(scan, sessionID: sessionID)
-        guard let value = RemoteControlReading.environmentState(controls: scan.readings,
-            selectedSessionIDs: scan.sessions, expectedSessionID: sessionID) else {
-            throw BridgeError.message("Claude’s Remote Control switch changed before it could be updated.")
-        }
-        if value == enabled { return }
-        let controls = scan.controls.filter { $0.reading.scope == .environment }
-        guard controls.count == 1 else { throw BridgeError.message("Claude exposed more than one Remote Control switch. No switch was pressed.") }
-        try Task.checkCancellation()
-        try press(controls[0].element)
-        for _ in 0..<40 {
-            try await Task.sleep(for: .milliseconds(200))
-            let current = try await verifiedApplication(account)
-            let observed = try remoteScan(current)
-            try requireSession(observed, sessionID: sessionID)
-            if RemoteControlReading.environmentState(controls: observed.readings,
-                selectedSessionIDs: observed.sessions, expectedSessionID: sessionID) == enabled { return }
-        }
-        throw BridgeError.message("Claude did not confirm the Remote Control change. Check that conversation’s Environment card.")
-    }
-
-    /// Developer probe (launch Relay with `--probe-remote-control <account-id> <local-session-id>`).
-    /// Records how Claude exposes the conversation's Remote Control switch, presses it once, records
-    /// again, presses it back and records the restored state. Never accepts an approval dialog.
-    func probeRemoteControl(_ account: Account, expectedSessionID: String) async {
-        func log(_ text: String) { Self.effortLogger.error("rc-probe \(text, privacy: .public)") }
-        func current() async throws -> (RemoteScan, NativeControl?) {
-            let scan = try remoteScan(try await verifiedApplication(account))
-            return (scan, scan.controls.first { $0.reading.scope == .environment })
-        }
-        do {
-            var (scan, control) = try await current()
-            guard scan.sessions == [expectedSessionID], let first = control else {
-                log("stopped: expected conversation or switch not in front (sessions=\(scan.sessions.count) switch=\(control != nil))")
-                return
-            }
-            log("before " + probeDescription(first.element))
-            try press(first.element)
-            try await Task.sleep(for: .seconds(3))
-            (scan, control) = try await current()
-            if scan.approvalPresent { log("stopped: Claude asked for approval; left for the user"); return }
-            guard scan.sessions == [expectedSessionID], let second = control else { log("stopped: lost the switch"); return }
-            log("after " + probeDescription(second.element))
-            try press(second.element)
-            try await Task.sleep(for: .seconds(3))
-            (_, control) = try await current()
-            log("restored " + (control.map { probeDescription($0.element) } ?? "switch missing"))
-        } catch {
-            log("failed: \(error.localizedDescription)")
-        }
-    }
-
-    private func probeDescription(_ element: AXUIElement) -> String {
-        var names: CFArray?
-        AXUIElementCopyAttributeNames(element, &names)
-        let skipped: Set<String> = ["AXDOMClassList", "AXChildren", "AXLinkedUIElements", "AXRows", "AXSelectedRows",
-            "AXInsertionPointLineNumber", "AXNumberOfCharacters", "AXBlockQuoteLevel", "AXVisited", "AXRequired",
-            "AXInvalid", "AXElementBusy", "ChromeAXNodeId", "AXFocused", "AXRole", "AXDOMIdentifier"]
-        let own = ((names as? [String]) ?? []).sorted().filter { !skipped.contains($0) }.compactMap { name -> String? in
-            guard let value = attribute(element, name) else { return nil }
-            if let text = value as? String { return name + "=" + String(text.prefix(300)) }
-            if let number = value as? NSNumber { return name + "=" + number.stringValue }
-            if let list = value as? [String] { return name + "=" + list.joined(separator: ",") }
-            return nil
-        }.joined(separator: " ")
-        // Short status texts beside the switch (UI chrome such as "Connected"), never chat content.
-        var texts: [String] = []
-        var level = attribute(element, kAXParentAttribute)
-        for _ in 0..<2 {
-            guard let raw = level, CFGetTypeID(raw) == AXUIElementGetTypeID() else { break }
-            let parent = unsafeDowncast(raw, to: AXUIElement.self)
-            for child in (attribute(parent, kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(12) {
-                if string(child, kAXRoleAttribute) == kAXStaticTextRole,
-                   let value = attribute(child, kAXValueAttribute) as? String, !value.isEmpty {
-                    texts.append(String(value.prefix(60)))
-                }
-            }
-            level = attribute(parent, kAXParentAttribute)
-        }
-        return "texts=[" + texts.joined(separator: " / ") + "] " + own
-    }
-
-    private func closeOpenedSettings(_ account: Account) async throws {
-        let app = try await verifiedApplication(account)
-        let scan = try remoteScan(app)
-        guard scan.settingsPresent else { return }
-        if scan.approvalPresent { throw remoteApprovalError() }
-        guard scan.settingsCloseButtons.count == 1 else {
-            throw BridgeError.message("Claude’s preference was updated, but its Settings Close button could not be verified.")
-        }
-        try press(scan.settingsCloseButtons[0])
-        for _ in 0..<10 {
-            try await Task.sleep(for: .milliseconds(150))
-            let current = try await verifiedApplication(account)
-            if try !remoteScan(current).settingsPresent { return }
-        }
-        throw BridgeError.message("Claude’s preference was updated, but its Settings panel did not close.")
-    }
-
-    func setRemoteControlDefault(_ account: Account, enabled: Bool) async throws {
-        try Task.checkCancellation()
-        let app = try await verifiedApplication(account)
-        var scan = try remoteScan(app)
-        let wasOpen = scan.settingsPresent
-        var openedSettings = false
-        do {
-            if RemoteControlReading.settingsState(controls: scan.readings) == nil {
-                guard scan.codeSettingsButtons.count == 1 else {
-                    throw BridgeError.message("Open Code settings in this Claude account to update its Remote Control default.")
-                }
-                try press(scan.codeSettingsButtons[0])
-                openedSettings = !wasOpen
-                for _ in 0..<12 {
-                    try await Task.sleep(for: .milliseconds(150))
-                    let current = try await verifiedApplication(account)
-                    scan = try remoteScan(current)
-                    if scan.approvalPresent { throw remoteApprovalError() }
-                    if RemoteControlReading.settingsState(controls: scan.readings) != nil { break }
-                }
-            }
-            guard let current = RemoteControlReading.settingsState(controls: scan.readings) else {
-                throw BridgeError.message("Claude’s Connect new sessions to Remote Control switch could not be verified.")
-            }
-            if current != enabled {
-                let controls = scan.controls.filter { $0.reading.scope == .codeSettings }
-                guard controls.count == 1 else { throw BridgeError.message("Claude exposed ambiguous Code settings. No switch was pressed.") }
-                try Task.checkCancellation()
-                try press(controls[0].element)
-                var confirmed = false
-                for _ in 0..<15 {
-                    try await Task.sleep(for: .milliseconds(150))
-                    let current = try await verifiedApplication(account)
-                    scan = try remoteScan(current)
-                    if scan.approvalPresent { throw remoteApprovalError() }
-                    if RemoteControlReading.settingsState(controls: scan.readings) == enabled { confirmed = true; break }
-                }
-                guard confirmed else { throw BridgeError.message("Claude did not confirm its Remote Control default. Review Code settings in that account.") }
-            }
-            if openedSettings { try await closeOpenedSettings(account) }
-        } catch {
-            if openedSettings { try? await closeOpenedSettings(account) }
-            throw error
-        }
     }
 
     private struct EffortControl {
@@ -561,20 +208,21 @@ actor DesktopAccess {
               CFGetTypeID(raw) == AXUIElementGetTypeID() else {
             throw BridgeError.message("Open the destination Claude conversation before restoring its effort.")
         }
-        var stack: [(AXUIElement, String?, Bool, Bool, Bool, Bool)] = [
-            (unsafeDowncast(raw, to: AXUIElement.self), nil, false, false, false, false)
+        var stack: [(AXUIElement, String?, Bool, Bool, Bool, Bool, Bool)] = [
+            (unsafeDowncast(raw, to: AXUIElement.self), nil, false, false, false, false, false)
         ]
         var scan = EffortScan()
         if let focused, let main { scan.focusedMatchesMain = CFEqual(focused, main) }
         var visited = 0
         let deadline = ContinuousClock.now.advanced(by: .seconds(2))
         while visited < 9_000, ContinuousClock.now < deadline,
-              let (element, inheritedURL, inheritedPrimary, inheritedModel, inheritedEffort, inheritedPermission) = stack.popLast() {
+              let (element, inheritedURL, inheritedTrust, inheritedPrimary, inheritedModel, inheritedEffort, inheritedPermission) = stack.popLast() {
             visited += 1
             let role = string(element, kAXRoleAttribute) ?? ""
             let label = [kAXGroupRole, kAXButtonRole, kAXPopUpButtonRole, kAXMenuItemRole,
                          kAXRadioButtonRole, kAXTextAreaRole].contains(role) ? controlLabel(element) : ""
             var frameURL = inheritedURL
+            var trusted = inheritedTrust
             var primary = inheritedPrimary
             var modelMenu = inheritedModel
             var effortMenu = inheritedEffort
@@ -582,13 +230,15 @@ actor DesktopAccess {
             if role == "AXWebArea" {
                 guard let address = attribute(element, kAXURLAttribute).map(String.init(describing:)) else { continue }
                 frameURL = address
+                trusted = false
                 primary = false
                 modelMenu = false
                 effortMenu = false
                 permissionMenu = false
-                if !RemoteControlReading.isTrustedFrame(address) {
+                if !NativeReading.isTrustedFrame(address) {
                     if URL(string: address)?.scheme != "file" { continue }
-                } else if let session = RemoteControlReading.localSessionID(frameURL: address) {
+                } else if let session = NativeReading.localSessionID(frameURL: address) {
+                    trusted = true
                     scan.sessions.insert(session)
                     scan.frames.append(element)
                 }
@@ -596,7 +246,6 @@ actor DesktopAccess {
             if role == kAXGroupRole && ["Chat messages", "Sidebar", "Settings", "Browser", "Artifacts", "Terminal", "Files"].contains(label) {
                 continue
             }
-            let trusted = RemoteControlReading.localSessionID(frameURL: frameURL) != nil
             if trusted && role == kAXGroupRole && label == "Primary pane" { primary = true }
             if trusted && primary && role == kAXPopUpButtonRole && label.hasPrefix("Model:") && !modelMenu {
                 scan.models.append(ModelControl(element: element, label: label,
@@ -651,7 +300,7 @@ actor DesktopAccess {
                 }
             }
             if let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] {
-                stack.append(contentsOf: children.reversed().map { ($0, frameURL, primary, modelMenu, effortMenu, permissionMenu) })
+                stack.append(contentsOf: children.reversed().map { ($0, frameURL, trusted, primary, modelMenu, effortMenu, permissionMenu) })
             }
         }
         guard stack.isEmpty else { throw BridgeError.message("Claude’s native effort controls could not be fully verified. The source conversation was kept open.") }

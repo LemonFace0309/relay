@@ -102,9 +102,7 @@ class SessionToolsTests(unittest.TestCase):
             self.accounts.append({"id": account_id, "label": account_id, "isDefault": account_id == "default",
                 "configDir": str(config), "desktopProfileDir": str(desktop), "desktopAccountUuid": identity,
                 "desktopPid": gui_pid, "desktopObserved": True, "loggedIn": True, "selectedSessionId": self.native,
-                "toolsConfiguredAt": CONFIGURED, "toolsConfigurationGeneration": "a" * 64,
-                "remoteControlObservation": {"version": 1, "sessionId": self.native, "pid": gui_pid,
-                    "accountUuid": identity, "enabled": False, "connecting": False, "observedAt": NOW}})
+                "toolsConfiguredAt": CONFIGURED, "toolsConfigurationGeneration": "a" * 64})
         self.store.mutate(lambda state: state.update(accounts=self.accounts))
         self.transaction = {"id": "transaction-id", "phase": "preparing", "source": "default", "target": "target",
             "sessionId": self.session, "nativeSessionId": self.native, "sourcePid": 1001,
@@ -117,8 +115,7 @@ class SessionToolsTests(unittest.TestCase):
             patch("session_tools.os.kill", self.kernel.kill),
             patch("session_tools.time.monotonic", lambda: self.clock.elapsed),
             patch("session_tools.time.sleep", self.clock.sleep),
-            patch("session_tools.time.time", lambda: NOW + self.clock.elapsed),
-            patch("remote_access.process_alive", return_value=True)]
+            patch("session_tools.time.time", lambda: NOW + self.clock.elapsed)]
         for item in patches:
             item.start()
             self.addCleanup(item.stop)
@@ -241,16 +238,6 @@ class SessionToolsTests(unittest.TestCase):
         self.runtime(pid=self.account()["desktopPid"], name="gui")
         self.assert_blocked(self.refresh)
 
-    def test_remote_on_connecting_unknown_and_stale_observations_block(self):
-        self.runtime()
-        original = self.account()["remoteControlObservation"]
-        for observation in (dict(original, enabled=True), dict(original, connecting=True), None,
-                dict(original, observedAt=NOW - 6)):
-            with self.subTest(observation=observation):
-                self.change_account(remoteControlObservation=observation)
-                self.assert_blocked(self.refresh)
-        self.assertEqual(self.kernel.queries, [])
-
     def test_transaction_id_phase_selection_identity_and_scope_changes_block(self):
         self.runtime()
         self.assert_blocked(lambda: session_tools.refresh_target(self.store, "different-transaction"))
@@ -298,16 +285,8 @@ class SessionToolsTests(unittest.TestCase):
         self.kernel.query_hook = change_selection
         self.assert_blocked(self.refresh)
 
-    def test_remote_state_and_kernel_start_are_rechecked_immediately_before_signal(self):
+    def test_kernel_start_is_rechecked_immediately_before_signal(self):
         self.runtime()
-        original = self.account()["remoteControlObservation"]
-        def remote_on(_pid, query):
-            if query == 2:
-                self.change_account(remoteControlObservation=dict(original, enabled=True))
-        self.kernel.query_hook = remote_on
-        self.assert_blocked(self.refresh)
-        self.change_account(remoteControlObservation=original)
-        self.kernel.queries.clear()
         def reuse(_pid, query):
             if query == 3:
                 self.kernel.processes[2001]["start"] = NEW_START

@@ -1,26 +1,8 @@
 import Foundation
 
-/// Parses native control metadata only. Callers must exclude chat and preview
-/// trees before assigning an Environment or Code Settings scope.
-public enum RemoteControlReading {
-    public enum Scope: Sendable { case environment, codeSettings, other }
-
-    public struct Control: Sendable {
-        public var role: String
-        public var label: String
-        public var value: String?
-        public var frameURL: String?
-        public var scope: Scope
-
-        public init(role: String, label: String, value: String?, frameURL: String?, scope: Scope) {
-            self.role = role
-            self.label = label
-            self.value = value
-            self.frameURL = frameURL
-            self.scope = scope
-        }
-    }
-
+/// What Relay reads from Claude's own app: its trusted frames, the conversation a frame
+/// shows, switch values, and the app profile a process runs. No chat contents.
+public enum NativeReading {
     public static func isTrustedFrame(_ address: String?) -> Bool {
         guard let address, let parts = URLComponents(string: address) else { return false }
         return parts.scheme == "https" && parts.host?.lowercased() == "claude.ai" &&
@@ -39,39 +21,12 @@ public enum RemoteControlReading {
         return "local_" + uuid.uuidString.lowercased()
     }
 
-    public static func isCodeSettingsFrame(_ address: String?) -> Bool {
-        guard isTrustedFrame(address), let address, let url = URL(string: address) else { return false }
-        return url.fragment == "settings/claude-code" || url.path == "/settings/claude-code"
-    }
-
-    private static func isSwitch(_ role: String) -> Bool { ["AXCheckBox", "AXSwitch"].contains(role) }
-
     public static func switchValue(_ value: String?) -> Bool? {
         switch value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "1", "true", "on": true
         case "0", "false", "off": false
         default: nil
         }
-    }
-
-    public static func environmentState(controls: [Control], selectedSessionIDs: Set<String>,
-                                        expectedSessionID: String) -> Bool? {
-        guard selectedSessionIDs == [expectedSessionID] else { return nil }
-        let matches = controls.filter {
-            $0.scope == .environment && isSwitch($0.role) && $0.label == "Remote Control" &&
-                localSessionID(frameURL: $0.frameURL) == expectedSessionID
-        }
-        guard matches.count == 1 else { return nil }
-        return switchValue(matches[0].value)
-    }
-
-    public static func settingsState(controls: [Control]) -> Bool? {
-        let matches = controls.filter {
-            $0.scope == .codeSettings && isSwitch($0.role) &&
-                $0.label == "Connect new sessions to Remote Control" && isCodeSettingsFrame($0.frameURL)
-        }
-        guard matches.count == 1 else { return nil }
-        return switchValue(matches[0].value)
     }
 
     public static func matchesProfile(arguments: [String], expectedDirectory: String,

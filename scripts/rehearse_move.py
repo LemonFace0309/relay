@@ -31,7 +31,6 @@ ENGINE = Path(__file__).resolve().parents[1] / "Engine"
 sys.path.insert(0, str(ENGINE))
 
 from desktop import DesktopStore, guard_prompt, verify_handoff_transcript  # noqa: E402
-from remote_access import record_observation  # noqa: E402
 from storage import RelayError, atomic_json, read_json  # noqa: E402
 
 REAL_ROOT = Path.home() / "Library/Application Support/Claude Relay/Desktop"
@@ -135,11 +134,6 @@ class Sandbox:
             "entrypoint": "claude-desktop", "status": "idle", "kind": "interactive"})
         return pid
 
-    def observe_remote_control_off(self, account_id):
-        account = self.store.account(account_id)
-        record_observation(self.store, account, session_id=account["selectedSessionId"],
-                           pid=account["desktopPid"], enabled=False)
-
     def import_destination(self, transaction):
         """What Claude Desktop does when it opens claude://resume and restores settings."""
         target = self.store.account(transaction["target"])
@@ -158,8 +152,7 @@ class Sandbox:
         source_engine = self.start_engine(source_id)
         self.start_engine(target_id)
         self.store.preflight_handoff(source_id, target_id)
-        self.observe_remote_control_off(source_id)
-        transaction = self.store.prepare_handoff(source_id, target_id, source_remote_enabled=False)["handoff"]
+        transaction = self.store.prepare_handoff(source_id, target_id)["handoff"]
         self.import_destination(transaction)
         status = self.store.import_status(transaction["id"])["handoff"]
         if not (status["importReady"] and status["settingsReady"]):
@@ -173,7 +166,6 @@ class Sandbox:
                     stream.write(flush)
             return real_kill(pid, sig)
 
-        self.observe_remote_control_off(source_id)
         try:
             with patch("desktop.os.kill", side_effect=stop_with_exit_metadata):
                 committed = self.store.commit_handoff(transaction["id"])["handoff"]

@@ -24,7 +24,8 @@ actor Bridge {
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
-        let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
+        // Weak: a cancelled item stays queued until its deadline and must not keep the process and its pipes.
+        let timeout = DispatchWorkItem { [weak process] in if process?.isRunning == true { process?.terminate() } }
         try process.run()
         let allowedTime: Double = ["desktop-shared-tools", "desktop-move-all"].contains(action) ? 180 : 50
         DispatchQueue.global().asyncAfter(deadline: .now() + allowedTime, execute: timeout)
