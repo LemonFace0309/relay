@@ -6,9 +6,8 @@ A native macOS menu bar companion for your Claude Code subscriptions, focused on
 
 Version 0.3.5 changes how a switch decides what is safe and what moves:
 
-- **Running work.** Relay never stops a Claude Code engine that has a command running, a task file open, or a background agent that worked in the last five minutes. It checks again immediately before stopping one, and names the conversation and account when it waits.
-- **Drafts.** Only the moving conversation's own draft blocks a switch. A draft in another conversation in the destination window doesn't, because Claude saves drafts per conversation.
-- **Everything moves.** After a switch, Relay hands the source account's other idle conversations to the destination too. **Move all conversations here…** in an account's ··· menu does the same on its own. Conversations with running work stay where they are, and Relay lists them by name.
+- **Everything moves.** A switch swaps subscriptions: it stops every conversation in the account you're leaving, replies in progress and background work included, and moves all of them to the other account. That is destructive on purpose. Replies it stopped are listed in the panel; say “continue” in each to pick it back up. Unsent text stays in the old account's window. **Switch here…** in an account's ··· menu switches to that account.
+- **What stays.** Conversations that run on another machine, have a worktree or linked sessions, are open in a terminal, or are open in a third account stay where they are, and Relay lists them by name.
 - **Settings.** When the destination app hasn't loaded newer shared history and nothing runs in it, Relay restarts it before importing, so Claude opens Relay's copy with its effort and Bypass permissions instead of importing and dropping them. Bypass counts as carried over only when Claude records it was chosen in that window. Otherwise Relay picks the effort and permission mode in the destination's own menus, including on Claude 6.28899.6, which doesn't mark the current effort choice.
 - **The panel.** It says why Switch at usage limit is waiting, and a wait message clears once its cause does. It shows both usage windows: see Usage below.
 
@@ -25,8 +24,8 @@ Version 0.1.3 fixes a prompt-guard deadlock when browsing the same mirrored conv
 1. Unzip Claude Relay.zip and keep both applications together. Open Claude Workspace.app to return to Claude; Claude Relay.app manages the menu-bar service. The two-arrow menu-bar icon opens the account panel. Both apps are already installed in your Applications folder.
 2. Add another subscription and sign in in its separate official Claude window. Existing accounts stay signed in. Use Settings → Add account for a third, fourth or fifth account.
 3. Choose Allow access. macOS requires Accessibility access to read Claude’s controls. It may also request Automation permission to open saved conversations.
-4. Open an independent local Code conversation, then choose **Switch to [account]**. Relay verifies history, account identity, project, model, effort and permission mode before retiring the original idle engine. It refreshes the destination through Claude’s native Reload action, so returning to an existing view shows the latest history.
-5. After the first verified move, enable **Switch at usage limit**. It waits for an idle conversation while Claude or Relay is active.
+4. Choose **Switch to [account]**. Relay stops every conversation in the current account, moves them all, then opens the conversation that was on screen in the other account with its effort and permission mode. It refreshes that copy through Claude’s native Reload action, so it shows the latest history.
+5. After the first switch, enable **Switch at usage limit**. It switches while Claude or Relay is in front, but not while you're typing a message on screen.
 
 Open activates a named account. Open by default sets the preference for a new workspace. The app shortcut returns to your actual current workspace, even if it contains a draft or the account has reached a limit. It does not move or resubmit work. Use an account's options → Move current conversation here for an explicit move. If a move is interrupted, use Return to the original account.
 
@@ -34,7 +33,7 @@ App-launch shortcuts should target **Claude Workspace.app**, kept beside **Claud
 
 Settings → Tools → **Sync from…** imports user-scope MCP definitions from any connected account. The registry provisions future accounts, preserves independent edits and per-account removals, and updates only unchanged managed entries. Aside uses one pinned local browser account, serialized calls, and a persistent worker per conversation. Switching accounts reconnects to that conversation's browser work. Settings shows configuration counts; provider OAuth sign-in still belongs to each account.
 
-Existing engines keep their current tool connections until they reconnect. A handoff refreshes only an idle destination whose tool configuration is stale; unrelated running work stays in place.
+Existing engines keep their current tool connections until they reconnect. A switch stops every engine it moves, so the other account starts each conversation with the current tools.
 
 Relay doesn't manage Remote Control. A switch stops the conversation in the old account, which ends any phone link to it; on your phone, open the conversation in the account it moved to.
 
@@ -90,11 +89,7 @@ Requires Apple Silicon, macOS 14+, Swift 6.2+, and Python 3 from Xcode Command L
     swift test --build-system native --scratch-path ../../work/swift-native
     scripts/build.sh
 
-Before trusting a new Claude Code or Claude Desktop version with real moves, rehearse one on a private copy of real data. The script copies one conversation's records, transcript and Relay state into a temporary folder, runs Relay's real preflight, prepare, import and commit there with stand-in engine processes, and deletes the folder afterwards. `--flush` takes a JSON list of the rows the stopping engine should append; `--return-trip` moves the conversation back as well:
-
-    /usr/bin/python3 -B scripts/rehearse_move.py SOURCE_ACCOUNT TARGET_ACCOUNT CLI_SESSION_ID --return-trip
-
-Shared history has the same kind of rehearsal. It copies both apps' complete conversation lists and Relay's sync record into a temporary folder, runs the real sync with both apps open and then as if reopened, and checks that every conversation is in both accounts with its title and that only Relay-made copies changed. Conversations in folders of other accounts that once signed in to either app are shared too, read-only:
+Shared history has a rehearsal on a private copy of real data. It copies both apps' complete conversation lists and Relay's sync record into a temporary folder, runs the real sync with both apps open and then as if reopened, and checks that every conversation is in both accounts with its title and that only Relay-made copies changed. Conversations in folders of other accounts that once signed in to either app are shared too, read-only:
 
     /usr/bin/python3 -B scripts/rehearse_history.py [--restore-deleted]
 
@@ -108,7 +103,7 @@ Metadata lives in ~/Library/Application Support/Claude Relay. Desktop metadata i
 
 Setup adds one UserPromptSubmit guard to existing Claude settings, preserving other hooks and saving a private backup. Its helper lives in a private versioned integration directory, so moving or updating the app does not break it. The guard coordinates handed-off and mirrored conversation UUIDs. For mirrored conversations without an explicit handoff owner, the oldest verified idle engine remains usable; a busy writer in another account blocks a competing prompt. A completed handoff explicitly assigns the writable account.
 
-Before a move, Relay retains a private transcript recovery copy under Desktop/history-backups. Native Claude Delete/Rewind operations are outside the prompt guard. Recovery copies may contain conversation content and remain on this Mac.
+Native Claude Delete/Rewind operations are outside the prompt guard. Builds before 0.3.5 (29) kept transcript recovery copies under Desktop/history-backups; they may contain conversation content and remain on this Mac until deleted.
 
 Removing an account keeps its official profile and sign-in. Quitting Relay does not delete conversations or credentials. Before uninstalling an integration with completed moves, return guarded conversations to their intended account and remove Relay’s desktop-guard hook from Claude settings. Source and the settings backup are available for inspection.
 
