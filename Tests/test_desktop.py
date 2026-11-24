@@ -223,6 +223,13 @@ class DesktopTests(unittest.TestCase):
         self.store.switch_accounts("default", self.target["id"])
         self.assertEqual(read_json(self.store.guard_path)["nativeSessionId"], existing)
 
+    def test_switch_needs_the_targets_claude_app_signed_in(self):
+        # The new account's app opens only after everything has moved, so its sign-in is checked first.
+        self.store.mutate(lambda s: [a.update(desktopAccountUuid=None) for a in s["accounts"] if a["id"] == self.target["id"]])
+        with self.assertRaisesRegex(RelayError, "Sign in to"):
+            self.store.switch_accounts("default", self.target["id"])
+        self.assertFalse((self.store.root / "conversation-guards" / (self.cli_id + ".json")).exists())
+
     def signals_during_switch(self, then=None):
         """Switch with the real os.kill, and return the signals Relay sent, by pid. then(pid, sig) runs after each."""
         sent, real_kill = {}, os.kill

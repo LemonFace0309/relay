@@ -623,6 +623,9 @@ class DesktopStore(Store):
         source, target = self.account(source_id), self.account(target_id)
         if not source or not target or source_id == target_id or not target.get("loggedIn") or target.get("duplicateOf"):
             raise RelayError("Connect a different Claude subscription before switching.")
+        if not target.get("desktopAccountUuid"):
+            # Its app opens only once everything has moved, so it must already be signed in.
+            raise RelayError("Sign in to %s in its Claude window before switching." % target["label"])
         for account in (source, target):
             version = account.get("desktopVersion")
             if version and not desktop_version_supported(version):
