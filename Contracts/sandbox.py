@@ -118,6 +118,10 @@ def seed_trust(plan_dir: Path, project: Path) -> None:
     atomic_json(config, data)
 
 
+# C3 runs exactly these without a permission request, so its timings measure progress, not an approval.
+ECHO_COMMANDS = ("echo relay-c3-one", "echo relay-c3-two")
+
+
 def _recorder_command(python: str, mode: str, events: Path) -> str:
     return " ".join(shlex.quote(part) for part in
                     (python, "-I", str(RECORDER), mode, "--events", str(events)))
@@ -135,7 +139,7 @@ def write_overlay(sb: Sandbox, python: str = "/usr/bin/python3") -> Path:
         "hooks": hooks,
         "statusLine": {"type": "command", "command": _recorder_command(python, "statusline", sb.events)},
         "autoContinueAtUsageLimit": False,
-        "permissions": {"allow": ["Bash(echo:*)"]},
+        "permissions": {"allow": [f"Bash({command})" for command in ECHO_COMMANDS]},
     }
     atomic_json(sb.overlay, overlay)
     return sb.overlay

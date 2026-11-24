@@ -94,6 +94,17 @@ class SandboxTests(unittest.TestCase):
         self.assertNotIn("bypassPermissions", text)
         self.assertNotIn("dangerously", text)
 
+    def test_overlay_allows_only_c3s_two_echo_commands(self):
+        # A wildcard echo rule would let any session run echo with redirects and the like unasked.
+        data = json.loads(sandbox.write_overlay(self.sb).read_text())
+        self.assertEqual(data["permissions"]["allow"], ["Bash(echo relay-c3-one)", "Bash(echo relay-c3-two)"])
+
+    def test_c3_prompt_names_the_allowed_commands(self):
+        from Contracts import c3_live_progress
+        for command in sandbox.ECHO_COMMANDS:
+            with self.subTest(command=command):
+                self.assertIn(command, c3_live_progress.PROMPT)
+
 
 if __name__ == "__main__":
     unittest.main()
