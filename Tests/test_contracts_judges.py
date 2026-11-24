@@ -184,6 +184,19 @@ class C4Tests(unittest.TestCase):
             "edit_refusal": "Refusing to write: it is a symbolic link.", "edit_final_path": home})
 
 
+class C6LogTests(unittest.TestCase):
+    def test_c6_resets_the_probe_log(self):
+        # C6 reports the log's tail: an earlier run's output there would read as this run's.
+        bg = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, bg, True)
+        (bg / "probe.log").write_text("an earlier run's output\n")
+        c6_background_signin._reset_probe_log(bg)
+        self.assertEqual((bg / "probe.log").read_text(), "")
+        (bg / "probe.log").unlink()
+        c6_background_signin._reset_probe_log(bg)
+        self.assertEqual((bg / "probe.log").read_text(), "")
+
+
 class C6Tests(unittest.TestCase):
     def test_signed_out_in_the_background_fails(self):
         data = plan("C6", "a", loggedIn=False, loginExpiresAt=None, stopped=False, reply_ok=None,

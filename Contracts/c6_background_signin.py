@@ -115,6 +115,11 @@ def _summary(auth: dict, result: dict) -> dict:
             "error": result.get("error") or auth.get("error")}
 
 
+def _reset_probe_log(bg: Path) -> None:
+    """Empty probe.log, so the tail C6 reports is this run's probe output only."""
+    (bg / "probe.log").write_text("")
+
+
 def run(ctx: Context) -> ContractResult:
     sb = ctx.sandbox
     bg = sb.root / "bg"
@@ -128,6 +133,7 @@ def run(ctx: Context) -> ContractResult:
     cleanup_agent(sb.root)  # first, so a leftover agent can't write into this run's files
     for old in bg.glob("*.json"):
         old.unlink()
+    _reset_probe_log(bg)
     try:
         with open(plist, "wb") as f:
             plistlib.dump(_plist(sb.root, bg, binary), f)
