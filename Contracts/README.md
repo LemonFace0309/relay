@@ -21,7 +21,7 @@ The sandbox has two plans, `a` and `b`, each with its own config folder. Run:
 
     /usr/bin/python3 -B -m Contracts.run --check
 
-It prints the exact `CLAUDE_CONFIG_DIR=<plan> claude auth login --claudeai` command for every plan that isn't signed in, and `Ready` when both are. The suite never reads or copies sign-in tokens.
+It prints the exact `CLAUDE_CONFIG_DIR=<plan> claude auth login --claudeai` command for every plan that isn't signed in, and `Ready` when both are. The suite never reads or copies sign-in tokens. It also stops when a plan is signed in with something other than a Claude subscription, or when both plans are signed in to the same account: the contracts compare two subscriptions.
 
 To remove a sandbox sign-in and its Keychain item: `CLAUDE_CONFIG_DIR=<plan> claude auth logout`.
 

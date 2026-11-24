@@ -106,6 +106,20 @@ def _layout(ctx: Context, sid: str) -> dict:
     }
 
 
+MARKER_PREFIX = "relay-contract-c4-"
+
+
+def _clear_markers(path: Path) -> None:
+    """Remove the marker lines earlier C4 runs left in the shared CLAUDE.md, keeping every other line."""
+    try:
+        lines = path.read_text().splitlines(keepends=True)
+    except FileNotFoundError:
+        return
+    kept = [line for line in lines if not line.strip().startswith(MARKER_PREFIX)]
+    if len(kept) != len(lines):
+        path.write_text("".join(kept))
+
+
 def _refusal_from_transcript(transcript, tool_use_id) -> str | None:
     """The error Claude Code gave one tool use, from its tool_result in the transcript. Claude Code 2.1.330 sends no
     PostToolUseFailure when Edit refuses a symbolic link, so the transcript is where the refusal is."""
@@ -185,7 +199,8 @@ def run(ctx: Context) -> ContractResult:
     project = ctx.sandbox.project
     plan_a, plan_b = ctx.plans["a"], ctx.plans["b"]
     sb = ctx.sandbox
-    marker = f"relay-contract-c4-{sid[:8]}"
+    marker = f"{MARKER_PREFIX}{sid[:8]}"
+    _clear_markers(sb.home / "CLAUDE.md")
     observed: dict = {"sessionId": sid, "marker": marker, "model_picker_seen": {}}
     started = False
     try:

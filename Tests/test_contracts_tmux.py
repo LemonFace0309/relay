@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -148,6 +149,23 @@ class TmuxTests(unittest.TestCase):
         second = self.tmux.respawn("w", ["sh", "-c", "printf 'second\\n'; sleep 5"], self.tmp)
         self.assertNotEqual(first, second)
         self.wait_capture("w", "second")
+
+    def test_a_tmux_error_includes_its_stderr(self):
+        # Without tmux's own words, a failure reads only "returned non-zero exit status 1".
+        lone = tmux_session.Tmux(socket="relay-contracts-test-none")
+        with self.assertRaises(tmux_session.TmuxError) as raised:
+            lone._run("has-session", "-t", "nope")
+        self.assertIn("has-session", str(raised.exception))
+        self.assertRegex(str(raised.exception), "(?i)error connecting|no server running")
+
+    def test_kill_server_without_a_server_is_quiet(self):
+        tmux_session.Tmux(socket="relay-contracts-test-none").kill_server()
+
+    def test_kill_server_reports_other_failures(self):
+        failed = subprocess.CompletedProcess([], 1, "", "permission denied")
+        with mock.patch.object(tmux_session.subprocess, "run", return_value=failed):
+            with self.assertRaisesRegex(tmux_session.TmuxError, "kill-server failed.*permission denied"):
+                tmux_session.Tmux(socket="relay-contracts-test-none").kill_server()
 
     def test_kill_server_is_idempotent(self):
         self.tmux.kill_server()

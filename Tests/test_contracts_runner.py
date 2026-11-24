@@ -97,6 +97,25 @@ class RunnerTests(unittest.TestCase):
         with run.run_lock(run.LOCK_PATH):  # raises RunInProgress if main still held it
             pass
 
+    def preflight_with(self, status):
+        with mock.patch.object(claude, "auth_status", side_effect=status), \
+             mock.patch.object(run, "tmux_version", return_value=(3, 5)), \
+             mock.patch.object(claude, "claude_bin", return_value="/usr/bin/true"):
+            return run.preflight({"a": self.plan_a, "b": self.plan_b})
+
+    def test_preflight_flags_two_plans_on_one_account(self):
+        # The contracts compare two subscriptions; one account twice proves nothing about a switch.
+        problems = self.preflight_with(lambda p: {"loggedIn": True, "authMethod": "claude.ai", "email": "same@example.com"})
+        self.assertEqual(len(problems), 1)
+        self.assertTrue(problems[0].startswith("Plans a and b are signed in to the same account."))
+        self.assertNotIn("same@example.com", problems[0])
+
+    def test_preflight_flags_a_non_subscription_login(self):
+        problems = self.preflight_with(lambda p: {"loggedIn": True, "email": str(p),
+                                                  "authMethod": "api_key" if p == self.plan_b else "claude.ai"})
+        self.assertEqual(len(problems), 1)
+        self.assertTrue(problems[0].startswith("Plan b is signed in with api_key, not a Claude subscription."))
+
     def test_harness_exception_is_error_not_fail(self):
         with mock.patch.object(run.importlib, "import_module", return_value=types.SimpleNamespace(run=mock.Mock(side_effect=RuntimeError("boom")))):
             result = run.run_one("C1", self.ctx)

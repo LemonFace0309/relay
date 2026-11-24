@@ -201,6 +201,15 @@ class C4Tests(unittest.TestCase):
         edits = c4_cross_plan_resume._edits(events, 0.5, 4.0, link, transcript)
         self.assertEqual((edits["edit_refusal"], edits["edit_refusal_source"]), (refusal, "transcript"))
 
+    def test_c4_clears_its_old_markers(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        shared = tmp / "CLAUDE.md"
+        shared.write_text("# Notes\nrelay-contract-c4-1a2b3c4d\nKeep this line.\nrelay-contract-c4-5e6f7a8b\n")
+        c4_cross_plan_resume._clear_markers(shared)
+        self.assertEqual(shared.read_text(), "# Notes\nKeep this line.\n")
+        c4_cross_plan_resume._clear_markers(tmp / "missing.md")
+
     def test_c4_refusal_is_none_without_an_error_result(self):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, True)

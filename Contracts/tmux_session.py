@@ -31,6 +31,14 @@ def process_start_time(pid: int) -> str | None:
     return value if result.returncode == 0 and value else None
 
 
+class TmuxError(RuntimeError):
+    """A tmux command failed. The message carries tmux's own words."""
+
+
+# What tmux says when there is no server to talk to, which kill-server treats as done.
+NO_SERVER = ("no server running", "error connecting to")
+
+
 class Tmux:
     def __init__(self, socket: str = SOCKET, binary: str = "tmux"):
         self.socket = socket
@@ -38,9 +46,12 @@ class Tmux:
 
     def _run(self, *args: str, input: str | None = None,
              check: bool = True) -> subprocess.CompletedProcess:
-        return subprocess.run([self.binary, "-L", self.socket, *args], check=check,
-                              text=True, capture_output=True, input=input,
-                              timeout=CALL_TIMEOUT)
+        result = subprocess.run([self.binary, "-L", self.socket, *args], text=True, capture_output=True,
+                                input=input, timeout=CALL_TIMEOUT)
+        if check and result.returncode != 0:
+            raise TmuxError(f"tmux {args[0] if args else ''} failed (exit {result.returncode}): "
+                            f"{result.stderr.strip()[-300:]}")
+        return result
 
     def _target(self, name: str) -> str:
         return f"{SESSION}:{name}"
@@ -129,4 +140,8 @@ class Tmux:
             pass
 
     def kill_server(self) -> None:
-        self._run("kill-server", check=False)
+        """Stop this tmux server. Quiet when none is running; anything else is reported."""
+        result = self._run("kill-server", check=False)
+        error = result.stderr.strip()
+        if result.returncode != 0 and not any(phrase in error.lower() for phrase in NO_SERVER):
+            raise TmuxError(f"tmux kill-server failed (exit {result.returncode}): {error[-300:]}")

@@ -23,6 +23,7 @@ from Contracts.tmux_session import BG_SOCKET, SOCKET, TMUX_FLOOR, Tmux, tmux_ver
 MODULES = {"C1": "c1_prompt_delivery", "C2": "c2_approvals", "C3": "c3_live_progress",
            "C4": "c4_cross_plan_resume", "C5": "c5_usage_signal", "C6": "c6_background_signin"}
 PLAN_IDS = ("a", "b")
+SUBSCRIPTION_LOGIN = "claude.ai"  # authMethod for a Claude subscription sign-in
 RECORDER_LOG = "recorder-errors.log"
 RECORDER_LOG_KEEP = 4000
 # Ignored while the servers are being killed, so a second Ctrl+C or a closing terminal can't cut cleanup short.
@@ -69,9 +70,23 @@ def preflight(plans: dict[str, Path], tmux_bin: str = "tmux") -> list[str]:
     except Exception as e:
         problems.append(f"claude not found: {e}")
         return problems
+    emails = {}
     for plan_id, plan_dir in plans.items():
-        if not claude.auth_status(plan_dir).get("loggedIn"):
+        status = claude.auth_status(plan_dir)
+        if not status.get("loggedIn"):
             problems.append(f"Plan {plan_id} isn't signed in. Run: {claude.signin_command(plan_dir)}")
+            continue
+        method = status.get("authMethod")
+        if method is not None and method != SUBSCRIPTION_LOGIN:
+            problems.append(f"Plan {plan_id} is signed in with {method}, not a Claude subscription. "
+                            f"Run: {claude.signin_command(plan_dir)}")
+        if status.get("email"):
+            emails[plan_id] = status["email"]
+    if len(emails) == len(plans) > 1 and len(set(emails.values())) == 1:
+        # The contracts compare two subscriptions; the same account twice proves nothing about a move between them.
+        last = list(plans)[-1]
+        problems.append(f"Plans {' and '.join(plans)} are signed in to the same account. Sign plan {last} in to "
+                        f"your other account: {claude.signin_command(plans[last])}")
     return problems
 
 
