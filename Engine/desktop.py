@@ -528,14 +528,18 @@ class DesktopStore(Store):
             return False
         return self._checked(fresh, path)
 
-    def _signal(self, engine):
-        """SIGTERM the engine if it is still the one Relay checked. Returns it when signalled, None when it had
-        already exited, False when Relay couldn't check or signal it."""
+    def _signal(self, engine, sig=signal.SIGTERM):
+        """Signal the engine if it is still the one Relay checked. Returns it when signalled, None when it had
+        already exited, False when Relay couldn't check or signal it.
+
+        SIGTERM lets an engine save on its way out. A copy gets SIGKILL instead: when an engine closes, Claude
+        Code records the point it loaded as the conversation's current one, so a copy that loaded the
+        conversation before the owner's last turns would put it back there."""
         current = self._engine_now(engine)
         if not current:
             return current
         try:
-            os.kill(current["pid"], signal.SIGTERM)
+            os.kill(current["pid"], sig)
         except ProcessLookupError:
             return None  # It exited on its own.
         except OSError:
@@ -694,7 +698,8 @@ class DesktopStore(Store):
                     mine = [engine for account, engine in holders if account["id"] == source["id"]]
                     stopping = []
                     for engine in mine if not reason else []:
-                        signalled = self._signal(engine)
+                        # The source saves what it owns; its copy of one the target owns closes without saving.
+                        signalled = self._signal(engine, signal.SIGKILL if leftover else signal.SIGTERM)
                         if signalled is False:
                             reason = "Relay couldn’t check its engine"
                             break
@@ -740,12 +745,17 @@ class DesktopStore(Store):
                 atomic_json(path, done)
                 pinned.add(path.stem)
             # A copy the target had open of these may have loaded them before their last turns, or be replying
-            # from that: stop it, so the next prompt there starts from the saved transcript.
+            # from that: close it without saving, so the next prompt there starts from the saved transcript.
+            # Looked for again: the target's app can warm one while the source's engines save.
+            try:
+                copies = self._live_engines([target])
+            except RelayError:
+                copies = engines  # Everything has moved by now; a record Claude is still writing can't undo that.
             stopping = []
             for cli_id in pinned:
-                for account, engine in engines.get(cli_id, []):
+                for account, engine in copies.get(cli_id, []):
                     if account["id"] == target["id"] and engine and engine.get("entrypoint") == "claude-desktop":
-                        signalled = self._signal(engine)
+                        signalled = self._signal(engine, signal.SIGKILL)
                         if signalled:
                             stopping.append(signalled)
             deadline = time.monotonic() + self.STOP_SECONDS

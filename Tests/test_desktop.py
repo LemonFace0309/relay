@@ -223,6 +223,57 @@ class DesktopTests(unittest.TestCase):
         self.store.switch_accounts("default", self.target["id"])
         self.assertEqual(read_json(self.store.guard_path)["nativeSessionId"], existing)
 
+    def signals_during_switch(self, then=None):
+        """Switch with the real os.kill, and return the signals Relay sent, by pid. then(pid, sig) runs after each."""
+        sent, real_kill = {}, os.kill
+
+        def kill(pid, sig):
+            if sig:
+                sent.setdefault(pid, []).append(sig)
+            real_kill(pid, sig)
+            if sig and then:
+                then(pid, sig)
+        with patch("desktop.running_work", return_value=self.IDLE), patch("desktop.os.kill", side_effect=kill):
+            self.store.switch_accounts("default", self.target["id"])
+        return sent
+
+    def test_switch_closes_the_targets_copy_without_letting_it_save(self):
+        # An engine that closes normally saves the point it loaded, and Claude Code resumes from the newest one.
+        shared = self.saved_conversation("Shared")
+        owner = self.engine_in(self.default, shared)
+        copy = self.engine_in(self.target["configDir"], shared)
+        sent = self.signals_during_switch()
+        self.assertEqual(sent.get(copy["pid"]), [signal.SIGKILL])
+        self.assertEqual(sent.get(owner["pid"]), [signal.SIGTERM])
+
+    def test_switch_closes_the_sources_copy_of_a_conversation_the_target_owns_without_saving(self):
+        # The target has been continuing it; the old account's engine only holds what it loaded back then.
+        continued = self.saved_conversation("Continued in the target")
+        self.guard(continued, phase="complete", permittedConfig=self.target["configDir"], source="default",
+                   target=self.target["id"])
+        copy = self.engine_in(self.default, continued)
+        owner = self.engine_in(self.target["configDir"], continued)
+        sent = self.signals_during_switch()
+        self.assertEqual(sent.get(copy["pid"]), [signal.SIGKILL])
+        self.assertNotIn(owner["pid"], sent)
+
+    def test_switch_lets_the_source_save_what_it_owns(self):
+        mine = self.engine_in(self.default, self.saved_conversation("Mine"))
+        sent = self.signals_during_switch()
+        self.assertEqual(sent.get(mine["pid"]), [signal.SIGTERM])
+
+    def test_switch_closes_a_target_copy_that_started_during_the_switch(self):
+        # The target's app can warm a copy while the old account's engines are still saving.
+        shared = self.saved_conversation("Shared")
+        owner = self.engine_in(self.default, shared)
+        late = []
+
+        def warm(pid, sig):
+            if pid == owner["pid"] and not late:
+                late.append(self.engine_in(self.target["configDir"], shared))
+        sent = self.signals_during_switch(then=warm)
+        self.assertEqual(sent.get(late[0]["pid"]), [signal.SIGKILL])
+
     def test_switch_stops_destination_copies_whatever_they_are_doing(self):
         from storage import process_alive
         shared = self.saved_conversation("Shared")
