@@ -19,7 +19,6 @@ final class AppModel: ObservableObject {
     @Published var isBusy = false
     @Published var isRefreshing = false
     @Published var handoffStatus: String?
-    @Published var canCancelHandoff = false
     @Published private(set) var activeAccountID = "default" { didSet { onSnapshot?() } }
     @Published var now = Date()
     let isPreview: Bool
@@ -32,7 +31,6 @@ final class AppModel: ObservableObject {
     var showPanel: (() -> Void)?
     private var monitor: Task<Void, Never>?
     private var activationObserver: AnyCancellable?
-    private var cancelRequested = false
     private var automaticFailures = 0
     private enum HandoffOutcome { case moved, waiting, failed }
     private var desktopCheck = 0
@@ -53,7 +51,6 @@ final class AppModel: ObservableObject {
             snapshot = Self.sample(preview)
             if preview == "switching" {
                 isBusy = true
-                canCancelHandoff = true
                 handoffStatus = "Moving to Studio…"
             } else if preview == "failed" {
                 error = "Studio didn’t open the conversation. Try switching again; your original is still in Personal."
@@ -351,18 +348,8 @@ final class AppModel: ObservableObject {
         snapshot = try await bridge.request("desktop-refresh")
         let current = snapshot?.accounts.first(where: { $0.id == account.id })
         let resumeID = resume ? current?.historyResumeSessionId : nil
-        if let pid = current?.desktopPid, let app = NSRunningApplication(processIdentifier: pid) {
-            guard app.terminate() else {
-                throw BridgeError.message("Claude kept its window open. Quit that account normally, then choose Open in Relay.")
-            }
-            for _ in 0..<60 {
-                if app.isTerminated { break }
-                if cancelRequested { throw CancellationError() }
-                try await Task.sleep(for: .milliseconds(500))
-            }
-            guard app.isTerminated else {
-                throw BridgeError.waiting("Claude in \(account.label) is asking before it quits. Answer it, then try again.")
-            }
+        if let current, await !quitClaude(current) {
+            throw BridgeError.waiting("Claude in \(account.label) is asking before it quits. Answer it, then try again.")
         }
         let payload = try JSONSerialization.data(withJSONObject: ["id": account.id])
         snapshot = try await bridge.request("desktop-open", payload: payload)
@@ -384,15 +371,12 @@ final class AppModel: ObservableObject {
     /// Wait until a Claude window shows a signed-in Code tab.
     private func waitUntilSignedIn(_ account: Account) async throws -> Bool {
         for _ in 0..<60 {
-            if cancelRequested { throw CancellationError() }
             if await desktopAccess.observe([account]).first?.signedIn == true { return true }
             try await Task.sleep(for: .milliseconds(333))
         }
         return false
     }
 
-    /// Restart `account`'s Claude app when it hasn't listed newer shared history and nothing
-    /// runs in it. Returns the reopened account, or nil when it was left alone.
     func chooseProject() {
         requestWorkspaceOpen()
     }
@@ -423,7 +407,6 @@ final class AppModel: ObservableObject {
         return AccountRouting.destination(accounts: snapshot.accounts, usage: snapshot.usage,
             source: currentDesktopAccount?.id, preferred: snapshot.preferredAccountId, excluded: excluded, at: Date())
     }
-    func cancelHandoff() { if canCancelHandoff { cancelRequested = true } }
 
     func enableDesktopAccess() {
         guard !isPreview else { return }
@@ -494,25 +477,25 @@ final class AppModel: ObservableObject {
         Task { _ = await handoff(from: source, to: target) }
     }
 
-    /// Swap subscriptions: open the other account, then stop and move every conversation the old one runs,
-    /// replies in progress included, and open the one that was on screen with its settings put back.
+    /// Swap subscriptions: move every conversation the old account runs, replies in progress included, quit
+    /// that account's Claude app, then open the new one with the conversation that was on screen.
     /// Charles, 24 Nov 2026: "Literally pause an active conversations and move EVERYTHING to the other subscription."
+    /// Only one Claude app runs afterwards ("let's do the cleaner fix"): an app left open in the background
+    /// warms copies of conversations that moved, and a copy saves the point it loaded when it closes.
     private func handoff(from source: Account, to target: Account, automatic: Bool = false) async -> HandoffOutcome {
         guard !handoffInProgress, !isBusy else { return .waiting }
-        // Every entry point (button, account menu, automatic) stops here before opening the other app when
-        // this switch involves an unchecked Claude build; the panel's notice says why.
+        // Every entry point (button, account menu, automatic) stops here when this switch involves an
+        // unchecked Claude build; the panel's notice says why.
         if let snapshot, HandoffGate.blockedByUnvalidatedClaude(snapshot, source: source.id, target: target.id) {
             return .waiting
         }
+        if automatic, snapshot?.usage[target.id]?.isLimited(at: Date()) == true { return .waiting }
         handoffInProgress = true
-        cancelRequested = false
-        canCancelHandoff = true
         error = nil
         notice = nil
         defer {
             handoffInProgress = false
             isBusy = false
-            canCancelHandoff = false
             handoffStatus = nil
             drainWorkspaceOpen()
         }
@@ -520,96 +503,99 @@ final class AppModel: ObservableObject {
             guard DesktopAccess.isTrusted else { throw BridgeError.message("Allow desktop access before switching accounts.") }
             if snapshot?.desktop?.integrationInstalled != true { await perform("configure") }
             isBusy = true
-            handoffStatus = "Opening \(target.label)…"
-            let opening = try JSONSerialization.data(withJSONObject: ["id": target.id])
-            snapshot = try await bridge.request("desktop-open", payload: opening)
-            guard var destination = snapshot?.accounts.first(where: { $0.id == target.id }),
-                  var pid = destination.desktopPid else { throw BridgeError.message("Claude could not open \(target.label). Try its Open button.") }
-            var signedIn = false
-            for _ in 0..<40 {
-                if cancelRequested { throw CancellationError() }
-                let observations = await desktopAccess.observe([source, destination])
-                try await post(observations)
-                if observations.first(where: { $0.id == destination.id })?.signedIn == true { signedIn = true; break }
-                try await Task.sleep(for: .milliseconds(300))
-            }
-            guard signedIn else { throw BridgeError.message("Sign in to \(target.label) in its Claude window, then try again.") }
-            if automatic, snapshot?.usage[target.id]?.isLimited(at: Date()) == true { return .waiting }
-            if snapshot?.accounts.first(where: { $0.id == target.id })?.historyPendingReload == true {
-                let check = try JSONSerialization.data(withJSONObject: ["id": target.id])
-                let blockers = try await bridge.request("desktop-reload-blockers", payload: check).reloadBlockers ?? []
-                if blockers.isEmpty {
-                    // A destination that never loaded this conversation imports it, and Claude's
-                    // import drops the effort and turns Bypass into Accept edits. After a reload it
-                    // opens Relay's copy, which keeps them.
-                    handoffStatus = "Loading newer conversations in \(target.label)…"
-                    do {
-                        _ = try await relaunch(destination, resume: false)
-                    } catch let failure as BridgeError {
-                        if case .waiting = failure { throw failure }  // Claude's quit prompt is still on screen.
-                    } catch is CancellationError {
-                        throw CancellationError()
-                    } catch {}
-                    // Carry on with whichever copy of the app is running now; open it again if the old one quit.
-                    snapshot = try await bridge.request("desktop-refresh")
-                    var current = snapshot?.accounts.first(where: { $0.id == target.id })
-                    if current?.desktopPid.flatMap({ NSRunningApplication(processIdentifier: $0) }) == nil {
-                        snapshot = try await bridge.request("desktop-open", payload: opening)
-                        current = snapshot?.accounts.first(where: { $0.id == target.id })
-                    }
-                    guard let current, let currentPid = current.desktopPid, try await waitUntilSignedIn(current) else {
-                        throw BridgeError.message("Claude could not open \(target.label) again. Try its Open button.")
-                    }
-                    destination = current
-                    pid = currentPid
-                }
-            }
-            if cancelRequested { throw CancellationError() }
-            canCancelHandoff = false
             handoffStatus = "Moving everything to \(target.label)…"
+            // The conversation on screen now is the one the new account opens.
+            try await post(await desktopAccess.observe([source]))
+            let source = snapshot?.accounts.first(where: { $0.id == source.id }) ?? source
             let pair = try JSONSerialization.data(withJSONObject: ["source": source.id, "target": target.id])
             snapshot = try await bridge.request("desktop-switch", payload: pair)
             let switched = snapshot?.switched
-            // Everything has moved. What follows opens and repairs the new copy of the conversation that was
-            // on screen; a problem there names what to open by hand and never undoes the switch.
+            // Everything has moved. What follows closes the old app and opens the new one; a problem there
+            // names what to do by hand and never undoes the switch.
             activeAccountID = target.id
             automaticFailures = 0
             rejectedDestinations = [:]
+            // The old app closes before the new one opens: once it has, nothing can save over what the new
+            // account goes on to write. It stays in front until then, and Claude warms copies only while hidden.
+            handoffStatus = "Closing Claude in \(source.label)…"
+            let closed = await quitClaude(snapshot?.accounts.first(where: { $0.id == source.id }) ?? source)
+            handoffStatus = "Opening \(target.label)…"
             var reopenIssue: String?
-            // Only the conversation this switch moved: the journal can still name one from an earlier switch.
-            if let opened = switched?.opened, let journal = snapshot?.handoff, journal.id == opened {
-                do {
-                    try await openMoved(journal, in: destination, pid: pid, label: target.label, title: source.selectedTitle)
-                } catch let issue as ReopenIssue {
-                    reopenIssue = issue.message
-                } catch {
-                    // Messages from the window helpers describe the old flow ("kept open"); the move has happened.
-                    Self.handoffLogger.error("opening the moved conversation failed: \(error.localizedDescription, privacy: .public)")
-                    reopenIssue = SwitchResult.reopenFailed(target: target.label, title: source.selectedTitle)
+            if let (destination, pid) = await openTarget(target) {
+                // Only the conversation this switch moved: the journal can still name one from an earlier switch.
+                if let opened = switched?.opened, let journal = snapshot?.handoff, journal.id == opened {
+                    do {
+                        try await openMoved(journal, in: destination, pid: pid, label: target.label, title: source.selectedTitle)
+                    } catch let issue as ReopenIssue {
+                        reopenIssue = issue.message
+                    } catch {
+                        Self.handoffLogger.error("opening the moved conversation failed: \(error.localizedDescription, privacy: .public)")
+                        reopenIssue = SwitchResult.reopenFailed(target: target.label, title: source.selectedTitle)
+                    }
+                    await readUsage(destination)
+                    if let verified = try? await bridge.request("desktop-verified") { snapshot = verified }
+                } else {
+                    _ = NSRunningApplication(processIdentifier: pid)?.activate(options: [])
                 }
-                await readUsage(destination)
-                if let verified = try? await bridge.request("desktop-verified") { snapshot = verified }
             } else {
-                _ = NSRunningApplication(processIdentifier: pid)?.activate(options: [])
+                reopenIssue = SwitchResult.reopenFailed(target: target.label, title: source.selectedTitle)
             }
             showToast(switched?.toast(target: target.label) ?? "Now in \(target.label)")
             let later = snapshot?.accounts.first(where: { $0.id == target.id })?.historyPendingReload == true
                 ? "\(target.label) lists newer conversations after it reloads: choose Reload shared history… in its ··· menu." : nil
-            let lines = [reopenIssue, switched?.pausedNotice, switched?.keptNotice(source: source.label), later].compactMap { $0 }
+            let lines = [closed ? nil : SwitchResult.sourceStillOpen(source: source.label, target: target.label),
+                         reopenIssue, switched?.pausedNotice, switched?.keptNotice(source: source.label), later].compactMap { $0 }
             notice = lines.isEmpty ? nil : lines.joined(separator: "\n")
             return .moved
         } catch {
             if let current = try? await bridge.request("desktop-snapshot") { snapshot = current }
-            if error is CancellationError {
-                showToast("Switch cancelled")
-                return .waiting
-            }
             if case BridgeError.waiting = error {
                 if automatic { automaticWait = error.localizedDescription } else { self.error = error.localizedDescription }
                 return .waiting
             }
             self.error = error.localizedDescription
             return .failed
+        }
+    }
+
+    /// Quit one account's Claude app through its normal Quit and wait for it to close. True once it has, or
+    /// when it wasn't running; false when it stayed open (its quit prompt is up, or an installed app keeps it up).
+    private func quitClaude(_ account: Account) async -> Bool {
+        guard let pid = account.desktopPid, let app = NSRunningApplication(processIdentifier: pid),
+              app.bundleIdentifier == "com.anthropic.claudefordesktop" else { return true }
+        _ = app.terminate()
+        for _ in 0..<60 where !app.isTerminated {
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        return app.isTerminated
+    }
+
+    /// The target's Claude app, signed in. Closed, it launches fresh and lists every conversation. Already
+    /// running with an older list, it reloads when nothing runs in it. Nil when it doesn't come up signed in.
+    private func openTarget(_ target: Account) async -> (Account, Int32)? {
+        do {
+            let opening = try JSONSerialization.data(withJSONObject: ["id": target.id])
+            snapshot = try await bridge.request("desktop-open", payload: opening)
+            guard var destination = snapshot?.accounts.first(where: { $0.id == target.id }) else { return nil }
+            if destination.historyPendingReload == true {
+                // It would import the moved conversation, and Claude's import drops the effort and turns Bypass
+                // into Accept edits. After a reload it opens Relay's copy, which keeps them.
+                let check = try JSONSerialization.data(withJSONObject: ["id": target.id])
+                if (try await bridge.request("desktop-reload-blockers", payload: check).reloadBlockers ?? []).isEmpty {
+                    handoffStatus = "Loading newer conversations in \(target.label)…"
+                    if let reopened = try? await relaunch(destination, resume: false) { destination = reopened }
+                }
+            }
+            if destination.desktopPid.flatMap({ NSRunningApplication(processIdentifier: $0) }) == nil {
+                // A reload quit it and didn't bring it back.
+                snapshot = try await bridge.request("desktop-open", payload: opening)
+                destination = snapshot?.accounts.first(where: { $0.id == target.id }) ?? destination
+            }
+            guard let pid = destination.desktopPid, try await waitUntilSignedIn(destination) else { return nil }
+            return (destination, pid)
+        } catch {
+            Self.handoffLogger.error("opening the new account failed: \(error.localizedDescription, privacy: .public)")
+            return nil
         }
     }
 

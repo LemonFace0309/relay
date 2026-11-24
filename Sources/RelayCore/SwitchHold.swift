@@ -50,6 +50,12 @@ public struct SwitchResult: Codable, Sendable, Equatable {
         "Everything moved to \(target). Open \(title.map { "“\($0)”" } ?? "the conversation") there from its sidebar."
     }
 
+    /// The old account's Claude app didn't quit: its quit prompt is up, or an installed app keeps it running.
+    /// While it runs it can warm a copy of a conversation that moved, and that copy saves when it closes.
+    public static func sourceStillOpen(source: String, target: String) -> String {
+        "Claude in \(source) is still open. Quit it before you continue in \(target), so it can’t save over a conversation that moved."
+    }
+
     public func toast(target: String) -> String {
         switch moved.count {
         case 0: return "Now in \(target)"

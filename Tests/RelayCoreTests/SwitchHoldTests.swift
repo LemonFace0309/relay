@@ -107,3 +107,8 @@ private func switched(_ json: String) throws -> SwitchResult {
     #expect(SwitchResult.reopenFailed(target: "c597liu", title: nil)
             == "Everything moved to c597liu. Open the conversation there from its sidebar.")
 }
+
+@Test func sourceStillOpenNamesBothAccounts() {
+    #expect(SwitchResult.sourceStillOpen(source: "charles.liu0309", target: "c597liu")
+            == "Claude in charles.liu0309 is still open. Quit it before you continue in c597liu, so it can’t save over a conversation that moved.")
+}

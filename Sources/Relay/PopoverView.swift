@@ -50,9 +50,6 @@ struct PopoverView: View {
                             ProgressView().controlSize(.small)
                             Text(status).font(.system(size: 12)).foregroundStyle(.secondary)
                             Spacer(minLength: 0)
-                            if model.canCancelHandoff {
-                                Button("Cancel", action: model.cancelHandoff).buttonStyle(.borderless).font(.system(size: 12))
-                            }
                         }.frame(minHeight: 28)
                     } else if let target = model.nextDesktopAccount, model.currentDesktopAccount?.isReady == true, !model.desktopPermissionNeeded {
                         VStack(alignment: .leading, spacing: 8) {
@@ -66,7 +63,7 @@ struct PopoverView: View {
                             .buttonStyle(.bordered).buttonBorderShape(.roundedRectangle(radius: 6))
                             .controlSize(.regular).disabled(model.isBusy || HandoffGate.blockedByUnvalidatedClaude(snapshot,
                                 source: model.currentDesktopAccount?.id ?? "", target: target.id))
-                            .help("Move every conversation from \(model.currentDesktopAccount?.label ?? "this account") to \(target.label). Replies in progress stop; say “continue” to pick them up.")
+                            .help("Move every conversation from \(model.currentDesktopAccount?.label ?? "this account") to \(target.label), then quit Claude in \(model.currentDesktopAccount?.label ?? "this account"). Replies in progress stop; say “continue” to pick them up.")
                             if let title = model.currentDesktopAccount?.selectedTitle {
                                 // A switch moves the conversation in front and every other one; say so before you click.
                                 Text(SwitchSummary.moves(title: title, others: model.currentDesktopAccount?.carryCount))
@@ -223,7 +220,7 @@ private struct CompactAccountRow: View {
                     if let count = account.historySessionCount { Text("\(count) saved Code sessions") }
                     if account.isReady && !current {
                         Button("Switch here…", action: switchHere)
-                            .help("Move every conversation to this account. Replies in progress stop; say “continue” to pick them up.")
+                            .help("Move every conversation to this account, then quit Claude in the current one. Replies in progress stop; say “continue” to pick them up.")
                     }
                     if account.historyPendingReload == true {
                         Button("Reload shared history…", action: reloadHistory)
