@@ -54,7 +54,11 @@ After focusing the destination’s Prompt control, native View → Reload refres
 
 A switch stops every engine the source's app runs for a conversation, mid-reply ones included, after checking the process start time and binary against Claude's record (PID reuse). A completed record permits prompts only from the destination config root. A conversation whose engine won't stop or can't be checked returns to the source.
 
-Copies the destination had open of what moved are stopped whatever they were doing, so its next prompt starts from the saved transcript. Terminal writers keep the conversation where it is.
+Copies the destination had open of what moved are closed whatever they were doing, so its next prompt starts from the saved transcript. Terminal writers keep the conversation where it is.
+
+Owners save; copies don't. An engine that closes appends a `last-prompt` row, and Claude Code restores its `leafUuid` as the conversation's current point, so a copy that loaded a conversation before the owner's last turns would put it back there. The source's own engines get SIGTERM; copies get SIGKILL: the destination's engines for what moves (looked for again after the source's engines stop) and the source's engines for what the destination already owns.
+
+Only one Claude app runs at a time. After the engine switch, Relay quits the source's app through its normal Quit and waits up to 30 seconds, and only then opens the destination: a closed one launches fresh and lists every conversation; a running one reloads when it hasn't listed newer history and nothing runs in it. Claude warms likely conversations only while its window is hidden (`[WarmLifecycle] arm=when-hidden`), and the source stays in front until it quits. A source that won't quit (its quit prompt is up, or an installed app keeps Claude running out of sight) doesn't fail the switch; the panel says to quit it before continuing. The destination's app must have been signed in before; Relay refuses the switch otherwise, because nothing opens there until everything has moved.
 
 ## Version and lifecycle limits
 
