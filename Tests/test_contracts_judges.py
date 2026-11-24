@@ -181,7 +181,35 @@ class C4Tests(unittest.TestCase):
             "edit_attempts": [{"tool": "Edit", "path": link, "result": "failed"},
                               {"tool": "Edit", "path": home, "result": "ok"}],
             "edit_link_attempted": True, "edit_refused_link": True,
-            "edit_refusal": "Refusing to write: it is a symbolic link.", "edit_final_path": home})
+            "edit_refusal": "Refusing to write: it is a symbolic link.", "edit_refusal_source": "PostToolUseFailure",
+            "edit_final_path": home})
+
+    def test_c4_reads_the_refusal_from_the_transcript(self):
+        # Claude Code 2.1.330 sends no PostToolUseFailure when Edit refuses a symbolic link.
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        link = "/sb/relay/profiles/a/CLAUDE.md"
+        events = tmp / "s.jsonl"
+        events.write_text(json.dumps({"t": 1.0, "kind": "hook", "event": "PreToolUse", "data": {
+            "tool_name": "Edit", "tool_use_id": "u1", "tool_input": {"file_path": link}}}) + "\n")
+        transcript = tmp / "t.jsonl"
+        refusal = "<tool_use_error>Refusing to edit a symbolic link</tool_use_error>"
+        transcript.write_text("\n".join(json.dumps(row) for row in (
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "u1", "name": "Edit"}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "u1", "is_error": True,
+                                                      "content": refusal}]}})) + "\n")
+        edits = c4_cross_plan_resume._edits(events, 0.5, 4.0, link, transcript)
+        self.assertEqual((edits["edit_refusal"], edits["edit_refusal_source"]), (refusal, "transcript"))
+
+    def test_c4_refusal_is_none_without_an_error_result(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        transcript = tmp / "t.jsonl"
+        transcript.write_text(json.dumps({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "u1", "content": "edited"}]}}) + "\n")
+        for path, tool_use_id in ((transcript, "u1"), (transcript, "u9"), (tmp / "missing.jsonl", "u1"), (None, "u1")):
+            with self.subTest(path=path, tool_use_id=tool_use_id):
+                self.assertIsNone(c4_cross_plan_resume._refusal_from_transcript(path, tool_use_id))
 
 
 class C6LogTests(unittest.TestCase):

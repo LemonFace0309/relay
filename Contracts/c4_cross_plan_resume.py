@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 import subprocess
 import time
 import uuid
@@ -105,7 +106,33 @@ def _layout(ctx: Context, sid: str) -> dict:
     }
 
 
-def _edits(events, after: float, before: float, link: str) -> dict:
+def _refusal_from_transcript(transcript, tool_use_id) -> str | None:
+    """The error Claude Code gave one tool use, from its tool_result in the transcript. Claude Code 2.1.330 sends no
+    PostToolUseFailure when Edit refuses a symbolic link, so the transcript is where the refusal is."""
+    if not transcript or not tool_use_id:
+        return None
+    try:
+        lines = Path(transcript).read_text(errors="replace").splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        message = row.get("message") if isinstance(row, dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        for block in content if isinstance(content, list) else []:
+            if (isinstance(block, dict) and block.get("type") == "tool_result"
+                    and block.get("tool_use_id") == tool_use_id and block.get("is_error")):
+                text = block.get("content")
+                if isinstance(text, list):
+                    text = " ".join(str(part.get("text", "")) for part in text if isinstance(part, dict))
+                return str(text)[:300]
+    return None
+
+
+def _edits(events, after: float, before: float, link: str, transcript=None) -> dict:
     """What P2's file edits did: each attempt, whether the one on the link was refused, where the edit landed."""
     records = [r for r in read_events(events) if after <= r.get("t", 0) <= before]
 
@@ -123,11 +150,17 @@ def _edits(events, after: float, before: float, link: str) -> dict:
                  "result": "ok" if d.get("tool_use_id") in done else "failed"} for d in of("PreToolUse")]
     on_link = [d for d in of("PreToolUse") if path(d) == link]
     landed = [path(d) for d in of("PostToolUse")]
+    refusal = next((failed[d.get("tool_use_id")] for d in on_link if d.get("tool_use_id") in failed), None)
+    source = "PostToolUseFailure" if refusal is not None else None
+    if refusal is None:
+        refusal = next((text for text in (_refusal_from_transcript(transcript, d.get("tool_use_id"))
+                                          for d in on_link if d.get("tool_use_id") not in done) if text), None)
+        source = "transcript" if refusal is not None else None
     return {"edit_attempts": attempts,
             "edit_link_attempted": bool(on_link),
             "edit_refused_link": any(d.get("tool_use_id") not in done for d in on_link),
-            "edit_refusal": next((failed[d.get("tool_use_id")] for d in on_link if d.get("tool_use_id") in failed),
-                                 None),
+            "edit_refusal": refusal,
+            "edit_refusal_source": source,
             "edit_final_path": landed[-1] if landed else None}
 
 
@@ -171,7 +204,7 @@ def run(ctx: Context) -> ContractResult:
             ctx.tmux.start(WINDOW, plan_command(plan_a, session_args(sid, sb.overlay, resume=False,
                                                                      permission_mode="acceptEdits")), project)
             started = True
-            _wait(ctx, events, "SessionStart", "SessionStart (plan a)", timeout=90)
+            start_a = _wait(ctx, events, "SessionStart", "SessionStart (plan a)", timeout=90)
             time.sleep(1.0)
 
             t1 = _send(ctx, P1)
@@ -184,7 +217,8 @@ def run(ctx: Context) -> ContractResult:
             t2 = _send(ctx, _p2(plan_a, marker))
             stop2 = _wait(ctx, events, "Stop", "Stop (P2)", after=t2, timeout=180)
             observed["p2_reply"] = _reply(stop2)[:100]
-            observed.update(_edits(events, t2, stop2["t"], str(plan_a / "CLAUDE.md")))
+            observed.update(_edits(events, t2, stop2["t"], str(plan_a / "CLAUDE.md"),
+                                   start_a.get("data", {}).get("transcript_path")))
             _model(ctx, observed, "model_sonnet_pane", "/model sonnet")
             _model(ctx, observed, "model_haiku_pane", "/model haiku")
 
