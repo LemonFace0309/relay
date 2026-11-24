@@ -3,6 +3,8 @@
 Never reads cookies, OAuth caches, or Keychain items. Native UI/Apple Events live in Swift.
 """
 from __future__ import annotations
+import calendar
+from email.utils import parsedate
 import json
 import re
 import os
@@ -467,13 +469,19 @@ class DesktopStore(Store):
             return None  # A stale record whose pid now belongs to another process.
         return dict(record, recordPath=str(path))
 
-    def _live_engines(self, accounts):
+    def _live_engines(self, accounts, tolerant=False):
         """Every live Claude Code engine the accounts' config folders record, by conversation, with Relay's check
-        of it: the record, or False when Relay can't confirm the process is the one Claude recorded."""
+        of it: the record, or False when Relay can't confirm the process is the one Claude recorded. Tolerant, a
+        record Claude is still writing is skipped instead of failing the whole look."""
         engines = {}
         for account in accounts:
             for path in (Path(account["configDir"]) / "sessions").glob("*.json"):
-                record = self._engine_record(path)
+                try:
+                    record = self._engine_record(path)
+                except RelayError:
+                    if tolerant:
+                        continue
+                    raise
                 if record and isinstance(record.get("sessionId"), str) and process_alive(record.get("pid")):
                     checked = self._checked(record, path)
                     if checked is not None:
@@ -514,6 +522,22 @@ class DesktopStore(Store):
             return False
         return dict(record, recordPath=str(path))
 
+    @staticmethod
+    def _writer(holders):
+        """Which engine writes a conversation that no owner record names, by the prompt guard's rule
+        (history.conflicting_writer): one that is replying, else the oldest. As (account, engine); None when
+        Relay can't check every engine, or there is none."""
+        if not holders or any(engine is False for _, engine in holders):
+            return None
+        replying = [holder for holder in holders if holder[1].get("status") != "idle"]
+        if replying:
+            return replying[0]
+
+        def started(holder):
+            parsed = parsedate(str(holder[1].get("procStart") or ""))
+            return (calendar.timegm(parsed) if parsed else float("inf"), holder[1]["pid"])
+        return min(holders, key=started)
+
     def _engine_now(self, engine):
         """The engine right before Relay signals it: None once it has exited, False when its record or process no
         longer matches what Relay saw (Relay never signals that one), else its checked record."""
@@ -532,9 +556,9 @@ class DesktopStore(Store):
         """Signal the engine if it is still the one Relay checked. Returns it when signalled, None when it had
         already exited, False when Relay couldn't check or signal it.
 
-        SIGTERM lets an engine save on its way out. A copy gets SIGKILL instead: when an engine closes, Claude
-        Code records the point it loaded as the conversation's current one, so a copy that loaded the
-        conversation before the owner's last turns would put it back there."""
+        SIGTERM lets an engine save on its way out. A copy gets SIGKILL instead: an engine that closes re-saves
+        what it holds (its checkpoint, title, permission mode, PR link…), Claude Code keeps the newest of each,
+        and a copy's would undo what the owner changed after the copy loaded the conversation."""
         current = self._engine_now(engine)
         if not current:
             return current
@@ -677,6 +701,12 @@ class DesktopStore(Store):
                 # already owns needs no claim: the source refuses its prompts, so only the copy left there closes.
                 for cli_id in order:
                     owner = self._owner(cli_id, journal)
+                    if owner is None:
+                        # No owner record: whoever the prompt guard lets write it owns it. When that's another
+                        # account's engine, the source's only hold what they loaded.
+                        writer = self._writer(engines.get(cli_id, []))
+                        if writer and writer[0]["id"] != source["id"]:
+                            owner = writer[0]["configDir"]
                     leftover = owner in target_configs
                     if not leftover and owner not in (None, "moving", "unreadable") and owner not in source_configs:
                         continue  # Owned by a third account: not the source's to give away.
@@ -750,10 +780,7 @@ class DesktopStore(Store):
             # A copy the target had open of these may have loaded them before their last turns, or be replying
             # from that: close it without saving, so the next prompt there starts from the saved transcript.
             # Looked for again: the target's app can warm one while the source's engines save.
-            try:
-                copies = self._live_engines([target])
-            except RelayError:
-                copies = engines  # Everything has moved by now; a record Claude is still writing can't undo that.
+            copies = self._live_engines([target], tolerant=True)
             stopping = []
             for cli_id in pinned:
                 for account, engine in copies.get(cli_id, []):
@@ -794,6 +821,36 @@ class DesktopStore(Store):
                     state["automaticSwitching"] = True
             self.mutate(finish)
         return {"moved": sorted(moved), "paused": sorted(paused), "kept": kept, "owners": len(pinned), "opened": opened}
+
+    def close_copies(self, account_id):
+        """Close, without letting them save, this account's desktop engines that are copies: of a conversation
+        another account owns, or that another engine writes (the prompt guard's rule). Relay runs it before it
+        quits or reloads this account's Claude app, because an engine that closes re-saves what it loaded, and a
+        copy's would undo its owner's newer changes. Returns how many it closed."""
+        account = self.account(account_id)
+        if not account:
+            raise RelayError("This account is no longer in Relay.")
+        configs = {account["configDir"], str(Path(account["configDir"]).resolve())}
+        closing = []
+        with locked(self.root / "handoff.lock"):
+            owners = self._owners()
+            for cli_id, holders in self._live_engines(self.state()["accounts"], tolerant=True).items():
+                mine = [engine for holder, engine in holders if holder["id"] == account_id and engine
+                        and engine.get("entrypoint") == "claude-desktop"]
+                owner = owners.get(cli_id)
+                if not mine or owner in ("moving", "unreadable") or owner in configs:
+                    continue
+                if owner is None:
+                    writer = self._writer(holders)
+                    if writer is None or writer[1] in mine:
+                        continue
+                for engine in mine:
+                    if self._signal(engine, signal.SIGKILL):
+                        closing.append(engine)
+            deadline = time.monotonic() + self.STOP_SECONDS
+            while time.monotonic() < deadline and any(process_alive(engine["pid"]) for engine in closing):
+                time.sleep(0.1)
+        return len(closing)
 
     def set_automatic(self, enabled, paused=False):
         if enabled and not self.state()["desktop"].get("handoffVerified"):
@@ -931,6 +988,8 @@ def desktop_api(action, payload):
         from shared_tools import set_enabled, provision_all
         set_enabled(store, payload.get("id"), payload.get("enabled") is True)
         provision_all(store)
+    elif action == "close-copies":
+        store.close_copies(payload.get("id"))
     elif action == "reload-blockers":
         return dict(store.snapshot(), reloadBlockers=store.reload_blockers(payload.get("id")))
     elif action == "switch":

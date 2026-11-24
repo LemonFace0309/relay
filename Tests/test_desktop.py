@@ -230,8 +230,9 @@ class DesktopTests(unittest.TestCase):
             self.store.switch_accounts("default", self.target["id"])
         self.assertFalse((self.store.root / "conversation-guards" / (self.cli_id + ".json")).exists())
 
-    def signals_during_switch(self, then=None):
-        """Switch with the real os.kill, and return the signals Relay sent, by pid. then(pid, sig) runs after each."""
+    def signals_during(self, action, then=None):
+        """Run action with the real os.kill. Returns the signals Relay sent, by pid, and action's result.
+        then(pid, sig) runs after each signal."""
         sent, real_kill = {}, os.kill
 
         def kill(pid, sig):
@@ -241,15 +242,18 @@ class DesktopTests(unittest.TestCase):
             if sig and then:
                 then(pid, sig)
         with patch("desktop.running_work", return_value=self.IDLE), patch("desktop.os.kill", side_effect=kill):
-            self.store.switch_accounts("default", self.target["id"])
-        return sent
+            result = action()
+        return sent, result
+
+    def signals_during_switch(self, then=None):
+        return self.signals_during(lambda: self.store.switch_accounts("default", self.target["id"]), then)
 
     def test_switch_closes_the_targets_copy_without_letting_it_save(self):
-        # An engine that closes normally saves the point it loaded, and Claude Code resumes from the newest one.
+        # An engine that closes normally re-saves what it loaded, and Claude Code keeps the newest values.
         shared = self.saved_conversation("Shared")
         owner = self.engine_in(self.default, shared)
         copy = self.engine_in(self.target["configDir"], shared)
-        sent = self.signals_during_switch()
+        sent, _ = self.signals_during_switch()
         self.assertEqual(sent.get(copy["pid"]), [signal.SIGKILL])
         self.assertEqual(sent.get(owner["pid"]), [signal.SIGTERM])
 
@@ -260,13 +264,13 @@ class DesktopTests(unittest.TestCase):
                    target=self.target["id"])
         copy = self.engine_in(self.default, continued)
         owner = self.engine_in(self.target["configDir"], continued)
-        sent = self.signals_during_switch()
+        sent, _ = self.signals_during_switch()
         self.assertEqual(sent.get(copy["pid"]), [signal.SIGKILL])
         self.assertNotIn(owner["pid"], sent)
 
     def test_switch_lets_the_source_save_what_it_owns(self):
         mine = self.engine_in(self.default, self.saved_conversation("Mine"))
-        sent = self.signals_during_switch()
+        sent, _ = self.signals_during_switch()
         self.assertEqual(sent.get(mine["pid"]), [signal.SIGTERM])
 
     def test_switch_closes_a_target_copy_that_started_during_the_switch(self):
@@ -278,12 +282,74 @@ class DesktopTests(unittest.TestCase):
         def warm(pid, sig):
             if pid == owner["pid"] and not late:
                 late.append(self.engine_in(self.target["configDir"], shared))
-        sent = self.signals_during_switch(then=warm)
+        sent, _ = self.signals_during_switch(then=warm)
         self.assertEqual(sent.get(late[0]["pid"]), [signal.SIGKILL])
+
+    def test_switch_leaves_a_conversation_the_target_is_replying_in_where_it_is(self):
+        # No owner record, so the prompt guard's rule decides who writes: a replying engine, else the oldest.
+        # Here that's the target's; the old account's engine only holds what it loaded.
+        theirs = self.saved_conversation("Replying in the target")
+        copy = self.engine_in(self.default, theirs)
+        writer = self.engine_in(self.target["configDir"], theirs, status="busy")
+        sent, result = self.signals_during_switch()
+        self.assertEqual(sent.get(copy["pid"]), [signal.SIGKILL])
+        self.assertNotIn(writer["pid"], sent)
+        self.assertFalse((self.store.root / "conversation-guards" / (theirs + ".json")).exists())
+
+    def test_switch_leaves_a_conversation_whose_oldest_engine_is_the_targets_where_it_is(self):
+        theirs = self.saved_conversation("Opened first in the target")
+        writer = self.engine_in(self.target["configDir"], theirs)
+        time.sleep(1.1)  # Process start times have one-second resolution.
+        copy = self.engine_in(self.default, theirs)
+        sent, _ = self.signals_during_switch()
+        self.assertEqual(sent.get(copy["pid"]), [signal.SIGKILL])
+        self.assertNotIn(writer["pid"], sent)
+
+    def test_switch_closes_a_late_target_copy_even_while_claude_writes_another_record(self):
+        shared = self.saved_conversation("Shared")
+        owner = self.engine_in(self.default, shared)
+        late = []
+
+        def warm(pid, sig):
+            if pid == owner["pid"] and not late:
+                late.append(self.engine_in(self.target["configDir"], shared))
+                (Path(self.target["configDir"]) / "sessions" / "99999.json").write_text("{")  # still being written
+        sent, _ = self.signals_during_switch(then=warm)
+        self.assertEqual(sent.get(late[0]["pid"]), [signal.SIGKILL])
+
+    def test_before_an_app_quits_its_copies_of_other_accounts_conversations_close_without_saving(self):
+        theirs = self.saved_conversation("Owned by the target")
+        self.guard(theirs, phase="complete", permittedConfig=self.target["configDir"], source="default",
+                   target=self.target["id"])
+        copy = self.engine_in(self.default, theirs)
+        terminal = self.engine_in(self.default, theirs, entrypoint="cli")  # Relay never stops a terminal session.
+        mine = self.engine_in(self.default, self.saved_conversation("Mine"))
+        sent, _ = self.signals_during(lambda: self.store.close_copies("default"))
+        self.assertEqual(sent, {copy["pid"]: [signal.SIGKILL]})
+        self.assertNotIn(terminal["pid"], sent)
+        self.assertNotIn(mine["pid"], sent)
+
+    def test_before_an_app_quits_its_copy_of_what_another_engine_writes_closes_without_saving(self):
+        shared = self.saved_conversation("Written in the target")
+        copy = self.engine_in(self.default, shared)
+        self.engine_in(self.target["configDir"], shared, status="busy")
+        sent, _ = self.signals_during(lambda: self.store.close_copies("default"))
+        self.assertEqual(sent, {copy["pid"]: [signal.SIGKILL]})
+        sent, _ = self.signals_during(lambda: self.store.close_copies(self.target["id"]))
+        self.assertEqual(sent, {})
+
+    def test_closing_copies_leaves_a_conversation_being_moved_alone(self):
+        moving = self.saved_conversation("Moving")
+        self.guard(moving, phase="preparing", source=self.target["id"], target="default")
+        self.engine_in(self.default, moving)
+        sent, _ = self.signals_during(lambda: self.store.close_copies("default"))
+        self.assertEqual(sent, {})
 
     def test_switch_stops_destination_copies_whatever_they_are_doing(self):
         from storage import process_alive
         shared = self.saved_conversation("Shared")
+        self.guard(shared, phase="complete", permittedConfig=self.store.account("default")["configDir"],
+                   source=self.target["id"], target="default")
         self.engine_in(self.default, shared)
         replying_copy = self.engine_in(self.target["configDir"], shared, status="busy")
         self.store.switch_accounts("default", self.target["id"])
@@ -329,8 +395,8 @@ class DesktopTests(unittest.TestCase):
         from storage import process_alive
         real, late = DesktopStore._live_engines, []
 
-        def scan(store, accounts):
-            found = real(store, accounts)
+        def scan(store, accounts, **options):
+            found = real(store, accounts, **options)
             if not late:  # The conversation on screen starts replying just after Relay's first look.
                 late.append(self.engine_in(self.default, self.cli_id, status="busy"))
             return found
