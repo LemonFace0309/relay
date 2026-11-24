@@ -105,6 +105,15 @@ def _probe(ctx: Context, plan_id: str) -> dict:
                 pass
 
 
+def judge(observed: dict) -> tuple[str, str]:
+    """PASS when both plans' status lines reported both rate-limit windows; ERROR when a step didn't happen."""
+    if observed.get("error"):
+        return "ERROR", observed["error"]
+    problems = [f"plan {p}: rate_limits incomplete (five_hour_seen={observed[p]['five_hour_seen']}, "
+                f"seven_day_seen={observed[p]['seven_day_seen']})" for p in ("a", "b") if not observed[p]["complete"]]
+    return ("FAIL" if problems else "PASS"), "; ".join(problems + [NOTE])
+
+
 def run(ctx: Context) -> ContractResult:
     observed: dict = {}
     try:
@@ -112,7 +121,6 @@ def run(ctx: Context) -> ContractResult:
         for plan_id in ("a", "b"):
             observed[plan_id] = _probe(ctx, plan_id)
     except _Fail as e:
-        return ContractResult(ID, "ERROR", observed, str(e))
-    problems = [f"plan {p}: rate_limits incomplete (five_hour_seen={observed[p]['five_hour_seen']}, seven_day_seen={observed[p]['seven_day_seen']})" for p in ("a", "b") if not observed[p]["complete"]]
-    status = "FAIL" if problems else "PASS"
-    return ContractResult(ID, status, observed, "; ".join(problems + [NOTE]))
+        observed["error"] = str(e)
+    status, notes = judge(observed)
+    return ContractResult(ID, status, observed, notes)

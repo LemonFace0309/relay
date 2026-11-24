@@ -54,6 +54,44 @@ class _Tail(threading.Thread):
             self.stop_flag.wait(0.05)
 
 
+LATE = "tool_result/final transcript line missing or over 1s after its hook"
+STOPPED = {"SessionStart": "SessionStart not seen within 90s", "transcript_path": "SessionStart carried no transcript_path",
+           "Stop": "Stop not seen within 180s"}
+
+
+def judge(observed: dict) -> tuple[str, str]:
+    """PASS when the hooks saw both commands and the reply, and the transcript had each tool result and the final
+    reply within MAX_LAG seconds of its hook. ERROR when the session stopped early or the harness couldn't read the
+    transcript: neither says anything about Claude Code."""
+    stopped = observed.get("stopped")
+    if stopped:
+        return "ERROR", STOPPED.get(stopped.get("missing"), "the session stopped early")
+    if observed.get("transcript_unparsed"):
+        return "ERROR", (f"{observed['transcript_unparsed']} transcript lines weren't JSON objects: the transcript "
+                         f"format may have changed")
+    if observed.get("transcript_lines") and not observed.get("prompt_line_found"):
+        return "ERROR", "the prompt's line wasn't found in the transcript: the transcript format may have changed"
+
+    def covers(commands: list) -> bool:
+        return len(commands) == 2 and all(any(m in str(c) for c in commands) for m in MARKERS)
+    finished = observed.get("final_has_finished", "FINISHED" in str(observed.get("final_reply", "")))
+    hooks_ok = covers(observed.get("pre") or []) and covers(observed.get("post") or []) and finished
+    result_lags = list(observed.get("result_lags") or [])
+    all_lags = result_lags + [observed.get("final_lag")]
+    lags_ok = len(result_lags) == 2 and all(l is not None for l in all_lags) and max(all_lags) <= MAX_LAG
+    notes = []
+    if not hooks_ok:
+        notes.append("hook coverage incomplete")
+    if not lags_ok:
+        notes.append(LATE)
+    return ("PASS" if hooks_ok and lags_ok else "FAIL"), "; ".join(notes)
+
+
+def _result(observed: dict) -> ContractResult:
+    status, notes = judge(observed)
+    return ContractResult(ID, status, observed, notes)
+
+
 def run(ctx: Context) -> ContractResult:
     sid = str(uuid.uuid4())
     events = ctx.sandbox.events / f"{sid}.jsonl"
@@ -69,11 +107,13 @@ def run(ctx: Context) -> ContractResult:
             start = wait_for(events, "SessionStart", timeout=90)
         except TimeoutError:
             observed["pane"] = _pane_tail(ctx)
-            return ContractResult(ID, "ERROR", observed, "SessionStart not seen within 90s")
+            observed["stopped"] = {"missing": "SessionStart"}
+            return _result(observed)
         transcript = start.get("data", {}).get("transcript_path")
         observed["transcript_path_present"] = bool(transcript)
         if not transcript:
-            return ContractResult(ID, "ERROR", observed, "SessionStart carried no transcript_path")
+            observed["stopped"] = {"missing": "transcript_path"}
+            return _result(observed)
         tail = _Tail(transcript)
         tail.start()
         time.sleep(1.0)
@@ -85,7 +125,8 @@ def run(ctx: Context) -> ContractResult:
             stop = wait_for(events, "Stop", after=t0, timeout=180)
         except TimeoutError:
             observed["pane"] = _pane_tail(ctx)
-            return ContractResult(ID, "ERROR", observed, "Stop not seen within 180s")
+            observed["stopped"] = {"missing": "Stop"}
+            return _result(observed)
         time.sleep(2.0)
         tail.stop_flag.set()
         tail.join(timeout=2)
@@ -105,19 +146,21 @@ def run(ctx: Context) -> ContractResult:
         observed["pre"] = [command(r) for r in pre]
         observed["post"] = [command(r) for r in post]
         observed["final_reply"] = final[:200]
+        observed["final_has_finished"] = "FINISHED" in final
         observed["transcript_lines"] = len(tail.lines)
 
-        def covers(rs: list[dict]) -> bool:
-            return len(rs) == 2 and all(any(m in command(r) for r in rs) for m in MARKERS)
-
-        parsed = []
+        parsed, unparsed = [], 0
         for t, line in tail.lines:
             try:
                 obj = json.loads(line)
             except ValueError:
+                unparsed += 1
                 continue
             if isinstance(obj, dict):
                 parsed.append((t, obj))
+            else:
+                unparsed += 1
+        observed["transcript_unparsed"] = unparsed
 
         def blocks(obj: dict) -> list:
             message = obj.get("message")
@@ -170,16 +213,7 @@ def run(ctx: Context) -> ContractResult:
         observed["result_evidence"] = evidence
         observed["final_lag"] = final_lag
         observed["final_line_index"] = final_index
-        all_lags = result_lags + [final_lag]
-
-        hooks_ok = covers(pre) and covers(post) and "FINISHED" in final
-        lags_ok = len(result_lags) == 2 and all(l is not None for l in all_lags) and max(all_lags) <= MAX_LAG
-        notes = []
-        if not hooks_ok:
-            notes.append("hook coverage incomplete")
-        if not lags_ok:
-            notes.append("tool_result/final transcript line missing or over 1s after its hook")
-        return ContractResult(ID, "PASS" if hooks_ok and lags_ok else "FAIL", observed, "; ".join(notes))
+        return _result(observed)
     finally:
         if tail is not None:
             tail.stop_flag.set()

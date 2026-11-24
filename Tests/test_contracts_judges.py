@@ -1,4 +1,4 @@
-"""How C2, C4 and C6 turn what they observed into PASS, FAIL, INCOMPLETE or ERROR.
+"""How each contract turns what it observed into PASS, FAIL, INCOMPLETE or ERROR.
 
 The fixtures are the observed values Claude Code 2.1.330 produced (Tests/fixtures/contracts-2.1.330.json);
 each edge case changes only the fields it is about.
@@ -16,7 +16,8 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "Engine"))
-from Contracts import background_probe, c1_prompt_delivery, c2_approvals, c4_cross_plan_resume, c6_background_signin
+from Contracts import (background_probe, c1_prompt_delivery, c2_approvals, c3_live_progress, c4_cross_plan_resume,
+                       c5_usage_signal, c6_background_signin)
 from Contracts.sandbox import make_plan, make_sandbox
 
 FIXTURES = json.loads((Path(__file__).parent / "fixtures" / "contracts-2.1.330.json").read_text())
@@ -41,7 +42,82 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(c4_cross_plan_resume.judge(observed("C4")),
                          ("FAIL", "connectors_match is false (a: 25, b: 2); no todo tool ran; todos untested"))
         self.assertEqual(c6_background_signin.judge(observed("C6")), ("PASS", ""))
-        self.assertEqual(FIXTURES["statuses"], {"C2": "PASS", "C4": "FAIL", "C6": "PASS"})
+        for contract, module in (("C1", c1_prompt_delivery), ("C3", c3_live_progress), ("C5", c5_usage_signal)):
+            with self.subTest(contract=contract):
+                # The same status and notes the inline rules gave that run.
+                self.assertEqual(module.judge(observed(contract)),
+                                 (FIXTURES["statuses"][contract], FIXTURES["_notes"][contract]))
+        self.assertEqual(FIXTURES["statuses"], {"C1": "FAIL", "C2": "PASS", "C3": "PASS", "C4": "FAIL", "C5": "FAIL",
+                                                "C6": "PASS"})
+
+
+class C1Tests(unittest.TestCase):
+    def prompts(self, **changes):
+        """The 2.1.330 prompts, every one exact, with changes applied to prompt 1."""
+        prompts = copy.deepcopy(FIXTURES["C1"]["prompts"])
+        for entry in prompts:
+            entry["exact"] = True
+        prompts[0].update(changes)
+        return prompts
+
+    def test_c1_judge_passes_exact_quick_single_submits(self):
+        self.assertEqual(c1_prompt_delivery.judge(observed("C1", prompts=self.prompts())), ("PASS", ""))
+
+    def test_c1_judge_fails_a_lost_prompt(self):
+        self.assertEqual(c1_prompt_delivery.judge(observed("C1", stopped={"prompt": 2, "missing": "UserPromptSubmit"})),
+                         ("FAIL", "prompt 2: UserPromptSubmit not seen within 10s"))
+
+    def test_c1_judge_errors_when_stop_never_came(self):
+        self.assertEqual(c1_prompt_delivery.judge(observed("C1", stopped={"prompt": 3, "missing": "Stop"})),
+                         ("ERROR", "prompt 3: Stop not seen within 180s"))
+        self.assertEqual(c1_prompt_delivery.judge(observed("C1", stopped={"missing": "SessionStart"})),
+                         ("ERROR", "SessionStart not seen within 90s"))
+
+    def test_c1_judge_fails_a_slow_or_repeated_submit(self):
+        self.assertEqual(c1_prompt_delivery.judge(observed("C1", prompts=self.prompts(latency=3.0))),
+                         ("FAIL", "prompt 1 took 3.0s"))
+        self.assertEqual(c1_prompt_delivery.judge(observed("C1", prompts=self.prompts(submits=2))),
+                         ("FAIL", "prompt 1 was submitted 2 times"))
+
+
+class C3Tests(unittest.TestCase):
+    LATE = "tool_result/final transcript line missing or over 1s after its hook"
+
+    def test_c3_judge_passes_full_coverage_within_a_second(self):
+        self.assertEqual(c3_live_progress.judge(observed("C3")), ("PASS", ""))
+
+    def test_c3_judge_fails_missing_hooks(self):
+        one = observed("C3")["pre"][:1]
+        self.assertEqual(c3_live_progress.judge(observed("C3", pre=one)), ("FAIL", "hook coverage incomplete"))
+
+    def test_c3_judge_fails_a_slow_transcript(self):
+        self.assertEqual(c3_live_progress.judge(observed("C3", result_lags=[0.2, 1.5])), ("FAIL", self.LATE))
+        self.assertEqual(c3_live_progress.judge(observed("C3", final_lag=None)), ("FAIL", self.LATE))
+
+    def test_c3_judge_errors_on_a_transcript_it_cannot_read(self):
+        # The harness can't tell when lines were written if it can't read them: that's not a finding about Claude.
+        status, notes = c3_live_progress.judge(observed("C3", transcript_unparsed=3))
+        self.assertEqual(status, "ERROR")
+        self.assertIn("format", notes)
+        status, notes = c3_live_progress.judge(observed("C3", prompt_line_found=False))
+        self.assertEqual(status, "ERROR")
+        self.assertIn("format", notes)
+
+    def test_c3_judge_errors_when_the_session_stopped_early(self):
+        self.assertEqual(c3_live_progress.judge({"stopped": {"missing": "Stop"}}), ("ERROR", "Stop not seen within 180s"))
+
+
+class C5Tests(unittest.TestCase):
+    def test_c5_judge_passes_when_both_plans_report_both_windows(self):
+        both = {**observed("C5")["a"], "complete": True, "five_hour_seen": True}
+        self.assertEqual(c5_usage_signal.judge(observed("C5", a=both)), ("PASS", c5_usage_signal.NOTE))
+
+    def test_c5_judge_fails_an_incomplete_plan(self):
+        self.assertEqual(c5_usage_signal.judge(observed("C5"))[0], "FAIL")
+
+    def test_c5_judge_errors_on_a_harness_error(self):
+        self.assertEqual(c5_usage_signal.judge({"error": "plan a: SessionStart not seen within 90s"}),
+                         ("ERROR", "plan a: SessionStart not seen within 90s"))
 
 
 class C2Tests(unittest.TestCase):

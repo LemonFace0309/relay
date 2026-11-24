@@ -50,7 +50,7 @@ Both tmux servers are stopped before any of these exits.
 - **PASS**: the spec's criterion was met.
 - **FAIL**: a finding, not a bug. Keep the observed values.
 - **INCOMPLETE**: a criterion wasn't exercised. Examples: C2 without `--long` (a hold under 10 minutes), or Haiku never used the todo, question or plan tool. Run that contract again (C2 with `--long`).
-- **ERROR**: the harness broke, the recorder logged an error during that contract, or Claude Code's version changed during the run.
+- **ERROR**: the harness broke, the recorder logged an error during that contract, Claude Code's version changed during the run, or C3 couldn't read the transcript (its format may have changed).
 
 An INCOMPLETE or ERROR never replaces a PASS or FAIL already on file for that contract and version. It goes under `undecided` instead, and the run prints a line saying so.
 
