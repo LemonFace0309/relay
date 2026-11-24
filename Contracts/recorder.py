@@ -87,6 +87,11 @@ def scoped_allow(events: Path, data: dict, config: dict) -> dict:
     if tool not in FILE_TOOLS:
         return permission_output("deny", "Relay contracts: %s is not allowed in this session. "
                                          "Only file tools on paths inside %s are." % (tool, root))
+    pattern = str(tool_input.get("pattern") or "")
+    if tool == "Glob" and ".." in pattern.replace("\\", "/").split("/"):
+        # Only the pattern's working directory is checked, so a parent segment could match outside the sandbox.
+        return permission_output("deny", "Relay contracts: a Glob pattern may not contain \"..\", so %s was "
+                                         "denied." % pattern)
     cwd = data.get("cwd")
     paths = _tool_paths(tool, tool_input, cwd)
     if not paths:

@@ -103,6 +103,14 @@ class RecorderTests(unittest.TestCase):
             with self.subTest(target=data["tool_input"]):
                 self.assertEqual(self.behavior(data), {"behavior": "allow"})
 
+    def test_scoped_allow_denies_a_glob_with_a_parent_segment(self):
+        # A relative pattern is matched from the working directory, which alone is checked.
+        self.write("s.permission.json", {"mode": "allow"})
+        for pattern in ("project/../../*", "../*.json", str(self.project) + "/../../x/*"):
+            with self.subTest(pattern=pattern):
+                self.assertEqual(self.behavior(self.request("Glob", pattern=pattern))["behavior"], "deny")
+        self.assertEqual(self.behavior(self.request("Glob", pattern="**/*.md")), {"behavior": "allow"})
+
     def test_scoped_allow_still_reads_the_whole_sandbox(self):
         self.write("s.permission.json", {"mode": "allow"})
         self.assertEqual(self.behavior(self.request("Read", file_path=str(self.root / "overlay.json"))),
