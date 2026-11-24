@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import importlib
 import os
 import signal
 from pathlib import Path
 import sys
+import tempfile
 
 REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
@@ -24,6 +27,32 @@ RECORDER_LOG = "recorder-errors.log"
 RECORDER_LOG_KEEP = 4000
 # Ignored while the servers are being killed, so a second Ctrl+C or a closing terminal can't cut cleanup short.
 CLEANUP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+# One run at a time on this computer, whatever its --root: the tmux servers' names are fixed.
+LOCK_PATH = Path(tempfile.gettempdir()) / "relay-contracts.lock"
+
+
+class RunInProgress(Exception):
+    def __init__(self, pid: str):
+        super().__init__(pid)
+        self.pid = pid
+
+
+@contextlib.contextmanager
+def run_lock(path: Path):
+    """Hold the suite's run lock, or raise RunInProgress with the holder's pid. Every run, --check included, starts by
+    stopping the suite's tmux servers and rewriting the sandbox's settings, which would break a run in progress.
+    flock's lock goes when its process does, however that process ends."""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RunInProgress(os.pread(fd, 32, 0).decode(errors="replace").strip() or "unknown") from None
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, str(os.getpid()).encode(), 0)
+        yield
+    finally:
+        os.close(fd)
 
 
 def preflight(plans: dict[str, Path], tmux_bin: str = "tmux") -> list[str]:
@@ -160,6 +189,15 @@ def main(argv: list[str] | None = None) -> int:
     if pinned:
         print(pinned)
         return 2
+    try:
+        with run_lock(LOCK_PATH):
+            return _locked_main(args, ids)
+    except RunInProgress as e:
+        print(f"A contract run is in progress (pid {e.pid}). Try again when it finishes.")
+        return 2
+
+
+def _locked_main(args: argparse.Namespace, ids: list[str]) -> int:
     sb = make_sandbox(args.root)
     plans = {plan_id: make_plan(sb, plan_id) for plan_id in PLAN_IDS}
     for plan_dir in plans.values():

@@ -30,6 +30,9 @@ class RunnerTests(unittest.TestCase):
         self.plan_a = make_plan(sb, "a")
         self.plan_b = make_plan(sb, "b")
         self.ctx = report.Context(sandbox=sb, tmux=Tmux(), plans={"a": self.plan_a, "b": self.plan_b})
+        lock = mock.patch.object(run, "LOCK_PATH", self.tmp / "run.lock")
+        lock.start()
+        self.addCleanup(lock.stop)
 
     @contextlib.contextmanager
     def signed_in(self, versions=("9.9.9",)):
@@ -76,6 +79,23 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(code, 2)
         cleanup.assert_not_called()
         self.assertIn("RELAY_CLAUDE_BIN is set to", out.getvalue())
+
+    def test_a_second_run_is_refused_while_the_lock_is_held(self):
+        # Every run starts by stopping the suite's tmux servers, and setting up the sandbox rewrites the plans'
+        # .claude.json: either would break a run in progress.
+        with run.run_lock(run.LOCK_PATH), mock.patch.object(run, "_cleanup") as cleanup, \
+             mock.patch.object(run, "make_sandbox") as sandbox, contextlib.redirect_stdout(io.StringIO()) as out:
+            code = run.main(["--check", "--root", str(self.root)])
+        self.assertEqual(code, 2)
+        cleanup.assert_not_called()
+        sandbox.assert_not_called()
+        self.assertIn(f"A contract run is in progress (pid {os.getpid()}). Try again when it finishes.", out.getvalue())
+
+    def test_the_lock_is_released_after_main_returns(self):
+        with self.signed_in(), mock.patch.object(Tmux, "kill_server", autospec=True):
+            self.assertEqual(run.main(["--check", "--root", str(self.root)]), 0)
+        with run.run_lock(run.LOCK_PATH):  # raises RunInProgress if main still held it
+            pass
 
     def test_harness_exception_is_error_not_fail(self):
         with mock.patch.object(run.importlib, "import_module", return_value=types.SimpleNamespace(run=mock.Mock(side_effect=RuntimeError("boom")))):
