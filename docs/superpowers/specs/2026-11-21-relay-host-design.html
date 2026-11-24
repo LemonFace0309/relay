@@ -107,7 +107,7 @@ section{scroll-margin-top:24px}
       <ol>
         <li><a href="#home"><span class="n">4.1</span>One home, many logins</a></li>
         <li><a href="#sessions"><span class="n">4.2</span>Sessions in tmux</a></li>
-        <li><a href="#switch"><span class="n">4.3</span>Moving to the next plan</a></li>
+        <li><a href="#switch"><span class="n">4.3</span>Moving everything to another plan</a></li>
         <li><a href="#api"><span class="n">4.4</span>One API for every screen</a></li>
         <li><a href="#mac-app"><span class="n">4.5</span>Relay for Mac</a></li>
         <li><a href="#visual"><span class="n">4.6</span>Seeing visual work</a></li>
@@ -126,15 +126,16 @@ section{scroll-margin-top:24px}
 
 <main>
 <header>
-  <p class="eyebrow">Design draft · 21 November 2026 · awaiting your approval</p>
+  <p class="eyebrow">Design · 21 November 2026 · revised 25 November 2026</p>
   <h1>Relay Host</h1>
-  <p class="lede">Relay moves onto the Mac mini. The mini runs your Claude Code sessions around the clock, and moves each one to your next plan when the current plan runs out. Your MacBook only shows and steers them, over a connection built for bad wifi.</p>
+  <p class="lede">Relay moves onto the Mac mini. The mini runs your Claude Code sessions around the clock, and moves all of them to your next plan at once, when the current plan runs out or when you press Transfer all. Your MacBook only shows and steers them, over a connection built for bad wifi.</p>
   <dl class="meta">
     <dt>Status</dt><dd>Not built. Read once by a reviewer as a builder would; Phase 0 tests come first (section 10).</dd>
     <dt>Replaces</dt><dd>Relay 0.3's Desktop mode: app copies, Accessibility automation, history mirroring</dd>
     <dt>Keeps</dt><dd>0.3's routing rules, journals, shared-home links, shared tools and Aside workers</dd>
     <dt>Runs on</dt><dd><code>pookie-mini</code>, reached from the MacBook over Tailscale</dd>
   </dl>
+  <p><strong>Revised 25 November 2026: one plan at a time.</strong> Every session runs on the current plan. A transfer moves all of them to another plan at once, when you press Transfer all or when the plan runs out, and the sessions it stopped mid-reply carry on by themselves. This replaces moving each session at its own safe point. You asked for it on 24 November: “at a touch of a button, transfer all conversations to a different subscription setup with relay”. The revision changes sections 1, 2, 4.3, 4.4, 4.5, 5, 7, 9 and 11; the rest stands.</p>
 </header>
 
 <section id="short">
@@ -228,7 +229,7 @@ section{scroll-margin-top:24px}
 <ul>
   <li><strong>One Claude home, many logins.</strong> On the mini, every plan sees the same conversations, memory, skills and settings. Only the sign-in differs, so the plans are identical by construction rather than kept in sync.</li>
   <li><strong>Sessions run in tmux.</strong> Each conversation is the official <code>claude</code> program in its own tmux window. It keeps running whether or not anything is watching, and whether or not Relay Host is running.</li>
-  <li><strong>Relay Host decides.</strong> A small background service watches every session through Claude Code's hooks and status line. It picks the plan for each turn, and moves a session to the next plan by resuming the same session ID under another login.</li>
+  <li><strong>Relay Host decides.</strong> A small background service watches every session through Claude Code's hooks and status line. Every session runs on the current plan. When that plan runs out, or you press Transfer all, it moves every session to the next plan at once by resuming each session ID under the new login.</li>
   <li><strong>One API for every screen.</strong> The Mac app comes first. An iPhone, iPad or web app can follow later without changing anything on the mini, and a terminal works at any time.</li>
   <li><strong>Built for bad wifi.</strong> Screens receive small numbered text events and pick up exactly where they stopped. A prompt typed offline waits on the Mac and is sent once.</li>
 </ul>
@@ -240,8 +241,8 @@ section{scroll-margin-top:24px}
   <li>Runs keep going when the MacBook sleeps or drops wifi.</li>
   <li>The work uses none of the MacBook's resources.</li>
   <li>You prompt and watch live progress from the MacBook.</li>
-  <li>The mini switches plans on its own, across any number of plans.</li>
-  <li>Switching is seamless. The conversation carries over, and every plan is effectively the same account: memory, sessions, skills and settings.</li>
+  <li>The mini moves to another plan on its own when one runs out, or at a touch of a button, across any number of plans.</li>
+  <li>A transfer moves everything at once. Every conversation carries over, the ones it stopped mid-reply carry on by themselves, and every plan is effectively the same account: memory, sessions, skills and settings.</li>
   <li>It stays snappy on bad wifi, so no screen streaming.</li>
   <li>It handles iOS apps, web apps, video editing and browser automation, with project files kept on the mini.</li>
   <li>It's a strong foundation. Few bugs, problems that are easy to trace, no breakage from Claude Code or Desktop updates, and room for other devices later.</li>
@@ -252,7 +253,8 @@ section{scroll-margin-top:24px}
 <thead><tr><th>When this happens</th><th>You see</th></tr></thead>
 <tbody>
 <tr><td>You close the lid mid-task and open it two hours later on café wifi</td><td>The session finished, everything is in the timeline, and nothing ran twice.</td></tr>
-<tr><td>Plan A hits its 5-hour limit halfway through a task</td><td>Within seconds the same conversation continues on Plan B. A thin line in the timeline says “Moved to Plan B · A resets 3:40 PM”.</td></tr>
+<tr><td>Plan A hits its 5-hour limit halfway through a task</td><td>Within seconds every session is on Plan B, and the one that was mid-reply carries on by itself. A thin line in each timeline says “Moved to Plan B · A resets 3:40 PM”.</td></tr>
+<tr><td>You choose Transfer all to Plan C</td><td>Every session reopens on Plan C in its own window, and the ones that were replying carry on.</td></tr>
 <tr><td>You type a prompt with no signal</td><td>It shows <span class="tag neu">Queued</span>, then sends exactly once when the connection comes back.</td></tr>
 <tr><td>Claude needs permission to run a command</td><td>A notification on the Mac. You allow or deny it there.</td></tr>
 <tr><td>You add a fifth plan</td><td>Choose Add plan and sign in once in your MacBook's browser. Relay starts using it.</td></tr>
@@ -272,7 +274,7 @@ section{scroll-margin-top:24px}
 
 <h3>Counts as failure, even if it technically works</h3>
 <ul>
-  <li>A switch that loses work or runs a prompt twice.</li>
+  <li>A transfer that loses work or runs a prompt twice.</li>
   <li>Two programs writing the same conversation at once. Claude Code's docs warn that messages go missing when this happens.</li>
   <li>A session that stalls with no visible reason.</li>
   <li>A screen that shows old state as if it were live.</li>
@@ -432,7 +434,7 @@ section{scroll-margin-top:24px}
   <li><strong>Linked to the home:</strong> the folders <code>projects</code>, <code>file-history</code>, <code>tasks</code>, <code>todos</code>, <code>plans</code>, <code>skills</code>, <code>agents</code>, <code>rules</code>, <code>commands</code>, <code>plugins</code>, <code>hooks</code>, <code>output-styles</code>, <code>shell-snapshots</code>, <code>agent-memory</code> and <code>agent-memory-local</code>, and the files <code>history.jsonl</code>, <code>CLAUDE.md</code>, <code>settings.json</code>, <code>keybindings.json</code> and <code>mcp.json</code>.</li>
   <li><strong>Private to each plan:</strong> <code>.claude.json</code>, which holds who is signed in plus caches, and the Keychain entry, which Claude Code names after the folder's path.</li>
   <li><strong>Kept the same in the private files:</strong> before starting a session under a plan, Relay copies that project folder's trust into the plan's <code>.claude.json</code>, using Claude Code's own config lock as 0.3's shared-tools code does. That way no plan stops at a trust prompt. MCP tools come from 0.3's shared-tools registry and are passed at launch with <code>--mcp-config</code>.</li>
-  <li><strong>Tied to each Claude account:</strong> claude.ai connectors, published artifacts, and cloud or scheduled runs. You connect the same claude.ai connectors on every plan once <span class="call">your choice</span>, and <code>relay doctor</code> warns when the plans differ. An artifact stays editable only by the plan that published it, as in 0.3.</li>
+  <li><strong>Tied to each Claude account:</strong> claude.ai connectors, plugins synced from the account, published artifacts, and cloud or scheduled runs. Synced plugins live in one folder per account under the shared <code>plugins/synced/</code>, so each plan sees only its own account's plugins and their MCP servers (Phase 0, C4). You connect the same claude.ai connectors on every plan once <span class="call">your choice</span>, and <code>relay doctor</code> warns when the plans' connectors or synced plugins differ. An artifact stays editable only by the plan that published it, as in 0.3.</li>
 </ul>
 <p>Four rules keep this safe:</p>
 <ol>
@@ -513,10 +515,10 @@ claude --resume 7f3c9a1e-… \
 </figure>
 </section>
 <section id="switch">
-<h3>4.3 Moving to the next plan</h3>
+<h3>4.3 Moving everything to another plan</h3>
 <figure class="fig">
 <div class="fig-scroll">
-<svg viewBox="0 0 960 462" role="img" aria-label="Plan A's turn fails with rate_limit. Relay Host picks Plan B, stops Plan A's program, confirms it is gone, starts claude --resume with the same session ID under Plan B, continues the failed turn and tells your screen.">
+<svg viewBox="0 0 960 500" role="img" aria-label="A transfer, step by step. Plan A runs out, or you choose Transfer all. Relay Host picks Plan B and writes the journal, stops every claude program on Plan A and confirms each one is gone, starts claude --resume with each session's own ID under Plan B in that session's window, sends the continue message to the sessions that were replying, and tells your screen.">
 <defs>
 <marker id="f5m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" class="ah"/></marker>
 <marker id="f5a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" class="ah-accent"/></marker>
@@ -529,64 +531,68 @@ claude --resume 7f3c9a1e-… \
 <text x="650" y="41" text-anchor="middle" class="t-title">claude on Plan B</text>
 <rect x="795" y="16" width="150" height="40" rx="8" class="b"/>
 <text x="870" y="41" text-anchor="middle" class="t-title">Your screen</text>
-<line x1="130" y1="56" x2="130" y2="188" class="ln"/>
-<line x1="122" y1="190" x2="138" y2="206" class="ln-bad"/>
-<line x1="138" y1="190" x2="122" y2="206" class="ln-bad"/>
-<line x1="390" y1="56" x2="390" y2="450" class="ln"/>
-<line x1="650" y1="56" x2="650" y2="256" class="ln ln-dash"/>
-<line x1="650" y1="256" x2="650" y2="450" class="ln"/>
-<line x1="870" y1="56" x2="870" y2="450" class="ln"/>
+<line x1="130" y1="56" x2="130" y2="224" class="ln"/>
+<line x1="122" y1="226" x2="138" y2="242" class="ln-bad"/>
+<line x1="138" y1="226" x2="122" y2="242" class="ln-bad"/>
+<line x1="390" y1="56" x2="390" y2="490" class="ln"/>
+<line x1="650" y1="56" x2="650" y2="292" class="ln ln-dash"/>
+<line x1="650" y1="292" x2="650" y2="490" class="ln"/>
+<line x1="870" y1="56" x2="870" y2="490" class="ln"/>
 <line x1="130" y1="96" x2="388" y2="96" class="ln" marker-end="url(#f5m)"/>
-<text x="260" y="88" text-anchor="middle" class="t-small t-muted">turn fails · <tspan class="t-mono">rate_limit</tspan></text>
-<rect x="398" y="120" width="238" height="32" rx="6" class="b-zone"/>
-<text x="410" y="140" class="t-small">picks Plan B · writes the journal</text>
-<line x1="390" y1="176" x2="132" y2="176" class="ln" marker-end="url(#f5m)"/>
-<text x="260" y="168" text-anchor="middle" class="t-small t-muted">stop the program</text>
-<rect x="398" y="200" width="238" height="32" rx="6" class="b-zone"/>
-<text x="410" y="220" class="t-small">confirms A's program is gone</text>
-<line x1="390" y1="256" x2="648" y2="256" class="ln-accent" marker-end="url(#f5a)"/>
-<text x="520" y="248" text-anchor="middle" class="t-mono t-accent">claude --resume &lt;same ID&gt;</text>
-<line x1="650" y1="296" x2="392" y2="296" class="ln-accent" marker-end="url(#f5a)"/>
-<text x="520" y="288" text-anchor="middle" class="t-small t-accent">SessionStart · resume</text>
-<line x1="390" y1="336" x2="648" y2="336" class="ln-accent" marker-end="url(#f5a)"/>
-<text x="520" y="328" text-anchor="middle" class="t-small t-accent">continue the failed turn</text>
-<line x1="390" y1="376" x2="868" y2="376" class="ln-accent" marker-end="url(#f5a)"/>
-<text x="760" y="368" text-anchor="middle" class="t-small t-accent">Moved to Plan B · A resets 3:40 PM</text>
-<line x1="650" y1="416" x2="392" y2="416" class="ln" marker-end="url(#f5m)"/>
-<text x="520" y="408" text-anchor="middle" class="t-small t-muted">hooks: the turn carries on</text>
-<line x1="390" y1="440" x2="868" y2="440" class="ln" marker-end="url(#f5m)"/>
-<text x="760" y="432" text-anchor="middle" class="t-small t-muted">live events</text>
+<text x="260" y="88" text-anchor="middle" class="t-small t-muted">runs out · <tspan class="t-mono">rate_limit</tspan></text>
+<line x1="870" y1="136" x2="392" y2="136" class="ln" marker-end="url(#f5m)"/>
+<text x="760" y="128" text-anchor="middle" class="t-small t-muted">or you choose Transfer all</text>
+<rect x="398" y="156" width="238" height="32" rx="6" class="b-zone"/>
+<text x="410" y="176" class="t-small">picks Plan B · writes the journal</text>
+<line x1="390" y1="212" x2="132" y2="212" class="ln" marker-end="url(#f5m)"/>
+<text x="260" y="204" text-anchor="middle" class="t-small t-muted">stops every program</text>
+<rect x="398" y="236" width="238" height="32" rx="6" class="b-zone"/>
+<text x="410" y="256" class="t-small">confirms each one is gone</text>
+<line x1="390" y1="292" x2="648" y2="292" class="ln-accent" marker-end="url(#f5a)"/>
+<text x="520" y="284" text-anchor="middle" class="t-mono t-accent">claude --resume &lt;same ID&gt;</text>
+<text x="520" y="310" text-anchor="middle" class="t-small t-muted">in each session's own window</text>
+<line x1="650" y1="344" x2="392" y2="344" class="ln-accent" marker-end="url(#f5a)"/>
+<text x="520" y="336" text-anchor="middle" class="t-small t-accent">SessionStart · resume</text>
+<line x1="390" y1="384" x2="648" y2="384" class="ln-accent" marker-end="url(#f5a)"/>
+<text x="520" y="376" text-anchor="middle" class="t-small t-accent">continue, where it was replying</text>
+<line x1="390" y1="424" x2="868" y2="424" class="ln-accent" marker-end="url(#f5a)"/>
+<text x="760" y="416" text-anchor="middle" class="t-small t-accent">Moved to Plan B · A resets 3:40 PM</text>
+<line x1="650" y1="456" x2="392" y2="456" class="ln" marker-end="url(#f5m)"/>
+<text x="520" y="448" text-anchor="middle" class="t-small t-muted">hooks: work carries on</text>
+<line x1="390" y1="480" x2="868" y2="480" class="ln" marker-end="url(#f5m)"/>
+<text x="760" y="472" text-anchor="middle" class="t-small t-muted">live events</text>
 </svg>
 </div>
-<figcaption><strong>A plan switch, step by step.</strong> Every step is written to a journal before it happens. If Relay Host crashes partway through, it finishes or rolls back the switch when it restarts. The session ID never changes, which is why your screen sees one conversation.</figcaption>
+<figcaption><strong>A transfer, step by step.</strong> One journal covers the whole transfer, and each step is written to it before it happens. If Relay Host crashes partway through, it finishes the transfer when it restarts. Session IDs never change, which is why your screen keeps the same conversations.</figcaption>
 </figure>
 
-<p><strong>When Relay switches</strong></p>
+<p><strong>One plan at a time</strong> <span class="call">your choice</span>. Every session on the mini runs on the current plan, and new sessions start there. A transfer moves all of them at once. You asked for this on 24 November: “at a touch of a button, transfer all conversations to a different subscription setup with relay”. It's the same move Relay 0.3.5 makes in Claude Desktop, where a switch moves every conversation and stops replies in progress.</p>
+
+<p><strong>When Relay transfers</strong></p>
 <ul>
-  <li>A turn fails with <code>rate_limit</code> (the <code>StopFailure</code> hook). Relay switches, then continues the failed turn.</li>
-  <li>The status line shows the plan at 100% of its 5-hour or 7-day window. The session stays put until its next prompt arrives, then switches before that prompt is delivered. Its background work keeps running in the meantime.</li>
-  <li>A plan's sign-in fails (<code>authentication_failed</code>, <code>account_on_hold</code>, <code>billing_error</code>) or is about to expire. That plan leaves the rotation, and its sessions move at their next idle moment.</li>
-  <li>You choose Move to plan.</li>
+  <li>You choose <strong>Transfer all to…</strong> in Relay for Mac, or run <code>relay transfer &lt;plan&gt;</code>.</li>
+  <li>The current plan runs out: a turn fails with <code>rate_limit</code> (the <code>StopFailure</code> hook), or the status line shows the plan at 100% of its 5-hour or 7-day window. Relay transfers to the next plan with room. This is on by default; you can turn it off, or have Relay ask first (section 7).</li>
+  <li>The current plan's sign-in fails (<code>authentication_failed</code>, <code>account_on_hold</code>, <code>billing_error</code>) or is about to expire.</li>
 </ul>
-<p>Other failures, such as <code>server_error</code>, don't switch plans. The session shows the error and you decide.</p>
+<p>Other failures, such as <code>server_error</code>, don't transfer. The session shows the error and you decide.</p>
+
+<p><strong>How a transfer runs</strong></p>
+<ol>
+  <li>Relay picks the target plan and writes the journal: every session's ID, tmux window and state.</li>
+  <li>It stops every <code>claude</code> program, replies in progress included, and confirms each one is gone by its process ID plus its start time. One conversation never has two writers.</li>
+  <li>In each session's own tmux window, it starts <code>claude --resume &lt;same ID&gt;</code> under the new plan's login.</li>
+  <li>A session it stopped mid-reply gets the message 0.3 sends today: “Continue from where the previous turn stopped. Read the saved conversation and existing tool results before repeating any action.” Idle sessions come back idle. A prompt you send during the transfer is queued and sends once its session is back.</li>
+  <li>Each timeline gets one line: “Moved to Plan B · A resets 3:40 PM”.</li>
+</ol>
 
 <p><strong>The rules, carried over from 0.3</strong></p>
 <ul>
-  <li>Pick the next plan in your priority order, finishing one plan before starting the next. Skip plans that are limited, signed out, cooling down for 2 minutes after a failure, or already tried for this turn.</li>
-  <li>Never interrupt a running turn to switch.</li>
-  <li>Stop the old program and confirm it's gone before starting the new one, by its process ID plus its start time. One conversation never has two writers.</li>
-  <li>To continue a failed turn, the new program starts with the message 0.3 sends today: “Continue from where the previous turn stopped. Read the saved conversation and existing tool results before repeating any action.”</li>
-  <li>Paid extra usage is a last resort <span class="call">your choice</span>. While any plan has room, a plan that is covering requests with extra usage counts as limited, so its sessions move. Only when every plan is limited does a session continue on extra usage, on a plan where you've turned it on. The timeline marks those turns as paid.</li>
-  <li>If every plan is limited and none has extra usage turned on, the session shows <span class="tag warn">Waiting for a plan · next reset 3:40 PM</span>, and a queued prompt sends at the first reset.</li>
-  <li>Limits belong to a plan, not a session. When Plan A runs out, every session on A moves at its next safe point, and new sessions start on the best plan.</li>
+  <li>An automatic transfer takes the next plan in your priority order. It skips plans that are limited, signed out, or cooling down for 2 minutes after a failed transfer.</li>
+  <li>Paid extra usage is a last resort <span class="call">your choice</span>. While any plan has room, a plan that is covering requests with extra usage counts as limited. Only when every plan is limited does the mini continue on extra usage, on a plan where you've turned it on. The timeline marks those turns as paid.</li>
+  <li>If every plan is limited and none has extra usage turned on, sessions show <span class="tag warn">Waiting for a plan · next reset 3:40 PM</span>. Relay transfers to the first plan that resets, and queued prompts send then.</li>
 </ul>
-<p><strong>What a switch costs.</strong> Claude's prompt cache doesn't carry across plans. The first turn after a switch re-reads the conversation, so it uses more of the new plan's allowance than a normal turn.</p>
-<p><strong>Background work during a switch</strong> <span class="call">my call</span>. Stopping the old program also stops whatever it started in the background, so three rules apply:</p>
-<ul>
-  <li>Relay switches only when the session's next turn needs Claude. A session idling on a used-up plan keeps its dev server and renders running.</li>
-  <li>Processes meant to keep running, such as dev servers, watchers and renders, run as Relay jobs. Each one gets its own tmux window, through a small Relay tool (<code>relay_jobs</code>: start, list, logs, stop). Jobs outlive plan switches and Relay restarts, so preview links stay up. The shared instructions tell Claude to use it for anything long-running.</li>
-  <li>If Claude's own background shells or subagents are still running when a switch is needed, Relay waits for them (up to 10 minutes by default) and shows why. You can switch anyway, which stops them.</li>
-</ul>
+<p><strong>What a transfer costs.</strong> It stops replies in progress, along with Claude's own background shells and subagents. The replies carry on from the continue message. Claude's prompt cache doesn't carry across plans, so each session's next turn re-reads its conversation and uses more of the new plan's allowance than a normal turn.</p>
+<p><strong>Background work</strong> <span class="call">my call</span>. Processes meant to keep running, such as dev servers, watchers and renders, run as Relay jobs. Each one gets its own tmux window, through a small Relay tool (<code>relay_jobs</code>: start, list, logs, stop). Jobs aren't <code>claude</code> programs, so a transfer leaves them running and preview links stay up. The shared instructions tell Claude to use it for anything long-running.</p>
 <p>MCP tools restart with the new program. Aside's browser keeps its tabs, because its worker lives outside the program, as in 0.3.</p>
 </section>
 <section id="api">
@@ -687,7 +693,7 @@ claude --resume 7f3c9a1e-… \
 <tr><td><code>GET /v1/jobs</code></td><td>Long-running jobs with their logs and preview links. Each job can be stopped from here</td></tr>
 <tr><td><code>POST /v1/sessions/{id}/prompts</code></td><td>Send a prompt with its own ID, so a repeat is ignored</td></tr>
 <tr><td><code>POST /v1/sessions/{id}/interrupt</code></td><td>Stop the current turn</td></tr>
-<tr><td><code>POST /v1/sessions/{id}/move</code></td><td>Move the session to a plan you choose</td></tr>
+<tr><td><code>POST /v1/transfer</code></td><td>Move every session to a plan you choose (section 4.3)</td></tr>
 <tr><td><code>POST /v1/requests/{id}</code></td><td>Answer a permission request, a question or a plan approval</td></tr>
 <tr><td><code>POST /v1/sessions/{id}/files</code></td><td>Upload an image or footage into the session's folder</td></tr>
 <tr><td><code>GET /v1/files/…</code></td><td>Screenshots, videos and renders, with seeking</td></tr>
@@ -774,10 +780,10 @@ claude --resume 7f3c9a1e-… \
 <p>What the first version has:</p>
 <ul>
   <li>A sessions list grouped by project, with live states: <span class="tag acc">Running</span> <span class="tag warn">Needs you</span> <span class="tag ok">Idle</span> <span class="tag neu">Queued</span> <span class="tag bad">Stopped</span></li>
-  <li>A timeline of your prompts and Claude's replies. Each tool step is folded to one line and opens to show its details, diffs and images. Plan switches appear as a thin line.</li>
+  <li>A timeline of your prompts and Claude's replies. Each tool step is folded to one line and opens to show its details, diffs and images. A transfer appears as a thin line.</li>
   <li>A composer that queues while offline. It takes attachments (images or footage are uploaded to the mini), passes slash commands through, and has pickers for model, effort and permission mode.</li>
   <li>Permission, question and plan-approval cards in the timeline, with matching Mac notifications.</li>
-  <li>A usage strip for every plan, showing 5-hour and 7-day windows, in 0.3's layout.</li>
+  <li>A usage strip for every plan, showing 5-hour and 7-day windows, in 0.3's layout, with the current plan marked. Beside it, <strong>Transfer all to…</strong> and the <strong>Transfer at usage limit</strong> switch.</li>
   <li><strong>Open in Terminal</strong> runs <code>mosh pookie-mini -- relay attach &lt;id&gt;</code> in Ghostty. <strong>Open preview</strong> opens a dev server's private link.</li>
   <li>Right Command + C opens it, replacing today's Claude Workspace shortcut.</li>
 </ul>
@@ -819,12 +825,12 @@ claude --resume 7f3c9a1e-… \
 <tbody>
 <tr><td>The MacBook sleeps or wifi drops</td><td>Nothing changes on the mini</td><td>“Reconnecting…”, then the timeline catches up</td></tr>
 <tr><td>You send a prompt offline</td><td>Keeps it on the Mac with its own ID and sends it once on reconnect</td><td><span class="tag neu">Queued</span>, then Sent</td></tr>
-<tr><td>A plan runs out mid-turn</td><td>Moves the session (section 4.3)</td><td>“Moved to Plan B · A resets 3:40 PM”</td></tr>
+<tr><td>A plan runs out mid-turn</td><td>Moves every session to the next plan with room, and the ones that were replying carry on (section 4.3)</td><td>“Moved to Plan B · A resets 3:40 PM”</td></tr>
 <tr><td>Every plan is limited</td><td>Continues on extra usage where you've turned it on, and marks those turns as paid. Otherwise waits, and queued prompts send at the first reset</td><td>A <span class="tag warn">Paid</span> mark on those turns, or <span class="tag warn">Waiting for a plan · next reset 3:40 PM</span></td></tr>
 <tr><td>Relay Host crashes or is upgraded</td><td>tmux keeps every session running and hooks spool to disk. On restart, Relay Host rebuilds from its journal, the spool and the transcripts</td><td>A short “Reconnecting…”</td></tr>
 <tr><td>A <code>claude</code> program crashes</td><td>Marks the session Stopped. Never resends anything on its own</td><td><span class="tag bad">Stopped</span> with a Resume button</td></tr>
 <tr><td>The mini restarts</td><td>Relay Host comes back at login. Idle sessions return Parked, and mid-turn ones return Stopped</td><td>“Interrupted by restart” with a Resume button</td></tr>
-<tr><td>A sign-in expires</td><td>Takes that plan out of rotation, with a warning days ahead from <code>loginExpiresAt</code></td><td>“Plan C needs sign-in” with a Sign in button</td></tr>
+<tr><td>A sign-in expires</td><td>Takes that plan off the list, moving everything first if it's the current plan, with a warning days ahead from <code>loginExpiresAt</code></td><td>“Plan C needs sign-in” with a Sign in button</td></tr>
 <tr><td>Claude Code releases a new version</td><td>Stays on the pinned version and runs its checks against the new one</td><td>“Claude Code 2.1.330 passed checks” with an Upgrade button</td></tr>
 <tr><td>A second program tries to write a session</td><td>0.3's prompt guard blocks it</td><td>An error naming the plan that owns the session</td></tr>
 <tr><td>The disk is nearly full</td><td>Warns before sessions start failing</td><td>A warning in the app</td></tr>
@@ -876,7 +882,7 @@ claude --resume 7f3c9a1e-… \
   <li>The API is reachable only from your own devices on your tailnet, and each device has its own token.</li>
   <li>MCP tool secrets never leave the mini. Screens see tool names and counts only, as in 0.3.</li>
   <li>Permission prompts stay Claude Code's. Relay adds no flags that bypass them.</li>
-  <li>Using several plans is allowed. Automatic switching is a gray area, so Relay keeps every switch visible and logged, and has an “ask before switching” setting.</li>
+  <li>Using several plans is allowed. Automatic transfers are a gray area, so Relay keeps every transfer visible and logged, and has an “ask before transferring” setting.</li>
 </ul>
 </section>
 
@@ -898,7 +904,7 @@ claude --resume 7f3c9a1e-… \
 <thead><tr><th>Phase</th><th>What gets built</th><th>Usable at the end</th></tr></thead>
 <tbody>
 <tr><td>0. Prove the contracts</td><td>Small throwaway tests on this MacBook for the six contracts in section 10, plus a timing of a full plan switch</td><td>A yes, or a chosen fallback, for each contract</td></tr>
-<tr><td>1. The mini, terminal first</td><td>Mini setup, pinned Claude Code, the shared home and plan sign-ins, and Relay Host's core: tmux sessions, hooks, status line, switching and journals. Commands <code>relay new</code>, <code>relay ls</code> and <code>relay attach</code>.</td><td>Real work on the mini over mosh, with automatic plan switching</td></tr>
+<tr><td>1. The mini, terminal first</td><td>Mini setup, pinned Claude Code, the shared home and plan sign-ins, and Relay Host's core: tmux sessions, hooks, status line, the transfer and its journal. Commands <code>relay new</code>, <code>relay ls</code> and <code>relay attach</code>.</td><td>Real work on the mini over mosh, with Transfer all and automatic transfer at the limit</td></tr>
 <tr><td>2. The API</td><td>API v1: events with resume, prompts, approvals and questions, files, the terminal view, device pairing</td><td>Any screen can be built against it</td></tr>
 <tr><td>3. Relay for Mac</td><td>The app in section 4.5</td><td>Your daily driver</td></tr>
 <tr><td>4. Later, as needed</td><td>iPhone and iPad app, web view, phone notifications, scheduled runs, conversation import, live Simulator view, automatic Claude Code upgrades</td><td>Each one on its own</td></tr>
@@ -910,15 +916,16 @@ claude --resume 7f3c9a1e-… \
 <h2>10. Prove these first</h2>
 <p>Each of these is either documented but untested, or undocumented. Phase 0 settles them on this MacBook, which behaves the same as the mini for all six.</p>
 <div class="table-wrap wide"><table>
-<thead><tr><th>Contract</th><th>Passes when</th><th>If it fails</th></tr></thead>
+<thead><tr><th>Contract</th><th>Passes when</th><th>If it fails</th><th>Phase 0 result (Claude Code 2.1.330)</th></tr></thead>
 <tbody>
-<tr><td>C1. Send a prompt into a running session</td><td>A prompt pasted into an idle session's tmux window fires <code>UserPromptSubmit</code> within 2 seconds with the same text, including long and multi-line prompts. Nothing is pasted while a dialog is open.</td><td>Type in the terminal view for v1. Channels and cross-session messages don't replace this: Claude sees them as an outside event or another session's note, not as your prompt.</td></tr>
-<tr><td>C2. Answer approvals from the app</td><td><code>PermissionRequest</code> can wait at least 10 minutes for your answer and apply allow or deny. Questions and plan approvals work through <code>PreToolUse</code> with the answers filled in. The terminal dialog clears once the hook answers.</td><td>Relay answers the on-screen dialog through tmux after you decide. Allow lists and permission modes cut how often that's needed.</td></tr>
-<tr><td>C3. Live progress</td><td>Hooks cover each prompt, tool call and final reply, and transcript lines appear within about a second.</td><td>Use the terminal view as the live source and the transcript for history only.</td></tr>
-<tr><td>C4. Resume on another plan</td><td>A session started on Plan A resumes on Plan B with its history, todos, plan files and rewind points. No trust prompt, the same MCP tools and claude.ai connectors present, and links unchanged after every Claude Code command that writes settings.</td><td>Fix the shared list. A gap here blocks Phase 1.</td></tr>
-<tr><td>C5. Usage signal</td><td>The status line's <code>rate_limits</code> appear for every plan type, and <code>StopFailure</code> reports <code>rate_limit</code> when a plan runs out. Phase 0 also finds how Claude Code shows a plan that keeps going on extra usage or at lower priority, so Relay can tell it apart from a plan with room.</td><td>Switch on failures only.</td></tr>
-<tr><td>C6. Sign-in from the background</td><td>Sessions started by the LaunchAgent inside tmux read each plan's Keychain sign-in, and <code>claude auth status --json</code> reports <code>loginExpiresAt</code>.</td><td>Find what blocks Keychain access before Phase 1. Setup tokens are not a fallback, because they hide usage.</td></tr>
+<tr><td>C1. Send a prompt into a running session</td><td>A prompt pasted into an idle session's tmux window fires <code>UserPromptSubmit</code> within 2 seconds with the same text, including long and multi-line prompts. Nothing is pasted while a dialog is open.</td><td>Type in the terminal view for v1. Channels and cross-session messages don't replace this: Claude sees them as an outside event or another session's note, not as your prompt.</td><td><span class="tag bad">FAIL</span> Delivery by paste works: short, multi-line and Unicode prompts fired <code>UserPromptSubmit</code> with the exact text about 0.1 s after the paste, with one submit each. A long paste (10,034 characters) arrives wrapped, so it is not byte-identical. Claude Code puts <code>\n\n&lt;pasted_content id="b532"&gt;\n</code> before the text and <code>\n&lt;/pasted_content id="b532"&gt;\n</code> after it. The id changes with each paste and the closing tag repeats it, so stripping a plain <code>&lt;/pasted_content&gt;</code> would miss it. The text inside the wrapper is exact. Relay Host's delivery check therefore removes this wrapper, with the same id on both tags, and compares what is left with what it sent. It doesn't fall back to typing in the terminal view. Every run records the wrapper's prefix and suffix and whether this rule still recovers the prompt.</td></tr>
+<tr><td>C2. Answer approvals from the app</td><td><code>PermissionRequest</code> can wait at least 10 minutes for your answer and apply allow or deny. Questions and plan approvals work through <code>PreToolUse</code> with the answers filled in. The terminal dialog clears once the hook answers.</td><td>Relay answers the on-screen dialog through tmux after you decide. Allow lists and permission modes cut how often that's needed.</td><td><span class="tag ok">PASS</span> The hook held the request for 600 s, then allow and deny both applied. Questions and plan approvals worked through <code>PreToolUse</code>, and neither raised a <code>PermissionRequest</code>, which the contract now checks. Claude Code's terminal dialog stays on screen while the hook holds the request and clears once the hook answers. Relay Host therefore treats an open request as "Needs you" and never pastes during one. One open question goes to Phase 1: in plan mode, writing the plan file into the plan's linked <code>plans/</code> folder raised a <code>PermissionRequest</code> in both runs, which the test approved. The cause isn't known. If the link causes it, every plan-mode session under Relay Host would stop at "Needs you", so Phase 1 checks it first, comparing a linked <code>plans/</code> folder with a plain one.</td></tr>
+<tr><td>C3. Live progress</td><td>Hooks cover each prompt, tool call and final reply, and transcript lines appear within about a second.</td><td>Use the terminal view as the live source and the transcript for history only.</td><td><span class="tag ok">PASS</span> Tool results reach the transcript about 0.17 s after the <code>PostToolUse</code> hook, and the final reply about 0.02 s after <code>Stop</code>.</td></tr>
+<tr><td>C4. Resume on another plan</td><td>A session started on Plan A resumes on Plan B with its history, todos, plan files and rewind points. No trust prompt, the same MCP tools and claude.ai connectors present, and links unchanged after every Claude Code command that writes settings.</td><td>Fix the shared list. A gap here blocks Phase 1.</td><td><span class="tag bad">FAIL</span> on connectors only. History, rewind points and folder trust carried over, and every shared-home link was unchanged. The gap isn't in the shared list, which is what "If it fails" covers, so it doesn't block Phase 1: it is state tied to each account. Plan A lists 25 entries: 13 claude.ai connectors and 12 <code>plugin:marketing:*</code> servers from plugins synced to that account. Plan B lists 2 claude.ai connectors and no plugin servers. Synced plugins sit in one folder per account under the shared <code>plugins/synced/</code>, and plan B's account has none, so connecting the same claude.ai connectors on plan B wouldn't make the lists match. Synced plugins are tied to the account too (section 4.1), and <code>relay doctor</code> compares both. The edit check didn't test what it was meant to. Claude Code's Edit tool refused the linked <code>CLAUDE.md</code> ("Refusing to write …/profiles/a/CLAUDE.md: it is a symbolic link. Write to the link's target path instead"), and the model then edited the shared file directly. So Claude's own file tools don't write through linked files, and "links unchanged after writers" rests on <code>/model</code> alone. Todos are untested: Haiku had no todo tool on this version, which on its own makes C4 INCOMPLETE, not PASS. Phase 1 re-tests them, or checks the shared <code>tasks/</code> and <code>todos/</code> links directly.</td></tr>
+<tr><td>C5. Usage signal</td><td>The status line's <code>rate_limits</code> appear for every plan type, and <code>StopFailure</code> reports <code>rate_limit</code> when a plan runs out. Phase 0 also finds how Claude Code shows a plan that keeps going on extra usage or at lower priority, so Relay can tell it apart from a plan with room.</td><td>Switch on failures only.</td><td><span class="tag bad">FAIL</span> Each rate-limit window is optional: plan A reported no 5-hour window, only the 7-day one. A missing window means "unknown", never 0. Routing uses whatever windows are present, plus <code>StopFailure</code> <code>rate_limit</code>. No extra-usage marker appeared; no plan was on extra usage, so this run can't show what one looks like.</td></tr>
+<tr><td>C6. Sign-in from the background</td><td>Sessions started by the LaunchAgent inside tmux read each plan's Keychain sign-in, and <code>claude auth status --json</code> reports <code>loginExpiresAt</code>.</td><td>Find what blocks Keychain access before Phase 1. Setup tokens are not a fallback, because they hide usage.</td><td><span class="tag ok">PASS</span> Sessions the LaunchAgent started used each plan's Keychain sign-in, on the same Claude Code binary as the rest of the run. <code>loginExpiresAt</code> is 18 December for plan A and 19 December 2026 for plan B, about four weeks away. If it doesn't move later with use, each plan needs re-signing about once a month on the mini. Every run records it with the days left. Between the two runs on 21 November, about 75 minutes apart, it didn't move.</td></tr>
 </tbody></table></div>
+<p><strong>Phase 0 timings and notes.</strong> These come from <code>Contracts/results/2.1.330.json</code>, the final run on 21 November 2026. C4's switch from plan A to plan B, each time counted from the moment the stop began: the old session had stopped after 0.54 s, the resumed session was ready (its <code>SessionStart</code>) after 1.91 s, and its first reply (the <code>Stop</code> for the first prompt) came after 4.74 s. That reply took 1.82 s from its paste, which the test sends about 1 s after the session is ready. C1's delivery times count from the paste to <code>UserPromptSubmit</code>, and C3's lags from the hook to the transcript line. C5: the status line's <code>rate_limits</code> held nothing but the two windows, and no extra-usage marker appeared; no plan was on extra usage. <code>StopFailure</code> has not been seen live yet.</p>
 </section>
 
 <section id="decisions">
@@ -928,17 +935,18 @@ claude --resume 7f3c9a1e-… \
   <li>Relay Host is written in Python 3 with only the standard library, so it reuses 0.3's tested engine. It stores its data in SQLite. Relay for Mac is SwiftUI.</li>
   <li>The live stream uses Server-Sent Events, served over HTTPS through <code>tailscale serve</code>, with a token per device.</li>
   <li>Sessions run interactive <code>claude</code> in tmux, rather than the Agent SDK or Claude Code's own background sessions.</li>
-  <li>By default, routing follows your priority order and finishes one plan before moving to the next.</li>
+  <li>One plan at a time: every session runs on the current plan. An automatic transfer goes to the next plan in your priority order that has room.</li>
   <li>The official Tailscale app replaces the userspace setup.</li>
   <li>Remote Control is off by default, with a per-session switch.</li>
   <li>After a restart, sessions come back Parked instead of starting again on their own.</li>
-  <li>Long-running processes run as Relay jobs in their own tmux windows. A plan switch happens only when the next turn needs Claude (section 4.3).</li>
+  <li>Long-running processes run as Relay jobs in their own tmux windows, so a transfer leaves them running (section 4.3).</li>
   <li>A new session runs in its project folder by default, or in its own git worktree if you choose (section 4.2).</li>
   <li>Before Phase 1, Relay's source moves out of iCloud Documents into a git repository, for example <code>~/Developer/relay</code>. iCloud offloads files from that folder, and it has no version history.</li>
-  <li>This design file stays with this session until you approve it, then moves into that repository.</li>
+  <li>This design file lives in that repository, under <code>docs/superpowers/specs</code>.</li>
 </ul>
 <h3>Your answers</h3>
 <ul>
+  <li><strong>Switching:</strong> one plan at a time. A transfer moves every session at once and stops replies in progress; the ones it stopped carry on by themselves, and automatic transfer at the limit is on (24 and 25 November 2026, section 4.3).</li>
   <li><strong>Paid extra usage:</strong> only as a last resort, when every plan is limited (section 4.3).</li>
   <li><strong>Account-only features:</strong> the same claude.ai connectors on every plan, checked by <code>relay doctor</code>. Artifacts stay with the plan that published them (section 4.1).</li>
   <li><strong>FileVault:</strong> off, with automatic login (section 4.7).</li>

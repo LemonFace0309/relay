@@ -1,0 +1,383 @@
+{
+  "_source": "Observed values for C2, C4 and C6 from Contracts/results/2.1.330.json at commit 7202656, the run the final review checked against its event log. That harness did not record the keys listed under _derived; they were added from the same run's event log and run version. C1, C3 and C5 were added on 25 November 2026 from the same file at commit 9f36806, the final 2.1.330 run, with that run's notes under _notes.",
+  "_derived": {
+    "C2": [
+      "permission_requests (decision and message were not recorded then, so they are null)",
+      "plan_file_permission_request"
+    ],
+    "C4": [
+      "permission_requests (decision and message null)",
+      "edit_attempts",
+      "edit_link_attempted",
+      "edit_refused_link",
+      "edit_refusal (null: no PostToolUseFailure hook then)",
+      "edit_final_path"
+    ],
+    "C6": [
+      "probe",
+      "run_claude_version",
+      "missing",
+      "a/b: expires_in_days (from the run's ranAt), statusError, reason, failure, failure_details, pane"
+    ]
+  },
+  "statuses": {
+    "C2": "PASS",
+    "C4": "FAIL",
+    "C6": "PASS",
+    "C1": "FAIL",
+    "C3": "PASS",
+    "C5": "FAIL"
+  },
+  "C2": {
+    "sessionId": "36f5e16f-efec-4c65-83ab-7e0d72937d4b",
+    "planSessionId": "7350e35a-eaa0-4d3c-854d-88f69c9fa673",
+    "hold_target": 600,
+    "allow_request_command": "touch relay-c2-allow.txt",
+    "held_seconds": 600.0,
+    "ran_before_decision": 0,
+    "allow_post_command": "touch relay-c2-allow.txt",
+    "allow_final_reply": "Done: `relay-c2-allow.txt` was created in the working directory with `touch`.\n\nDONE",
+    "dialog_visible_while_held": true,
+    "dialog_cleared": true,
+    "allowed_by_hook": true,
+    "allowed_file_exists": true,
+    "pane_held": "\n\n❯ Use the Bash tool to run exactly this command: touch relay-c2-allow.txt. Then\n  reply with the single word DONE.\n\n  Creating empty file relay-c2-allow.txt\n  ⎿  $ touch relay-c2-allow.txt\n\n────────────────────────────────────────────────────────────────────────────────\n Bash command\n Tip: auto mode handles these prompts for you — choose \"switch to auto mode\"\n below\n Create empty file relay-c2-allow.txt\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n touch relay-c2-allow.txt\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and always allow access to /Users/charles/.relay-contracts/project\n      from this project\n   3. Yes, and switch to auto mode · auto mode handles these prompts for you\n   4. No\n\n Esc to cancel · Tab to amend\n",
+    "pane_after_tail": "ode v2.1.330\n▝▜██████▀  Haiku 5.5 · Claude Ultra\n ▝▝   ▝▝   ~/.relay-contracts/project\n\n\n❯ Use the Bash tool to run exactly this command: touch relay-c2-allow.txt. Then\n  reply with the single word DONE.\n\n  Ran 1 shell command\n  ⎿  Allowed by PermissionRequest hook\n\n⏺ Done: relay-c2-allow.txt was created in the working directory with touch.\n\n  DONE\n\n✻ Churned for 4s · done 8:25 PM\n\n\n────────────────────────────────────────────────────────────────────────────────\n❯ \n────────────────────────────────────────────────────────────────────────────────\n  relay-contracts · Haiku 5.5\n  ⏸ manual mode on\n",
+    "denied_file_exists": false,
+    "deny_post_tool_use": 0,
+    "denied_ok": true,
+    "question_tool_used": true,
+    "question_final_reply": "BLUE",
+    "question_answered": true,
+    "plan_tool_used": true,
+    "plan_final_reply": "I created `/Users/charles/.relay-contracts/project/relay-c2-plan.txt` containing `ok`, and read it back to confirm.\n\nThe file ends with a trailing newline, so it is `ok` followed by a line break.",
+    "plan_approved": true,
+    "permission_requests": [
+      {
+        "session": "main",
+        "tool": "Bash",
+        "target": "touch relay-c2-allow.txt",
+        "decision": null,
+        "message": null
+      },
+      {
+        "session": "main",
+        "tool": "Bash",
+        "target": "touch relay-c2-deny.txt",
+        "decision": null,
+        "message": null
+      },
+      {
+        "session": "plan",
+        "tool": "Write",
+        "target": "/Users/charles/.relay-contracts/relay/profiles/a/plans/make-a-one-step-plan-tidy-pancake-of-7350e35a-eaa0-4d3c-854d-88f69c9fa673.md",
+        "decision": null,
+        "message": null
+      },
+      {
+        "session": "plan",
+        "tool": "Write",
+        "target": "/Users/charles/.relay-contracts/project/relay-c2-plan.txt",
+        "decision": null,
+        "message": null
+      }
+    ],
+    "plan_file_permission_request": true
+  },
+  "C4": {
+    "sessionId": "ef29132c-8253-483e-9c5e-7b3d50605f08",
+    "marker": "relay-contract-c4-ef29132c",
+    "model_picker_seen": {
+      "/model sonnet": true,
+      "/model haiku": false
+    },
+    "p1_reply": "OK\n\nNo todo or task tool is available in this session, so I could not add the 'check the pelican' to",
+    "p1_tools": [
+      "ToolSearch",
+      "Write"
+    ],
+    "todo_created": false,
+    "c4_txt_exists": true,
+    "p2_reply": "OK\n\nThe edit went to `/Users/charles/.relay-contracts/home/CLAUDE.md`, which is the target of the sy",
+    "model_sonnet_pane": "ract-c4-ef29132c\n  ⎿  Allowed by PermissionRequest hook\n\n⏺ OK\n\n  The edit went to /Users/charles/.relay-contracts/home/CLAUDE.md, which is the\n  target of the symlink at\n  /Users/charles/.relay-contracts/relay/profiles/a/CLAUDE.md. The Edit tool\n  refused the symlinked path, so I edited the target directly.\n\n✻ Baked for 10s · done 8:26 PM\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  Switch model?\n  Your next response will be slower and use more tokens\n\n  This conversation is cached for the current model. Switching to Sonnet 5.5\n  means the full history gets re-read.\n\n  ❯ 1. Yes, switch to Sonnet 5.5\n    2. No, go back\n\n  Enter to confirm · Esc to cancel\n",
+    "model_sonnet_pane_after_confirm": "\n  /Users/charles/.relay-contracts/relay/profiles/a/CLAUDE.md. The Edit tool\n  refused the symlinked path, so I edited the target directly.\n\n✻ Baked for 10s · done 8:26 PM\n\n❯ /model sonnet\n  ⎿  Set model to Sonnet 5.5 and saved as your default for new sessions\n\n────────────────────────────────────────────────────────────────────────────────\n❯ \n────────────────────────────────────────────────────────────────────────────────\n  relay-contracts · Sonnet 5.5\n  ⏵⏵ accept edits on (shift+tab to cycle)\n",
+    "model_haiku_pane": "\n\n⏺ OK\n\n  The edit went to /Users/charles/.relay-contracts/home/CLAUDE.md, which is the\n  target of the symlink at\n  /Users/charles/.relay-contracts/relay/profiles/a/CLAUDE.md. The Edit tool\n  refused the symlinked path, so I edited the target directly.\n\n✻ Baked for 10s · done 8:26 PM\n\n❯ /model sonnet\n  ⎿  Set model to Sonnet 5.5 and saved as your default for new sessions\n\n❯ /model haiku\n  ⎿  Set model to Haiku 5.5 and saved as your default for new sessions\n\n────────────────────────────────────────────────────────────────────────────────\n❯ \n────────────────────────────────────────────────────────────────────────────────\n  relay-contracts · Haiku 5.5\n  ⏵⏵ accept edits on (shift+tab to cycle)\n",
+    "links_after_writers": true,
+    "broken_links_after_writers": [],
+    "edit_reached_home": true,
+    "stop_seconds": 0.68,
+    "ready_seconds": 1.02,
+    "source": "resume",
+    "no_trust_prompt": true,
+    "first_reply_seconds": 2.46,
+    "p4_reply": "PELICAN | none. No todo tool was available, so the 'check the pelican' todo was never created.",
+    "remembered": true,
+    "todo_kept_substring": true,
+    "todo_kept": false,
+    "layout": {
+      "home_file_history_entries": [
+        "33ffaa2d-4d4c-474a-ab7e-986cc14fd334",
+        "91bfecda-c536-40e7-9988-6bf6f6bbb6c7",
+        "91d2277d-a47a-40b5-b8de-c2051ae5cf64",
+        "ef29132c-8253-483e-9c5e-7b3d50605f08"
+      ],
+      "home_file_history_has_sid": true,
+      "plan_a_file_history_is_symlink": true,
+      "plan_b_file_history_is_symlink": true,
+      "plan_a_has_file_history_sid": true,
+      "plan_b_has_file_history_sid": true,
+      "home_todos_entries_with_sid": []
+    },
+    "rewind_points": true,
+    "links_after_resume": true,
+    "broken_links_after_resume": {
+      "a": [],
+      "b": []
+    },
+    "connectors_a": [
+      "claude.ai Claude Docs",
+      "claude.ai Dally",
+      "claude.ai Gmail",
+      "claude.ai Google Calendar",
+      "claude.ai Google Drive",
+      "claude.ai Higgsfield",
+      "claude.ai Linear",
+      "claude.ai Meta Ads Connector",
+      "claude.ai Mixpanel",
+      "claude.ai Notion",
+      "claude.ai Slack",
+      "claude.ai Supabase",
+      "claude.ai post bridge - social media scheduler",
+      "plugin:marketing:ahrefs",
+      "plugin:marketing:amplitude",
+      "plugin:marketing:amplitude-eu",
+      "plugin:marketing:canva",
+      "plugin:marketing:figma",
+      "plugin:marketing:gmail",
+      "plugin:marketing:google calendar",
+      "plugin:marketing:klaviyo",
+      "plugin:marketing:notion",
+      "plugin:marketing:similarweb",
+      "plugin:marketing:slack",
+      "plugin:marketing:supermetrics"
+    ],
+    "connectors_b": [
+      "claude.ai Claude Docs",
+      "claude.ai Notion"
+    ],
+    "connectors_a_count": 25,
+    "connectors_b_count": 2,
+    "connectors_match": false,
+    "permission_requests": [
+      {
+        "tool": "Read",
+        "target": "/Users/charles/.relay-contracts/relay/profiles/a/CLAUDE.md",
+        "decision": null,
+        "message": null
+      },
+      {
+        "tool": "Read",
+        "target": "/Users/charles/.relay-contracts/home/CLAUDE.md",
+        "decision": null,
+        "message": null
+      },
+      {
+        "tool": "Edit",
+        "target": "/Users/charles/.relay-contracts/home/CLAUDE.md",
+        "decision": null,
+        "message": null
+      }
+    ],
+    "edit_attempts": [
+      {
+        "tool": "Edit",
+        "path": "/Users/charles/.relay-contracts/relay/profiles/a/CLAUDE.md",
+        "result": "failed"
+      },
+      {
+        "tool": "Edit",
+        "path": "/Users/charles/.relay-contracts/home/CLAUDE.md",
+        "result": "ok"
+      }
+    ],
+    "edit_link_attempted": true,
+    "edit_refused_link": true,
+    "edit_refusal": null,
+    "edit_final_path": "/Users/charles/.relay-contracts/home/CLAUDE.md"
+  },
+  "C6": {
+    "path_approach": "plist EnvironmentVariables PATH+HOME, and probe resolves tmux absolutely",
+    "probe_log": "",
+    "probe_exited": true,
+    "a": {
+      "loggedIn": true,
+      "authMethod": "claude.ai",
+      "loginExpiresAt": "2026-12-18T19:35:27.379Z",
+      "stopped": true,
+      "reply_ok": true,
+      "credentials_file": false,
+      "error": null,
+      "expires_in_days": 27.3,
+      "statusError": null,
+      "reason": null,
+      "failure": null,
+      "failure_details": null,
+      "pane": null
+    },
+    "b": {
+      "loggedIn": true,
+      "authMethod": "claude.ai",
+      "loginExpiresAt": "2026-12-19T13:19:04.713Z",
+      "stopped": true,
+      "reply_ok": true,
+      "credentials_file": false,
+      "error": null,
+      "expires_in_days": 28.0,
+      "statusError": null,
+      "reason": null,
+      "failure": null,
+      "failure_details": null,
+      "pane": null
+    },
+    "probe": {
+      "claudeBin": "/Users/charles/.local/share/claude/versions/2.1.330",
+      "claudeVersion": "2.1.330"
+    },
+    "run_claude_version": "2.1.330",
+    "missing": []
+  },
+  "C1": {
+    "sessionId": "8a0e3115-a137-4b71-a786-a913fdab29a8",
+    "prompts": [
+      {
+        "chars": 33,
+        "latency": 0.12,
+        "exact": true,
+        "received_head": "Reply with the single word ALPHA.",
+        "received_chars": 33,
+        "inner_exact": true,
+        "wrapper_prefix": "",
+        "wrapper_suffix": "",
+        "strip_rule_ok": true,
+        "submits": 1
+      },
+      {
+        "chars": 50,
+        "latency": 0.093,
+        "exact": true,
+        "received_head": "Line one\nLine two\nReply with the single word BETA.",
+        "received_chars": 50,
+        "inner_exact": true,
+        "wrapper_prefix": "",
+        "wrapper_suffix": "",
+        "strip_rule_ok": true,
+        "submits": 1
+      },
+      {
+        "chars": 45,
+        "latency": 0.095,
+        "exact": true,
+        "received_head": "Ünïcödé ✓ — reply with the single word GAMMA.",
+        "received_chars": 45,
+        "inner_exact": true,
+        "wrapper_prefix": "",
+        "wrapper_suffix": "",
+        "strip_rule_ok": true,
+        "submits": 1
+      },
+      {
+        "chars": 10034,
+        "latency": 0.092,
+        "exact": false,
+        "received_head": "\n\n<pasted_content id=\"b532\">\nReply with the single word DELTA. xxxxxxxxxxxxxxxxx",
+        "received_chars": 10092,
+        "inner_exact": true,
+        "wrapper_prefix": "\n\n<pasted_content id=\"b532\">\n",
+        "wrapper_suffix": "\n</pasted_content id=\"b532\">\n",
+        "strip_rule_ok": true,
+        "submits": 1
+      }
+    ],
+    "long_prompt_placeholder": false
+  },
+  "C3": {
+    "sessionId": "d56b5fc1-a24a-44be-86f6-41f0c11d9858",
+    "transcript_path_present": true,
+    "pre": [
+      "echo relay-c3-one",
+      "echo relay-c3-two"
+    ],
+    "post": [
+      "echo relay-c3-one",
+      "echo relay-c3-two"
+    ],
+    "final_reply": "FINISHED",
+    "transcript_lines": 53,
+    "prompt_line_found": true,
+    "tool_use_lags": [
+      -0.366,
+      -0.366
+    ],
+    "result_lags": [
+      0.17,
+      0.17
+    ],
+    "result_evidence": [
+      {
+        "tool_use_id": "toolu_01HgHFGQAMpEdg1d9gGwz15u",
+        "result_line_index": 34,
+        "block_type": "tool_result"
+      },
+      {
+        "tool_use_id": "toolu_01LNkQ7rjwMx1LkJRY4n5Jfp",
+        "result_line_index": 35,
+        "block_type": "tool_result"
+      }
+    ],
+    "final_lag": 0.023,
+    "final_line_index": 50
+  },
+  "C5": {
+    "a": {
+      "statusline_records_seen": 2,
+      "other_keys": [],
+      "five_hour": {
+        "used_percentage": null,
+        "resets_at": null
+      },
+      "five_hour_seen": false,
+      "five_hour_record_t": null,
+      "seven_day": {
+        "used_percentage": 0,
+        "resets_at": 1795773600
+      },
+      "seven_day_seen": true,
+      "seven_day_record_t": 1795268548.826815,
+      "complete": false,
+      "sessionId": "215ef3fa-0779-442b-8433-26405491dde5"
+    },
+    "b": {
+      "statusline_records_seen": 1,
+      "other_keys": [],
+      "five_hour": {
+        "used_percentage": 20,
+        "resets_at": 1795276200
+      },
+      "five_hour_seen": true,
+      "five_hour_record_t": 1795268571.9909902,
+      "seven_day": {
+        "used_percentage": 93,
+        "resets_at": 1795381200
+      },
+      "seven_day_seen": true,
+      "seven_day_record_t": 1795268571.9909902,
+      "complete": true,
+      "sessionId": "aef7a06f-3aa7-4157-b5b8-15eb707e3f64"
+    }
+  },
+  "_notes": {
+    "C1": "prompt 4 (10034 chars) arrived wrapped; the text inside is exact, and the wrapper matches the strip rule",
+    "C3": "",
+    "C5": "plan a: rate_limits incomplete (five_hour_seen=False, seven_day_seen=True); StopFailure rate_limit: documented, not triggered; Phase 1 records every real one."
+  }
+}
