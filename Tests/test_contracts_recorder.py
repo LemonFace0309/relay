@@ -111,6 +111,17 @@ class RecorderTests(unittest.TestCase):
                 self.assertEqual(self.behavior(self.request("Glob", pattern=pattern))["behavior"], "deny")
         self.assertEqual(self.behavior(self.request("Glob", pattern="**/*.md")), {"behavior": "allow"})
 
+    def test_scoped_allow_denies_writes_to_the_projects_claude_settings(self):
+        # The project is trusted, so later sessions would load rules written there.
+        self.write("s.permission.json", {"mode": "allow"})
+        for data in (self.request("Write", file_path=str(self.project / ".claude" / "settings.local.json")),
+                     self.request("Edit", file_path=str(self.project / ".mcp.json")),
+                     self.request("Write", file_path=str(self.project / "sub" / ".claude" / "settings.json"))):
+            with self.subTest(target=data["tool_input"]):
+                self.assertEqual(self.behavior(data)["behavior"], "deny")
+        self.assertEqual(self.behavior(self.request("Write", file_path=str(self.project / "notes" / "claude.txt"))),
+                         {"behavior": "allow"})
+
     def test_scoped_allow_still_reads_the_whole_sandbox(self):
         self.write("s.permission.json", {"mode": "allow"})
         self.assertEqual(self.behavior(self.request("Read", file_path=str(self.root / "overlay.json"))),

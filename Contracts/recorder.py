@@ -56,10 +56,13 @@ def _inside(path: str, root: str) -> bool:
 
 def _writable(path: str, root: str) -> bool:
     """Where contracts write: the project, the shared plans folder and the shared CLAUDE.md. Never the harness's
-    control files, the settings overlay or Claude's settings, which would let a session change its own rules."""
-    home = os.path.join(root, "home")
-    return (_inside(path, os.path.join(root, "project")) or _inside(path, os.path.join(home, "plans"))
-            or path == os.path.join(home, "CLAUDE.md"))
+    control files, the settings overlay, Claude's settings, or the project's own .claude folders and .mcp.json, which
+    later sessions load because the project is trusted: any of them would let a session change its own rules."""
+    home, project = os.path.join(root, "home"), os.path.join(root, "project")
+    if _inside(path, project):
+        relative = os.path.relpath(path, project)
+        return ".claude" not in relative.split(os.sep) and relative != ".mcp.json"
+    return _inside(path, os.path.join(home, "plans")) or path == os.path.join(home, "CLAUDE.md")
 
 
 def _tool_paths(tool: str, tool_input: dict, cwd) -> list:

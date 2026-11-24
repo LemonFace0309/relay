@@ -19,6 +19,8 @@ from Contracts import c6_background_signin, claude, report, run
 from Contracts.sandbox import make_plan, make_sandbox
 from Contracts.tmux_session import Tmux
 
+LOCK_AT_IMPORT = run.LOCK_PATH  # before setUp points it at a temporary folder
+
 
 class RunnerTests(unittest.TestCase):
     def setUp(self):
@@ -91,6 +93,19 @@ class RunnerTests(unittest.TestCase):
         sandbox.assert_not_called()
         self.assertIn(f"A contract run is in progress (pid {os.getpid()}). Try again when it finishes.", out.getvalue())
 
+    def test_the_lock_is_where_every_login_finds_it(self):
+        # A GUI session and an SSH login get different $TMPDIRs, but the tmux servers they would both stop are the same.
+        self.assertEqual(LOCK_AT_IMPORT, Path.home() / "Library" / "Caches" / "relay-contracts.lock")
+
+    def test_a_symlinked_lock_is_refused_cleanly(self):
+        run.LOCK_PATH.symlink_to(self.tmp / "elsewhere")
+        with mock.patch.object(run, "_cleanup") as cleanup, contextlib.redirect_stdout(io.StringIO()) as out:
+            code = run.main(["--check", "--root", str(self.root)])
+        self.assertEqual(code, 2)
+        cleanup.assert_not_called()
+        self.assertIn("Couldn't take the run lock", out.getvalue())
+        self.assertFalse((self.tmp / "elsewhere").exists())
+
     def test_the_lock_is_released_after_main_returns(self):
         with self.signed_in(), mock.patch.object(Tmux, "kill_server", autospec=True):
             self.assertEqual(run.main(["--check", "--root", str(self.root)]), 0)
@@ -109,6 +124,12 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertTrue(problems[0].startswith("Plans a and b are signed in to the same account."))
         self.assertNotIn("same@example.com", problems[0])
+
+    def test_preflight_accepts_one_email_in_two_organizations(self):
+        # A personal plan and a Team seat can share an email; Relay tells accounts apart by email and organization.
+        problems = self.preflight_with(lambda p: {"loggedIn": True, "authMethod": "claude.ai", "email": "Same@example.com",
+                                                  "orgId": "org-a" if p == self.plan_a else "org-b"})
+        self.assertEqual(problems, [])
 
     def test_preflight_flags_a_non_subscription_login(self):
         problems = self.preflight_with(lambda p: {"loggedIn": True, "email": str(p),

@@ -8,7 +8,6 @@ import os
 import signal
 from pathlib import Path
 import sys
-import tempfile
 
 REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
@@ -28,8 +27,9 @@ RECORDER_LOG = "recorder-errors.log"
 RECORDER_LOG_KEEP = 4000
 # Ignored while the servers are being killed, so a second Ctrl+C or a closing terminal can't cut cleanup short.
 CLEANUP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
-# One run at a time on this computer, whatever its --root: the tmux servers' names are fixed.
-LOCK_PATH = Path(tempfile.gettempdir()) / "relay-contracts.lock"
+# One run at a time per user, whatever its --root and however it was started: the tmux servers' names are fixed,
+# and a GUI session and an SSH login see different $TMPDIRs, so the lock lives in the user's Library.
+LOCK_PATH = Path.home() / "Library" / "Caches" / "relay-contracts.lock"
 
 
 class RunInProgress(Exception):
@@ -43,7 +43,8 @@ def run_lock(path: Path):
     """Hold the suite's run lock, or raise RunInProgress with the holder's pid. Every run, --check included, starts by
     stopping the suite's tmux servers and rewriting the sandbox's settings, which would break a run in progress.
     flock's lock goes when its process does, however that process ends."""
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -81,7 +82,8 @@ def preflight(plans: dict[str, Path], tmux_bin: str = "tmux") -> list[str]:
             problems.append(f"Plan {plan_id} is signed in with {method}, not a Claude subscription. "
                             f"Run: {claude.signin_command(plan_dir)}")
         if status.get("email"):
-            emails[plan_id] = status["email"]
+            # Relay tells accounts apart by email and organization: one email can hold a personal plan and a Team seat.
+            emails[plan_id] = (str(status["email"]).lower(), status.get("orgId"))
     if len(emails) == len(plans) > 1 and len(set(emails.values())) == 1:
         # The contracts compare two subscriptions; the same account twice proves nothing about a move between them.
         last = list(plans)[-1]
@@ -209,6 +211,9 @@ def main(argv: list[str] | None = None) -> int:
             return _locked_main(args, ids)
     except RunInProgress as e:
         print(f"A contract run is in progress (pid {e.pid}). Try again when it finishes.")
+        return 2
+    except OSError as e:
+        print(f"Couldn't take the run lock at {LOCK_PATH}: {e}")
         return 2
 
 
