@@ -562,20 +562,28 @@ final class AppModel: ObservableObject {
     }
 
     /// Quit one account's Claude app through its normal Quit, once the engine has closed the copies it holds of
-    /// other accounts' conversations without letting them save. True once it has quit, or when it wasn't running.
-    /// False when it stayed open: its quit prompt is up, an installed app keeps it running out of sight, or more
-    /// than one Claude uses its profile. Throws, and doesn't quit it, when the copies couldn't be closed.
+    /// other accounts' conversations without letting them save. True once its process has exited, or when it
+    /// wasn't running. False when it's still running 30 s later (its quit prompt is up, or an installed app keeps
+    /// it up out of sight), or when more than one Claude uses its profile. Throws, and doesn't quit it, when the
+    /// copies couldn't be closed.
     private func quitClaude(_ account: Account) async throws -> Bool {
         let running = await desktopAccess.applications(of: account)
         guard !running.isEmpty else { return true }
-        guard running.count == 1, let app = NSRunningApplication(processIdentifier: running[0]) else { return false }
+        guard running.count == 1, let app = NSRunningApplication(processIdentifier: running[0]) else {
+            Self.handoffLogger.error("quit \(account.label, privacy: .public): \(running.count) Claude apps use its profile")
+            return false
+        }
         let payload = try JSONSerialization.data(withJSONObject: ["id": account.id])
         snapshot = try await bridge.request("desktop-close-copies", payload: payload)
-        guard app.terminate() else { return app.isTerminated }
-        for _ in 0..<60 where !app.isTerminated {
-            try? await Task.sleep(for: .milliseconds(500))
-        }
-        return app.isTerminated
+        let clock = ContinuousClock()
+        let asked = clock.now
+        // Claude cancels the first request and quits by itself once it has cleaned up, so terminate() can answer
+        // false for a quit that goes ahead: only the process exiting counts.
+        let accepted = app.terminate()
+        let exited = await ProcessExit.wait(pid: app.processIdentifier, timeout: .seconds(30))
+        let waited = String(describing: asked.duration(to: clock.now))
+        Self.handoffLogger.notice("quit \(account.label, privacy: .public): terminate() \(accepted), exited \(exited) after \(waited, privacy: .public)")
+        return exited
     }
 
     /// The target's Claude app, signed in. Closed, it launches fresh and lists every conversation. Already
@@ -595,7 +603,11 @@ final class AppModel: ObservableObject {
                     do {
                         if let reopened = try await relaunch(destination, resume: false) { destination = reopened }
                     } catch BridgeError.waiting {
-                        return .failure(ReopenIssue(message: SwitchResult.targetAskingToQuit(target: target.label, title: title)))
+                        // Still running 30 s after Relay asked it to quit. One that quit late opens fresh below.
+                        let stillRunning = await desktopAccess.applications(of: destination)
+                        if !stillRunning.isEmpty {
+                            return .failure(ReopenIssue(message: SwitchResult.targetAskingToQuit(target: target.label, title: title)))
+                        }
                     } catch {
                         // Carry on with whichever copy of the app is running.
                         Self.handoffLogger.error("reloading the new account failed: \(error.localizedDescription, privacy: .public)")
