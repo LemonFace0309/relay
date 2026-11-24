@@ -112,3 +112,10 @@ private func switched(_ json: String) throws -> SwitchResult {
     #expect(SwitchResult.sourceStillOpen(source: "charles.liu0309", target: "c597liu")
             == "Claude in charles.liu0309 is still open. Quit it before you continue in c597liu, so it can’t save over a conversation that moved.")
 }
+
+@Test func aTargetAskingBeforeItQuitsSaysWhatToAnswer() {
+    #expect(SwitchResult.targetAskingToQuit(target: "c597liu", title: "Share workout")
+            == "Everything moved to c597liu, but Claude there is asking before it quits. Answer it, then open “Share workout” from its sidebar.")
+    #expect(SwitchResult.targetAskingToQuit(target: "c597liu", title: nil)
+            == "Everything moved to c597liu, but Claude there is asking before it quits. Answer it, then open the conversation from its sidebar.")
+}

@@ -50,6 +50,11 @@ public struct SwitchResult: Codable, Sendable, Equatable {
         "Everything moved to \(target). Open \(title.map { "“\($0)”" } ?? "the conversation") there from its sidebar."
     }
 
+    /// The new account's app was running with an older list, and its quit prompt stopped the reload.
+    public static func targetAskingToQuit(target: String, title: String?) -> String {
+        "Everything moved to \(target), but Claude there is asking before it quits. Answer it, then open \(title.map { "“\($0)”" } ?? "the conversation") from its sidebar."
+    }
+
     /// The old account's Claude app didn't quit: its quit prompt is up, or an installed app keeps it running.
     /// While it runs it can warm a copy of a conversation that moved, and that copy saves when it closes.
     public static func sourceStillOpen(source: String, target: String) -> String {

@@ -134,6 +134,17 @@ actor DesktopAccess {
         }
     }
 
+    /// The running Claude apps that use this account's profile. Every copy of Claude has the same bundle ID,
+    /// so a pid alone can't say whose app it is.
+    func applications(of account: Account) async -> [Int32] {
+        let candidates = await MainActor.run {
+            NSWorkspace.shared.runningApplications
+                .filter { $0.bundleIdentifier == "com.anthropic.claudefordesktop" && !$0.isTerminated }
+                .map(\.processIdentifier)
+        }
+        return candidates.filter { matchesProfile(account, pid: $0) }
+    }
+
     private func matchesProfile(_ account: Account, pid: Int32) -> Bool {
         guard let directory = account.desktopProfileDir, let context = WorkspaceProcessContext.read(pid: pid),
               context.executablePath.hasSuffix("/Claude.app/Contents/MacOS/Claude") else { return false }
