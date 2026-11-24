@@ -62,7 +62,8 @@ def write_results(results: list[ContractResult], version: str, out_dir: Path) ->
     """Merge this run into <version>.json by contract ID.
 
     An INCOMPLETE or ERROR result never replaces a PASS or FAIL already on file: it is
-    kept under "undecided" instead, and the returned messages say so.
+    kept under "undecided" instead. The returned messages say so, and name any decided
+    result that replaces another.
     """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -83,6 +84,9 @@ def write_results(results: list[ContractResult], version: str, out_dir: Path) ->
             kept.append(f"{r.id}: this run's {r.status} is filed under \"undecided\"; "
                         f"the {old['status']} from {when} stays the result.")
         else:
+            if r.status in DECIDED and isinstance(old, dict) and old.get("status") in DECIDED:
+                when = old.get("ranAt") or existing.get("ranAt") or "an earlier run"
+                kept.append(f"{r.id}: this run's {r.status} replaces the {old['status']} from {when}.")
             merged[r.id] = entry
             undecided.pop(r.id, None)
     data = {"claudeVersion": version, "ranAt": ran_at, "results": merged}

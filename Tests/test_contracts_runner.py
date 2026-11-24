@@ -241,7 +241,8 @@ class RunnerTests(unittest.TestCase):
         path, kept = report.write_results([report.ContractResult("C1", "FAIL", {})], "9.9.9", self.out)
         data = json.loads(path.read_text())
         self.assertEqual({k: v["status"] for k, v in data["results"].items()}, {"C1": "FAIL", "C2": "FAIL"})
-        self.assertEqual(kept, [])
+        self.assertEqual(len(kept), 1)
+        self.assertTrue(kept[0].startswith("C1: this run's FAIL replaces the PASS from "))
         self.assertTrue(all(v["ranAt"] for v in data["results"].values()))
 
     def test_undecided_result_never_replaces_a_decided_one(self):
@@ -260,6 +261,16 @@ class RunnerTests(unittest.TestCase):
         data = json.loads(path.read_text())
         self.assertEqual(data["results"]["C2"]["status"], "FAIL")
         self.assertNotIn("undecided", data)
+
+    def test_a_decided_result_replacing_another_is_announced(self):
+        path, _ = report.write_results([report.ContractResult("C4", "PASS", {})], "9.9.9", self.out)
+        ran_at = json.loads(path.read_text())["results"]["C4"]["ranAt"]
+        _, kept = report.write_results([report.ContractResult("C4", "FAIL", {})], "9.9.9", self.out)
+        self.assertEqual(kept, [f"C4: this run's FAIL replaces the PASS from {ran_at}."])
+
+    def test_a_first_result_is_not_announced(self):
+        _, kept = report.write_results([report.ContractResult("C4", "PASS", {})], "9.9.9", self.out)
+        self.assertEqual(kept, [])
 
     def test_write_results_redacts_emails(self):
         report.write_results([report.ContractResult("C1", "PASS", {"who": ["x", {"e": "mail someone@example.com now"}]},
