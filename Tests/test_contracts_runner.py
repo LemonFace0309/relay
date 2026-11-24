@@ -54,6 +54,29 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue(problems[0].startswith("Plan b isn't signed in. Run: CLAUDE_CONFIG_DIR="))
         self.assertTrue(problems[0].endswith("auth login --claudeai"))
 
+    def test_pin_problem_names_a_missing_binary(self):
+        missing = str(self.tmp / "no-such-claude")
+        self.assertEqual(claude.pin_problem(missing),
+                         f"RELAY_CLAUDE_BIN is set to {missing}, which isn't an executable file. Fix it or unset it.")
+
+    def test_pin_problem_accepts_an_executable_and_an_unset_variable(self):
+        binary = self.tmp / "claude"
+        binary.write_text("#!/bin/sh\n")
+        binary.chmod(0o755)
+        for value in (None, "", str(binary)):
+            with self.subTest(value=value):
+                self.assertIsNone(claude.pin_problem(value))
+
+    def test_main_refuses_a_bad_pin_before_touching_tmux(self):
+        # Otherwise the run would quietly pin the installed claude instead of the candidate.
+        with mock.patch.dict(os.environ, {claude.BIN_ENV: str(self.tmp / "no-such-claude")}), \
+             mock.patch.object(run, "_cleanup") as cleanup, \
+             contextlib.redirect_stdout(io.StringIO()) as out:
+            code = run.main(["--check", "--root", str(self.root)])
+        self.assertEqual(code, 2)
+        cleanup.assert_not_called()
+        self.assertIn("RELAY_CLAUDE_BIN is set to", out.getvalue())
+
     def test_harness_exception_is_error_not_fail(self):
         with mock.patch.object(run.importlib, "import_module", return_value=types.SimpleNamespace(run=mock.Mock(side_effect=RuntimeError("boom")))):
             result = run.run_one("C1", self.ctx)
@@ -177,10 +200,11 @@ class RunnerTests(unittest.TestCase):
         def contract(cid, ctx):
             seen.append((os.environ.get(claude.BIN_ENV), ctx.claude_bin, ctx.claude_version))
             return report.ContractResult(cid, "PASS", {})
-        with mock.patch.dict(os.environ, {claude.BIN_ENV: "/somewhere/else"}), self.signed_in(), \
+        # A real executable that isn't the pinned one: the run uses the pin, then puts this value back.
+        with mock.patch.dict(os.environ, {claude.BIN_ENV: "/bin/echo"}), self.signed_in(), \
              mock.patch.object(Tmux, "kill_server", autospec=True), mock.patch.object(run, "run_one", side_effect=contract):
             self.assertEqual(run.main(["C1", "C3", "--root", str(self.root)]), 0)
-            self.assertEqual(os.environ[claude.BIN_ENV], "/somewhere/else")
+            self.assertEqual(os.environ[claude.BIN_ENV], "/bin/echo")
         self.assertEqual(seen, [("/usr/bin/true", "/usr/bin/true", "9.9.9")] * 2)
 
     def test_version_change_during_the_run_makes_every_result_error(self):

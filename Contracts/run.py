@@ -156,6 +156,10 @@ def main(argv: list[str] | None = None) -> int:
     if unknown:
         parser.error("unknown contract(s): " + ", ".join(unknown))
 
+    pinned = claude.pin_problem(os.environ.get(claude.BIN_ENV))
+    if pinned:
+        print(pinned)
+        return 2
     sb = make_sandbox(args.root)
     plans = {plan_id: make_plan(sb, plan_id) for plan_id in PLAN_IDS}
     for plan_dir in plans.values():

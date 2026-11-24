@@ -23,6 +23,14 @@ def claude_bin() -> str:
     return storage.find_claude()
 
 
+def pin_problem(value: str | None) -> str | None:
+    """Why $RELAY_CLAUDE_BIN can't be pinned, or None. storage.find_claude falls back to the installed claude when
+    the variable names no executable file, which would quietly test the wrong version."""
+    if not value or (os.path.isfile(value) and os.access(value, os.X_OK)):
+        return None
+    return f"{BIN_ENV} is set to {value}, which isn't an executable file. Fix it or unset it."
+
+
 def base_env() -> dict[str, str]:
     env = {key: os.environ[key] for key in ENV_KEEP if key in os.environ}
     env["TERM"] = "xterm-256color"

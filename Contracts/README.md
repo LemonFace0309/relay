@@ -30,7 +30,7 @@ To remove a sandbox sign-in and its Keychain item: `CLAUDE_CONFIG_DIR=<plan> cla
     /usr/bin/python3 -B -m Contracts.run C1 C4      # some
     /usr/bin/python3 -B -m Contracts.run --long     # include C2's 10-minute hold
 
-The run resolves the `claude` binary once (`$RELAY_CLAUDE_BIN` if set, else the installed one) and uses it for every launch, C6's LaunchAgent included. Its first line names that version and path. If the version reads differently at the end, every result of the run becomes ERROR.
+The run resolves the `claude` binary once (`$RELAY_CLAUDE_BIN` if set, else the installed one) and uses it for every launch, C6's LaunchAgent included. Its first line names that version and path. If the version reads differently at the end, every result of the run becomes ERROR. If `$RELAY_CLAUDE_BIN` names no executable file, the run stops with exit code 2 instead of falling back to the installed `claude`.
 
 Exit codes:
 
