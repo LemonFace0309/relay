@@ -47,10 +47,19 @@ FILE_TOOLS = {"Read": ("file_path",), "Write": ("file_path",), "Edit": ("file_pa
               "MultiEdit": ("file_path",), "NotebookEdit": ("notebook_path",),
               "NotebookRead": ("notebook_path",), "Glob": ("path",), "Grep": ("path",), "LS": ("path",)}
 SEARCH_TOOLS = ("Glob", "Grep", "LS")  # these default to the working directory
+WRITE_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
 
 
 def _inside(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _writable(path: str, root: str) -> bool:
+    """Where contracts write: the project, the shared plans folder and the shared CLAUDE.md. Never the harness's
+    control files, the settings overlay or Claude's settings, which would let a session change its own rules."""
+    home = os.path.join(root, "home")
+    return (_inside(path, os.path.join(root, "project")) or _inside(path, os.path.join(home, "plans"))
+            or path == os.path.join(home, "CLAUDE.md"))
 
 
 def _tool_paths(tool: str, tool_input: dict, cwd) -> list:
@@ -64,7 +73,8 @@ def _tool_paths(tool: str, tool_input: dict, cwd) -> list:
 
 
 def scoped_allow(events: Path, data: dict, config: dict) -> dict:
-    """The decision for mode "allow": sandbox paths and the session's own Bash commands only."""
+    """The decision for mode "allow": reads anywhere in the sandbox, writes where contracts write, and the
+    session's own Bash commands only."""
     root = os.path.realpath(str(Path(events).parent))
     tool = data.get("tool_name")
     tool_input = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
@@ -88,9 +98,13 @@ def scoped_allow(events: Path, data: dict, config: dict) -> dict:
                 return permission_output("deny", "Relay contracts: %s used a relative path with no "
                                                  "working directory." % tool)
             path = os.path.join(str(cwd), path)
-        if not _inside(os.path.realpath(path), root):
+        real = os.path.realpath(path)
+        if not _inside(real, root):
             return permission_output("deny", "Relay contracts: %s resolves outside %s, so %s was denied."
                                              % (path, root, tool))
+        if tool in WRITE_TOOLS and not _writable(real, root):
+            return permission_output("deny", "Relay contracts: only the project, home/plans and home/CLAUDE.md "
+                                             "take writes, so %s to %s was denied." % (tool, path))
     return permission_output("allow")
 
 

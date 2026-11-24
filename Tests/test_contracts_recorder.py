@@ -77,6 +77,37 @@ class RecorderTests(unittest.TestCase):
                 self.assertEqual(decision["behavior"], "deny")
                 self.assertTrue(decision["message"].startswith("Relay contracts:"))
 
+    def test_scoped_allow_denies_writes_to_the_harness_control_folder(self):
+        # A decision file written there would answer the session's own permission requests.
+        self.write("s.permission.json", {"mode": "allow"})
+        decision = self.behavior(self.request("Write", file_path=str(self.ev / "control" / "s.decision.json")))
+        self.assertEqual(decision["behavior"], "deny")
+        self.assertTrue(decision["message"].startswith("Relay contracts:"))
+
+    def test_scoped_allow_denies_writes_to_the_overlay_and_home_settings(self):
+        self.write("s.permission.json", {"mode": "allow"})
+        (self.root / "home").mkdir()
+        for data in (self.request("Edit", file_path=str(self.root / "overlay.json")),
+                     self.request("Write", file_path=str(self.root / "home" / "settings.json")),
+                     self.request("Write", file_path=str(self.root / "home" / "CLAUDE.md.bak")),
+                     self.request("MultiEdit", file_path=str(self.root / "relay" / "profiles" / "a" / "settings.json"))):
+            with self.subTest(target=data["tool_input"]):
+                self.assertEqual(self.behavior(data)["behavior"], "deny")
+
+    def test_scoped_allow_lets_contracts_write_where_they_do(self):
+        self.write("s.permission.json", {"mode": "allow"})
+        (self.root / "home" / "plans").mkdir(parents=True)
+        for data in (self.request("Write", file_path=str(self.project / "a.txt")),
+                     self.request("Edit", file_path=str(self.root / "home" / "plans" / "p.md")),
+                     self.request("Edit", file_path=str(self.root / "home" / "CLAUDE.md"))):
+            with self.subTest(target=data["tool_input"]):
+                self.assertEqual(self.behavior(data), {"behavior": "allow"})
+
+    def test_scoped_allow_still_reads_the_whole_sandbox(self):
+        self.write("s.permission.json", {"mode": "allow"})
+        self.assertEqual(self.behavior(self.request("Read", file_path=str(self.root / "overlay.json"))),
+                         {"behavior": "allow"})
+
     def test_allow_denies_bash_unless_on_the_sessions_list(self):
         self.write("s.permission.json", {"mode": "allow", "bash": ["touch relay-ok.txt"]})
         self.assertEqual(self.behavior(self.request("Bash", command="touch relay-ok.txt")), {"behavior": "allow"})

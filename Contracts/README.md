@@ -10,6 +10,8 @@ Runs the real `claude` against the assumptions Relay Host depends on and records
 - One LaunchAgent, `dev.relay.contracts`, loaded from the sandbox only while C6 runs. Every run starts by booting it out and deleting its plist, both in the sandbox and in `~/Library/LaunchAgents`, where older versions of the suite put it.
 - `Contracts/results/<claude version>.json` in this repository.
 
+Sessions in the sandbox may read anything in it, but the recorder lets them write only in `project/`, `home/plans/` and `home/CLAUDE.md`. The harness's control files, the settings overlay and Claude's settings are off limits, so a session can't change its own rules.
+
 A full run makes about fifteen short `haiku` turns.
 
 ## Sign in each sandbox plan once
