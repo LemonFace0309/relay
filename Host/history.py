@@ -31,7 +31,7 @@ NOT_PROMPTS = ("<command-name>", "<command-message>", "<command-args>", "<local-
 # What tools wrap around a request: context to drop, and wrappers whose inside is what was asked.
 REMINDER = re.compile(r"<system-reminder>.*?(?:</system-reminder>|\Z)", re.S)
 THREAD = re.compile(r"<thread_history>.*?(?:</thread_history>|\Z)", re.S)
-CURRENT = re.compile(r"<current_message\b[^>]*>(.*?)(?:</current_message>|\Z)", re.S)
+CURRENT = re.compile(r"<(current_message|cross-session-message)\b[^>]*>(.*?)(?:</\1>|\Z)", re.S)
 TASK = re.compile(r'<scheduled-task\b[^>]*?\bname="([^"]*)"[^>]*>(.*?)(?:</scheduled-task>|\Z)', re.S)
 PASTED = re.compile(r'<pasted_content id="([^"]+)">\n?(.*?)\n?</pasted_content id="\1">', re.S)
 
@@ -210,11 +210,11 @@ def _prompt(line: dict, content) -> Optional[tuple]:
 
 def _readable(text: str) -> tuple:
     """A request without the wrappers tools put around it: reminders and chat history dropped, a chat's current
-    message and a scheduled task's body kept. The task's name, made readable, comes back as a title."""
+    message, another session's message and a scheduled task's body kept. The task's name, made readable, comes back as a title."""
     text = PASTED.sub(lambda m: m.group(2), THREAD.sub("", REMINDER.sub("", text)))
     current = CURRENT.search(text)
     if current:
-        text = current.group(1)
+        text = current.group(2)
     task = None
     found = TASK.search(text)
     if found:

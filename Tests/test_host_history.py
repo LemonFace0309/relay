@@ -135,11 +135,13 @@ class TranscriptTests(unittest.TestCase):
             user('<scheduled-task name="nightly-reel-digest">\nSummarise yesterday\'s reels.\n</scheduled-task>'),
             user("<task-notification>\n<task-id>b1</task-id>\n<summary>Done</summary>\n</task-notification>"),
             user('Compare these:\n<pasted_content id="1">\nfirst\n</pasted_content id="1">\nand\n'
-                 '<pasted_content id="2">\nsecond\n</pasted_content id="2">'))
+                 '<pasted_content id="2">\nsecond\n</pasted_content id="2">'),
+            user('<cross-session-message from="local_99dd" name="Gleam service access check">\nThe travel bug is fixed.'
+                 '\n</cross-session-message>'))
         conversation = history.read(path)
         self.assertEqual([e["data"]["text"] for e in conversation.events],
                          ["Draft the launch email", "Next step?", "Fix the build", "Summarise yesterday's reels.",
-                          "Compare these:\nfirst\nand\nsecond"])
+                          "Compare these:\nfirst\nand\nsecond", "The travel bug is fixed."])
         self.assertEqual(conversation.title, "Draft the launch email")
 
     def test_a_scheduled_task_is_titled_with_its_name(self):
