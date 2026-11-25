@@ -108,6 +108,8 @@ private struct PlansPopover: View {
             .padding(16)
         }
         .frame(width: 320)
+        // The popover hands its first control keyboard focus as it opens; its ring reads as a stray box.
+        .focusEffectDisabled()
     }
 }
 
