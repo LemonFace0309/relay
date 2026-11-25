@@ -33,6 +33,21 @@ final class AppModel {
         } else {
             showsPairing = true
         }
+        pairFromEnvironment()
+    }
+
+    /// A development aid. With RELAY_FOR_MAC_HOST and RELAY_FOR_MAC_TOKEN set, the app pairs at launch as the
+    /// Pair sheet would, so a build can run against scripts/mock-host.py without typing into the sheet.
+    private func pairFromEnvironment() {
+        let environment = ProcessInfo.processInfo.environment
+        guard let host = environment["RELAY_FOR_MAC_HOST"], let token = environment["RELAY_FOR_MAC_TOKEN"] else { return }
+        Task {
+            do {
+                try await pair(host: host, token: token)
+            } catch {
+                FileHandle.standardError.write(Data("Pairing with \(host) failed: \(error.localizedDescription)\n".utf8))
+            }
+        }
     }
 
     /// Checks the address and token against the host, then keeps the token in the Keychain and connects.

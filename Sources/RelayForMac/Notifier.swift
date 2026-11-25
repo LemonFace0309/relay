@@ -73,6 +73,16 @@ enum RequestText {
         }
     }
 
+    /// What a session in the sidebar's Needs you section is waiting for: "Wants to run git push".
+    static func need(_ request: Request, in cwd: String) -> String {
+        switch request.kind {
+        case .question: request.questions.first?.question ?? "Has a question"
+        case .plan: "Has a plan for you to review"
+        default: action(request).replacingOccurrences(of: "Claude wants", with: "Wants") + " "
+            + PathText.shorten(request.subject, in: cwd)
+        }
+    }
+
     static func detail(_ request: Request) -> String {
         switch request.kind {
         case .question: request.questions.map(\.question).joined(separator: "\n")
@@ -83,9 +93,6 @@ enum RequestText {
 
     /// The part of a tool's input that says what it will do: the command, the file or the address.
     static func subject(_ request: Request) -> String {
-        for key in ["command", "file_path", "notebook_path", "url", "pattern", "path"] {
-            if let value = request.input?[key]?.stringValue { return value }
-        }
-        return request.input?.prettyPrinted ?? ""
+        request.subject
     }
 }

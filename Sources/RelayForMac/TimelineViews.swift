@@ -1,131 +1,181 @@
 import RelayHostKit
 import SwiftUI
 
-struct TimelineRow: View {
-    let item: TimelineItem
+struct TimelineBlockView: View {
+    let block: TimelineBlock
     let store: HostStore
+    let session: Session
+    /// The block Claude is working on now: the last one, while its turn runs.
+    let live: Bool
 
     var body: some View {
-        switch item {
-        case .prompt(let prompt): PromptView(prompt: prompt, store: store)
-        case .reply(let reply): ReplyView(reply: reply)
-        case .tool(let tool): ToolStepView(tool: tool)
-        case .request(let card): RequestView(card: card, store: store)
-        case .marker(let marker): MarkerView(marker: marker)
+        switch block {
+        case .prompt(let prompt): PromptBubble(prompt: prompt, store: store)
+        case .reply(let reply): MarkdownView(text: reply.text)
+        case .work(let work): WorkView(work: work, cwd: session.cwd, live: live)
+        case .request(let card): RequestCard(card: card, store: store, session: session)
+        case .decision(let card): DecisionLine(card: card)
+        case .marker(let marker): MarkerLine(marker: marker)
+        }
+    }
+
+    /// Room between two blocks: a new turn gets the most, a reply sits close to the work it reports.
+    static func gap(after previous: TimelineBlock, before block: TimelineBlock) -> CGFloat {
+        switch (previous, block) {
+        case (_, .prompt): 40
+        case (.marker, _), (_, .marker): 28
+        case (.prompt, _): 20
+        default: 14
         }
     }
 }
 
-private struct Speaker: View {
-    let name: String
+// MARK: Your prompts
 
-    var body: some View {
-        Text(name).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-    }
-}
-
-// MARK: Prompts and replies
-
-private struct PromptView: View {
+private struct PromptBubble: View {
     let prompt: PromptItem
     let store: HostStore
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Speaker(name: "You")
-                if let status = prompt.status {
-                    Text(label(status))
-                        .font(.system(size: 11))
-                        .foregroundStyle(status == .failed ? AnyShapeStyle(.red) : AnyShapeStyle(.tertiary))
-                        .help(help(status))
-                }
-            }
+        VStack(alignment: .trailing, spacing: 6) {
             Text(prompt.text)
-                .font(.system(size: 13))
+                .font(Theme.body)
+                .lineSpacing(3)
+                .foregroundStyle(Theme.primary)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
-            if prompt.status == .failed, let id = prompt.promptID {
-                HStack(spacing: 12) {
-                    Button("Send Again") { store.retry(id) }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(Theme.raised, in: .rect(cornerRadius: Theme.radiusBubble, style: .continuous))
+            status
+        }
+        .frame(maxWidth: 540, alignment: .trailing)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    @ViewBuilder private var status: some View {
+        switch prompt.status {
+        case .unsent?:
+            Label("Waiting for the host", systemImage: "clock")
+                .modifier(PromptStatusStyle())
+                .help(prompt.lastError ?? "It goes out as soon as the host answers.")
+        case .queued?:
+            Label("Queued", systemImage: "clock")
+                .modifier(PromptStatusStyle())
+                .help("The host has it, and gives it to Claude once this turn is over.")
+        case .sent?:
+            Text("Sending…").modifier(PromptStatusStyle())
+        case .failed?:
+            HStack(spacing: 10) {
+                Text("Didn't send").foregroundStyle(Theme.problem)
+                    .help(prompt.lastError ?? "The host couldn't deliver it.")
+                if let id = prompt.promptID {
+                    Button("Try Again") { store.retry(id) }
                     Button("Remove") { store.discard(id) }
                 }
-                .buttonStyle(.link)
-                .font(.system(size: 12))
             }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
-    }
-
-    private func label(_ status: OutboxPrompt.Status) -> String {
-        switch status {
-        case .unsent, .queued: "Queued"
-        case .sent: "Sent"
-        case .delivered: "Delivered"
-        case .failed: "Not delivered"
-        }
-    }
-
-    private func help(_ status: OutboxPrompt.Status) -> String {
-        switch status {
-        case .unsent: ["Waiting for the host. It goes out as soon as the host answers.", prompt.lastError].compactMap { $0 }.joined(separator: "\n")
-        case .queued: "The host has it, and pastes it in once Claude is ready."
-        case .sent: "Pasted into Claude's terminal."
-        case .delivered: "Claude received it."
-        case .failed: prompt.lastError ?? "The host couldn't deliver it."
+            .font(Theme.small)
+            .buttonStyle(.link)
+        default:
+            EmptyView()
         }
     }
 }
 
-private struct ReplyView: View {
-    let reply: ReplyItem
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Speaker(name: "Claude")
-            MarkdownView(text: reply.text)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+private struct PromptStatusStyle: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .labelStyle(.titleAndIcon)
+            .font(Theme.small)
+            .foregroundStyle(Theme.muted)
+            .transition(.opacity)
     }
 }
 
-// MARK: Tool steps
+// MARK: Claude's work
 
-/// One folded line per step, tool and summary, that opens to its details.
-private struct ToolStepView: View {
-    let tool: ToolItem
+/// One sentence for a run of steps ("Read 2 files and ran bun test"), live while it runs, opening to every step.
+private struct WorkView: View {
+    let work: WorkBlock
+    let cwd: String
+    /// Claude is still working on this block, so between two steps it reads "Thinking…", not a finished sentence.
+    let live: Bool
     @State private var expanded = false
+    @State private var hovering = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Button(action: toggle) {
-                HStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 0) {
+            Button(action: toggle) { header }
+                .buttonStyle(.plain)
+                .accessibilityLabel(liveLine ?? work.summary(in: cwd))
+                .accessibilityValue(expanded ? "Steps shown" : "Steps hidden")
+                .accessibilityHint(expanded ? "Hides each step" : "Shows each step")
+            if expanded {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(work.steps) { step in
+                        StepRow(step: step, cwd: cwd)
+                    }
+                }
+                .padding(.top, 4)
+                .padding(.bottom, 2)
+                .transition(.opacity.combined(with: .offset(y: -4)))
+            }
+        }
+    }
+
+    private var header: some View {
+        ZStack(alignment: .leading) {
+            if let live = liveLine {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    LiveText(text: live)
+                        .lineLimit(1)
+                        .id(live)
+                        .transition(.roll)
+                    Spinner(size: 9).centeredOnCapHeight(of: 13)
+                }
+                .transition(.roll)
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(work.summary(in: cwd))
+                        .foregroundStyle(hovering ? Theme.primary : Theme.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    notes
                     Image(systemName: "chevron.right")
                         .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(Theme.muted)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
-                        .frame(width: 10)
-                    Text(tool.tool).font(.system(size: 12, weight: .medium))
-                    Text(tool.summary)
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer(minLength: 8)
-                    outcome
+                        .centeredOnCapHeight(of: 13)
                 }
-                .frame(minHeight: 20)
-                .contentShape(Rectangle())
+                .transition(.roll)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(tool.tool) \(tool.summary)")
-            .accessibilityValue(result)
-            .accessibilityHint(expanded ? "Hides the step's details" : "Shows the step's details")
-            if expanded {
-                details.padding(.leading, 16)
-            }
+        }
+        .font(Theme.control)
+        .padding(.vertical, 5)
+        .padding(.horizontal, 8)
+        .background(RoundedRectangle(cornerRadius: Theme.radiusRow, style: .continuous)
+            .fill(Theme.primary.opacity(hovering ? 0.05 : 0)))
+        // The hover fill reaches past the column; the words stay on its edge.
+        .padding(.horizontal, -8)
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .animation(Theme.quick, value: hovering)
+    }
+
+    private var liveLine: String? {
+        work.liveLine(in: cwd) ?? (live ? "Thinking…" : nil)
+    }
+
+    @ViewBuilder private var notes: some View {
+        if let duration = work.duration {
+            Text("· " + Durations.short(duration)).foregroundStyle(Theme.muted).monospacedDigit().fixedSize()
+        }
+        if work.failed > 0 {
+            Text("· \(work.failed) failed").foregroundStyle(Theme.problem).fixedSize()
+        }
+        if work.declined > 0 {
+            Text("· \(work.declined) declined").foregroundStyle(Theme.muted).fixedSize()
         }
     }
 
@@ -133,101 +183,126 @@ private struct ToolStepView: View {
         if reduceMotion {
             expanded.toggle()
         } else {
-            withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() }
+            withAnimation(Theme.spring) { expanded.toggle() }
         }
-    }
-
-    @ViewBuilder private var outcome: some View {
-        if tool.isRunning {
-            ProgressView().controlSize(.mini)
-        } else if tool.ok == false {
-            Text("Failed").font(.system(size: 11, weight: .medium)).foregroundStyle(.red)
-        } else if let duration = tool.duration {
-            Text(Self.format(duration)).font(.system(size: 11)).monospacedDigit().foregroundStyle(.tertiary)
-        } else if tool.finished == nil {
-            Text("Stopped").font(.system(size: 11)).foregroundStyle(.tertiary)
-        }
-    }
-
-    private var result: String {
-        if tool.isRunning { return "Running" }
-        if tool.ok == false { return "Failed" + (tool.error.map { ": \($0)" } ?? "") }
-        if tool.finished == nil { return "Stopped before it finished" }
-        return "Succeeded"
-    }
-
-    private var details: some View {
-        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 4) {
-            if !tool.summary.isEmpty {
-                GridRow {
-                    DetailLabel(text: "Input")
-                    Text(tool.summary).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            GridRow {
-                DetailLabel(text: "Result")
-                Text(result).foregroundStyle(tool.ok == false ? AnyShapeStyle(.red) : AnyShapeStyle(.primary))
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let duration = tool.duration {
-                GridRow {
-                    DetailLabel(text: "Took")
-                    Text(Self.format(duration)).monospacedDigit()
-                }
-            }
-            GridRow {
-                DetailLabel(text: "ID")
-                Text(tool.toolUseId).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
-            }
-        }
-        .font(.system(size: 12))
-    }
-
-    static func format(_ seconds: Double) -> String {
-        if seconds < 60 { return String(format: "%.1f s", seconds) }
-        let whole = Int(seconds.rounded())
-        return "\(whole / 60)m \(String(format: "%02d", whole % 60))s"
     }
 }
 
-private struct DetailLabel: View {
-    let text: String
+/// One step: what it did, to what, and how long it took.
+private struct StepRow: View {
+    let step: WorkStep
+    let cwd: String
 
     var body: some View {
-        Text(text).foregroundStyle(.secondary).gridColumnAlignment(.trailing)
+        let line = step.line(in: cwd)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: symbol)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Theme.muted)
+                    .frame(width: 14)
+                    .centeredOnCapHeight(of: 12)
+                Text(line.action)
+                    .foregroundStyle(Theme.secondary)
+                    .fixedSize()
+                Text(line.subject)
+                    .font(Theme.code)
+                    .foregroundStyle(Theme.primary.opacity(0.82))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .help(line.subject)
+                Spacer(minLength: 12)
+                trailing
+            }
+            if let error = step.tool?.error, step.tool?.ok == false {
+                Text(error)
+                    .font(Theme.small)
+                    .foregroundStyle(Theme.problem)
+                    .lineLimit(3)
+                    .textSelection(.enabled)
+                    .padding(.leading, 22)
+            }
+        }
+        .font(Theme.meta)
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var trailing: some View {
+        HStack(spacing: 8) {
+            if step.permission?.answer?.behavior == "allow", step.tool != nil {
+                Text("Allowed").foregroundStyle(Theme.muted)
+            }
+            if step.tool?.isRunning == true {
+                Spinner(size: 8)
+            } else if step.tool?.ok == false {
+                Text("Failed").foregroundStyle(Theme.problem)
+            } else if let duration = step.tool?.duration {
+                Text(Durations.short(duration)).foregroundStyle(Theme.muted).monospacedDigit()
+            }
+        }
+        .font(Theme.small)
+        .fixedSize()
+    }
+
+    private var symbol: String {
+        guard let tool = step.tool?.tool else {
+            return step.declined ? "hand.raised" : "terminal"
+        }
+        return switch tool {
+        case "Read", "NotebookRead": "doc.text"
+        case "Edit", "MultiEdit", "NotebookEdit": "pencil"
+        case "Write": "doc.badge.plus"
+        case "Bash", "BashOutput": "terminal"
+        case "Grep", "Glob", "LS": "magnifyingglass"
+        case "WebFetch", "WebSearch": "globe"
+        case "Task", "Agent": "person.2"
+        case "TodoWrite": "checklist"
+        default: "puzzlepiece.extension"
+        }
     }
 }
 
-// MARK: Requests
+// MARK: What Claude needs from you
 
-/// A permission, question or plan: answered right here while it's open, one quiet line after.
-private struct RequestView: View {
+/// The one thing waiting on you. Permissions and plans are answered in the composer below; a question's
+/// choices are answered here.
+private struct RequestCard: View {
     let card: RequestItem
     let store: HostStore
+    let session: Session
     @State private var sending = false
     @State private var error: String?
 
     var body: some View {
-        if card.isOpen {
-            GroupBox {
-                VStack(alignment: .leading, spacing: 10) {
-                    switch card.request.kind {
-                    case .question: QuestionForm(request: card.request, sending: sending, submit: answer)
-                    case .plan: PlanReview(request: card.request, sending: sending, submit: answer)
-                    default: PermissionPrompt(request: card.request, sending: sending, submit: answer)
-                    }
-                    if let error {
-                        Text(error).font(.system(size: 12)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .padding(6)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Dot(color: Theme.signal, size: 6)
+                Text(RequestText.headline(card.request))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Theme.secondary)
             }
-        } else {
-            ClosedRequestLine(card: card)
+            switch card.request.kind {
+            case .question:
+                QuestionChoices(request: card.request, sending: sending, submit: answer)
+            case .plan:
+                MarkdownView(text: card.request.planMarkdown ?? "")
+            default:
+                PermissionSubject(request: card.request, cwd: session.cwd)
+            }
+            if let error {
+                Text(error)
+                    .font(Theme.meta)
+                    .foregroundStyle(Theme.problem)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.raised, in: .rect(cornerRadius: Theme.radiusCard, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(RequestText.headline(card.request))
     }
 
     private func answer(_ answer: RequestAnswer) {
@@ -244,34 +319,31 @@ private struct RequestView: View {
     }
 }
 
-private struct PermissionPrompt: View {
+private struct PermissionSubject: View {
     let request: Request
-    let sending: Bool
-    let submit: (RequestAnswer) -> Void
+    let cwd: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(RequestText.action(request)).font(.system(size: 13, weight: .semibold))
-            if let description = request.input?["description"]?.stringValue {
-                Text(description).font(.system(size: 12)).foregroundStyle(.secondary)
-            }
-            Text(RequestText.subject(request))
-                .font(.system(size: 12, design: .monospaced))
+        VStack(alignment: .leading, spacing: 6) {
+            Text(PathText.shorten(request.subject, in: cwd))
+                .font(.system(size: 13, design: .monospaced))
+                .foregroundStyle(Theme.primary)
+                .lineSpacing(2)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 8) {
-                Spacer()
-                Button("Deny") { submit(.deny(message: nil)) }
-                Button("Allow") { submit(.allow) }.buttonStyle(.borderedProminent)
+            if let description = request.input?["description"]?.stringValue {
+                Text(description)
+                    .font(Theme.meta)
+                    .foregroundStyle(Theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .disabled(sending)
         }
     }
 }
 
-/// Claude's multiple-choice questions. One single-choice question answers on the first click;
-/// several, or a multiple choice, collect the choices and send them together.
-private struct QuestionForm: View {
+/// Claude's choices. A single question with one answer goes on the first click (or ⌘1, ⌘2…); several questions,
+/// or one that takes more than one answer, collect the choices and send them together.
+private struct QuestionChoices: View {
     let request: Request
     let sending: Bool
     let submit: (RequestAnswer) -> Void
@@ -279,72 +351,53 @@ private struct QuestionForm: View {
 
     var body: some View {
         let questions = request.questions
-        VStack(alignment: .leading, spacing: 12) {
-            Text(RequestText.headline(request)).font(.system(size: 13, weight: .semibold))
+        VStack(alignment: .leading, spacing: 16) {
             ForEach(Array(questions.enumerated()), id: \.offset) { index, question in
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
                     if let header = question.header, questions.count > 1 {
-                        Text(header).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                        Text(header).font(Theme.small).foregroundStyle(Theme.muted)
                     }
-                    Text(question.question).font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
-                    ForEach(question.options, id: \.label) { option in
-                        choice(option, of: question, at: index)
+                    Text(question.question)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(Theme.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    let labelWidth = ChoiceRow.labelWidth(for: question.options)
+                    VStack(spacing: 2) {
+                        ForEach(Array(question.options.enumerated()), id: \.offset) { position, option in
+                            ChoiceRow(option: option, shortcut: answersAtOnce && position < 9 ? position + 1 : nil,
+                                      labelWidth: labelWidth, selected: chosen[index]?.contains(option.label) == true,
+                                      marks: !answersAtOnce, multiple: question.multiSelect) {
+                                choose(option.label, in: index, multiple: question.multiSelect)
+                            }
+                        }
                     }
+                    .padding(.horizontal, -8)
                 }
             }
             if !answersAtOnce {
-                HStack {
-                    Spacer()
-                    Button("Send Answers") { submit(.answers(answers)) }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(!complete)
-                }
+                Button("Send Answers") { submit(.answers(answers)) }
+                    .buttonStyle(PillButtonStyle(prominent: true))
+                    .disabled(!complete)
             }
         }
         .disabled(sending)
-    }
-
-    @ViewBuilder private func choice(_ option: Question.Option, of question: Question, at index: Int) -> some View {
-        if answersAtOnce {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Button { submit(.answers([option.label])) } label: {
-                    Text(option.label).frame(minWidth: 88)
-                }
-                if let description = option.description {
-                    Text(description).font(.system(size: 12)).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        } else {
-            Toggle(isOn: Binding(
-                get: { chosen[index]?.contains(option.label) == true },
-                set: { on in choose(option.label, on: on, question: index, multiple: question.multiSelect) })) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(option.label).font(.system(size: 13))
-                    if let description = option.description {
-                        Text(description).font(.system(size: 12)).foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .toggleStyle(.checkbox)
-        }
     }
 
     private var answersAtOnce: Bool {
         request.questions.count == 1 && request.questions.first?.multiSelect == false
     }
 
-    private func choose(_ label: String, on: Bool, question: Int, multiple: Bool) {
-        if multiple {
-            var labels = chosen[question] ?? []
-            if on { labels.insert(label) } else { labels.remove(label) }
-            chosen[question] = labels
+    private func choose(_ label: String, in question: Int, multiple: Bool) {
+        if answersAtOnce {
+            submit(.answers([label]))
+        } else if multiple {
+            chosen[question, default: []].formSymmetricDifference([label])
         } else {
-            chosen[question] = on ? [label] : []
+            chosen[question] = [label]
         }
     }
 
-    /// One answer per question, in order; a multiple choice joins its labels with commas.
+    /// One answer per question, in order; several choices join with commas.
     private var answers: [String] {
         request.questions.indices.map { index in
             request.questions[index].options.map(\.label)
@@ -358,94 +411,146 @@ private struct QuestionForm: View {
     }
 }
 
-private struct PlanReview: View {
-    let request: Request
-    let sending: Bool
-    let submit: (RequestAnswer) -> Void
+private struct ChoiceRow: View {
+    let option: Question.Option
+    let shortcut: Int?
+    /// The widest label among its question's choices, so every description starts on one line.
+    let labelWidth: CGFloat
+    let selected: Bool
+    /// Whether the row shows a check, for questions that collect choices before sending.
+    let marks: Bool
+    let multiple: Bool
+    let action: () -> Void
+    @State private var hovering = false
 
-    /// What Claude reads when you choose Keep Planning.
-    static let keepPlanning = "Keep planning. I'm not ready to approve this plan yet."
+    private static let labelFont = NSFont.systemFont(ofSize: 13, weight: .medium)
+
+    /// The column the labels need, up to a limit past which a long label wraps instead.
+    static func labelWidth(for options: [Question.Option]) -> CGFloat {
+        let widest = options.map { ($0.label as NSString).size(withAttributes: [.font: labelFont]).width }.max() ?? 0
+        return min(ceil(widest) + 1, 200)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(RequestText.headline(request)).font(.system(size: 13, weight: .semibold))
-            MarkdownView(text: request.planMarkdown ?? "")
-            HStack(spacing: 8) {
-                Spacer()
-                Button("Keep Planning") { submit(.deny(message: Self.keepPlanning)) }
-                Button("Approve") { submit(.allow) }.buttonStyle(.borderedProminent)
+        Button(action: action) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                if let shortcut {
+                    Text("\(shortcut)")
+                        .font(.system(size: 11, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(hovering ? Theme.primary : Theme.secondary)
+                        .frame(width: 20, height: 20)
+                        .background(RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(Theme.primary.opacity(hovering ? 0.12 : 0.07)))
+                        .centeredOnCapHeight(of: 13)
+                } else if marks {
+                    Image(systemName: selected ? (multiple ? "checkmark.square.fill" : "largecircle.fill.circle")
+                                               : (multiple ? "square" : "circle"))
+                        .font(.system(size: 13))
+                        .foregroundStyle(selected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(Theme.muted))
+                        .frame(width: 20)
+                        .centeredOnCapHeight(of: 13)
+                }
+                Text(option.label)
+                    .font(Font(Self.labelFont))
+                    .foregroundStyle(Theme.primary)
+                    .frame(width: labelWidth, alignment: .leading)
+                if let description = option.description {
+                    Text(description)
+                        .font(Theme.meta)
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 0)
             }
-            .disabled(sending)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: Theme.radiusRow, style: .continuous)
+                .fill(Theme.primary.opacity(hovering ? 0.06 : 0)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle(scale: 0.99))
+        .onHover { hovering = $0 }
+        .animation(Theme.quick, value: hovering)
+        .modifier(NumberShortcut(number: shortcut))
+        .help(shortcut.map { "Choose \(option.label) (⌘\($0))" } ?? option.label)
+        .accessibilityHint(option.description ?? "")
+    }
+}
+
+/// ⌘1 to ⌘9 for a question's first nine choices.
+private struct NumberShortcut: ViewModifier {
+    let number: Int?
+
+    func body(content: Content) -> some View {
+        if let number, let key = "\(number)".first {
+            content.keyboardShortcut(KeyEquivalent(key), modifiers: .command)
+        } else {
+            content
         }
     }
 }
 
-private struct ClosedRequestLine: View {
+/// A question you answered, or a plan you approved or sent back: one quiet line.
+private struct DecisionLine: View {
     let card: RequestItem
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Image(systemName: symbol).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
-            Text(outcome).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
-            Text(subject)
-                .font(.system(size: 12, design: card.request.kind == .permission ? .monospaced : .default))
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
-                .truncationMode(.middle)
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: card.answer == nil ? "terminal" : "checkmark")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(Theme.muted)
+                .centeredOnCapHeight(of: 12)
+            Text(outcome).foregroundStyle(Theme.secondary).fixedSize()
+            if let subject {
+                Text(subject).foregroundStyle(Theme.muted).lineLimit(1).truncationMode(.tail)
+            }
         }
-        .help(card.answer == nil ? "Answered elsewhere, or the wait ran out and Claude asked in its terminal." : "")
+        .font(Theme.meta)
         .accessibilityElement(children: .combine)
-    }
-
-    private var symbol: String {
-        switch card.answer?.behavior {
-        case "allow": "checkmark"
-        case "deny": "xmark"
-        default: card.answer?.answers == nil ? "minus" : "checkmark"
-        }
     }
 
     private var outcome: String {
         let plan = card.request.kind == .plan
         switch (card.answer?.behavior, card.answer?.answers) {
-        case ("allow", _): return plan ? "Plan approved" : "Allowed"
-        case ("deny", _): return plan ? "Kept planning" : "Denied"
-        case (_, let answers?): return "Answered " + answers.joined(separator: " · ")
-        default: return "No longer open"
+        case ("allow", _): return plan ? "You approved the plan" : "You allowed it"
+        case ("deny", _): return plan ? "You asked Claude to keep planning" : "You declined"
+        case (_, let answers?): return "You chose " + answers.joined(separator: ", ")
+        default: return "Answered in the terminal"
         }
     }
 
-    private var subject: String {
-        switch card.request.kind {
-        case .question: card.request.questions.first?.question ?? ""
-        case .plan: ""
-        default: [card.request.tool, RequestText.subject(card.request)].compactMap { $0 }.joined(separator: " · ")
-        }
+    private var subject: String? {
+        card.request.kind == .question ? card.request.questions.first?.question : nil
     }
 }
 
-// MARK: Lines
+// MARK: Lines across the timeline
 
-/// A thin line across the timeline: a transfer, a notice, a turn that failed.
-private struct MarkerView: View {
+/// A move to another plan, a notice, a turn that stopped.
+private struct MarkerLine: View {
     let marker: MarkerItem
 
     var body: some View {
-        HStack(spacing: 10) {
-            rule
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: symbol)
+                .font(.system(size: 9, weight: .semibold))
+                .centeredOnCapHeight(of: 11)
             Text(marker.text)
-                .font(.system(size: 11))
-                .foregroundStyle(marker.level == .warn ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-                .layoutPriority(1)
-            rule
         }
-        .padding(.vertical, 2)
+        .font(Theme.small)
+        .foregroundStyle(marker.level == .warn ? Theme.signal : Theme.muted)
+        .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
     }
 
-    private var rule: some View {
-        Rectangle().fill(Color(nsColor: .separatorColor)).frame(height: 1).frame(maxWidth: .infinity)
+    private var symbol: String {
+        switch marker.kind {
+        case .moved: "arrow.left.arrow.right"
+        case .problem: "exclamationmark.triangle"
+        case .notice: marker.level == .warn ? "exclamationmark.triangle" : "info.circle"
+        }
     }
 }

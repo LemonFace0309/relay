@@ -378,6 +378,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Connection", "close")
         self.end_headers()
+        # URLSession hands a stream's response over only once body bytes arrive, so say something at once.
+        self.wfile.write(b": ready\n\n")
+        self.wfile.flush()
         self.close_connection = True
         host = self.host
         with host.lock:

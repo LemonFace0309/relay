@@ -9,7 +9,10 @@ swift build -c release --product RelayForMac
 binary_dir="$(swift build -c release --show-bin-path)"
 rm -rf "$app_dir" "$icon_dir"
 mkdir -p "$app_dir/Contents/MacOS" "$app_dir/Contents/Resources" "$icon_dir/RelayForMac.iconset"
-cp "$binary_dir/RelayForMac" "$app_dir/Contents/MacOS/RelayForMac"
+# swift build writes SDK 14.0 into the binary, and macOS then draws the app in its compatibility look.
+# Record the SDK it was really built with, so the app gets the current system design (Liquid Glass on macOS 26).
+vtool -set-build-version macos 14.0 "$(xcrun --sdk macosx --show-sdk-version)" -replace \
+    -output "$app_dir/Contents/MacOS/RelayForMac" "$binary_dir/RelayForMac"
 # Relay's mark, drawn the way scripts/build.sh draws it for Relay.
 swift "$source_dir/scripts/make-icon.swift" "$icon_dir/icon.png"
 for size in 16 32 128 256 512; do

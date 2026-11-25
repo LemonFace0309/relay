@@ -25,11 +25,14 @@ struct MainView: View {
 struct SessionsView: View {
     @Bindable var model: AppModel
     let store: HostStore
+    /// Shown once the connection has been down for a moment, so a quick reconnect doesn't flicker.
+    @State private var showsConnection = false
 
     var body: some View {
         NavigationSplitView {
-            SidebarView(store: store, selection: $model.selection)
-                .navigationSplitViewColumnWidth(min: 220, ideal: 270, max: 380)
+            SidebarView(store: store, selection: $model.selection,
+                        newSession: { model.showsNewSession = true }, addPlan: { model.showsAddPlan = true })
+                .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 360)
                 .toolbar {
                     ToolbarItem {
                         Button { model.showsNewSession = true } label: {
@@ -39,25 +42,27 @@ struct SessionsView: View {
                     }
                 }
         } detail: {
-            VStack(spacing: 0) {
-                UsageStrip(store: store)
-                StatusLines(model: model, store: store)
-                Divider()
-                if let session = selectedSession {
-                    SessionDetailView(store: store, session: session, draft: draft(for: session.id))
-                        .id(session.id)
-                } else {
-                    ContentUnavailableView(store.sessions.isEmpty ? "No Sessions" : "No Session Selected",
-                                           systemImage: "text.bubble",
-                                           description: Text(store.sessions.isEmpty ? "Start one with New Session." : "Choose a session in the sidebar."))
-                        .frame(maxHeight: .infinity)
+            detail
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Theme.page)
+                .overlay(alignment: .top) { Toasts(store: store) }
+                .navigationTitle(selectedSession.map(SessionText.title) ?? "Relay for Mac")
+                .navigationSubtitle(selectedSession.map(SessionText.folder) ?? "")
+                .toolbar {
+                    if showsConnection {
+                        ToolbarItem(placement: .primaryAction) {
+                            ConnectionStatus(store: store) { model.showsPairing = true }
+                        }
+                    }
                 }
+        }
+        .task(id: store.connection) {
+            guard store.connection != .live else {
+                showsConnection = false
+                return
             }
-            .navigationTitle(selectedSession.map(SessionText.title) ?? "Relay for Mac")
-            .navigationSubtitle(selectedSession.map { SessionText.place($0, plan: store.plan($0.plan)) } ?? "")
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) { ConnectionIndicator(store: store) }
-            }
+            try? await Task.sleep(for: .seconds(1.5))
+            if !Task.isCancelled { showsConnection = true }
         }
         .sheet(isPresented: $model.showsNewSession) {
             NewSessionView(store: store) { model.selection = $0.id }
@@ -67,6 +72,15 @@ struct SessionsView: View {
         .onChange(of: store.requests.map(\.id)) { old, new in
             for id in Set(old).subtracting(new) { model.notifier.requestClosed(id) }
             NSApp.dockTile.badgeLabel = new.isEmpty ? nil : String(new.count)
+        }
+    }
+
+    @ViewBuilder private var detail: some View {
+        if let session = selectedSession {
+            SessionDetailView(store: store, session: session, draft: draft(for: session.id))
+                .id(session.id)
+        } else {
+            NoSession(hasSessions: !store.sessions.isEmpty) { model.showsNewSession = true }
         }
     }
 
@@ -84,86 +98,57 @@ enum SessionText {
         session.title ?? "New session"
     }
 
-    /// "~/Developer/gleam · Plan B": where the session runs on the mini.
-    static func place(_ session: Session, plan: Plan?) -> String {
-        let path = session.cwd.replacing(/^\/Users\/[^\/]+/, with: "~")
-        return [path, plan?.displayName].compactMap { $0 }.joined(separator: " · ")
+    /// "~/Developer/gleam": where the session runs on the mini.
+    static func folder(_ session: Session) -> String {
+        session.cwd.replacing(/^\/Users\/[^\/]+/, with: "~")
     }
 }
 
-/// Lines under the usage strip for what needs saying: a refused token, a failed action, a host notice.
-private struct StatusLines: View {
-    let model: AppModel
+private struct NoSession: View {
+    let hasSessions: Bool
+    let newSession: () -> Void
+
+    var body: some View {
+        VStack(spacing: 14) {
+            VStack(spacing: 4) {
+                Text(hasSessions ? "Pick a session" : "No sessions yet")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(Theme.primary)
+                Text(hasSessions ? "Or start a new one in any folder on the mini." : "Start one in any folder on the mini.")
+                    .font(Theme.control)
+                    .foregroundStyle(Theme.muted)
+            }
+            Button("New Session", action: newSession)
+                .buttonStyle(PillButtonStyle())
+        }
+        .multilineTextAlignment(.center)
+    }
+}
+
+/// The connection, shown only when it isn't live.
+private struct ConnectionStatus: View {
     let store: HostStore
+    let pairAgain: () -> Void
 
     var body: some View {
         if store.connection == .unauthorized {
-            StatusLine(symbol: "exclamationmark.triangle.fill", tint: .orange,
-                       text: "The host didn't accept this Mac's token.") {
-                Button("Pair Again…") { model.showsPairing = true }
+            Button("Pair Again…", action: pairAgain)
+                .help(help)
+        } else {
+            HStack(spacing: 6) {
+                if store.connection == .offline {
+                    Dot(color: Theme.muted, size: 6)
+                } else {
+                    Spinner(size: 9)
+                }
+                Text(label).font(Theme.meta).foregroundStyle(Theme.secondary)
             }
+            .padding(.horizontal, 8)
+            .help(help)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Connection")
+            .accessibilityValue(label)
         }
-        if let problem = store.problem {
-            StatusLine(symbol: "exclamationmark.triangle.fill", tint: .orange, text: problem) {
-                DismissButton(label: "Dismiss", action: store.dismissProblem)
-            }
-        }
-        if let notice = store.notice {
-            StatusLine(symbol: "info.circle", tint: notice.level == .warn ? .orange : .secondary, text: notice.text) {
-                DismissButton(label: "Dismiss notice", action: store.dismissNotice)
-            }
-        }
-    }
-}
-
-private struct StatusLine<Trailing: View>: View {
-    let symbol: String
-    let tint: Color
-    let text: String
-    @ViewBuilder let trailing: Trailing
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: symbol).foregroundStyle(tint)
-            Text(text).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-            Spacer(minLength: 8)
-            trailing
-        }
-        .font(.system(size: 12))
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
-        .accessibilityElement(children: .contain)
-    }
-}
-
-private struct DismissButton: View {
-    let label: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary)
-                .frame(width: 22, height: 22).contentShape(Rectangle())
-        }
-        .buttonStyle(.borderless)
-        .accessibilityLabel(label)
-        .help(label)
-    }
-}
-
-struct ConnectionIndicator: View {
-    let store: HostStore
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Circle().fill(tint).frame(width: 7, height: 7)
-            Text(label).font(.system(size: 12)).foregroundStyle(.secondary).fixedSize()
-        }
-        .padding(.horizontal, 4)
-        .help(help)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Connection")
-        .accessibilityValue(label)
     }
 
     private var label: String {
@@ -176,23 +161,78 @@ struct ConnectionIndicator: View {
         }
     }
 
-    private var tint: Color {
-        switch store.connection {
-        case .live: .green
-        case .connecting, .reconnecting: .orange
-        case .offline: .secondary
-        case .unauthorized: .red
-        }
-    }
-
     private var help: String {
         let host = store.hostURL.host() ?? store.hostURL.absoluteString
         let state = switch store.connection {
         case .live: "Receiving live events from \(host)."
         case .connecting: "Connecting to \(host)."
-        case .reconnecting, .offline: "Trying \(host) again. Prompts you send now wait here and go out once it answers."
-        case .unauthorized: "\(host) refused this Mac's token. Pair again from the Host menu."
+        case .reconnecting, .offline: "Trying \(host) again. Messages you send now wait here and go out once it answers."
+        case .unauthorized: "\(host) refused this Mac's token. Pair again with a new one."
         }
         return [state, store.connectionDetail].compactMap { $0 }.joined(separator: "\n")
+    }
+}
+
+/// Host notices and failed actions, as a capsule under the toolbar. Notices leave on their own; problems wait
+/// to be dismissed.
+private struct Toasts: View {
+    let store: HostStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private struct Toast: Equatable {
+        let text: String
+        let warn: Bool
+        let sticky: Bool
+    }
+
+    private var toast: Toast? {
+        if let problem = store.problem { return Toast(text: problem, warn: true, sticky: true) }
+        if let notice = store.notice { return Toast(text: notice.text, warn: notice.level == .warn, sticky: false) }
+        return nil
+    }
+
+    var body: some View {
+        VStack {
+            if let toast {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: toast.warn ? "exclamationmark.triangle.fill" : "info.circle")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(toast.warn ? Theme.signal : Theme.secondary)
+                        .centeredOnCapHeight(of: 12)
+                    Text(toast.text)
+                        .font(Theme.meta)
+                        .foregroundStyle(Theme.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                    Button {
+                        if store.problem != nil { store.dismissProblem() } else { store.dismissNotice() }
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(Theme.muted)
+                            .frame(width: 18, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressStyle())
+                    .accessibilityLabel("Dismiss")
+                    .centeredOnCapHeight(of: 12)
+                }
+                .padding(.leading, 14)
+                .padding(.trailing, 8)
+                .padding(.vertical, 8)
+                // The glass hugs a short notice; a long one wraps at a readable width.
+                .glassSurface(cornerRadius: 18)
+                .frame(maxWidth: 520)
+                .transition(.opacity.combined(with: .offset(y: -8)))
+                .task(id: toast) {
+                    guard !toast.sticky else { return }
+                    try? await Task.sleep(for: .seconds(6))
+                    if !Task.isCancelled { store.dismissNotice() }
+                }
+            }
+        }
+        .padding(.top, 12)
+        .padding(.horizontal, 24)
+        .animation(reduceMotion ? nil : Theme.spring, value: toast)
     }
 }
