@@ -194,9 +194,9 @@ MID_TURN = ("running", "needs_you")
 
 
 def rest_state(state: Optional[str]) -> str:
-    """Where a session goes when its program ends: stopped mid-turn (nothing is resent until you choose Resume),
-    else parked (the next prompt starts it again)."""
-    return "stopped" if state in MID_TURN else "parked"
+    """Where a session goes when its program ends: stopped mid-turn, or before it ever started (nothing is resent
+    until you choose Resume), else parked (the next prompt starts it again)."""
+    return "stopped" if state in MID_TURN or state == "starting" else "parked"
 
 
 def set_state(db: HostDB, session_id: str, state: str, error: Optional[str] = None) -> bool:

@@ -6,8 +6,9 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
 - `auth login --claudeai` prints a sign-in link, reads a code, and signs the plan in for "good-code".
 - Anything else is a session: it runs the overlay's hooks the way Claude Code does (SessionStart, then
   UserPromptSubmit and Stop for each prompt pasted and submitted), and stays up until it's killed. fake-mode.json
-  beside it changes that: {"hold_turn": true} keeps each turn running until Escape, {"drop_prompts": true} loses
-  every prompt, {"ignore_term": true} ignores SIGTERM.
+  beside it changes that: {"hold_turn": true} keeps each turn running until Escape, {"drop_prompts": true} saves
+  each prompt to the transcript but sends no hook for it, {"lose_prompts": true} keeps no trace of it at all, and
+  {"ignore_term": true} ignores SIGTERM.
 """
 from __future__ import annotations
 
@@ -99,11 +100,10 @@ def hook(name, **extra):
 
 log("session", session=session)
 open(transcript, "a").close()
-hook("SessionStart", source="resume" if resume else "startup", model="claude-fake-1")
-
 import tty
-tty.setraw(0)
+tty.setraw(0)  # before SessionStart: setraw flushes pending input, which would eat a prompt sent after it
 os.write(1, b"\x1b[?2004h")  # bracketed paste, as Claude Code asks for
+hook("SessionStart", source="resume" if resume else "startup", model="claude-fake-1")
 draft, buf, running, turns = b"", b"", False, 0
 
 
@@ -111,10 +111,13 @@ def submit(raw):
     global running, turns
     text = raw.decode("utf-8", "replace").replace("\r", "\n")
     turns += 1
+    m = mode()
+    if m.get("lose_prompts"):
+        log("lost", text=text)
+        return
     log("prompt", text=text)
     with open(transcript, "a") as f:
         f.write(json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n")
-    m = mode()
     if m.get("drop_prompts"):
         return
     hook("UserPromptSubmit", prompt=text, prompt_id="fake-%%d" %% turns, permission_mode="default")

@@ -105,6 +105,34 @@ def _alive(pid) -> bool:
     return True
 
 
+def open_requests(db: HostDB, sid: str) -> list:
+    return db.rows("requests", "session = ? AND status = 'open'", (sid,), order="opened")
+
+
+def close_request(db: HostDB, cfg: HostConfig, request: dict, status: str = "expired", restate: bool = False,
+                  cancel: bool = True) -> None:
+    """A request is no longer waiting on a screen: answered in the terminal, its turn over, or its hold run out."""
+    rid = request["id"]
+    db.upsert("requests", {"id": rid, "status": status, "answered": time.time()})
+    db.add_event(request.get("session"), "request.answered",
+                 {"id": rid, "behavior": None, "answers": None, "status": status})
+    info = request.get("data") or {}
+    if cancel and _alive(info.get("pid")):
+        try:  # a hook still waiting on it stops now, with no answer
+            (Path(cfg.control) / f"{rid}.cancel").touch()
+        except OSError:
+            pass
+    for leftover in (Path(cfg.requests) / f"{rid}.json", Path(cfg.control) / f"{rid}.decision.json"):
+        try:
+            leftover.unlink()
+        except OSError:
+            pass
+    if restate:
+        session = db.get("sessions", request.get("session"))
+        if session and session.get("state") == "needs_you" and not open_requests(db, session["id"]):
+            set_state(db, session["id"], "running")
+
+
 class Ingest:
     def __init__(self, db: HostDB, cfg: HostConfig, on_limit: Optional[Callable[[str, str], None]] = None):
         self.db = db
@@ -363,7 +391,7 @@ class Ingest:
         return None
 
     def _open_requests(self, sid: str) -> list:
-        return self.db.rows("requests", "session = ? AND status = 'open'", (sid,), order="opened")
+        return open_requests(self.db, sid)
 
     def _open_request(self, s: dict, rid: str, t: float, data: Optional[dict] = None) -> None:
         if self.db.get("requests", rid) is not None:
@@ -383,29 +411,8 @@ class Ingest:
         self.db.add_event(s["id"], "request.opened", {"request": request_object(self.db.get("requests", rid))})
         set_state(self.db, s["id"], "needs_you")
 
-    def close_request(self, request: dict, status: str = "expired", restate: bool = False, cancel: bool = True):
-        self._close_request(request, status, restate, cancel)
-
     def _close_request(self, request: dict, status: str = "expired", restate: bool = False, cancel: bool = True):
-        rid = request["id"]
-        self.db.upsert("requests", {"id": rid, "status": status, "answered": time.time()})
-        self.db.add_event(request.get("session"), "request.answered",
-                          {"id": rid, "behavior": None, "answers": None, "status": status})
-        info = request.get("data") or {}
-        if cancel and _alive(info.get("pid")):
-            try:  # a hook still waiting on it stops now, with no answer
-                (Path(self.cfg.control) / f"{rid}.cancel").touch()
-            except OSError:
-                pass
-        for leftover in (Path(self.cfg.requests) / f"{rid}.json", Path(self.cfg.control) / f"{rid}.decision.json"):
-            try:
-                leftover.unlink()
-            except OSError:
-                pass
-        if restate:
-            session = self.db.get("sessions", request.get("session"))
-            if session and session.get("state") == "needs_you" and not self._open_requests(session["id"]):
-                set_state(self.db, session["id"], "running")
+        close_request(self.db, self.cfg, request, status, restate, cancel)
 
     def _end_turn(self, sid: str, note_tools: bool = True) -> None:
         """A turn ended: what it was waiting on is over, and a tool that never reported a result didn't run."""
