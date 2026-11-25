@@ -28,12 +28,14 @@ Relay Host (`Host/api.py`) serves this API and Relay for Mac (`Sources/RelayHost
 ```json
 {"id": "7f3c9a1e-…", "plan": "a", "cwd": "/Users/charles/Developer/gleam", "project": "gleam",
  "title": "Fix the lesson list", "state": "idle", "created": 1764020000.0, "updated": 1764020100.0,
- "model": "opus", "permissionMode": "default"}
+ "model": "opus", "permissionMode": "default", "scheduledTask": null, "archived": false}
 ```
 - `state` is one of `starting`, `idle`, `running`, `needs_you`, `stopped`, `error` or `parked`. `parked` means saved with no program running, and the next prompt starts it.
-- `project` is the last component of `cwd`.
-- `title` is `null` until Claude Code names the session, or until the first prompt gives the first 60 characters.
-- Sessions include every conversation in the mini's Claude home that Relay didn't start, under any account or in any app. Relay lists one once its record has gone two minutes unchanged, as `parked` under the current plan, with Claude Code's own title. The next prompt resumes it with `claude --resume`. Relay won't resume one another Claude on the mini still has open: the session gets a `notice` saying so, and the prompt waits until it's closed there. Transfers leave such a conversation alone until Relay has run it.
+- `project` is the folder the session belongs to, as Claude's sidebar groups it: the last component of `cwd`, except that a worktree belongs to the project it was made from (`…/gleam/.claude/worktrees/brave-curie` is `gleam`), and a session in one of the Claude app's scratch folders belongs to none (`null`).
+- `title` is `null` until the session has a name: the Claude app's, else Claude Code's, else the first line of the first prompt, cut at 60 characters with "…".
+- `scheduledTask` is the ID of the scheduled task this conversation ran for (`"nightly-reposts"`), or `null`.
+- `archived` is `true` once the session is archived in the Claude app. Archived sessions are left out of `/v1/state`; a `session.updated` saying `archived: true` means take it out of the list.
+- Sessions include every conversation in the mini's Claude home that Relay didn't start, under any account or in any app. Relay lists one once its record has gone two minutes unchanged, as `parked` under the current plan. Where the Claude app keeps a record of its own for it (`~/Library/Application Support/Claude/claude-code-sessions`), Relay takes the app's title, scheduled task, archive state and a worktree's project from it, and follows later changes there within a minute. The next prompt resumes it with `claude --resume`. Relay won't resume one another Claude on the mini still has open: the session gets a `notice` saying so, and the prompt waits until it's closed there. Transfers leave such a conversation alone until Relay has run it.
 
 **Request** (something waiting on you)
 ```json
@@ -56,6 +58,7 @@ Relay Host (`Host/api.py`) serves this API and Relay for Mac (`Sources/RelayHost
 | type | data |
 |---|---|
 | `session.created` | `{"session": Session}` |
+| `session.updated` | `{"session": Session}`, the session as it is now, after its title, folder, task, archive state, plan, model or permission mode changed |
 | `session.state` | `{"state": "running", "error": null}`; `error` is StopFailure's type, e.g. `"rate_limit"` |
 | `session.moved` | `{"from": "a", "to": "b", "reason": "transfer"}`; `reason` is `transfer` or `limit` |
 | `message.user` | `{"text": "…", "promptId": "uuid or null"}` |

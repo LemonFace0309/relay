@@ -12,6 +12,8 @@ import threading
 import time
 from typing import Any, Iterator, Optional
 
+from Host.claude_app import folder_name
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, t REAL NOT NULL, session TEXT,
                                   type TEXT NOT NULL, data TEXT NOT NULL);
@@ -19,7 +21,7 @@ CREATE INDEX IF NOT EXISTS events_session ON events(session, seq);
 CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, plan TEXT, cwd TEXT, title TEXT, state TEXT, created REAL,
                                     updated REAL, transcript TEXT, model TEXT, permission_mode TEXT, pid INTEGER,
                                     pid_start TEXT, archived INTEGER NOT NULL DEFAULT 0, imported REAL,
-                                    history_until REAL);
+                                    history_until REAL, task TEXT, origin TEXT);
 CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY, label TEXT, priority INTEGER, config TEXT, usage TEXT,
                                  status TEXT, cooldown_until REAL, auth TEXT);
 CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, session TEXT, kind TEXT, data TEXT, status TEXT,
@@ -37,7 +39,8 @@ CREATE TABLE IF NOT EXISTS transfers(id TEXT PRIMARY KEY, target TEXT, phase TEX
 
 TABLES = ("sessions", "plans", "requests", "prompts", "devices", "transfers")
 # When a conversation came in from the Claude home, and until when its history comes from Claude Code's record.
-ADDED_COLUMNS = {"sessions": (("imported", "REAL"), ("history_until", "REAL"))}
+ADDED_COLUMNS = {"sessions": (("imported", "REAL"), ("history_until", "REAL"), ("task", "TEXT"),
+                            ("origin", "TEXT"))}
 # Columns stored as JSON text and decoded on the way out.
 JSON_COLUMNS = {"plans": ("usage", "auth"), "requests": ("data", "answer"), "transfers": ("data",)}
 
@@ -225,7 +228,7 @@ def set_state(db: HostDB, session_id: str, state: str, error: Optional[str] = No
 
 
 def update_session(db: HostDB, session_id: str, **fields) -> bool:
-    """Change a session's title, model, plan or permission mode, and store a session.updated event for it."""
+    """Change a session's fields, and store a session.updated event for a change a client shows."""
     with db.transaction():
         row = db.get("sessions", session_id)
         if row is None:
@@ -234,7 +237,7 @@ def update_session(db: HostDB, session_id: str, **fields) -> bool:
         if not changed:
             return False
         db.upsert("sessions", {"id": session_id, **changed})
-        if set(changed) & {"title", "model", "plan", "permission_mode", "cwd"}:
+        if set(changed) & {"title", "model", "plan", "permission_mode", "cwd", "task", "origin", "archived"}:
             db.add_event(session_id, "session.updated", {"session": session_object(db.get("sessions", session_id))})
     return True
 
@@ -245,9 +248,10 @@ def update_session(db: HostDB, session_id: str, **fields) -> bool:
 def session_object(row: dict) -> dict:
     cwd = row.get("cwd") or ""
     return {"id": row["id"], "plan": row.get("plan"), "cwd": cwd or None,
-            "project": os.path.basename(cwd.rstrip("/")) or None, "title": row.get("title"),
+            "project": folder_name(cwd, row.get("origin")), "title": row.get("title"),
             "state": row.get("state"), "created": row.get("created"), "updated": row.get("updated"),
-            "model": row.get("model"), "permissionMode": row.get("permission_mode")}
+            "model": row.get("model"), "permissionMode": row.get("permission_mode"),
+            "scheduledTask": row.get("task") or None, "archived": bool(row.get("archived"))}
 
 
 def request_object(row: dict) -> dict:

@@ -106,4 +106,13 @@ Each pass was built, run against `scripts/mock-host.py`, captured window by wind
    - Each timeline block is its own VoiceOver stop.
    - A session whose request timed out reads "Waiting in the terminal".
 
+7. **The sidebar, as Claude's own.**
+   - A Group and Sort menu sits beside New Session: group by Status, Date, Folder or None; sort by Last Updated, Date Created or Name; Show Scheduled Runs; Reset to Defaults. The choices last between launches.
+   - The defaults are Folder and Last Updated, with scheduled runs hidden. A run that needs you shows anyway.
+   - What needs you stays on top in every grouping, the longest wait first.
+   - Dates group the way Notes does: Today, Yesterday, the previous 7 and 30 days, then months, then years.
+   - A worktree's session sits under the project it came from, and the Claude app's scratch sessions under No folder.
+   - Shown runs of one task share its name, so each row says when it ran.
+   - The host now names a conversation the way the Claude app does, because it reads the app's own records. That replaced 195 of 213 imported titles, among them 56 that read "Background (from the session that started this one):".
+
 **Found outside the UI:** URLSession hands over an event stream's response only once body bytes arrive. An idle host sends nothing for 15 seconds, so the app showed "Connecting…" that long after every connect. The mock now writes `: ready` right after the headers. The real host and the API contract need the same line.

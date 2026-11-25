@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
 from Host import HostError, history, overlay  # noqa: E402
-from Host.db import HostDB  # noqa: E402
+from Host.db import HostDB, session_object  # noqa: E402
 from Host.imports import Importer  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
 from Host.plans import Plans  # noqa: E402
@@ -219,6 +219,21 @@ class ImportTests(unittest.TestCase):
     def created(self):
         return [e["data"]["session"]["id"] for e in self.db.events_after(0, 10000) if e["type"] == "session.created"]
 
+    def app_record(self, sid, age=600.0, **fields):
+        """The Claude app's own record of a conversation, as it keeps one for each it runs."""
+        folder = self.cfg.claude_app / "claude-code-sessions" / "0f1e2d3c" / "4b5a6978"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"local_{sid[::-1]}.json"
+        path.write_text(json.dumps({"sessionId": f"local_{sid[::-1]}", "cliSessionId": sid, "cwd": str(self.cwd),
+                                    **fields}))
+        stamp = time.time() - age
+        os.utime(path, (stamp, stamp))
+        return path
+
+    def updates(self, sid):
+        return [e["data"]["session"] for e in self.db.events_after(0, 10000)
+                if e["type"] == "session.updated" and e["session"] == sid]
+
     def test_conversations_relay_didnt_start_become_parked_sessions(self):
         self.assertEqual(self.importer.scan(), [SID])
         row = self.db.get("sessions", SID)
@@ -254,6 +269,44 @@ class ImportTests(unittest.TestCase):
         self.importer.scan()
         self.assertEqual(len([e for e in self.db.events_after(0, 10000) if e["type"] == "session.updated"]),
                          len(updates))
+
+    def test_the_claude_apps_own_name_task_and_folder_win(self):
+        gleam = self.cfg.test_tmp / "projects" / "gleam"
+        self.app_record(SID, title="Notes, as the app names it", scheduledTaskId="nightly-notes", originCwd=str(gleam))
+        self.assertEqual(self.importer.scan(), [SID])
+        found = session_object(self.db.get("sessions", SID))
+        self.assertEqual((found["title"], found["scheduledTask"], found["project"], found["archived"]),
+                         ("Notes, as the app names it", "nightly-notes", "gleam", False))
+        self.assertEqual(self.created(), [SID])
+
+    def test_a_rename_or_archive_in_the_claude_app_follows_into_relay(self):
+        self.app_record(SID, title="First name")
+        self.importer.scan()
+        self.assertEqual(self.db.get("sessions", SID)["title"], "First name")
+        self.app_record(SID, age=500, title="Second name")
+        self.importer.scan()
+        self.assertEqual(self.db.get("sessions", SID)["title"], "Second name")
+        self.assertEqual(self.updates(SID)[-1]["title"], "Second name")
+        # Archived in the app: it leaves Relay's list, and says so to anyone showing it.
+        self.app_record(SID, age=400, title="Second name", isArchived=True)
+        self.importer.scan()
+        self.assertTrue(self.updates(SID)[-1]["archived"])
+        self.assertNotIn(SID, [s["id"] for s in self.sessions.objects()])
+        self.app_record(SID, age=300, title="Second name", isArchived=False)
+        self.importer.scan()
+        self.assertFalse(self.updates(SID)[-1]["archived"])
+        self.assertIn(SID, [s["id"] for s in self.sessions.objects()])
+        # Nothing new in the app: nothing more to say.
+        count = len(self.updates(SID))
+        self.importer.scan()
+        self.assertEqual(len(self.updates(SID)), count)
+
+    def test_a_scheduled_run_is_marked_from_its_record_alone(self):
+        self.add_record(OTHER, text=json.dumps({**user('<scheduled-task name="nightly-reposts">\nRepost the best reel.\n'
+                                                       '</scheduled-task>'), "cwd": str(self.cwd)}) + "\n")
+        self.importer.scan()
+        found = session_object(self.db.get("sessions", OTHER))
+        self.assertEqual((found["title"], found["scheduledTask"]), ("Nightly reposts", "nightly-reposts"))
 
     def test_relays_own_empty_and_still_changing_records_stay_out(self):
         own = self.sessions.create(self.cwd)
@@ -348,7 +401,7 @@ class MigrationTests(unittest.TestCase):
         conn.close()
         db = HostDB(path)
         columns = {row[1] for row in db.conn().execute("PRAGMA table_info(sessions)")}
-        self.assertLessEqual({"imported", "history_until"}, columns)
+        self.assertLessEqual({"imported", "history_until", "task", "origin"}, columns)
         self.assertEqual(db.get("sessions", "s1")["state"], "idle")
 
 

@@ -211,8 +211,8 @@ public final class HostStore {
         if let session = event.session { merge([event], into: session) }
 
         switch event.data {
-        case .sessionCreated(let created):
-            upsert(created.session)
+        case .sessionCreated(let change), .sessionUpdated(let change):
+            upsert(change.session)
         case .sessionState(let change):
             guard let id = event.session else { break }
             updateSession(id) {
@@ -227,9 +227,7 @@ public final class HostStore {
             guard let id = event.session else { break }
             updateSession(id) { $0.plan = move.to }
         case .userMessage(let message):
-            guard let id = event.session else { break }
-            // The host titles an untitled session with its first prompt, and sends no event for it.
-            updateSession(id) { if $0.title == nil { $0.title = String(message.text.prefix(60)) } }
+            // The host titles an untitled session from its first prompt and says so in session.updated.
             if let promptID = message.promptId.flatMap(UUID.init(uuidString:)) { advancePrompt(promptID, to: .delivered) }
         case .requestOpened(let opened):
             guard opened.request.status == .open else { break }
@@ -515,11 +513,14 @@ public final class HostStore {
         events[session] = list
     }
 
+    /// A session archived in the Claude app leaves the list, and comes back once it's unarchived.
     private func upsert(_ session: Session) {
-        if let index = sessions.firstIndex(where: { $0.id == session.id }) {
-            sessions[index] = session
-        } else {
-            sessions.append(session)
+        let index = sessions.firstIndex(where: { $0.id == session.id })
+        switch (index, session.archived) {
+        case (let index?, false): sessions[index] = session
+        case (nil, false): sessions.append(session)
+        case (let index?, true): sessions.remove(at: index)
+        case (nil, true): break
         }
     }
 

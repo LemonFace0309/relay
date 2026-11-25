@@ -172,11 +172,30 @@ private func offlineStore(outbox: URL? = nil) -> (HostStore, MockTransport) {
     #expect(store.plans.first { $0.id == "a" }?.status == .limited)
 }
 
-@Test @MainActor func aSessionWithoutATitleTakesItsFirstPrompt() {
+private func sessionObject(_ id: String, title: String?, archived: Bool = false) -> String {
+    let titleField = title.map { "\"\($0)\"" } ?? "null"
+    return "{\"session\": {\"id\": \"\(id)\", \"plan\": \"a\", \"cwd\": \"/Users/charles/Developer/gleam\", \"project\": \"gleam\", \"title\": \(titleField), \"state\": \"idle\", \"created\": 1764020000.0, \"updated\": 1764020000.0, \"model\": null, \"permissionMode\": null, \"scheduledTask\": null, \"archived\": \(archived)}}"
+}
+
+@Test @MainActor func aSessionTakesTheTitleTheHostGivesIt() {
     let (store, _) = offlineStore()
     store.load(state(sessions: [session("s1", title: nil)]))
     store.apply(event(43, "message.user", "{\"text\": \"\(String(repeating: "a", count: 70))\", \"promptId\": null}"))
-    #expect(store.session("s1")?.title == String(repeating: "a", count: 60))
+    // The host names it, from the prompt or the Claude app, and says so.
+    store.apply(event(44, "session.updated", sessionObject("s1", title: "Fix the lesson list")))
+    #expect(store.session("s1")?.title == "Fix the lesson list")
+}
+
+@Test @MainActor func aSessionArchivedInTheClaudeAppLeavesTheList() {
+    let (store, _) = offlineStore()
+    store.load(state(sessions: [session("s1"), session("s2")]))
+    store.apply(event(43, "session.updated", sessionObject("s2", title: "Old idea", archived: true), session: "s2"))
+    #expect(store.sessions.map(\.id) == ["s1"])
+    store.apply(event(44, "session.updated", sessionObject("s2", title: "Old idea"), session: "s2"))
+    #expect(store.sessions.map(\.id) == ["s1", "s2"])
+    // One that's archived from the start never shows.
+    store.apply(event(45, "session.created", sessionObject("s3", title: nil, archived: true), session: "s3"))
+    #expect(store.sessions.map(\.id) == ["s1", "s2"])
 }
 
 @Test @MainActor func aCreatedSessionJoinsTheList() {

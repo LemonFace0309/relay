@@ -135,7 +135,7 @@ private struct EmptyTimeline: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            Text("Claude is ready in \(session.project)")
+            Text(session.project.map { "Claude is ready in \($0)" } ?? "Claude is ready")
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(Theme.primary)
             Text(SessionText.folder(session))

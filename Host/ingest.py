@@ -46,6 +46,12 @@ def normalize(text: str) -> str:
     return text.replace("\r\n", "\n").strip()
 
 
+def cut_title(text: str) -> str:
+    """A title from what was asked: its first line, cut short with an ellipsis that shows it was cut."""
+    line = " ".join(next((line for line in text.splitlines() if line.strip()), "").split())
+    return line if len(line) <= TITLE_CHARS else line[:TITLE_CHARS - 1].rstrip() + "…"
+
+
 # Claude Code's notifications that say what Relay's screens show by themselves.
 SHOWN_ELSEWHERE = {"permission_prompt", "idle_prompt"}
 
@@ -266,7 +272,7 @@ class Ingest:
         self.db.add_event(s["id"], "message.user", {"text": text, "promptId": prompt["id"] if prompt else None})
         fields = self._mode(data)
         if not s.get("title"):
-            title = " ".join(text.split())[:TITLE_CHARS]
+            title = cut_title(text)
             if title:
                 fields["title"] = title
         if fields:

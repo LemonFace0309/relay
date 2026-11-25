@@ -238,7 +238,8 @@ class Host:
                 if prompt_id:
                     self.set_prompt(prompt_id, "delivered")
                 if session["title"] is None:
-                    session["title"] = text[:60]
+                    session["title"] = text if len(text) <= 60 else text[:59].rstrip() + "…"
+                    self.emit(sid, "session.updated", {"session": session})
                 self.set_state(sid, "running")
                 self.step(sid, 0.8)
                 self.tool(sid, "Read", session["cwd"] + "/src/cart.ts", 0.5)

@@ -21,7 +21,8 @@ from Host.daemon import HostApp  # noqa: E402
 
 PLAN_FIELDS = {"id", "label", "priority", "current", "signedIn", "emailMasked", "subscription", "status",
                "loginExpiresAt", "usage"}
-SESSION_FIELDS = {"id", "plan", "cwd", "project", "title", "state", "created", "updated", "model", "permissionMode"}
+SESSION_FIELDS = {"id", "plan", "cwd", "project", "title", "state", "created", "updated", "model", "permissionMode",
+                  "scheduledTask", "archived"}
 REQUEST_FIELDS = {"id", "session", "kind", "tool", "input", "status", "opened"}
 EVENT_FIELDS = {"seq", "t", "session", "type", "data"}
 

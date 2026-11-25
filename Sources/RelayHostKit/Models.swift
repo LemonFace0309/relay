@@ -131,18 +131,24 @@ public struct Session: Codable, Hashable, Sendable, Identifiable {
     public var id: String
     public var plan: String?
     public var cwd: String
-    /// The last component of `cwd`.
-    public var project: String
-    /// Null until Claude Code names the session, or until the first prompt gives its first 60 characters.
+    /// The folder it belongs to: the last component of `cwd`, a worktree's own project, or nil for the Claude
+    /// app's scratch folders.
+    public var project: String?
+    /// Null until Claude Code or the Claude app names the session, or the first prompt gives it a title.
     public var title: String?
     public var state: SessionState
     public var created: Double
     public var updated: Double
     public var model: String?
     public var permissionMode: String?
+    /// The ID of the scheduled task this conversation ran for, when it was one of its runs.
+    public var scheduledTask: String?
+    /// Archived in the Claude app: such a session leaves the list.
+    public var archived: Bool
 
-    public init(id: String, plan: String?, cwd: String, project: String, title: String?, state: SessionState,
-                created: Double, updated: Double, model: String? = nil, permissionMode: String? = nil) {
+    public init(id: String, plan: String?, cwd: String, project: String?, title: String?, state: SessionState,
+                created: Double, updated: Double, model: String? = nil, permissionMode: String? = nil,
+                scheduledTask: String? = nil, archived: Bool = false) {
         self.id = id
         self.plan = plan
         self.cwd = cwd
@@ -153,6 +159,29 @@ public struct Session: Codable, Hashable, Sendable, Identifiable {
         self.updated = updated
         self.model = model
         self.permissionMode = permissionMode
+        self.scheduledTask = scheduledTask
+        self.archived = archived
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, plan, cwd, project, title, state, created, updated, model, permissionMode, scheduledTask, archived
+    }
+
+    /// Fields a host added later may be missing.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        plan = try container.decodeIfPresent(String.self, forKey: .plan)
+        cwd = try container.decodeIfPresent(String.self, forKey: .cwd) ?? ""
+        project = try container.decodeIfPresent(String.self, forKey: .project)
+        title = try container.decodeIfPresent(String.self, forKey: .title)
+        state = try container.decode(SessionState.self, forKey: .state)
+        created = try container.decode(Double.self, forKey: .created)
+        updated = try container.decode(Double.self, forKey: .updated)
+        model = try container.decodeIfPresent(String.self, forKey: .model)
+        permissionMode = try container.decodeIfPresent(String.self, forKey: .permissionMode)
+        scheduledTask = try container.decodeIfPresent(String.self, forKey: .scheduledTask)
+        archived = try container.decodeIfPresent(Bool.self, forKey: .archived) ?? false
     }
 }
 
@@ -266,6 +295,7 @@ public struct Event: Codable, Hashable, Sendable, Identifiable {
 /// doesn't match its type's shape, stay `.unknown` so they are skipped rather than ending the stream.
 public enum EventData: Hashable, Sendable {
     case sessionCreated(SessionCreated)
+    case sessionUpdated(SessionCreated)
     case sessionState(SessionStateChange)
     case sessionMoved(SessionMoved)
     case userMessage(UserMessage)
@@ -285,6 +315,7 @@ public enum EventData: Hashable, Sendable {
     public var type: String? {
         switch self {
         case .sessionCreated: "session.created"
+        case .sessionUpdated: "session.updated"
         case .sessionState: "session.state"
         case .sessionMoved: "session.moved"
         case .userMessage: "message.user"
@@ -309,6 +340,7 @@ public enum EventData: Hashable, Sendable {
         }
         let decoded: EventData? = switch type {
         case "session.created": typed(SessionCreated.self).map(EventData.sessionCreated)
+        case "session.updated": typed(SessionCreated.self).map(EventData.sessionUpdated)
         case "session.state": typed(SessionStateChange.self).map(EventData.sessionState)
         case "session.moved": typed(SessionMoved.self).map(EventData.sessionMoved)
         case "message.user": typed(UserMessage.self).map(EventData.userMessage)
@@ -335,6 +367,7 @@ public enum EventData: Hashable, Sendable {
         }
         return switch self {
         case .sessionCreated(let payload): value(payload)
+        case .sessionUpdated(let payload): value(payload)
         case .sessionState(let payload): value(payload)
         case .sessionMoved(let payload): value(payload)
         case .userMessage(let payload): value(payload)
@@ -353,6 +386,7 @@ public enum EventData: Hashable, Sendable {
     }
 }
 
+/// A session as it is now: `session.created` and `session.updated` carry one.
 public struct SessionCreated: Codable, Hashable, Sendable {
     public var session: Session
     public init(session: Session) { self.session = session }

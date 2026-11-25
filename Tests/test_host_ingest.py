@@ -167,7 +167,11 @@ class IngestTests(unittest.TestCase):
                          [{"id": "p-long", "status": "delivered"}])
         (user,) = self.events(C1, ("message.user",))
         self.assertEqual(user["data"], {"text": LONG_PROMPT, "promptId": "p-long"})  # the wrapper is gone
-        self.assertEqual(self.db.get("sessions", C1)["title"], " ".join(LONG_PROMPT.split())[:60])
+        # Titled with the start of what was asked, cut off where it shows it was cut.
+        title = self.db.get("sessions", C1)["title"]
+        self.assertEqual((len(title), title[-1]), (60, "…"))
+        self.assertTrue(LONG_PROMPT.startswith(title[:-1]))
+        self.assertEqual(self.events(C1, ("session.updated",))[-1]["data"]["session"]["title"], title)
         # A prompt typed in the terminal matches nothing and leaves a sent prompt alone.
         self.db.upsert("prompts", {"id": "p-other", "session": C1, "text": "Something else", "status": "sent",
                                    "created": 3.0, "sent": 4.0})

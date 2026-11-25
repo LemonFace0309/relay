@@ -70,6 +70,22 @@ private func event(_ type: String, _ data: String, session: String? = "7f3c9a1e-
     #expect(unknown.status == .cooling)
 }
 
+@Test func sessionDecodesItsFolderTaskAndArchive() throws {
+    let run = try decode(Session.self, """
+    {"id": "s1", "plan": "a", "cwd": "/Users/charlesliu/Library/Application Support/Claude/scratch-workspaces/x/y/scratch-2026-10-23-66090f",
+     "project": null, "title": "Nightly reposts", "state": "parked", "created": 1764020000.0, "updated": 1764020100.0,
+     "model": null, "permissionMode": null, "scheduledTask": "nightly-reposts", "archived": true}
+    """)
+    #expect(run.project == nil)
+    #expect(run.scheduledTask == "nightly-reposts")
+    #expect(run.archived)
+    // A host from before these fields still reads: no task, not archived.
+    let older = try decode(Session.self, sessionJSON)
+    #expect(older.project == "gleam")
+    #expect(older.scheduledTask == nil)
+    #expect(!older.archived)
+}
+
 @Test func sessionDecodesTheContractExample() throws {
     let session = try decode(Session.self, sessionJSON)
     #expect(session.id == "7f3c9a1e-…")

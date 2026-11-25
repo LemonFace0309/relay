@@ -97,9 +97,19 @@ enum SessionText {
         session.title ?? "New session"
     }
 
-    /// "~/Developer/gleam": where the session runs on the mini.
+    /// "~/Developer/gleam": where the session runs on the mini. The Claude app's scratch folders aren't worth reading.
     static func folder(_ session: Session) -> String {
-        session.cwd.replacing(/^\/Users\/[^\/]+/, with: "~")
+        session.project == nil ? "No folder" : session.cwd.replacing(/^\/Users\/[^\/]+/, with: "~")
+    }
+
+    /// "3:00 AM" today, "Nov 24" this year, "Nov 24, 2025" before then.
+    static func when(_ time: Double, now: Date = .now, calendar: Calendar = .current) -> String {
+        let date = Date(timeIntervalSince1970: time)
+        if calendar.isDate(date, inSameDayAs: now) {
+            return date.formatted(date: .omitted, time: .shortened)
+        }
+        let thisYear = calendar.isDate(date, equalTo: now, toGranularity: .year)
+        return date.formatted(thisYear ? .dateTime.month(.abbreviated).day() : .dateTime.month(.abbreviated).day().year())
     }
 }
 

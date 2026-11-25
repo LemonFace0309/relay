@@ -19,13 +19,12 @@ import re
 import threading
 from typing import Iterable, Optional
 
-from Host.ingest import normalize, strip_wrapper, summary as tool_summary
+from Host.ingest import cut_title, normalize, strip_wrapper, summary as tool_summary
 
 BASE = 10 ** 12   # history numbers run upward from -BASE
 BLOCKS = 64       # numbers per record line, one for each of its content blocks
 HEAD = 256 * 1024
 TAIL = 512 * 1024
-TITLE = 60
 NOT_PROMPTS = ("<command-name>", "<command-message>", "<command-args>", "<local-command-stdout>",
                "<local-command-stderr>", "<task-notification>", "[Request interrupted by user")
 # What tools wrap around a request: context to drop, and wrappers whose inside is what was asked.
@@ -47,7 +46,8 @@ class Conversation:
     events: list = field(default_factory=list)
     named: Optional[str] = None   # Claude Code's own title for it, when it wrote one
     first: Optional[str] = None   # the first thing you typed
-    task: Optional[str] = None    # the scheduled task it ran for, when it did
+    task: Optional[str] = None    # the scheduled task it ran for, when it did, by name
+    task_id: Optional[str] = None  # and by ID
 
 
 def read(path: Path) -> Conversation:
@@ -156,11 +156,11 @@ def _parse(session: str, lines: Iterable, events: bool = True) -> Conversation:
         if kind == "user":
             asked = _prompt(line, content)
             if asked is not None:
-                text, task = asked
+                text, task, task_id = asked
                 close_turn()
                 conversation.prompts += 1
                 if conversation.first is None:
-                    conversation.first, conversation.task = text, task
+                    conversation.first, conversation.task, conversation.task_id = text, task, task_id
                 add(base, t, "message.user", {"text": text, "promptId": None})
                 continue
             for position, block in _blocks(content):
@@ -187,12 +187,12 @@ def _parse(session: str, lines: Iterable, events: bool = True) -> Conversation:
 
 def _title(conversation: Conversation) -> Optional[str]:
     """Claude Code's own title, else the scheduled task's name, else the start of the first request."""
-    return conversation.named or conversation.task or (_cut(conversation.first) if conversation.first else None)
+    return conversation.named or conversation.task or cut_title(conversation.first or "") or None
 
 
 def _prompt(line: dict, content) -> Optional[tuple]:
-    """What was asked in a user line, and the scheduled task it ran for. None for tool results, meta lines,
-    commands, compaction summaries and lines that are only context."""
+    """What was asked in a user line, and the scheduled task it ran for, by name and ID. None for tool results,
+    meta lines, commands, compaction summaries and lines that are only context."""
     if line.get("isMeta") or line.get("isCompactSummary"):
         return None
     if isinstance(content, list):
@@ -204,24 +204,26 @@ def _prompt(line: dict, content) -> Optional[tuple]:
     text = normalize(strip_wrapper(content))
     if not text or text.startswith(NOT_PROMPTS):
         return None
-    text, task = _readable(text)
-    return (text or task, task) if text or task else None
+    text, task, task_id = _readable(text)
+    return (text or task, task, task_id) if text or task else None
 
 
 def _readable(text: str) -> tuple:
     """A request without the wrappers tools put around it: reminders and chat history dropped, a chat's current
-    message, another session's message and a scheduled task's body kept. The task's name, made readable, comes back as a title."""
+    message, another session's message and a scheduled task's body kept. The task's ID comes back too, with its
+    name made readable for a title."""
     text = PASTED.sub(lambda m: m.group(2), THREAD.sub("", REMINDER.sub("", text)))
     current = CURRENT.search(text)
     if current:
         text = current.group(2)
-    task = None
+    task = task_id = None
     found = TASK.search(text)
     if found:
+        task_id = found.group(1).strip() or None
         words = re.sub(r"[-_]+", " ", found.group(1)).strip()
         task = words[:1].upper() + words[1:] if words else None
         text = found.group(2)
-    return normalize(text), task
+    return normalize(text), task, task_id
 
 
 def _blocks(content) -> list:
@@ -245,8 +247,3 @@ def _time(value) -> Optional[float]:
         return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
     except ValueError:
         return None
-
-
-def _cut(text: str) -> str:
-    line = text.splitlines()[0] if text else ""
-    return line if len(line) <= TITLE else line[:TITLE - 1].rstrip() + "…"
