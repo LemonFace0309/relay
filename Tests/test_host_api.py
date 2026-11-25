@@ -1,0 +1,279 @@
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "Tests"))
+import host_fakes  # noqa: E402
+from Contracts.recorder import permission_output  # noqa: E402
+from Host.api import APIServer  # noqa: E402
+from Host.daemon import HostApp  # noqa: E402
+
+PLAN_FIELDS = {"id", "label", "priority", "current", "signedIn", "emailMasked", "subscription", "status",
+               "loginExpiresAt", "usage"}
+SESSION_FIELDS = {"id", "plan", "cwd", "project", "title", "state", "created", "updated", "model", "permissionMode"}
+REQUEST_FIELDS = {"id", "session", "kind", "tool", "input", "status", "opened"}
+EVENT_FIELDS = {"seq", "t", "session", "type", "data"}
+
+
+class APITests(unittest.TestCase):
+    def setUp(self):
+        self.cfg = host_fakes.make_host(self, heartbeat=0.3, poll_interval=0.05)
+        self.app = HostApp(self.cfg)
+        for plan_id in ("a", "b"):
+            self.app.plans.add(plan_id, f"Plan {plan_id.upper()}")
+            host_fakes.sign_in(self.cfg, plan_id, email=f"{plan_id}{plan_id}@example.com")
+        self.app.plans.refresh()
+        self.db = self.app.db
+        self.token = secrets.token_urlsafe(32)
+        self.db.upsert("devices", {"id": "macbook", "name": "MacBook", "created": time.time(),
+                                   "token_hash": hashlib.sha256(self.token.encode()).hexdigest()})
+        self.server = APIServer(self.app, port=0, heartbeat=0.3, poll=0.05)
+        self.server.start()
+        self.addCleanup(self.server.stop)
+        self.port = self.server.server_address[1]
+        self.project = self.cfg.projects_root / "gleam"
+        self.project.mkdir(parents=True)
+
+    def request(self, method, path, body=None, token="default", headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        self.addCleanup(conn.close)
+        sent = dict(headers or {})
+        if token is not None:
+            sent["Authorization"] = f"Bearer {self.token if token == 'default' else token}"
+        payload = None
+        if body is not None:
+            payload = json.dumps(body).encode()
+            sent["Content-Type"] = "application/json"
+        conn.request(method, path, body=payload, headers=sent)
+        response = conn.getresponse()
+        data = response.read()
+        return response.status, (json.loads(data) if data else None)
+
+    def stream(self, path, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        self.addCleanup(conn.close)
+        conn.request("GET", path, headers={"Authorization": f"Bearer {self.token}", **(headers or {})})
+        response = conn.getresponse()
+        self.assertEqual(response.status, 200)
+        self.assertTrue(response.getheader("Content-Type").startswith("text/event-stream"))
+        return response
+
+    @staticmethod
+    def frame(response):
+        """The next SSE frame's lines, up to its blank line."""
+        lines = []
+        while True:
+            line = response.readline().decode("utf-8")
+            if not line:
+                raise EOFError("the stream closed")
+            if line in ("\n", "\r\n"):
+                if lines:
+                    return lines
+                continue
+            lines.append(line.rstrip("\r\n"))
+
+    def next_event(self, response):
+        while True:
+            lines = self.frame(response)
+            if lines[0].startswith(":"):
+                continue
+            fields = dict(line.split(": ", 1) for line in lines)
+            return int(fields["id"]), fields["event"], json.loads(fields["data"])
+
+    def add_session(self, sid="s1", state="idle"):
+        self.db.upsert("sessions", {"id": sid, "plan": "a", "cwd": str(self.project), "state": state,
+                                    "created": 1.0, "updated": 1.0})
+
+    def test_state_needs_a_token(self):
+        self.assertEqual(self.server.server_address[0], "127.0.0.1")
+        for token in (None, "wrong", ""):
+            with self.subTest(token=token):
+                self.assertEqual(self.request("GET", "/v1/state", token=token), (401, {"error": "unauthorized"}))
+        self.assertEqual(self.request("POST", "/v1/transfer", {"plan": "b"}, token=None)[0], 401)
+        self.assertEqual(self.request("GET", "/v1/events", token="wrong")[0], 401)
+        self.add_session()
+        status, state = self.request("GET", "/v1/state")
+        self.assertEqual(status, 200)
+        self.assertEqual(set(state), {"plans", "sessions", "requests", "settings", "lastSeq", "host"})
+        self.assertEqual([set(p) for p in state["plans"]], [PLAN_FIELDS, PLAN_FIELDS])
+        a = state["plans"][0]
+        self.assertEqual((a["id"], a["current"], a["signedIn"], a["emailMasked"], a["status"], a["usage"]),
+                         ("a", True, True, "aa•••@example.com", "ok", None))
+        self.assertEqual([set(s) for s in state["sessions"]], [SESSION_FIELDS])
+        self.assertEqual(state["sessions"][0]["project"], "gleam")
+        self.assertEqual((state["requests"], state["settings"]), ([], {"autoTransfer": True}))
+        self.assertEqual(state["lastSeq"], self.db.last_seq())
+        self.assertEqual(state["host"]["version"], "1")
+        self.assertIn("claudeVersion", state["host"])
+        self.assertEqual(self.request("GET", "/v1/nope")[0], 404)
+        self.assertIsNotNone(self.db.get("devices", "macbook")["last_seen"])
+
+    def test_events_resume_after_last_event_id(self):
+        seqs = [self.db.add_event("s1", "notice", {"text": f"n{i}", "level": "info"}) for i in range(5)]
+        response = self.stream("/v1/events", {"Last-Event-ID": str(seqs[1])})
+        got = [self.next_event(response) for _ in range(3)]
+        self.assertEqual([(seq, kind) for seq, kind, _ in got], [(s, "notice") for s in seqs[2:]])
+        seq, kind, event = got[0]
+        self.assertEqual(set(event), EVENT_FIELDS)
+        self.assertEqual((event["seq"], event["session"], event["type"], event["data"]),
+                         (seqs[2], "s1", "notice", {"text": "n2", "level": "info"}))
+        # Nothing comes twice: the next thing on the stream is a heartbeat, then only new events.
+        self.assertEqual(self.frame(response), [": ping"])
+        later = self.db.add_event(None, "notice", {"text": "later", "level": "info"})
+        self.assertEqual(self.next_event(response)[0], later)
+        # ?after= works the same.
+        response = self.stream(f"/v1/events?after={seqs[3]}")
+        self.assertEqual([self.next_event(response)[0] for _ in range(2)], [seqs[4], later])
+
+    def test_sse_sends_new_events_live(self):
+        self.add_session()
+        response = self.stream(f"/v1/events?after={self.db.last_seq()}")
+        self.request("POST", "/v1/sessions/s1/prompts", {"id": "p1", "text": "hello"})
+        seq, kind, event = self.next_event(response)
+        self.assertEqual((kind, event["session"], event["data"]), ("prompt.status", "s1",
+                                                                  {"id": "p1", "status": "queued"}))
+        self.assertEqual(seq, event["seq"])
+        # Without a cursor, the stream starts with what happens next.
+        fresh = self.stream("/v1/events")
+        newer = self.db.add_event(None, "notice", {"text": "live", "level": "info"})
+        self.assertEqual(self.next_event(fresh)[0], newer)
+
+    def test_prompt_post_is_idempotent(self):
+        self.add_session()
+        first = self.request("POST", "/v1/sessions/s1/prompts", {"id": "p1", "text": "Fix the lesson list"})
+        self.assertEqual(first, (202, {"id": "p1", "status": "queued"}))
+        self.assertEqual(self.request("POST", "/v1/sessions/s1/prompts", {"id": "p1", "text": "Fix the lesson list"}),
+                         first)
+        self.assertEqual(len(self.db.rows("prompts")), 1)
+        queued = [e for e in self.db.events_after(0, 1000) if e["type"] == "prompt.status"]
+        self.assertEqual(len(queued), 1)
+        self.db.upsert("prompts", {"id": "p1", "status": "delivered"})
+        self.assertEqual(self.request("POST", "/v1/sessions/s1/prompts", {"id": "p1", "text": "Fix the lesson list"}),
+                         (202, {"id": "p1", "status": "delivered"}))
+        self.assertEqual(self.request("POST", "/v1/sessions/nope/prompts", {"id": "p2", "text": "x"})[0], 404)
+        self.assertEqual(self.request("POST", "/v1/sessions/s1/prompts", {"text": "no id"})[0], 400)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        self.addCleanup(conn.close)
+        conn.request("POST", "/v1/sessions/s1/prompts", body=b"{not json",
+                     headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"})
+        response = conn.getresponse()
+        self.assertEqual((response.status, "error" in json.loads(response.read())), (400, True))
+
+    def test_answering_a_request_writes_its_decision(self):
+        # The real hook holds a permission request; the screen's answer goes back through it to Claude Code.
+        self.add_session(state="running")
+        payload = {"session_id": "claude-s1", "hook_event_name": "PermissionRequest", "tool_name": "Bash",
+                   "tool_input": {"command": "npm test"}, "cwd": str(self.project)}
+        hook = subprocess.Popen(["/usr/bin/python3", "-I", str(ROOT / "Host" / "hook.py"), "hook", "--root",
+                                 str(self.cfg.host)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                                env={"PATH": "/usr/bin:/bin", "RELAY_SESSION": "s1"})
+        self.addCleanup(lambda: hook.poll() is None and hook.kill())
+        hook.stdin.write(json.dumps(payload))
+        hook.stdin.close()
+        (request,) = host_fakes.wait_until(lambda: self.app.ingest.poll() is not None and self.db.rows("requests"))
+        status, state = self.request("GET", "/v1/state")
+        (shown,) = state["requests"]
+        self.assertEqual(set(shown), REQUEST_FIELDS)
+        self.assertEqual((shown["kind"], shown["tool"], shown["input"], shown["status"]),
+                         ("permission", "Bash", {"command": "npm test"}, "open"))
+        self.assertEqual(state["sessions"][0]["state"], "needs_you")
+        self.assertEqual(self.request("POST", f"/v1/requests/{request['id']}", {"answers": ["Red"]})[0], 400)
+        self.assertEqual(self.request("POST", f"/v1/requests/{request['id']}", {"behavior": "allow"}),
+                         (200, {"id": request["id"], "status": "answered"}))
+        self.assertEqual(json.loads(hook.stdout.read()), permission_output("allow"))
+        hook.wait(10)
+        hook.stdout.close()
+        answered = [e["data"] for e in self.db.events_after(0, 1000) if e["type"] == "request.answered"]
+        self.assertEqual(answered, [{"id": request["id"], "behavior": "allow", "answers": None, "status": "answered"}])
+        self.assertEqual(self.db.get("sessions", "s1")["state"], "running")
+        self.assertEqual(self.request("POST", f"/v1/requests/{request['id']}", {"behavior": "deny"})[0], 409)
+        # A question takes answers; the decision file holds them for the hook.
+        self.db.upsert("requests", {"id": "s1-toolu_q", "session": "s1", "kind": "question", "status": "open",
+                                    "opened": time.time(), "data": {"tool": "AskUserQuestion", "input": {}}})
+        self.assertEqual(self.request("POST", "/v1/requests/s1-toolu_q", {"answers": ["Red"]})[0], 200)
+        self.assertEqual(json.loads((self.cfg.control / "s1-toolu_q.decision.json").read_text()), {"answers": ["Red"]})
+        self.assertEqual(self.request("POST", "/v1/requests/nope", {"behavior": "allow"})[0], 404)
+
+    @unittest.skipIf(shutil.which("tmux") is None, "tmux not installed")
+    def test_transfer_post_runs_a_transfer(self):
+        status, body = self.request("POST", "/v1/sessions", {"cwd": str(self.project), "plan": None, "model": None,
+                                                             "permissionMode": None})
+        self.assertEqual(status, 201)
+        session = body["session"]
+        self.assertEqual(set(session), SESSION_FIELDS)
+        self.assertEqual((session["plan"], session["state"], session["project"]), ("a", "starting", "gleam"))
+        host_fakes.wait_until(lambda: self.app.tick() or self.db.get("sessions", session["id"])["state"] == "idle")
+        self.assertEqual(self.request("POST", "/v1/transfer", {"plan": "a"})[0], 409)  # already current
+        self.assertEqual(self.request("POST", "/v1/transfer", {"plan": "zz"})[0], 404)
+        status, body = self.request("POST", "/v1/transfer", {"plan": "b"})
+        self.assertEqual(status, 202)
+        transfer = body["transfer"]
+        self.assertEqual((transfer["target"], transfer["phase"]), ("b", "started"))
+        host_fakes.wait_until(lambda: (self.db.get("transfers", transfer["id"]) or {}).get("finished"), timeout=20)
+        self.assertEqual(self.db.get("transfers", transfer["id"])["phase"], "done")
+        status, state = self.request("GET", "/v1/state")
+        self.assertEqual([p["id"] for p in state["plans"] if p["current"]], ["b"])
+        self.assertEqual(state["sessions"][0]["plan"], "b")
+        kinds = [(e["type"], e["data"].get("phase")) for e in self.db.events_after(0, 10000)
+                 if e["type"] in ("transfer", "session.moved")]
+        self.assertEqual(kinds, [("transfer", "started"), ("session.moved", None), ("transfer", "done")])
+        # The terminal view, interrupting, and starting a session in a folder that isn't there.
+        status, terminal = self.request("GET", f"/v1/sessions/{session['id']}/terminal")
+        self.assertEqual((status, set(terminal)), (200, {"text"}))
+        self.assertEqual(self.request("POST", f"/v1/sessions/{session['id']}/interrupt", {}), (202, {}))
+        self.assertEqual(self.request("POST", "/v1/sessions", {"cwd": "/no/such/folder"})[0], 400)
+
+    def test_timeline_projects_settings_and_doctor(self):
+        self.add_session()
+        seqs = [self.db.add_event("s1", "message.user", {"text": str(i), "promptId": None}) for i in range(5)]
+        self.db.add_event("other", "notice", {"text": "elsewhere", "level": "info"})
+        status, page = self.request("GET", f"/v1/sessions/s1/timeline?before={seqs[4]}&limit=2")
+        self.assertEqual(status, 200)
+        self.assertEqual(([e["seq"] for e in page["events"]], page["more"]), ([seqs[2], seqs[3]], True))
+        status, page = self.request("GET", "/v1/sessions/s1/timeline")
+        self.assertEqual(([e["seq"] for e in page["events"]], page["more"]), (seqs, False))
+        self.assertEqual(self.request("GET", "/v1/sessions/nope/timeline")[0], 404)
+        (self.cfg.projects_root / "relay").mkdir()
+        (self.cfg.projects_root / ".hidden").mkdir()
+        (self.cfg.projects_root / "notes.txt").write_text("")
+        self.assertEqual(self.request("GET", "/v1/projects"), (200, {
+            "root": str(self.cfg.projects_root),
+            "projects": [{"name": "gleam", "path": str(self.project)},
+                         {"name": "relay", "path": str(self.cfg.projects_root / "relay")}]}))
+        self.assertEqual(self.request("POST", "/v1/settings", {"autoTransfer": False}),
+                         (200, {"settings": {"autoTransfer": False}}))
+        self.assertIs(self.db.setting("auto_transfer"), False)
+        self.assertEqual(self.request("GET", "/v1/state")[1]["settings"], {"autoTransfer": False})
+        self.assertEqual(self.request("POST", "/v1/settings", {"autoTransfer": "no"})[0], 400)
+        status, doctor = self.request("GET", "/v1/doctor")
+        self.assertEqual(status, 200)
+        names = {c["name"]: c for c in doctor["checks"]}
+        self.assertEqual(set(names["Plan a signed in"]), {"name", "ok", "detail"})
+        self.assertTrue(names["Plan a signed in"]["ok"])
+
+    @unittest.skipIf(shutil.which("tmux") is None, "tmux not installed")
+    def test_adding_a_plan_starts_its_signin(self):
+        status, body = self.request("POST", "/v1/plans", {"id": "c", "label": "work"})
+        self.assertEqual(status, 201)
+        self.assertEqual(set(body), {"plan", "signin"})
+        self.assertEqual(set(body["plan"]), PLAN_FIELDS)
+        self.assertEqual((body["plan"]["id"], body["plan"]["label"], body["plan"]["signedIn"]), ("c", "work", False))
+        self.assertEqual(body["signin"], {"url": "https://claude.ai/oauth/authorize?code=true&client_id=fake&state=c"})
+        status, body = self.request("POST", "/v1/plans/c/code", {"code": "good-code"})
+        self.assertEqual(status, 200)
+        self.assertEqual((body["plan"]["signedIn"], body["plan"]["status"]), (True, "ok"))
+        self.assertEqual(self.request("POST", "/v1/plans", {"id": "../x", "label": "bad"})[0], 400)
+
+
+if __name__ == "__main__":
+    unittest.main()

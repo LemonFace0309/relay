@@ -77,6 +77,7 @@ class CLITests(unittest.TestCase):
         self.assertEqual(agent["LimitLoadToSessionType"], "Aqua")  # the logged-in GUI session, never SSH
         self.assertIs(agent["KeepAlive"], True)
         self.assertEqual(agent["ProcessType"], "Interactive")
+        self.assertIs(agent["AbandonProcessGroup"], True)  # stopping the host never takes tmux and its sessions
         self.assertEqual(agent["ProgramArguments"], ["/usr/bin/python3", "-B", "-m", "Host", "serve"])
         self.assertEqual(agent["WorkingDirectory"], str(ROOT))
         env = agent["EnvironmentVariables"]

@@ -100,10 +100,16 @@ class HostApp:
             self.stopping.wait(self.cfg.poll_interval)
 
     def start_api(self) -> None:
-        """The HTTP API on its own thread (Host/api.py)."""
+        """The HTTP API on its own thread (Host/api.py), on 127.0.0.1 only."""
+        from Host.api import APIServer
+        self.api = APIServer(self, port=self.cfg.api_port, heartbeat=self.cfg.heartbeat, poll=self.cfg.poll_interval)
+        self.api.start()
+        log.info("API listening on http://127.0.0.1:%s", self.api.server_address[1])
 
     def stop_api(self) -> None:
-        pass
+        if self.api is not None:
+            self.api.stop()
+            self.api = None
 
     def serve_forever(self) -> None:
         self.startup()

@@ -46,6 +46,8 @@ def agent(cfg: HostConfig) -> dict:
     return {"Label": LABEL, "ProgramArguments": [cfg.python, "-B", "-m", "Host", "serve"],
             "WorkingDirectory": str(REPO), "EnvironmentVariables": env, "LimitLoadToSessionType": "Aqua",
             "KeepAlive": True, "RunAtLoad": True, "ProcessType": "Interactive",
+            # launchd kills what's left in a stopped job's process group; tmux and its sessions must outlive the host
+            "AbandonProcessGroup": True,
             "StandardOutPath": log, "StandardErrorPath": log}
 
 
