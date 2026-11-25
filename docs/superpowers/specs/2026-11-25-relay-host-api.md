@@ -105,6 +105,7 @@ data: {"seq":43,"t":1764020050.2,"session":"7f3c…","type":"tool.started","data
 : ping
 
 ```
-- The stream first sends every stored event after the client's `Last-Event-ID` (or `?after=`), in order, then new ones as they're stored.
+- Right after the headers the host writes a comment, `: ready`. URLSession hands a stream to the app only once body bytes arrive, so without it a quiet host looks like it's still connecting until its first ping.
+- The stream then sends every stored event after the client's `Last-Event-ID` (or `?after=`), in order, then new ones as they're stored.
 - A comment line `: ping` goes out every 15 seconds. A client that hears nothing for 45 seconds reconnects.
 - Each event goes out exactly once per connection. On reconnect, the client sends the last `id` it handled.

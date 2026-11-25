@@ -123,6 +123,8 @@ def events(h, app, query, body):
     h.send_header("Cache-Control", "no-store")
     h.send_header("Connection", "close")
     h.end_headers()
+    # URLSession hands a stream to the app only once body bytes arrive, so say something at once.
+    h.wfile.write(b": ready\n\n")
     server, last, pinged = h.server, after, time.monotonic()
     while not server.closing.is_set():
         batch = app.db.events_after(last, 500)

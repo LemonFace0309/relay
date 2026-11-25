@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -134,6 +135,23 @@ class APITests(unittest.TestCase):
         # ?after= works the same.
         response = self.stream(f"/v1/events?after={seqs[3]}")
         self.assertEqual([self.next_event(response)[0] for _ in range(2)], [seqs[4], later])
+
+    def test_the_stream_says_ready_before_any_event_or_heartbeat(self):
+        # URLSession hands a stream to the app only once body bytes arrive, so a quiet host would look like it
+        # was still connecting until its first heartbeat.
+        quiet = APIServer(self.app, port=0, heartbeat=60, poll=0.05)
+        quiet.start()
+        self.addCleanup(quiet.stop)
+        conn = http.client.HTTPConnection("127.0.0.1", quiet.server_address[1], timeout=2)
+        self.addCleanup(conn.close)
+        conn.request("GET", "/v1/events", headers={"Authorization": f"Bearer {self.token}"})
+        response = conn.getresponse()
+        self.assertEqual(response.status, 200)
+        try:
+            first = self.frame(response)
+        except socket.timeout:
+            self.fail("nothing arrived on the stream before its first heartbeat")
+        self.assertEqual(first, [": ready"])
 
     def test_sse_sends_new_events_live(self):
         self.add_session()
