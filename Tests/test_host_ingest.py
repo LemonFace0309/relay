@@ -58,6 +58,9 @@ class IngestTests(unittest.TestCase):
     def states(self, session):
         return [e["data"]["state"] for e in self.events(session, ("session.state",))]
 
+    def state_of(self, session):
+        return self.db.get("sessions", session)["state"]
+
     def record(self, event, t, session=C2, **data):
         return {"t": t, "event": event, "data": dict(session_id=session, hook_event_name=event, **data)}
 
@@ -107,6 +110,12 @@ class IngestTests(unittest.TestCase):
                     self.record("StopFailure", t + 4, error="server_error")])
         self.ingest.poll()
         self.assertEqual(self.events(C2, ("session.state",))[-1]["data"], {"state": "error", "error": "server_error"})
+        # Auto-compaction can start a session again mid-turn: it's still running, so no prompt is pasted into it.
+        self.spool([self.record("UserPromptSubmit", t + 4.5, prompt="a long job"),
+                    self.record("PreCompact", t + 4.6, trigger="auto"),
+                    self.record("SessionStart", t + 4.7, source="compact", model="claude-haiku-5-5")])
+        self.ingest.poll()
+        self.assertEqual(self.state_of(C2), "running")
         # A held request makes the session need you; its tool finishing sets it running again.
         self.spool([self.record("UserPromptSubmit", t + 5, prompt="ls please"),
                     self.record("PreToolUse", t + 6, tool_name="Bash", tool_input={"command": "ls"},

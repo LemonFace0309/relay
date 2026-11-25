@@ -247,6 +247,8 @@ class Ingest:
             fields["model"] = data["model"]
         if fields:
             update_session(self.db, s["id"], **fields)
+        if data.get("source") == "compact" and s.get("state") != "starting":
+            return  # auto-compaction starts the session again mid-turn; the turn carries on
         if not self._stale(s, t):
             self._pending.pop(s["id"], None)
             set_state(self.db, s["id"], "idle")
