@@ -1,4 +1,4 @@
-You're on pookie-mini, my Mac mini. Help me set it up as the home for Relay Host, using computer use wherever a step needs the GUI. Work through the steps in order, check each one with the command given, and stop to ask me when a step needs a decision I haven't made here.
+You're on charless-mac-mini-m6, my Mac mini. Help me set it up as the home for Relay Host, using computer use wherever a step needs the GUI. Work through the steps in order, check each one with the command given, and stop to ask me when a step needs a decision I haven't made here.
 
 ## Context
 

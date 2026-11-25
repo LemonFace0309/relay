@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Deploy Relay Host to the Mac mini and check it.
 #
-#   scripts/deploy-host.sh [ssh-host]      (default: pookie-mini)
+#   scripts/deploy-host.sh [ssh-host]      (default: charless-mac-mini-m6)
 #
 # Needs: the official Tailscale app signed in on this Mac and on the mini, and SSH to the mini
 # (Remote Login, or Tailscale SSH). Copies this repository to ~/Developer/relay on the mini,
@@ -9,7 +9,7 @@
 # It never copies sign-ins: each plan signs in on the mini, from Relay for Mac's Add plan.
 set -euo pipefail
 
-MINI="${1:-pookie-mini}"
+MINI="${1:-charless-mac-mini-m6}"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 REMOTE_DIR='~/Developer/relay'
 TAILSCALE_CLI='/Applications/Tailscale.app/Contents/MacOS/Tailscale'

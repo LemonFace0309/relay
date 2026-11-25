@@ -133,7 +133,7 @@ section{scroll-margin-top:24px}
     <dt>Status</dt><dd>Not built. Read once by a reviewer as a builder would; Phase 0 tests come first (section 10).</dd>
     <dt>Replaces</dt><dd>Relay 0.3's Desktop mode: app copies, Accessibility automation, history mirroring</dd>
     <dt>Keeps</dt><dd>0.3's routing rules, journals, shared-home links, shared tools and Aside workers</dd>
-    <dt>Runs on</dt><dd><code>pookie-mini</code>, reached from the MacBook over Tailscale</dd>
+    <dt>Runs on</dt><dd><code>charless-mac-mini-m6</code>, reached from the MacBook over Tailscale</dd>
   </dl>
   <p><strong>Revised 25 November 2026: one plan at a time.</strong> Every session runs on the current plan. A transfer moves all of them to another plan at once, when you press Transfer all or when the plan runs out, and the sessions it stopped mid-reply carry on by themselves. This replaces moving each session at its own safe point. You asked for it on 24 November: “at a touch of a button, transfer all conversations to a different subscription setup with relay”. The revision changes sections 1, 2, 4.3, 4.4, 4.5, 5, 7, 9 and 11; the rest stands.</p>
 </header>
@@ -169,7 +169,7 @@ section{scroll-margin-top:24px}
 <rect x="36" y="430" width="200" height="34" rx="8" class="b-dash"/>
 <text x="52" y="452" class="t-small t-muted">Relay for iPhone (later)</text>
 <rect x="356" y="16" width="440" height="460" rx="12" class="b-zone"/>
-<text x="376" y="42" class="t-big">Mac mini · pookie-mini</text>
+<text x="376" y="42" class="t-big">Mac mini · charless-mac-mini-m6</text>
 <text x="376" y="60" class="t-small t-muted">does the work around the clock</text>
 <rect x="376" y="76" width="400" height="60" rx="8" class="b-accent"/>
 <text x="392" y="101" class="t-title">Relay Host</text>
@@ -784,7 +784,7 @@ claude --resume 7f3c9a1e-… \
   <li>A composer that queues while offline. It takes attachments (images or footage are uploaded to the mini), passes slash commands through, and has pickers for model, effort and permission mode.</li>
   <li>Permission, question and plan-approval cards in the timeline, with matching Mac notifications.</li>
   <li>A usage strip for every plan, showing 5-hour and 7-day windows, in 0.3's layout, with the current plan marked. Beside it, <strong>Transfer all to…</strong> and the <strong>Transfer at usage limit</strong> switch.</li>
-  <li><strong>Open in Terminal</strong> runs <code>mosh pookie-mini -- relay attach &lt;id&gt;</code> in Ghostty. <strong>Open preview</strong> opens a dev server's private link.</li>
+  <li><strong>Open in Terminal</strong> runs <code>mosh charless-mac-mini-m6 -- relay attach &lt;id&gt;</code> in Ghostty. <strong>Open preview</strong> opens a dev server's private link.</li>
   <li>Right Command + C opens it, replacing today's Claude Workspace shortcut.</li>
 </ul>
 </section>

@@ -4,7 +4,7 @@ These items carry into Phase 1's plan. They come from the Phase 0 contract run o
 
 ## First in Phase 1
 
-- **Bring `pookie-mini` online and check its memory.** Connect it over the official Tailscale app, then check its memory with `sysctl -n hw.memsize`. It needs at least 32 GB. The mini wasn't reachable during Phase 0.
+- **Bring `charless-mac-mini-m6` online and check its memory.** Connect it over the official Tailscale app, then check its memory with `sysctl -n hw.memsize`. It needs at least 32 GB. The mini wasn't reachable during Phase 0.
 - **Re-run the checks on the mini.** Sign the sandbox plans in on the mini, then run `/usr/bin/python3 -B -m Contracts.run --long` from the mini's GUI login session, not over SSH.
 - **Charles: match the second account's connectors and plugins.** Connect the same claude.ai connectors and synced plugins on your second account. It currently has 2 of the first account's 13 connectors, and none of its 12 synced marketing-plugin servers.
 

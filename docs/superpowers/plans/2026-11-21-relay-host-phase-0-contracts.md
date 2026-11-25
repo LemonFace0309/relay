@@ -738,7 +738,7 @@ Expected: six rows, none `ERROR`, and the results file updated for the installed
 
 - [ ] **Step 3: Check the mini's memory if the mini is reachable**
 
-Run: `ssh pookie-mini sysctl -n hw.memsize`
+Run: `ssh charless-mac-mini-m6 sysctl -n hw.memsize`
 Expected: at least `34359738368` (32 GB). If the mini isn't reachable yet, list this as the first item of Phase 1's plan instead.
 
 - [ ] **Step 4: Run every unit test once more**
