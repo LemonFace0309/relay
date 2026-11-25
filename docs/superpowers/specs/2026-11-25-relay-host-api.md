@@ -1,0 +1,110 @@
+# Relay Host API v1: the contract
+
+Relay Host (`Host/api.py`) serves this API and Relay for Mac (`Sources/RelayHostKit`) uses it. Both follow this file exactly. Design section 4.4 explains why it is shaped this way.
+
+## Transport
+
+- The host listens on `127.0.0.1:7788`. On the mini, `tailscale serve` publishes it to the tailnet as `https://<mini>.<tailnet>.ts.net`.
+- Every request needs `Authorization: Bearer <token>`. Tokens come from `python3 -m Host pair <device>` and are stored hashed. A missing or wrong token gets `401 {"error": "unauthorized"}`.
+- Request and response bodies are JSON (UTF-8). An error is `{"error": "<plain sentence>"}` with a 4xx or 5xx status.
+- Times are Unix seconds as numbers. Fields that may be missing are `null`, never absent.
+- `/v1` only grows. Clients ignore fields and event types they don't know.
+
+## Objects
+
+**Plan**
+```json
+{"id": "a", "label": "charles.liu0309", "priority": 0, "current": true,
+ "signedIn": true, "emailMasked": "ch•••@gmail.com", "subscription": "max",
+ "status": "ok", "loginExpiresAt": 1766000000,
+ "usage": {"fiveHour": {"usedPercentage": 12.0, "resetsAt": 1764030000},
+           "sevenDay": {"usedPercentage": 78.0, "resetsAt": 1764290000},
+           "observedAt": 1764020000.5}}
+```
+- `status` is one of `ok`, `limited` (a window at 100% that hasn't reset), `signed_out` or `cooling` (for 2 minutes after a failed transfer).
+- `usage`, `fiveHour` and `sevenDay` may each be `null`, which means unknown, not 0.
+
+**Session**
+```json
+{"id": "7f3c9a1e-…", "plan": "a", "cwd": "/Users/charles/Developer/gleam", "project": "gleam",
+ "title": "Fix the lesson list", "state": "idle", "created": 1764020000.0, "updated": 1764020100.0,
+ "model": "opus", "permissionMode": "default"}
+```
+- `state` is one of `starting`, `idle`, `running`, `needs_you`, `stopped`, `error` or `parked`. `parked` means saved with no program running, and the next prompt starts it.
+- `project` is the last component of `cwd`.
+- `title` is `null` until Claude Code names the session, or until the first prompt gives the first 60 characters.
+
+**Request** (something waiting on you)
+```json
+{"id": "7f3c9a1e-toolu_01AB", "session": "7f3c9a1e-…", "kind": "permission", "tool": "Bash",
+ "input": {"command": "npm test"}, "status": "open", "opened": 1764020050.0}
+```
+- `kind` is one of `permission`, `question` (AskUserQuestion) or `plan` (ExitPlanMode).
+- For a `question`, `input` is Claude Code's own, with `questions: [{question, options: [{label, description}], multiSelect}]`.
+- For a `plan`, `input.plan` holds the plan's markdown.
+- `status` is one of `open`, `answered` or `expired`. `expired` means the hold ran out and Claude's own dialog is showing in the terminal.
+
+**Event**
+```json
+{"seq": 43, "t": 1764020050.2, "session": "7f3c9a1e-…", "type": "tool.started", "data": {…}}
+```
+`session` is `null` for host-wide events.
+
+## Event types and their `data`
+
+| type | data |
+|---|---|
+| `session.created` | `{"session": Session}` |
+| `session.state` | `{"state": "running", "error": null}`; `error` is StopFailure's type, e.g. `"rate_limit"` |
+| `session.moved` | `{"from": "a", "to": "b", "reason": "transfer"}`; `reason` is `transfer` or `limit` |
+| `message.user` | `{"text": "…", "promptId": "uuid or null"}` |
+| `message.assistant` | `{"text": "…"}`, Claude's final reply for the turn |
+| `tool.started` | `{"toolUseId": "toolu_…", "tool": "Bash", "summary": "npm test"}` |
+| `tool.finished` | `{"toolUseId": "toolu_…", "tool": "Bash", "ok": true, "error": null}` |
+| `request.opened` | `{"request": Request}` |
+| `request.answered` | `{"id": "…", "behavior": "allow", "answers": null}` |
+| `prompt.status` | `{"id": "uuid", "status": "queued"}`; `status` is `queued`, `sent`, `delivered` or `failed` |
+| `plan.usage` | `{"plan": "a", "usage": {…as in Plan…}}` |
+| `plan.status` | `{"plan": Plan}` |
+| `transfer` | `{"id": "…", "target": "b", "phase": "started", "reason": "button"}`; `phase` is `started`, `done` or `failed`, and `reason` is `button` or `limit` |
+| `notice` | `{"text": "Moved to Plan B · A resets 3:40 PM", "level": "info"}`; `level` is `info` or `warn` |
+
+The `summary` in `tool.started` comes from the tool's input:
+- `Bash`: `command`, first line, at most 120 characters.
+- `Read`, `Write`, `Edit`, `MultiEdit` and `NotebookEdit`: the file path.
+- `Glob` and `Grep`: `pattern`.
+- `WebFetch`: `url`.
+- Other tools: an empty string.
+
+## Routes
+
+| Method and path | Body | Response |
+|---|---|---|
+| `GET /v1/state` | | `{"plans": [Plan], "sessions": [Session], "requests": [Request], "settings": {"autoTransfer": true}, "lastSeq": 42, "host": {"version": "1", "claudeVersion": "2.1.330"}}` |
+| `GET /v1/events` | `Last-Event-ID: 42` header or `?after=42` | `text/event-stream`, described below |
+| `GET /v1/sessions/{id}/timeline?before=SEQ&limit=200` | | `{"events": [Event], "more": false}`, oldest first |
+| `POST /v1/sessions` | `{"cwd": "…", "plan": null, "model": null, "permissionMode": null}` | `201 {"session": Session}` |
+| `POST /v1/sessions/{id}/prompts` | `{"id": "uuid", "text": "…"}` | `202 {"id": "uuid", "status": "queued"}`; the same `id` again returns the existing status |
+| `POST /v1/sessions/{id}/interrupt` | `{}` | `202 {}` |
+| `GET /v1/sessions/{id}/terminal` | | `{"text": "…"}`, the pane's last 200 lines |
+| `POST /v1/transfer` | `{"plan": "b"}` | `202 {"transfer": {"id": "…", "target": "b", "phase": "started"}}` |
+| `POST /v1/requests/{id}` | `{"behavior": "allow"}`, `{"behavior": "deny", "message": "…"}` or `{"answers": ["Red"]}` | `200 {"id": "…", "status": "answered"}`, or `409` when the request isn't open |
+| `POST /v1/plans` | `{"id": "c", "label": "work"}` | `201 {"plan": Plan, "signin": {"url": "https://…"}}` |
+| `POST /v1/plans/{id}/code` | `{"code": "…"}` | `200 {"plan": Plan}` |
+| `POST /v1/settings` | `{"autoTransfer": false}` | `200 {"settings": {"autoTransfer": false}}` |
+| `GET /v1/projects` | | `{"root": "/Users/charles/Developer", "projects": [{"name": "relay", "path": "/Users/charles/Developer/relay"}]}` |
+| `GET /v1/doctor` | | `{"checks": [{"name": "Plan b signed in", "ok": false, "detail": "Run Add plan again"}]}` |
+
+## The event stream
+
+```
+id: 43
+event: tool.started
+data: {"seq":43,"t":1764020050.2,"session":"7f3c…","type":"tool.started","data":{…}}
+
+: ping
+
+```
+- The stream first sends every stored event after the client's `Last-Event-ID` (or `?after=`), in order, then new ones as they're stored.
+- A comment line `: ping` goes out every 15 seconds. A client that hears nothing for 45 seconds reconnects.
+- Each event goes out exactly once per connection. On reconnect, the client sends the last `id` it handled.
