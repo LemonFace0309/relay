@@ -29,7 +29,8 @@ class HostConfig:
                  socket: Optional[str] = None, api_port: int = DEFAULT_PORT, claude_bin: Optional[str] = None,
                  tmux_bin: Optional[str] = None, projects_root: Optional[Path] = None,
                  hold_seconds: float = HOLD_SECONDS, heartbeat: float = HEARTBEAT_SECONDS,
-                 poll_interval: float = POLL_SECONDS, python: str = PYTHON):
+                 poll_interval: float = POLL_SECONDS, python: str = PYTHON,
+                 launch_agents: Optional[Path] = None):
         self.root = Path(root) if root is not None else None
         if self.root is None and (host is None or store_root is None or shared_home is None):
             raise ValueError("HostConfig needs a root, or host, store_root and shared_home")
@@ -53,6 +54,8 @@ class HostConfig:
         self.heartbeat = float(heartbeat)
         self.poll_interval = float(poll_interval)
         self.python = python
+        self.launch_agents = (Path(launch_agents) if launch_agents is not None
+                              else Path.home() / "Library" / "LaunchAgents")
         self.repo = REPO
         self.hook_script = REPO / "Host" / "hook.py"
 

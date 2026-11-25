@@ -1,0 +1,226 @@
+"""python3 -m Host <command>: Relay Host from a terminal on the mini.
+
+Commands work on the host's store and tmux server directly, so they work with the daemon up or down. Run them in
+the mini's GUI session (Terminal, or Screen Sharing): a command that has to start the tmux server would otherwise
+start it in an SSH login, where Claude Code can't reliably reach the Keychain. Once the LaunchAgent runs, tmux is
+already up and `attach`, `ls` and `doctor` are fine over SSH.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import secrets
+import sys
+import time
+from typing import Optional
+import uuid
+
+from Host import HostError, launchagent
+from Host.config import HostConfig, load
+from Host.db import session_object
+
+USAGE = """usage: python3 -m Host <command>
+
+  serve                          run the host (the LaunchAgent runs this)
+  plans                          list the plans, their sign-in and usage
+  plans add <id> <label>         add a plan: one Claude subscription
+  plans login <id>               sign a plan in: open the link it prints, then paste the code here
+  new <folder> [--plan P] [--model M] [--permission-mode default|acceptEdits|plan]
+                                 start a session in a project folder
+  ls                             list the sessions and their states
+  attach <id>                    open a session's terminal (tmux: detach with Ctrl-b d)
+  resume <id>                    start a stopped session again
+  transfer <plan>                move every session to another plan
+  pair <device>                  pair a screen and print its token
+  doctor                         check the host's health
+  install                        install and start the LaunchAgent (on the mini)
+"""
+
+
+def _app(cfg: HostConfig):
+    from Host.daemon import HostApp
+    return HostApp(cfg)
+
+
+def _usage(limits) -> str:
+    if not isinstance(limits, dict):
+        return "-"
+    parts = []
+    for key, name in (("fiveHour", "5h"), ("sevenDay", "7d")):
+        window = limits.get(key)
+        parts.append(f"{name} {window['usedPercentage']:.0f}%" if isinstance(window, dict) else f"{name} ?")
+    return " · ".join(parts)
+
+
+def _session(app, prefix: str) -> dict:
+    rows = [r for r in app.db.rows("sessions", "archived = 0") if r["id"].startswith(prefix)] if prefix else []
+    if not rows:
+        raise HostError(f"No session starts with {prefix!r}. See them with: python3 -m Host ls", 404)
+    if len(rows) > 1:
+        raise HostError(f"More than one session starts with {prefix!r}. Use more of the ID.", 409)
+    return rows[0]
+
+
+def serve(cfg, args, out, stdin) -> int:
+    from Host import daemon
+    return daemon.run(cfg)
+
+
+def plans(cfg, args, out, stdin) -> int:
+    app = _app(cfg)
+    if not args:
+        rows = app.plans.list(refresh=True)
+        if not rows:
+            out.write("No plans yet. Add one with: python3 -m Host plans add <id> <label>\n")
+            return 0
+        for row in rows:
+            plan = app.plans.plan_object(app.plans.get(row["id"]))
+            who = plan["emailMasked"] or "-"
+            out.write(f"{'*' if row['current'] else ' '} {row['id']:<10} {row['label'] or '':<20} "
+                      f"{plan['status']:<11} {who:<24} {_usage(row['usage'])}\n")
+        return 0
+    if args[0] == "add" and len(args) >= 2:
+        path = app.plans.add(args[1], " ".join(args[2:]) or args[1])
+        out.write(f"Added plan {args[1]} at {path}\nSign it in with: python3 -m Host plans login {args[1]}\n")
+        return 0
+    if args[0] == "login" and len(args) == 2:
+        plan_id = args[1]
+        url = app.plans.signin_start(plan_id)
+        out.write(f"Open this link on any device and sign in to the Claude account for plan {plan_id}:\n\n"
+                  f"  {url}\n\n"
+                  "If the page shows a code, paste it here and press Return. "
+                  "If it says you're signed in, just press Return.\n> ")
+        out.flush()
+        code = stdin.readline().strip()
+        status = app.plans.signin_code(plan_id, code) if code else app.plans.signin_status(plan_id)
+        if status["signedIn"]:
+            plan = status["plan"]
+            out.write(f"Plan {plan_id} is signed in as {plan['emailMasked']} ({plan['subscription']}).\n")
+            return 0
+        out.write(f"Plan {plan_id} isn't signed in yet.\n" + (f"{status['screen']}\n" if status["screen"] else ""))
+        return 1
+    out.write(USAGE)
+    return 2
+
+
+def new(cfg, args, out, stdin) -> int:
+    parser = argparse.ArgumentParser(prog="python3 -m Host new")
+    parser.add_argument("folder")
+    parser.add_argument("--plan")
+    parser.add_argument("--model")
+    parser.add_argument("--permission-mode", dest="permission_mode")
+    parsed = parser.parse_args(args)
+    app = _app(cfg)
+    sid = app.sessions.create(Path(parsed.folder).expanduser(), parsed.plan, parsed.model, parsed.permission_mode)
+    row = app.db.get("sessions", sid)
+    out.write(f"Started a session in {session_object(row)['project']} on plan {row['plan']}: {sid}\n")
+    return 0
+
+
+def ls(cfg, args, out, stdin) -> int:
+    app = _app(cfg)
+    rows = [session_object(r) for r in app.db.rows("sessions", "archived = 0", order="created")]
+    if not rows:
+        out.write("No sessions yet. Start one with: python3 -m Host new <folder>\n")
+        return 0
+    width = max(len(r["id"]) for r in rows)
+    out.write(f"{'ID':<{width}}  {'STATE':<10} {'PLAN':<8} {'PROJECT':<16} TITLE\n")
+    for r in rows:
+        out.write(f"{r['id']:<{width}}  {r['state'] or '-':<10} {r['plan'] or '-':<8} {r['project'] or '-':<16} "
+                  f"{r['title'] or '-'}\n")
+    return 0
+
+
+def attach(cfg, args, out, stdin) -> int:
+    if len(args) != 1:
+        out.write("usage: python3 -m Host attach <id>\n")
+        return 2
+    app = _app(cfg)
+    row = _session(app, args[0])
+    if app.tmux.window(row["id"]) is None:
+        out.write(f"This session is {row['state']} with no terminal. Start it with: "
+                  f"python3 -m Host resume {row['id'][:8]}\n")
+        return 1
+    argv = [cfg.tmux_bin, "-L", cfg.socket, "attach-session", "-t", f"{cfg.tmux_session}:{row['id']}"]
+    out.flush()
+    os.execvp(argv[0], argv)
+    return 0
+
+
+def resume(cfg, args, out, stdin) -> int:
+    if len(args) != 1:
+        out.write("usage: python3 -m Host resume <id>\n")
+        return 2
+    app = _app(cfg)
+    row = _session(app, args[0])
+    app.sessions.resume(row["id"])
+    out.write(f"Started {row['id']} again on plan {app.db.get('sessions', row['id'])['plan']}.\n")
+    return 0
+
+
+def transfer(cfg, args, out, stdin) -> int:
+    if len(args) != 1:
+        out.write("usage: python3 -m Host transfer <plan>\n")
+        return 2
+    app = _app(cfg)
+    before = app.db.last_seq()
+    result = app.transfer.run(args[0], "button")
+    notices = [e["data"]["text"] for e in app.db.events_after(before, 100000)
+               if e["type"] == "notice" and e["session"] is None]
+    if notices:
+        out.write(notices[-1] + "\n")
+    out.write(f"{len(result['moved'])} session(s) moved, {len(result['failed'])} couldn't move.\n")
+    return 0 if result["phase"] == "done" else 1
+
+
+def pair(cfg, args, out, stdin) -> int:
+    name = " ".join(args).strip()
+    if not name or len(name) > 60:
+        out.write("usage: python3 -m Host pair <device name>\n")
+        return 2
+    app = _app(cfg)
+    token = secrets.token_urlsafe(32)
+    app.db.upsert("devices", {"id": str(uuid.uuid4()), "name": name, "created": time.time(), "last_seen": None,
+                              "token_hash": hashlib.sha256(token.encode()).hexdigest()})
+    out.write(f"Paired {name}. Its token, shown only this once:\n\n    {token}\n\n"
+              "In Relay for Mac, enter the host's address and this token.\n")
+    return 0
+
+
+def doctor(cfg, args, out, stdin) -> int:
+    from Host.daemon import doctor as checks
+    results = checks(_app(cfg))
+    for check in results:
+        out.write(f"{'ok' if check['ok'] else 'FAIL':<4} {check['name']} · {check['detail']}\n")
+    return 0 if all(c["ok"] for c in results) else 1
+
+
+def install(cfg, args, out, stdin) -> int:
+    path = launchagent.install(cfg)
+    out.write(f"Installed and started {path}\n"
+              f"Logs: {cfg.logs / 'host.log'}\n"
+              f"Publish the API to your tailnet: tailscale serve --bg --https=443 http://127.0.0.1:{cfg.api_port}\n")
+    return 0
+
+
+COMMANDS = {"serve": serve, "plans": plans, "new": new, "ls": ls, "attach": attach, "resume": resume,
+            "transfer": transfer, "pair": pair, "doctor": doctor, "install": install}
+
+
+def main(argv: list, cfg: Optional[HostConfig] = None, out=None, stdin=None) -> int:
+    out = out or sys.stdout
+    stdin = stdin or sys.stdin
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        out.write(USAGE)
+        return 0 if argv else 2
+    handler = COMMANDS.get(argv[0])
+    if handler is None:
+        out.write(f"Unknown command: {argv[0]}\n\n{USAGE}")
+        return 2
+    try:
+        return handler(cfg or load(), argv[1:], out, stdin)
+    except HostError as error:
+        out.write(f"{error}\n")
+        return 1

@@ -240,14 +240,15 @@ class Transfer:
             return None
 
     def check(self) -> Optional[dict]:
-        """The daemon's periodic look: the current plan is limited or signed out and another plan has room."""
+        """The daemon's periodic look: the current plan is limited and another plan has room. A plan that only looks
+        signed out isn't moved from here, because a slow `claude auth status` looks the same; a real sign-in failure
+        arrives as a StopFailure and moves everything through on_limit."""
         current = self.plans.current()
         row = self.plans.get(current) if current else None
         if row is None:
             return None
-        status = self.plans.status(row)
-        if status in ("limited", "signed_out"):
-            return self.on_limit(current, "usage" if status == "limited" else "signed_out")
+        if self.plans.status(row) == "limited":
+            return self.on_limit(current, "usage")
         if self.db.setting("waiting_notice") is not None:
             self.db.set_setting("waiting_notice", None)
         return None

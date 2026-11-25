@@ -174,7 +174,8 @@ def make_host(test, **overrides) -> HostConfig:
     test.addCleanup(shutil.rmtree, tmp, True)
     fake = write_fake_claude(tmp / "bin")
     socket = f"relay-host-test-{os.getpid()}-{next(_counter)}"
-    fields = dict(socket=socket, claude_bin=str(fake), projects_root=tmp / "projects")
+    fields = dict(socket=socket, claude_bin=str(fake), projects_root=tmp / "projects",
+                  launch_agents=tmp / "LaunchAgents")
     fields.update(overrides)
     cfg = HostConfig(tmp / "root", **fields).ensure()
     cfg.test_tmp = tmp
