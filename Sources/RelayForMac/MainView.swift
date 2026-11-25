@@ -30,8 +30,7 @@ struct SessionsView: View {
 
     var body: some View {
         NavigationSplitView {
-            SidebarView(store: store, selection: $model.selection,
-                        newSession: { model.showsNewSession = true }, addPlan: { model.showsAddPlan = true })
+            SidebarView(store: store, selection: $model.selection, addPlan: { model.showsAddPlan = true })
                 .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 360)
                 .toolbar {
                     ToolbarItem {

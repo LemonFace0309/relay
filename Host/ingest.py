@@ -46,6 +46,10 @@ def normalize(text: str) -> str:
     return text.replace("\r\n", "\n").strip()
 
 
+# Claude Code's notifications that say what Relay's screens show by themselves.
+SHOWN_ELSEWHERE = {"permission_prompt", "idle_prompt"}
+
+
 def summary(tool, tool_input) -> str:
     """tool.started's summary, from the tool's input, as the API contract lists it."""
     if not isinstance(tool_input, dict):
@@ -308,6 +312,9 @@ class Ingest:
         self._on_PostToolUse(s, data, t, record, plan, ok=False)
 
     def _on_Notification(self, s, data, t, record, plan):
+        # A screen already shows these two: the open request, and the session gone idle.
+        if data.get("notification_type") in SHOWN_ELSEWHERE:
+            return
         if data.get("message"):
             self.db.add_event(s["id"], "notice", {"text": str(data["message"])[:500], "level": "info"})
 

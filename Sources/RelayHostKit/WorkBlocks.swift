@@ -46,11 +46,26 @@ public enum TimelineBlock: Identifiable, Hashable, Sendable {
                     add(WorkStep(id: item.id, tool: tool))
                 }
             case .request(let card) where card.isOpen:
+                // Claude Code starts the tool before it asks. While the question is open, the request stands for
+                // that step, so the step leaves the work rather than reading as running.
+                if let last = work?.steps.last, last.permission == nil, let tool = last.tool, tool.finished == nil,
+                   WorkStep.same(tool, card.request) {
+                    work?.steps.removeLast()
+                    if work?.steps.isEmpty == true { work = nil }
+                }
                 close(with: .request(card))
             case .request(let card) where card.request.kind == .question || card.request.kind == .plan:
                 close(with: .decision(card))
             case .request(let card):
-                add(WorkStep(id: item.id, permission: card))
+                // Answered after its tool started: the answer joins that step.
+                if let index = work?.steps.lastIndex(where: { step in
+                    step.permission == nil && step.tool.map { WorkStep.same($0, card.request) } == true
+                }) {
+                    work?.steps[index].permission = card
+                    if card.answer?.behavior != "allow" { work?.steps[index].tool?.isRunning = false }
+                } else {
+                    add(WorkStep(id: item.id, permission: card))
+                }
             case .prompt(let prompt):
                 close(with: .prompt(prompt))
             case .reply(let reply):
@@ -75,10 +90,12 @@ public struct WorkBlock: Hashable, Sendable {
     public var declined: Int { steps.count(where: \.declined) }
 
     /// The time Claude's steps spent running, once every step has finished. Steps that ran side by side count
-    /// once, and a wait for your answer between two steps doesn't count at all.
+    /// once, and a wait for your answer doesn't count at all: Claude Code starts a tool before it asks, so a step
+    /// that asked counts from the answer.
     public var duration: Double? {
         let spans = steps.compactMap { step -> (start: Double, end: Double)? in
-            guard let start = step.tool?.started, let end = step.tool?.finished, end >= start else { return nil }
+            guard var start = step.tool?.started, let end = step.tool?.finished, end >= start else { return nil }
+            if let answered = step.permission?.answeredAt, answered > start, answered <= end { start = answered }
             return (start, end)
         }
         guard !isRunning, !spans.isEmpty else { return nil }
@@ -99,7 +116,7 @@ public struct WorkBlock: Hashable, Sendable {
     /// "Read 2 files and ran bun test". A single kind of step names its file or command; three kinds or more
     /// only count.
     public func summary(in cwd: String) -> String {
-        let tools = steps.compactMap(\.tool)
+        let tools = steps.filter { !$0.declined }.compactMap(\.tool)
         guard !tools.isEmpty else {
             let request = steps.first?.permission?.request
             let kind = StepKind(request?.tool ?? "")
@@ -135,10 +152,14 @@ public struct WorkStep: Identifiable, Hashable, Sendable {
         self.permission = permission
     }
 
-    public var declined: Bool { tool == nil && permission?.answer?.behavior == "deny" }
+    /// You said no, so the step never ran, whether or not its tool had started.
+    public var declined: Bool { permission?.answer?.behavior == "deny" }
 
     /// "Ran" and "bun test": what the step did, and to what.
     public func line(in cwd: String) -> (action: String, subject: String) {
+        if declined {
+            return ("Declined", PathText.shorten(permission?.request.subject ?? tool?.summary ?? "", in: cwd))
+        }
         if let tool {
             let kind = StepKind(tool.tool)
             return (kind.done(tool), kind.subject(tool, in: cwd))
@@ -153,9 +174,16 @@ public struct WorkStep: Identifiable, Hashable, Sendable {
 
     /// An allowed permission still waiting for the tool it allowed.
     func awaits(_ tool: ToolItem) -> Bool {
-        guard self.tool == nil, let permission, permission.answer?.behavior == "allow",
-              permission.request.tool == tool.tool else { return false }
-        return tool.summary.isEmpty || permission.request.subject == tool.summary
+        guard self.tool == nil, let permission, permission.answer?.behavior == "allow" else { return false }
+        return Self.same(tool, permission.request)
+    }
+
+    /// Whether a tool step and a permission are one action: the same tool, and the step's summary is how the host
+    /// shortens what the request will touch (a command's first line, cut at 120 characters).
+    static func same(_ tool: ToolItem, _ request: Request) -> Bool {
+        guard request.tool == tool.tool else { return false }
+        let subject = request.subject.trimmingCharacters(in: .whitespacesAndNewlines)
+        return tool.summary.isEmpty || subject.hasPrefix(tool.summary)
     }
 }
 
@@ -282,18 +310,20 @@ private enum StepKind: Hashable {
 
     func progress(_ tool: ToolItem, in cwd: String) -> String {
         let subject = WorkText.clip(subject(tool, in: cwd))
-        return switch self {
-        case .read: "Reading \(subject)…"
-        case .edit: "Editing \(subject)…"
-        case .write: "Writing \(subject)…"
-        case .run: "Running \(subject)…"
-        case .search: "Searching for \(subject)…"
-        case .webFetch: "Fetching \(WorkText.host(tool.summary))…"
-        case .webSearch: "Searching the web…"
-        case .agent: "Running an agent…"
-        case .todo: "Updating the to-do list…"
-        case .other(let name): "Using \(WorkText.toolName(name))…"
+        let line = switch self {
+        case .read: "Reading \(subject)"
+        case .edit: "Editing \(subject)"
+        case .write: "Writing \(subject)"
+        case .run: "Running \(subject)"
+        case .search: "Searching for \(subject)"
+        case .webFetch: "Fetching \(WorkText.host(tool.summary))"
+        case .webSearch: "Searching the web"
+        case .agent: "Running an agent"
+        case .todo: "Updating the to-do list"
+        case .other(let name): "Using \(WorkText.toolName(name))"
         }
+        // A subject cut short already ends in an ellipsis.
+        return line.hasSuffix("…") ? line : line + "…"
     }
 
     /// "read src/cart.ts" for one named thing, "read a file" or "read 2 files" otherwise.

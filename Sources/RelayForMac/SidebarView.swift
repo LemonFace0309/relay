@@ -6,7 +6,6 @@ import SwiftUI
 struct SidebarView: View {
     let store: HostStore
     @Binding var selection: String?
-    let newSession: () -> Void
     let addPlan: () -> Void
 
     var body: some View {
@@ -34,15 +33,10 @@ struct SidebarView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             PlanFooter(store: store, addPlan: addPlan)
         }
+        // With no sessions, the main pane invites the first one; the sidebar stays quiet.
         .overlay {
             if !store.isLoaded {
                 ProgressView().controlSize(.small)
-            } else if store.sessions.isEmpty {
-                VStack(spacing: 10) {
-                    Text("No sessions yet").font(Theme.control).foregroundStyle(Theme.secondary)
-                    Button("New Session", action: newSession)
-                        .buttonStyle(PillButtonStyle())
-                }
             }
         }
     }

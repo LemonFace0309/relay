@@ -85,7 +85,8 @@ private struct TimelineList: View {
             }
             .defaultScrollAnchor(.bottom)
             .overlay {
-                if blocks.isEmpty, store.history(for: session.id).loaded {
+                // While Claude starts, the Thinking line says so; "ready" waits until it is.
+                if blocks.isEmpty, store.history(for: session.id).loaded, !active {
                     EmptyTimeline(session: session)
                 }
             }

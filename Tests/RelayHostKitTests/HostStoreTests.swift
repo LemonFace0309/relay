@@ -121,6 +121,17 @@ private func offlineStore(outbox: URL? = nil) -> (HostStore, MockTransport) {
     #expect(after.last?.isRunning == false)
 }
 
+@Test @MainActor func anAnswerRecordsWhenItCame() {
+    let (store, _) = offlineStore()
+    store.load(state(sessions: [session("s1", state: .needsYou)]))
+    store.apply([
+        event(43, "request.opened", "{\"request\": \(permission())}"),
+        event(50, "request.answered", #"{"id": "s1-toolu_01", "behavior": "allow", "answers": null}"#)
+    ])
+    let cards = store.timeline(for: "s1").compactMap { if case .request(let card) = $0 { card } else { nil } }
+    #expect(cards.first?.answeredAt == 1764020050)
+}
+
 @Test @MainActor func aTransferLineTakesTheNoticeThatFollowsIt() {
     let (store, _) = offlineStore()
     store.load(state())

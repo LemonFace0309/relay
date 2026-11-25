@@ -77,8 +77,8 @@ class IngestTests(unittest.TestCase):
             ("tool.finished", {"toolUseId": "toolu_01J2taVBbbYdByw4pgUc7ZYQ", "tool": "Bash", "ok": True,
                                "error": None}),
             ("message.assistant", {"text": "DONE"})])
-        self.assertEqual([e["data"] for e in self.events(C2, ("notice",))],
-                         [{"text": "Claude needs your permission", "level": "info"}])
+        # Claude Code's "needs your permission" notification is the open request, which screens already show.
+        self.assertEqual(self.events(C2, ("notice",)), [])
         # The rest of the session: the question tool has no summary.
         self.spool(records[first_stop + 1:])
         self.ingest.poll()
@@ -217,6 +217,17 @@ class IngestTests(unittest.TestCase):
         self.spool([{"t": t + 4, "event": "statusline", "data": {"session_id": C2, "rate_limits": full}}])
         self.ingest.poll()
         self.assertEqual(self.limits[-1][:2], ("a", "usage"))
+
+    def test_notifications_relay_already_shows_are_not_notices(self):
+        # Claude Code tells the terminal it needs permission or is waiting; the request and the idle state say so.
+        self.spool([self.record("Notification", 10.0, message="Claude needs your permission",
+                                notification_type="permission_prompt"),
+                    self.record("Notification", 11.0, message="Claude is waiting for your input",
+                                notification_type="idle_prompt"),
+                    self.record("Notification", 12.0, message="Claude Code needs your attention",
+                                notification_type="something_new")])
+        self.ingest.poll()
+        self.assertEqual([e["data"]["text"] for e in self.events(C2, ("notice",))], ["Claude Code needs your attention"])
 
     def test_poll_never_reads_a_line_twice(self):
         records = fixture(C2)

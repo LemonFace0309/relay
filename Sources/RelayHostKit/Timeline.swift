@@ -59,6 +59,8 @@ public struct RequestItem: Hashable, Sendable {
     public var request: Request
     public var isOpen: Bool
     public var answer: RequestAnswered?
+    /// When the answer reached the host, so a step that waited for it counts its time from there.
+    public var answeredAt: Double?
 }
 
 /// A thin line across the timeline: a transfer, a notice or a failed turn.
@@ -154,6 +156,7 @@ enum TimelineBuilder {
             case .requestAnswered(let answer):
                 if let index = cards[answer.id], case .request(var card) = items[index] {
                     card.answer = answer
+                    card.answeredAt = event.t
                     card.isOpen = false
                     items[index] = .request(card)
                 }

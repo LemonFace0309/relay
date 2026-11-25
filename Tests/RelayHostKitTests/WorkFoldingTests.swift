@@ -16,11 +16,13 @@ private func read(_ id: String) -> TimelineItem { tool(id, "Read", gleam + "/src
 private func edit(_ id: String, _ file: String) -> TimelineItem { tool(id, "Edit", gleam + "/src/\(file).ts") }
 private func bash(_ id: String, _ command: String) -> TimelineItem { tool(id, "Bash", command) }
 
-private func permission(_ id: String, command: String, open: Bool = false, behavior: String? = "allow") -> TimelineItem {
+private func permission(_ id: String, command: String, open: Bool = false, behavior: String? = "allow",
+                        answeredAt: Double? = nil) -> TimelineItem {
     let request = Request(id: id, session: "s", kind: .permission, tool: "Bash", input: .object(["command": .string(command)]),
                           status: open ? .open : .answered, opened: 0)
     return .request(RequestItem(request: request, isOpen: open,
-                                answer: open || behavior == nil ? nil : RequestAnswered(id: id, behavior: behavior, answers: nil)))
+                                answer: open || behavior == nil ? nil : RequestAnswered(id: id, behavior: behavior, answers: nil),
+                                answeredAt: answeredAt))
 }
 
 private func question(_ id: String, open: Bool) -> TimelineItem {
@@ -177,4 +179,53 @@ private func summary(_ items: [TimelineItem]) -> String? {
     #expect(subject(["command": .string("git push"), "description": .string("Push it")]) == "git push")
     #expect(subject(["file_path": .string("/tmp/a.ts")]) == "/tmp/a.ts")
     #expect(subject(["url": .string("https://example.com")]) == "https://example.com")
+}
+
+// MARK: As real Claude Code reports it: the tool starts before Claude asks
+
+@Test func aStepWaitingForPermissionShowsOnlyAsItsRequest() {
+    let command = "printf 'there\\n' >> notes.txt && od -c notes.txt"
+    let blocks = TimelineBlock.fold([read("a"), tool("2", "Bash", command, running: true),
+                                     permission("q", command: command, open: true)])
+    #expect(blocks.map(\.id) == ["tool-a", "request-q"])
+    guard case .work(let work) = blocks[0] else { Issue.record("expected the work before the request"); return }
+    #expect(work.steps.map(\.id) == ["tool-a"])
+    #expect(TimelineBlock.fold([tool("2", "Bash", command, running: true),
+                                permission("q", command: command, open: true)]).map(\.id) == ["request-q"])
+}
+
+@Test func aPermissionAnsweredAfterItsToolStartedJoinsThatStep() {
+    let block = work([bash("1", "bun test"), bash("2", "git push origin fix/coupon"),
+                      permission("q", command: "git push origin fix/coupon")])
+    #expect(block?.steps.map(\.id) == ["tool-1", "tool-2"])
+    #expect(block?.steps.last?.permission?.answer?.behavior == "allow")
+}
+
+@Test func theHostsShortSummaryStillMatchesTheFullCommand() {
+    // The host summarises a command as its first line, cut at 120 characters.
+    let command = "git commit -m \"Fix the coupon\" \\\n  --author=\"Claude\""
+    let block = work([bash("1", "git commit -m \"Fix the coupon\" \\"), permission("q", command: command)])
+    #expect(block?.steps.count == 1)
+}
+
+@Test func aDeclinedStepIsNeverRunning() {
+    let block = work([tool("1", "Bash", "git push", running: true), permission("q", command: "git push", behavior: "deny")])
+    #expect(block?.steps.count == 1)
+    #expect(block?.isRunning == false)
+    #expect(block?.declined == 1)
+    #expect(block?.steps.first?.line(in: gleam).action == "Declined")
+}
+
+@Test func aLongCommandsLiveLineEndsInOneEllipsis() {
+    let line = work([tool("1", "Bash", "printf 'there\\n' >> notes.txt && od -c notes.txt", running: true)])?
+        .liveLine(in: gleam) ?? ""
+    #expect(line.hasPrefix("Running printf"))
+    #expect(line.hasSuffix("…"))
+    #expect(!line.contains("……"))
+}
+
+@Test func aStepThatWaitedForYourAnswerCountsFromTheAnswer() {
+    // Claude Code starts the tool, asks, and runs it once you answer: only the run counts.
+    let block = work([tool("1", "Bash", "git push", from: 10, to: 41), permission("q", command: "git push", answeredAt: 40)])
+    #expect(abs((block?.duration ?? 0) - 1.0) < 0.001)
 }
