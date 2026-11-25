@@ -17,7 +17,7 @@ import time
 
 from Host import history
 from Host.config import HostConfig
-from Host.db import HostDB, session_object
+from Host.db import HostDB, session_object, update_session
 from Host.plans import Plans
 
 log = logging.getLogger("relay.host")
@@ -33,6 +33,7 @@ class Importer:
         self.cfg = cfg
         self.plans = plans
         self._empty: dict = {}   # records with nothing typed, by path, at the size and age they had
+        self._seen: dict = {}    # listed records, by path, at the size and age last read
 
     def scan(self) -> list:
         """Add every settled conversation in the Claude home that isn't a session yet. Returns their IDs."""
@@ -43,6 +44,9 @@ class Importer:
         known = {row["id"] for row in rows} | {row.get("transcript") for row in rows if row.get("transcript")}
         added = []
         now = time.time()
+        for row in rows:
+            if row.get("imported") and row.get("history_until") is None and row.get("transcript"):
+                self._follow(row, now)
         for path in sorted(root.glob("*/*.jsonl")):
             sid = path.stem
             if sid in known or str(path) in known or not CONVERSATION.match(sid):
@@ -62,10 +66,30 @@ class Importer:
                 self._empty[path] = (stat.st_mtime_ns, stat.st_size)
                 continue
             if self._add(sid, path, found, stat.st_mtime):
+                self._seen[path] = (stat.st_mtime_ns, stat.st_size)
                 added.append(sid)
         if added:
             log.info("import: listed %d conversation%s from the Claude home", len(added), "" if len(added) == 1 else "s")
         return added
+
+    def _follow(self, row: dict, now: float) -> None:
+        """A listed conversation Relay hasn't run yet may go on elsewhere: keep its title and last activity with
+        its record once the record settles."""
+        path = Path(row["transcript"])
+        try:
+            stat = path.stat()
+        except OSError:
+            return
+        key = (stat.st_mtime_ns, stat.st_size)
+        if self._seen.get(path) == key or now - stat.st_mtime < self.settle:
+            return
+        self._seen[path] = key
+        try:
+            found = history.summary(path)
+        except OSError:
+            return
+        update_session(self.db, row["id"], title=found.title or row.get("title"),
+                       updated=found.updated or row.get("updated"))
 
     def _add(self, sid: str, path: Path, found: history.Conversation, mtime: float) -> bool:
         with self.db.transaction():

@@ -30,7 +30,7 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        .bottomBar {
             PlanFooter(store: store, addPlan: addPlan)
         }
         // With no sessions, the main pane invites the first one; the sidebar stays quiet.

@@ -33,6 +33,17 @@ extension View {
         }
     }
 
+    /// A bar pinned to the bottom of a scroll view. On macOS 26 rows that scroll under it get the system's soft edge
+    /// blur; before that, the bar draws its own background so they can't show through.
+    @ViewBuilder
+    func bottomBar<Bar: View>(@ViewBuilder _ bar: () -> Bar) -> some View {
+        if #available(macOS 26, *) {
+            safeAreaBar(edge: .bottom, spacing: 0, content: bar)
+        } else {
+            safeAreaInset(edge: .bottom, spacing: 0) { bar().background(.bar) }
+        }
+    }
+
     /// Centres a mark on the cap height of `size`-point text it sits beside on a first-baseline row.
     func centeredOnCapHeight(of size: CGFloat) -> some View {
         alignmentGuide(.firstTextBaseline) { $0.height / 2 + size * 0.35 }

@@ -125,6 +125,29 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual(events[4]["data"], {"toolUseId": "t2", "tool": "Bash", "ok": False,
                                              "error": "Exit code 1\n1 test failed"})
 
+    def test_wrapped_requests_read_as_what_was_asked(self):
+        path = self.write(
+            user('<current_message from="Charles">Draft the launch email</current_message>'),
+            user('<thread_history>\nCharles: earlier</thread_history>\n<current_message from="Charles">Next step?'
+                 '</current_message>'),
+            user("<system-reminder>\nThe date is 2026-11-25.\n</system-reminder>\nFix the build"),
+            user("<system-reminder>\nOnly context, nothing asked.\n</system-reminder>"),
+            user('<scheduled-task name="nightly-reel-digest">\nSummarise yesterday\'s reels.\n</scheduled-task>'),
+            user("<task-notification>\n<task-id>b1</task-id>\n<summary>Done</summary>\n</task-notification>"),
+            user('Compare these:\n<pasted_content id="1">\nfirst\n</pasted_content id="1">\nand\n'
+                 '<pasted_content id="2">\nsecond\n</pasted_content id="2">'))
+        conversation = history.read(path)
+        self.assertEqual([e["data"]["text"] for e in conversation.events],
+                         ["Draft the launch email", "Next step?", "Fix the build", "Summarise yesterday's reels.",
+                          "Compare these:\nfirst\nand\nsecond"])
+        self.assertEqual(conversation.title, "Draft the launch email")
+
+    def test_a_scheduled_task_is_titled_with_its_name(self):
+        path = self.write(user('<scheduled-task name="nightly-reel-digest">\n<id>42</id>\n</scheduled-task>'))
+        conversation = history.read(path)
+        self.assertEqual(conversation.title, "Nightly reel digest")
+        self.assertEqual(history.summary(path).title, "Nightly reel digest")
+
     def test_numbers_stay_put_as_the_record_grows(self):
         path = self.write(user("One"), assistant({"type": "text", "text": "First reply"}))
         before = [(e["seq"], e["type"]) for e in history.read(path).events]
@@ -209,6 +232,26 @@ class ImportTests(unittest.TestCase):
         # Parked with no program: the reaper leaves it be.
         self.sessions.reap()
         self.assertEqual(self.db.get("sessions", SID)["state"], "parked")
+
+    def test_a_listed_conversation_keeps_up_with_its_record(self):
+        self.importer.scan()
+        # It goes on in another Claude on the mini: a new title, a later turn.
+        later = json.dumps({"type": "ai-title", "aiTitle": "Notes, three lines"}) + "\n" + json.dumps(
+            {**user("And a fourth"), "cwd": str(self.cwd), "timestamp": "2026-11-26T09:00:00.000Z"}) + "\n"
+        with self.record.open("a") as f:
+            f.write(later)
+        stamp = time.time() - 600
+        os.utime(self.record, (stamp, stamp))
+        self.assertEqual(self.importer.scan(), [])
+        row = self.db.get("sessions", SID)
+        self.assertEqual(row["title"], "Notes, three lines")
+        self.assertEqual(row["updated"], history.read(self.record).updated)
+        updates = [e["data"] for e in self.db.events_after(0, 10000) if e["type"] == "session.updated"]
+        self.assertEqual(updates[-1]["session"]["title"], "Notes, three lines")
+        # Unchanged since: nothing more to say.
+        self.importer.scan()
+        self.assertEqual(len([e for e in self.db.events_after(0, 10000) if e["type"] == "session.updated"]),
+                         len(updates))
 
     def test_relays_own_empty_and_still_changing_records_stay_out(self):
         own = self.sessions.create(self.cwd)
