@@ -1,0 +1,212 @@
+"""Test helpers for Relay Host: a fake `claude`, a throwaway host layout, and a private tmux server per test.
+
+The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid} to claude-calls.jsonl beside it.
+- `--version` prints 2.1.330.
+- `auth status --json` prints <plan>/fake-auth.json, or signed out.
+- `auth login --claudeai` prints a sign-in link, reads a code, and signs the plan in for "good-code".
+- Anything else is a session: it runs the overlay's hooks the way Claude Code does (SessionStart, then
+  UserPromptSubmit and Stop for each prompt pasted and submitted), and stays up until it's killed. fake-mode.json
+  beside it changes that: {"hold_turn": true} keeps each turn running until Escape, {"drop_prompts": true} loses
+  every prompt, {"ignore_term": true} ignores SIGTERM.
+"""
+from __future__ import annotations
+
+import itertools
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from Contracts.tmux_session import Tmux  # noqa: E402
+from Host.config import HostConfig  # noqa: E402
+
+FAKE_CLAUDE = r'''#!/usr/bin/python3
+import json, os, signal, subprocess, sys, time
+HERE = %(here)r
+LOG = os.path.join(HERE, "claude-calls.jsonl")
+MODE = os.path.join(HERE, "fake-mode.json")
+args = sys.argv[1:]
+config = os.environ.get("CLAUDE_CONFIG_DIR", "")
+
+
+def log(kind, **extra):
+    with open(LOG, "a") as f:
+        f.write(json.dumps(dict(kind=kind, argv=args, env=dict(os.environ), cwd=os.getcwd(), pid=os.getpid(),
+                                **extra)) + "\n")
+
+
+def mode():
+    try:
+        with open(MODE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+if args[:1] == ["--version"]:
+    print("2.1.330 (Claude Code)")
+    sys.exit(0)
+if args[:2] == ["auth", "status"]:
+    log("auth-status")
+    try:
+        with open(os.path.join(config, "fake-auth.json")) as f:
+            print(f.read())
+    except OSError:
+        print(json.dumps({"loggedIn": False}))
+    sys.exit(0)
+if args[:2] == ["auth", "login"]:
+    log("auth-login")
+    print("Opening your browser to sign in to your Claude account...", flush=True)
+    print("If it didn't open, visit: https://claude.ai/oauth/authorize?code=true&client_id=fake&state="
+          + os.path.basename(config), flush=True)
+    sys.stdout.write("Paste code here if prompted > ")
+    sys.stdout.flush()
+    code = sys.stdin.readline().strip()
+    log("auth-code", code=code)
+    if code != "good-code":
+        print("Invalid code.")
+        sys.exit(1)
+    with open(os.path.join(config, "fake-auth.json"), "w") as f:
+        json.dump({"loggedIn": True, "authMethod": "claude.ai", "email": "charles@example.com",
+                   "subscriptionType": "max", "loginExpiresAt": "2026-12-18T19:35:26.664Z"}, f)
+    print("Login successful.")
+    sys.exit(0)
+
+# A session.
+settings = json.load(open(args[args.index("--settings") + 1]))
+resume = "--resume" in args
+session = args[args.index("--resume" if resume else "--session-id") + 1]
+transcript = os.path.join(config, "projects", "fake-project", session + ".jsonl")
+os.makedirs(os.path.dirname(transcript), exist_ok=True)
+if mode().get("ignore_term"):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+
+
+def hook(name, **extra):
+    payload = dict(session_id=session, transcript_path=transcript, cwd=os.getcwd(), hook_event_name=name, **extra)
+    for group in settings.get("hooks", {}).get(name, []):
+        for h in group["hooks"]:
+            subprocess.run(h["command"], shell=True, input=json.dumps(payload), text=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+log("session", session=session)
+open(transcript, "a").close()
+hook("SessionStart", source="resume" if resume else "startup", model="claude-fake-1")
+
+import tty
+tty.setraw(0)
+os.write(1, b"\x1b[?2004h")  # bracketed paste, as Claude Code asks for
+draft, buf, running, turns = b"", b"", False, 0
+
+
+def submit(raw):
+    global running, turns
+    text = raw.decode("utf-8", "replace").replace("\r", "\n")
+    turns += 1
+    log("prompt", text=text)
+    with open(transcript, "a") as f:
+        f.write(json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n")
+    m = mode()
+    if m.get("drop_prompts"):
+        return
+    hook("UserPromptSubmit", prompt=text, prompt_id="fake-%%d" %% turns, permission_mode="default")
+    if m.get("hold_turn"):
+        running = True
+        return
+    hook("Stop", last_assistant_message="Echo: " + text[:60], stop_hook_active=False)
+
+
+while True:
+    try:
+        chunk = os.read(0, 65536)
+    except OSError:
+        break
+    if not chunk:
+        break
+    buf += chunk
+    while buf:
+        if buf.startswith(b"\x1b[200~"):
+            end = buf.find(b"\x1b[201~")
+            if end < 0:
+                break  # the rest of the paste is on its way
+            draft += buf[6:end]
+            buf = buf[end + 6:]
+        elif buf.startswith(b"\x1b"):
+            buf = buf[1:]
+            log("escape")
+            running = False  # an interrupt: Claude Code sends no Stop for it
+        elif buf[:1] in (b"\r", b"\n"):
+            buf = buf[1:]
+            if draft:
+                text, draft = draft, b""
+                submit(text)
+        else:
+            draft += buf[:1]
+            buf = buf[1:]
+'''
+
+_counter = itertools.count()
+
+
+def write_fake_claude(directory: Path) -> Path:
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "claude"
+    path.write_text(FAKE_CLAUDE % {"here": str(directory)})
+    path.chmod(0o755)
+    return path
+
+
+def make_host(test, **overrides) -> HostConfig:
+    """A host layout in a temp folder with the fake claude, and a tmux socket of its own that's killed afterwards."""
+    tmp = Path(tempfile.mkdtemp()).resolve()
+    test.addCleanup(shutil.rmtree, tmp, True)
+    fake = write_fake_claude(tmp / "bin")
+    socket = f"relay-host-test-{os.getpid()}-{next(_counter)}"
+    fields = dict(socket=socket, claude_bin=str(fake), projects_root=tmp / "projects")
+    fields.update(overrides)
+    cfg = HostConfig(tmp / "root", **fields).ensure()
+    cfg.test_tmp = tmp
+    cfg.fake_dir = fake.parent
+    test.addCleanup(lambda: Tmux(socket=socket, binary=cfg.tmux_bin).kill_server())
+    return cfg
+
+
+def calls(cfg: HostConfig, kind: str = None) -> list:
+    path = cfg.fake_dir / "claude-calls.jsonl"
+    if not path.exists():
+        return []
+    rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    return [r for r in rows if kind is None or r["kind"] == kind]
+
+
+def set_mode(cfg: HostConfig, **mode) -> None:
+    (cfg.fake_dir / "fake-mode.json").write_text(json.dumps(mode))
+
+
+def sign_in(cfg: HostConfig, plan_id: str, email: str = "charles@example.com", **extra) -> None:
+    """Sign a plan in as the fake's `auth status` will report it."""
+    plan_dir = cfg.plan_dir(plan_id)
+    plan_dir.mkdir(parents=True, exist_ok=True)
+    (plan_dir / "fake-auth.json").write_text(json.dumps(dict(
+        loggedIn=True, authMethod="claude.ai", email=email, subscriptionType="max",
+        loginExpiresAt="2026-12-18T19:35:26.664Z", **extra)))
+
+
+def wait_until(condition, timeout: float = 10.0, interval: float = 0.05, message: str = "condition never held"):
+    deadline = time.monotonic() + timeout
+    while True:
+        value = condition()
+        if value:
+            return value
+        if time.monotonic() >= deadline:
+            raise AssertionError(message)
+        time.sleep(interval)

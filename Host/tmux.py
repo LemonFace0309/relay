@@ -1,0 +1,71 @@
+"""Relay's own tmux server (`tmux -L <socket>`): one session, `relay`, with a window per Claude session named after
+its ID, and a `login-<plan>` window per sign-in.
+
+Windows are found by exact name and aimed at by window ID. tmux would otherwise take `login-a` to mean `login-ab`,
+and `display-message` quietly answers for another window when the one named doesn't exist.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Optional
+
+from Contracts.tmux_session import Tmux, TmuxError
+from Host.config import HostConfig
+
+NO_WINDOW = "@4294967295"  # an ID tmux never hands out, so a command aimed at it fails with "can't find window"
+WIDTH, HEIGHT = 200, 50     # wide enough that a sign-in link rarely wraps; an attached terminal resizes it
+
+
+class HostTmux(Tmux):
+    def __init__(self, cfg: HostConfig):
+        super().__init__(socket=cfg.socket, binary=cfg.tmux_bin, session=cfg.tmux_session)
+
+    def ensure_server(self) -> None:
+        if self._run("has-session", "-t", "=" + self.session, check=False).returncode != 0:
+            self._run("new-session", "-d", "-s", self.session, "-x", str(WIDTH), "-y", str(HEIGHT), "-n", "relay")
+        for option, value in (("remain-on-exit", "on"), ("history-limit", "20000"), ("allow-rename", "off")):
+            self._run("set-option", "-g", option, value)
+
+    def windows(self) -> dict:
+        """Window name -> window ID, for this server's relay session. Empty when no server runs."""
+        result = self._run("list-windows", "-t", "=" + self.session, "-F", "#{window_id}\t#{window_name}",
+                           check=False)
+        found = {}
+        if result.returncode == 0:
+            for line in result.stdout.splitlines():
+                window_id, _, name = line.partition("\t")
+                found.setdefault(name, window_id)
+        return found
+
+    def window(self, name: str) -> Optional[str]:
+        return self.windows().get(name)
+
+    def _target(self, name: str) -> str:
+        return self.window(name) or NO_WINDOW
+
+    def alive(self, name: str) -> bool:
+        """Whether the window exists and its program is still running."""
+        return self.window(name) is not None and not self.pane_dead(name)
+
+    def open(self, name: str, argv: list, cwd: Path) -> Optional[int]:
+        """Run argv in window `name`: a new window, or the same window again once its program has ended. A window
+        whose program still runs is refused, so one window never holds two programs."""
+        if self.window(name) is None:
+            return self.start(name, argv, cwd)
+        if not self.pane_dead(name):
+            raise TmuxError(f"window {name} still has a running program")
+        return self.respawn(name, argv, cwd)
+
+    def capture(self, name: str, lines: int = 200, join: bool = False) -> str:
+        args = ["capture-pane", "-p", "-t", self._target(name), "-S", f"-{lines}"]
+        if join:
+            args.insert(2, "-J")  # rejoin lines the terminal wrapped, so a long link reads whole
+        return self._run(*args).stdout
+
+    def send_keys(self, name: str, *keys: str) -> None:
+        self._run("send-keys", "-t", self._target(name), *keys)
+
+    def kill_window(self, name: str) -> None:
+        window_id = self.window(name)
+        if window_id:
+            self._run("kill-window", "-t", window_id, check=False)
