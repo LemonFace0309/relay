@@ -188,6 +188,43 @@ class HostDB:
             conn.execute(f"DELETE FROM {table} WHERE id = ?", (id,))
 
 
+# Session states (API contract): a program runs in the first five; parked and stopped have none.
+LIVE_STATES = ("starting", "idle", "running", "needs_you", "error")
+MID_TURN = ("running", "needs_you")
+
+
+def rest_state(state: Optional[str]) -> str:
+    """Where a session goes when its program ends: stopped mid-turn (nothing is resent until you choose Resume),
+    else parked (the next prompt starts it again)."""
+    return "stopped" if state in MID_TURN else "parked"
+
+
+def set_state(db: HostDB, session_id: str, state: str, error: Optional[str] = None) -> bool:
+    """Change a session's state and store its session.state event. `updated` is when the state last changed."""
+    with db.transaction():
+        row = db.get("sessions", session_id)
+        if row is None or (row.get("state") == state and error is None):
+            return False
+        db.upsert("sessions", {"id": session_id, "state": state, "updated": time.time()})
+        db.add_event(session_id, "session.state", {"state": state, "error": error})
+    return True
+
+
+def update_session(db: HostDB, session_id: str, **fields) -> bool:
+    """Change a session's title, model, plan or permission mode, and store a session.updated event for it."""
+    with db.transaction():
+        row = db.get("sessions", session_id)
+        if row is None:
+            return False
+        changed = {k: v for k, v in fields.items() if row.get(k) != v}
+        if not changed:
+            return False
+        db.upsert("sessions", {"id": session_id, **changed})
+        if set(changed) & {"title", "model", "plan", "permission_mode", "cwd"}:
+            db.add_event(session_id, "session.updated", {"session": session_object(db.get("sessions", session_id))})
+    return True
+
+
 # The objects the API sends (docs/superpowers/specs/2026-11-25-relay-host-api.md). Plans live in plans.py,
 # because a plan's status depends on the time and its sign-in.
 

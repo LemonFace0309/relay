@@ -100,7 +100,12 @@ def wait_decision(root: Path, rid: str, hold: float, poll: float = POLL, now=tim
         decision = take_decision(control, rid)
         if decision is not None:
             return decision
-        if (control / f"{rid}.cancel").exists():
+        cancel = control / f"{rid}.cancel"
+        if cancel.exists():
+            try:
+                cancel.unlink()
+            except OSError:
+                pass
             return CANCELLED
         if now() >= deadline:
             return None
