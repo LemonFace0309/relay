@@ -142,7 +142,7 @@ struct PairingView: View {
                     Text("On the mini, run").font(Theme.meta).foregroundStyle(Theme.secondary)
                     CommandChip(command: "python3 -m Host pair macbook")
                 }
-                Field(label: "Host", prompt: "https://pookie-mini.tailnet.ts.net", text: $host)
+                Field(label: "Host", prompt: "https://charless-mac-mini-m6.tailnet.ts.net", text: $host)
                 Field(label: "Token", prompt: "Paste the token it printed", text: $token, secure: true, mono: true)
                 if let error { ProblemText(text: error) }
             }

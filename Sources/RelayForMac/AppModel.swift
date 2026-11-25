@@ -97,7 +97,7 @@ enum PairingError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .badAddress: "Enter the host's address, such as https://pookie-mini.tailnet.ts.net."
+        case .badAddress: "Enter the host's address, such as https://charless-mac-mini-m6.tailnet.ts.net."
         case .noToken: "Paste the token from python3 -m Host pair on the mini."
         case .refused: "The host didn't accept this token. Run python3 -m Host pair on the mini again and paste the new one."
         }

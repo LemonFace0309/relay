@@ -111,7 +111,7 @@ States: `starting`, `idle`, `running`, `needs_you` (a request is waiting), `erro
 /usr/bin/python3 -m Host attach 7f3c     # any unique start of the ID
 ```
 
-It runs `tmux -L relay attach-session -t relay:<id>`. Detach with Ctrl-b d; the session keeps running. From the MacBook: `mosh pookie-mini -- sh -c 'cd ~/Developer/relay && /usr/bin/python3 -m Host attach 7f3c'`.
+It runs `tmux -L relay attach-session -t relay:<id>`. Detach with Ctrl-b d; the session keeps running. From the MacBook: `mosh charless-mac-mini-m6 -- sh -c 'cd ~/Developer/relay && /usr/bin/python3 -m Host attach 7f3c'`.
 
 ## Transfer
 

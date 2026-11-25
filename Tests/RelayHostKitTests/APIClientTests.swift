@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import RelayHostKit
 
-private let base = URL(string: "https://pookie-mini.tailnet.ts.net")!
+private let base = URL(string: "https://charless-mac-mini-m6.tailnet.ts.net")!
 
 private let planJSON = #"{"id": "b", "label": "work", "priority": 1, "current": false, "signedIn": true, "emailMasked": null, "subscription": "max", "status": "ok", "loginExpiresAt": null, "usage": null}"#
 private let sessionJSON = #"{"id": "s1", "plan": "a", "cwd": "/Users/charles/Developer/relay", "project": "relay", "title": null, "state": "starting", "created": 1764020000.0, "updated": 1764020000.0, "model": null, "permissionMode": null}"#
@@ -55,7 +55,7 @@ private let sessionJSON = #"{"id": "s1", "plan": "a", "cwd": "/Users/charles/Dev
 
     let requests = await transport.requests
     #expect(requests.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == "Bearer device-token" })
-    #expect(requests.allSatisfy { $0.url?.host() == "pookie-mini.tailnet.ts.net" })
+    #expect(requests.allSatisfy { $0.url?.host() == "charless-mac-mini-m6.tailnet.ts.net" })
 
     let timeline = try #require(requests.first { $0.url?.path == "/v1/sessions/s1/timeline" })
     let query = URLComponents(url: try #require(timeline.url), resolvingAgainstBaseURL: false)?.queryItems ?? []
@@ -105,9 +105,9 @@ private let sessionJSON = #"{"id": "s1", "plan": "a", "cwd": "/Users/charles/Dev
 }
 
 @Test func hostAddressesAreNormalised() {
-    #expect(APIClient.hostURL(from: " https://pookie-mini.tailnet.ts.net/ ")?.absoluteString == "https://pookie-mini.tailnet.ts.net")
+    #expect(APIClient.hostURL(from: " https://charless-mac-mini-m6.tailnet.ts.net/ ")?.absoluteString == "https://charless-mac-mini-m6.tailnet.ts.net")
     #expect(APIClient.hostURL(from: "http://127.0.0.1:7788")?.absoluteString == "http://127.0.0.1:7788")
-    #expect(APIClient.hostURL(from: "pookie-mini.tailnet.ts.net")?.absoluteString == "https://pookie-mini.tailnet.ts.net")
+    #expect(APIClient.hostURL(from: "charless-mac-mini-m6.tailnet.ts.net")?.absoluteString == "https://charless-mac-mini-m6.tailnet.ts.net")
     #expect(APIClient.hostURL(from: "ftp://example.com") == nil)
     #expect(APIClient.hostURL(from: "") == nil)
 }
