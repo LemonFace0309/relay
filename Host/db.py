@@ -18,7 +18,8 @@ CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, t REAL 
 CREATE INDEX IF NOT EXISTS events_session ON events(session, seq);
 CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, plan TEXT, cwd TEXT, title TEXT, state TEXT, created REAL,
                                     updated REAL, transcript TEXT, model TEXT, permission_mode TEXT, pid INTEGER,
-                                    pid_start TEXT, archived INTEGER NOT NULL DEFAULT 0);
+                                    pid_start TEXT, archived INTEGER NOT NULL DEFAULT 0, imported REAL,
+                                    history_until REAL);
 CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY, label TEXT, priority INTEGER, config TEXT, usage TEXT,
                                  status TEXT, cooldown_until REAL, auth TEXT);
 CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, session TEXT, kind TEXT, data TEXT, status TEXT,
@@ -35,6 +36,8 @@ CREATE TABLE IF NOT EXISTS transfers(id TEXT PRIMARY KEY, target TEXT, phase TEX
 """
 
 TABLES = ("sessions", "plans", "requests", "prompts", "devices", "transfers")
+# When a conversation came in from the Claude home, and until when its history comes from Claude Code's record.
+ADDED_COLUMNS = {"sessions": (("imported", "REAL"), ("history_until", "REAL"))}
 # Columns stored as JSON text and decoded on the way out.
 JSON_COLUMNS = {"plans": ("usage", "auth"), "requests": ("data", "answer"), "transfers": ("data",)}
 
@@ -60,6 +63,17 @@ class HostDB:
             os.close(os.open(str(self.path), os.O_CREAT | os.O_WRONLY, 0o600))
         self._local = threading.local()
         self.conn().executescript(SCHEMA)  # executescript commits on its own; IF NOT EXISTS makes it safe to repeat
+        self._add_columns()
+
+    def _add_columns(self) -> None:
+        """Columns added since a table was first made: a database from an older host gains them, empty."""
+        conn = self.conn()
+        for table, columns in ADDED_COLUMNS.items():
+            have = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+            for name, kind in columns:
+                if name not in have:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+        conn.commit()
 
     def conn(self) -> sqlite3.Connection:
         """This thread's connection. Each thread gets its own, as sqlite3 requires."""

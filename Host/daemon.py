@@ -2,7 +2,8 @@
 
 At start it writes the overlay, starts the tmux server, catches up on the spool, finishes any journaled transfer,
 and parks or stops the sessions whose programs are gone. Then it loops every 0.25 s: ingest, deliver, and every
-few seconds the reaper, the plans' statuses and the automatic-transfer check. The API serves on its own thread.
+few seconds the reaper, the plans' statuses and the automatic-transfer check, and every minute the Claude home for
+conversations Relay didn't start (Host.imports). The API serves on its own thread.
 tmux owns the sessions, so restarting or upgrading the daemon never stops one.
 """
 from __future__ import annotations
@@ -23,6 +24,7 @@ from Contracts.tmux_session import TMUX_FLOOR, tmux_version
 from Host import HostError, launchagent
 from Host.config import HostConfig, load
 from Host.db import HostDB
+from Host.imports import Importer
 from Host.ingest import Ingest
 from Host.overlay import write_overlay
 from Host.plans import Plans, expires_at, mask_email, signed_in
@@ -35,6 +37,7 @@ log = logging.getLogger("relay.host")
 REAP_SECONDS = 2.0
 CHECK_SECONDS = 5.0
 REFRESH_SECONDS = 600.0
+IMPORT_SECONDS = 60.0   # how often the Claude home is checked for conversations Relay didn't start
 EXPIRY_WARNING_DAYS = 3.0
 DISK_FLOOR = 5 * 1024 ** 3
 TAILSCALE_APP = Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale")
@@ -62,10 +65,11 @@ class HostApp:
         self.ingest = Ingest(self.db, cfg)
         self.transfer = Transfer(self.db, cfg, self.sessions, self.plans, sync=self.ingest.poll)
         self.ingest.on_limit = self.transfer.on_limit
+        self.importer = Importer(self.db, cfg, self.plans)
         self.stopping = threading.Event()
         self.api = None
         now = time.monotonic()
-        self._last = {"reap": 0.0, "check": 0.0, "refresh": now}
+        self._last = {"reap": 0.0, "check": 0.0, "refresh": now, "import": now}
 
     def startup(self) -> None:
         write_overlay(self.cfg)
@@ -75,6 +79,7 @@ class HostApp:
         self.transfer.recover()   # a transfer a dead host left half done
         self.sessions.reap()      # after a restart: idle sessions parked, mid-turn ones stopped
         self.plans.refresh()
+        self.importer.scan()      # conversations from the Claude home that Relay didn't start
 
     def tick(self) -> None:
         self.ingest.poll()
@@ -90,6 +95,9 @@ class HostApp:
         if now - self._last["refresh"] >= REFRESH_SECONDS:
             self._last["refresh"] = now
             self.plans.refresh()
+        if now - self._last["import"] >= IMPORT_SECONDS:
+            self._last["import"] = now
+            self.importer.scan()
 
     def loop(self) -> None:
         while not self.stopping.is_set():

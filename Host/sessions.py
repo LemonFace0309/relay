@@ -17,13 +17,14 @@ import os
 from pathlib import Path
 import re
 import signal
+import subprocess
 import threading
 import time
 from typing import Iterator, Optional
 import uuid
 
 from Contracts.tmux_session import TmuxError, process_start_time
-from Host import HostError
+from Host import HostError, history
 from Host.config import HostConfig
 from Host.db import HostDB, LIVE_STATES, MID_TURN, rest_state, session_object, set_state
 from Host.ingest import close_request, normalize, open_requests, strip_wrapper
@@ -37,6 +38,7 @@ PERMISSION_MODES = ("default", "acceptEdits", "plan")  # never a mode that skips
 MODEL = re.compile(r"[A-Za-z0-9._\[\]-]{1,80}")
 SETTLE_SECONDS = 1.0     # a session that just went idle gets this long before a paste (contract C1)
 CONFIRM_SECONDS = 20.0   # how long a pasted prompt waits for UserPromptSubmit before the transcript is checked
+HELD_RETRY_SECONDS = 30.0  # how often a message to a conversation open elsewhere checks again
 PROMPT_LIMIT = 500_000
 TERMINAL_LINES = 200
 TRANSCRIPT_TAIL = 4 * 1024 * 1024
@@ -134,6 +136,8 @@ class Sessions:
         self.plans = plans or Plans(db, cfg, self.tmux)
         self.settle = SETTLE_SECONDS
         self.confirm_seconds = CONFIRM_SECONDS
+        # Imported conversations another Claude on the mini has open, and when Relay last found them so.
+        self._held_elsewhere: dict = {}
 
     # Rows
 
@@ -142,6 +146,39 @@ class Sessions:
         if row is None:
             raise HostError(f"There's no session {sid}.", 404)
         return row
+
+    def timeline(self, sid: str, before: Optional[int] = None, limit: int = 200) -> tuple:
+        """A page of a session's timeline, oldest first, and whether older events remain. An imported conversation's
+        turns from before Relay first ran it come from Claude Code's record, numbered below every live event."""
+        row = self.require(sid)
+        recorded = self._recorded(row)
+        if before is not None and before <= 0:
+            return history.page(recorded, before, limit)
+        live, more = self.db.session_events(sid, before, limit)
+        if more or not recorded:
+            return live, more or bool(recorded)
+        earlier, more = history.page(recorded, None, limit - len(live))
+        return earlier + live, more
+
+    def _recorded(self, row: dict) -> list:
+        """An imported conversation's events from its record, up to when Relay first ran it."""
+        path = row.get("transcript")
+        if not row.get("imported") or not path or not os.path.isfile(path):
+            return []
+        until = row.get("history_until")
+        return [e for e in history.read(Path(path)).events if until is None or e["t"] < until]
+
+    def holder(self, claude_id: str) -> Optional[int]:
+        """The pid of another program on the mini that has this conversation open, if one does."""
+        try:
+            listing = subprocess.run(["ps", "-axo", "pid=,args="], capture_output=True, text=True, timeout=10).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
+        for line in listing.splitlines():
+            pid, _, args = line.strip().partition(" ")
+            if claude_id in args and "claude" in args and pid.isdigit() and int(pid) != os.getpid():
+                return int(pid)
+        return None
 
     def objects(self) -> list:
         return [session_object(r) for r in self.db.rows("sessions", "archived = 0", order="created")]
@@ -187,6 +224,8 @@ class Sessions:
 
     def _launch(self, sid: str, plan_id: str) -> None:
         row = self.require(sid)
+        if row.get("imported"):
+            self._claim_imported(row)
         plan_dir = Path(self.plans.require(plan_id)["config"])
         self.plans.trust(plan_dir, row["cwd"])
         transcript = row.get("transcript")
@@ -211,6 +250,23 @@ class Sessions:
             set_state(self.db, sid, "stopped", error="start_failed")
             raise HostError(f"Couldn't start Claude Code for this session: {error}", 500) from error
         self.db.upsert("sessions", {"id": sid, "pid": pid, "pid_start": process_start_time(pid) if pid else None})
+
+    def _claim_imported(self, row: dict) -> None:
+        """Refuse a conversation another Claude has open, so one record never has two writers; tell its timeline
+        once. The first time Relay runs it, the hooks take over its history from that moment."""
+        sid = row["id"]
+        transcript = row.get("transcript")
+        holder = self.holder(Path(transcript).stem if transcript else sid)
+        if holder:
+            if sid not in self._held_elsewhere:
+                self.db.add_event(sid, "notice", {"level": "warn", "text": (
+                    "This conversation is open in another Claude on the mini, so Relay can't continue it yet. "
+                    "Your message goes out once it's closed there.")})
+            self._held_elsewhere[sid] = time.time()
+            raise HostError("This conversation is open in another Claude on the mini. Close it there first.", 409)
+        self._held_elsewhere.pop(sid, None)
+        if row.get("history_until") is None:
+            self.db.upsert("sessions", {"id": sid, "history_until": time.time()})
 
     def running(self, row: dict) -> bool:
         """Whether a program runs for the session: its window's, or the one Relay recorded (same pid and start)."""
@@ -334,6 +390,8 @@ class Sessions:
                 if row is None or row.get("archived"):
                     continue
                 if row.get("state") == "parked":
+                    if time.time() - self._held_elsewhere.get(sid, 0.0) < HELD_RETRY_SECONDS:
+                        continue
                     try:
                         self.resume(sid)
                     except HostError as error:

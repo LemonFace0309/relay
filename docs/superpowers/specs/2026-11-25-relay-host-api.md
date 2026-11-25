@@ -33,6 +33,7 @@ Relay Host (`Host/api.py`) serves this API and Relay for Mac (`Sources/RelayHost
 - `state` is one of `starting`, `idle`, `running`, `needs_you`, `stopped`, `error` or `parked`. `parked` means saved with no program running, and the next prompt starts it.
 - `project` is the last component of `cwd`.
 - `title` is `null` until Claude Code names the session, or until the first prompt gives the first 60 characters.
+- Sessions include every conversation in the mini's Claude home that Relay didn't start, under any account or in any app. Relay lists one once its record has gone two minutes unchanged, as `parked` under the current plan, with Claude Code's own title. The next prompt resumes it with `claude --resume`. Relay won't resume one another Claude on the mini still has open: the session gets a `notice` saying so, and the prompt waits until it's closed there. Transfers leave such a conversation alone until Relay has run it.
 
 **Request** (something waiting on you)
 ```json
@@ -94,6 +95,8 @@ The `summary` in `tool.started` comes from the tool's input:
 | `POST /v1/settings` | `{"autoTransfer": false}` | `200 {"settings": {"autoTransfer": false}}` |
 | `GET /v1/projects` | | `{"root": "/Users/charles/Developer", "projects": [{"name": "relay", "path": "/Users/charles/Developer/relay"}]}` |
 | `GET /v1/doctor` | | `{"checks": [{"name": "Plan b signed in", "ok": false, "detail": "Run Add plan again"}]}` |
+
+A conversation Relay didn't start shows its turns from Claude Code's own record: your prompts, each tool step and how it ended, and the last thing Claude said in each turn, as the same event types a live session gets. Those events have a negative `seq`, in record order, so they come before every live event and keep their numbers as the record grows. Once Relay runs the conversation, its turns from then on come from the hooks. Record events appear only in timeline pages, never on the event stream. Page back with `before` set to the oldest `seq` held, negative or not.
 
 ## The event stream
 

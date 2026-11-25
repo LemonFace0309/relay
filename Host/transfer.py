@@ -85,6 +85,8 @@ class Transfer:
                 raise HostError(f"{self._label(target)} is already the current plan.", 409)
             entries = []
             for row in self.db.rows("sessions", "archived = 0", order="created"):
+                if row.get("imported") and row.get("history_until") is None:
+                    continue   # a conversation Relay hasn't run yet starts on the current plan whenever it does
                 sent = bool(self.db.rows("prompts", "session = ? AND status = 'sent'", (row["id"],)))
                 live = row.get("state") in LIVE_STATES or self.sessions.running(row)
                 entries.append({"id": row["id"], "state": row.get("state"), "plan": row.get("plan"), "live": live,

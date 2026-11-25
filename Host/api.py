@@ -141,9 +141,8 @@ def events(h, app, query, body):
 
 
 def timeline(h, app, sid, query, body):
-    app.sessions.require(sid)
     limit = max(1, min(1000, _int(query, "limit", TIMELINE_LIMIT)))
-    found, more = app.db.session_events(sid, _int(query, "before"), limit)
+    found, more = app.sessions.timeline(sid, _int(query, "before"), limit)
     return 200, {"events": found, "more": more}
 
 

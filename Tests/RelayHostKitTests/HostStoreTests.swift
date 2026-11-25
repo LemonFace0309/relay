@@ -405,3 +405,34 @@ private func offlineStore(outbox: URL? = nil) -> (HostStore, MockTransport) {
     #expect(store.settings.autoTransfer)
     #expect(store.problem != nil)
 }
+
+// MARK: Conversations Relay didn't start
+
+private func eventBody(_ seq: Int, _ type: String, _ data: String) -> String {
+    "{\"seq\": \(seq), \"t\": \(1764020000 + seq % 1000), \"session\": \"s1\", \"type\": \"\(type)\", \"data\": \(data)}"
+}
+
+@Test @MainActor func anImportedConversationsRecordPagesBelowZero() async {
+    // Its turns from Claude Code's record come numbered below every live event, oldest first.
+    let (store, transport) = offlineStore()
+    store.load(state(lastSeq: 50, sessions: [session("s1", state: .parked)]))
+    await transport.on("GET /v1/sessions/s1/timeline") { _, attempt in
+        if attempt == 0 {
+            return (200, "{\"events\": [\(eventBody(-999999999936, "message.user", #"{"text": "Fix the coupon bug", "promptId": null}"#)), \(eventBody(-999999999872, "message.assistant", #"{"text": "Fixed."}"#)), \(eventBody(46, "message.user", #"{"text": "Now add a test", "promptId": null}"#))], \"more\": true}")
+        }
+        return (200, "{\"events\": [\(eventBody(-999999999999, "message.user", #"{"text": "Look at checkout", "promptId": null}"#))], \"more\": false}")
+    }
+
+    await store.loadHistory(for: "s1")
+    #expect(store.timeline(for: "s1").map(\.id) == ["event--999999999936", "event--999999999872", "event-46"])
+    #expect(store.history(for: "s1").more)
+
+    await store.loadEarlier(for: "s1")
+    #expect(store.timeline(for: "s1").first?.id == "event--999999999999")
+    #expect(!store.history(for: "s1").more)
+    let befores = await transport.requests(to: "GET /v1/sessions/s1/timeline").map { request in
+        request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?
+            .queryItems?.first { $0.name == "before" }?.value
+    }
+    #expect(befores == ["51", "-999999999936"])
+}
