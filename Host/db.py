@@ -1,0 +1,205 @@
+"""Relay Host's SQLite store: numbered events, sessions, plans, requests, prompts, settings, devices and
+transfer journals. One connection per thread, WAL mode, so the daemon loop, the API's request threads and a CLI
+process can all read and write at once."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import sqlite3
+import threading
+import time
+from typing import Any, Iterator, Optional
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, t REAL NOT NULL, session TEXT,
+                                  type TEXT NOT NULL, data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS events_session ON events(session, seq);
+CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, plan TEXT, cwd TEXT, title TEXT, state TEXT, created REAL,
+                                    updated REAL, transcript TEXT, model TEXT, permission_mode TEXT, pid INTEGER,
+                                    pid_start TEXT, archived INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY, label TEXT, priority INTEGER, config TEXT, usage TEXT,
+                                 status TEXT, cooldown_until REAL, auth TEXT);
+CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, session TEXT, kind TEXT, data TEXT, status TEXT,
+                                    answer TEXT, opened REAL, answered REAL);
+CREATE INDEX IF NOT EXISTS requests_session ON requests(session, status);
+CREATE TABLE IF NOT EXISTS prompts(id TEXT PRIMARY KEY, session TEXT, text TEXT, status TEXT, created REAL,
+                                   sent REAL, delivered REAL);
+CREATE INDEX IF NOT EXISTS prompts_session ON prompts(session, status, created);
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, name TEXT, token_hash TEXT UNIQUE, created REAL,
+                                   last_seen REAL);
+CREATE TABLE IF NOT EXISTS transfers(id TEXT PRIMARY KEY, target TEXT, phase TEXT, data TEXT, started REAL,
+                                     finished REAL);
+"""
+
+TABLES = ("sessions", "plans", "requests", "prompts", "devices", "transfers")
+# Columns stored as JSON text and decoded on the way out.
+JSON_COLUMNS = {"plans": ("usage", "auth"), "requests": ("data", "answer"), "transfers": ("data",)}
+
+
+def _dump(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def _load(text: Optional[str]) -> Any:
+    if text is None:
+        return None
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
+class HostDB:
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not self.path.exists():
+            os.close(os.open(str(self.path), os.O_CREAT | os.O_WRONLY, 0o600))
+        self._local = threading.local()
+        self.conn().executescript(SCHEMA)  # executescript commits on its own; IF NOT EXISTS makes it safe to repeat
+
+    def conn(self) -> sqlite3.Connection:
+        """This thread's connection. Each thread gets its own, as sqlite3 requires."""
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = sqlite3.connect(str(self.path), timeout=15, isolation_level=None)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA busy_timeout=15000")
+            self._local.conn = conn
+        return conn
+
+    def close(self) -> None:
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            conn.close()
+            self._local.conn = None
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """A write transaction (BEGIN IMMEDIATE). Nested use joins the outer one."""
+        conn = self.conn()
+        if conn.in_transaction:
+            yield conn
+            return
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield conn
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        conn.execute("COMMIT")
+
+    @contextmanager
+    def snapshot(self) -> Iterator[sqlite3.Connection]:
+        """A read transaction: every read inside it sees the same moment."""
+        conn = self.conn()
+        if conn.in_transaction:
+            yield conn
+            return
+        conn.execute("BEGIN")
+        try:
+            yield conn
+        finally:
+            conn.execute("COMMIT")
+
+    # Events
+
+    def add_event(self, session: Optional[str], type: str, data: dict, t: Optional[float] = None) -> int:
+        with self.transaction() as conn:
+            cursor = conn.execute("INSERT INTO events(t, session, type, data) VALUES (?, ?, ?, ?)",
+                                  (time.time() if t is None else float(t), session, type, _dump(data)))
+            return int(cursor.lastrowid)
+
+    @staticmethod
+    def _event(row: sqlite3.Row) -> dict:
+        return {"seq": row["seq"], "t": row["t"], "session": row["session"], "type": row["type"],
+                "data": _load(row["data"])}
+
+    def events_after(self, seq: int, limit: int = 500) -> list:
+        rows = self.conn().execute("SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?",
+                                   (int(seq), int(limit))).fetchall()
+        return [self._event(row) for row in rows]
+
+    def session_events(self, session: str, before: Optional[int] = None, limit: int = 200) -> tuple:
+        """A page of one session's events, oldest first, and whether older ones remain."""
+        before = before if before is not None else self.last_seq() + 1
+        rows = self.conn().execute("SELECT * FROM events WHERE session = ? AND seq < ? ORDER BY seq DESC LIMIT ?",
+                                   (session, int(before), int(limit) + 1)).fetchall()
+        more = len(rows) > limit
+        return [self._event(row) for row in reversed(rows[:limit])], more
+
+    def last_seq(self) -> int:
+        row = self.conn().execute("SELECT MAX(seq) FROM events").fetchone()
+        return int(row[0] or 0)
+
+    # Settings
+
+    def setting(self, key: str, default: Any = None) -> Any:
+        row = self.conn().execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return default if row is None else _load(row["value"])
+
+    def set_setting(self, key: str, value: Any) -> None:
+        with self.transaction() as conn:
+            conn.execute("INSERT INTO settings(key, value) VALUES (?, ?) "
+                         "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, _dump(value)))
+
+    # Rows
+
+    def _decode(self, table: str, row: Optional[sqlite3.Row]) -> Optional[dict]:
+        if row is None:
+            return None
+        item = dict(row)
+        for column in JSON_COLUMNS.get(table, ()):
+            item[column] = _load(item.get(column))
+        return item
+
+    def upsert(self, table: str, row: dict) -> None:
+        """Insert the row, or update only the columns it names."""
+        if table not in TABLES or "id" not in row:
+            raise ValueError(f"can't upsert {table!r} without an id")
+        values = {k: (_dump(v) if k in JSON_COLUMNS.get(table, ()) and v is not None else v)
+                  for k, v in row.items()}
+        columns = list(values)
+        updates = ", ".join(f"{c} = excluded.{c}" for c in columns if c != "id") or "id = excluded.id"
+        with self.transaction() as conn:
+            conn.execute(f"INSERT INTO {table}({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)}) "
+                         f"ON CONFLICT(id) DO UPDATE SET {updates}", [values[c] for c in columns])
+
+    def get(self, table: str, id: str) -> Optional[dict]:
+        if table not in TABLES:
+            raise ValueError(table)
+        return self._decode(table, self.conn().execute(f"SELECT * FROM {table} WHERE id = ?", (id,)).fetchone())
+
+    def rows(self, table: str, where: str = "", params: tuple = (), order: str = "") -> list:
+        if table not in TABLES:
+            raise ValueError(table)
+        sql = f"SELECT * FROM {table}" + (f" WHERE {where}" if where else "") + (f" ORDER BY {order}" if order else "")
+        return [self._decode(table, row) for row in self.conn().execute(sql, params).fetchall()]
+
+    def delete(self, table: str, id: str) -> None:
+        if table not in TABLES:
+            raise ValueError(table)
+        with self.transaction() as conn:
+            conn.execute(f"DELETE FROM {table} WHERE id = ?", (id,))
+
+
+# The objects the API sends (docs/superpowers/specs/2026-11-25-relay-host-api.md). Plans live in plans.py,
+# because a plan's status depends on the time and its sign-in.
+
+def session_object(row: dict) -> dict:
+    cwd = row.get("cwd") or ""
+    return {"id": row["id"], "plan": row.get("plan"), "cwd": cwd or None,
+            "project": os.path.basename(cwd.rstrip("/")) or None, "title": row.get("title"),
+            "state": row.get("state"), "created": row.get("created"), "updated": row.get("updated"),
+            "model": row.get("model"), "permissionMode": row.get("permission_mode")}
+
+
+def request_object(row: dict) -> dict:
+    data = row.get("data") if isinstance(row.get("data"), dict) else {}
+    return {"id": row["id"], "session": row.get("session"), "kind": row.get("kind"), "tool": data.get("tool"),
+            "input": data.get("input"), "status": row.get("status"), "opened": row.get("opened")}
