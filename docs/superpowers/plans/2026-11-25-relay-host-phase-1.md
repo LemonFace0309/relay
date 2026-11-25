@@ -2,11 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Relay Host's core on pookie-mini, terminal first, with Transfer all and automatic transfer at the usage limit.
+**Goal:** Relay Host's core on charless-mac-mini-m6, terminal first, with Transfer all and automatic transfer at the usage limit.
 
 **Architecture:** Phase 1 has three parts, each finished and tested before the next:
 - **Part A (this plan, in full):** the Phase 0 contract harness's parked fixes. It needs no mini, so it runs while Tailscale is sorted out.
-- **Part B:** pookie-mini on Tailscale, with its memory checked, Claude Code pinned, the shared home and the plan sign-ins in place, and the contracts re-run from its GUI session.
+- **Part B:** charless-mac-mini-m6 on Tailscale, with its memory checked, Claude Code pinned, the shared home and the plan sign-ins in place, and the contracts re-run from its GUI session.
 - **Part C:** the host core: tmux sessions, hooks and status line into an event log, `relay new` / `ls` / `attach`, `relay transfer <plan>` with its journal, and automatic transfer at the limit.
 
 Parts B and C get their own plans when Part A is done and the mini is reachable, because Part B's contract results can change what Part C builds.
