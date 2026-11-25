@@ -40,9 +40,10 @@ NO_SERVER = ("no server running", "error connecting to")
 
 
 class Tmux:
-    def __init__(self, socket: str = SOCKET, binary: str = "tmux"):
+    def __init__(self, socket: str = SOCKET, binary: str = "tmux", session: str = SESSION):
         self.socket = socket
         self.binary = binary
+        self.session = session
 
     def _run(self, *args: str, input: str | None = None,
              check: bool = True) -> subprocess.CompletedProcess:
@@ -54,16 +55,16 @@ class Tmux:
         return result
 
     def _target(self, name: str) -> str:
-        return f"{SESSION}:{name}"
+        return f"{self.session}:{name}"
 
     def ensure_server(self) -> None:
-        if self._run("has-session", "-t", SESSION, check=False).returncode != 0:
-            self._run("new-session", "-d", "-s", SESSION)
+        if self._run("has-session", "-t", self.session, check=False).returncode != 0:
+            self._run("new-session", "-d", "-s", self.session)
         self._run("set-option", "-g", "remain-on-exit", "on")
         self._run("set-option", "-g", "history-limit", "20000")
 
     def start(self, name: str, argv: list[str], cwd: Path) -> int:
-        self._run("new-window", "-d", "-t", f"{SESSION}:", "-n", name,
+        self._run("new-window", "-d", "-t", f"{self.session}:", "-n", name,
                   "-c", str(cwd), shlex.join(argv))
         return self.pane_pid(name)
 

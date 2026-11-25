@@ -1,0 +1,202 @@
+"""The Relay Host daemon: one process, run by the LaunchAgent in the mini's GUI session.
+
+At start it writes the overlay, starts the tmux server, catches up on the spool, finishes any journaled transfer,
+and parks or stops the sessions whose programs are gone. Then it loops every 0.25 s: ingest, deliver, and every
+few seconds the reaper, the plans' statuses and the automatic-transfer check. The API serves on its own thread.
+tmux owns the sessions, so restarting or upgrading the daemon never stops one.
+"""
+from __future__ import annotations
+
+import fcntl
+import logging
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import threading
+import time
+from typing import Optional
+
+from Contracts.claude import base_env
+from Contracts.tmux_session import TMUX_FLOOR, tmux_version
+from Host import HostError, launchagent
+from Host.config import HostConfig, load
+from Host.db import HostDB
+from Host.ingest import Ingest
+from Host.overlay import write_overlay
+from Host.plans import Plans, expires_at, mask_email, signed_in
+from Host.sessions import Sessions
+from Host.tmux import HostTmux
+from Host.transfer import Transfer
+
+log = logging.getLogger("relay.host")
+
+REAP_SECONDS = 2.0
+CHECK_SECONDS = 5.0
+REFRESH_SECONDS = 600.0
+EXPIRY_WARNING_DAYS = 3.0
+DISK_FLOOR = 5 * 1024 ** 3
+TAILSCALE_APP = Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale")
+
+
+def claude_version(cfg: HostConfig) -> Optional[str]:
+    try:
+        env = [f"{k}={v}" for k, v in base_env().items()]
+        out = subprocess.run(["/usr/bin/env", "-i", *env, cfg.claude(), "--version"], capture_output=True,
+                             text=True, timeout=20).stdout.split()
+        return out[0] if out else None
+    except Exception:
+        return None
+
+
+class HostApp:
+    """Every part of Relay Host, wired together once: the store, tmux, plans, sessions, ingest and transfer."""
+
+    def __init__(self, cfg: HostConfig):
+        self.cfg = cfg.ensure()
+        self.db = HostDB(cfg.db_path)
+        self.tmux = HostTmux(cfg)
+        self.plans = Plans(self.db, cfg, self.tmux)
+        self.sessions = Sessions(self.db, cfg, self.tmux, self.plans)
+        self.ingest = Ingest(self.db, cfg)
+        self.transfer = Transfer(self.db, cfg, self.sessions, self.plans, sync=self.ingest.poll)
+        self.ingest.on_limit = self.transfer.on_limit
+        self.stopping = threading.Event()
+        self.api = None
+        now = time.monotonic()
+        self._last = {"reap": 0.0, "check": 0.0, "refresh": now}
+
+    def startup(self) -> None:
+        write_overlay(self.cfg)
+        self.tmux.ensure_server()
+        self.db.set_setting("claude_version", claude_version(self.cfg))
+        self.ingest.poll()        # what the hooks spooled while the host was down
+        self.transfer.recover()   # a transfer a dead host left half done
+        self.sessions.reap()      # after a restart: idle sessions parked, mid-turn ones stopped
+        self.plans.refresh()
+
+    def tick(self) -> None:
+        self.ingest.poll()
+        self.sessions.deliver()
+        now = time.monotonic()
+        if now - self._last["reap"] >= REAP_SECONDS:
+            self._last["reap"] = now
+            self.sessions.reap()
+        if now - self._last["check"] >= CHECK_SECONDS:
+            self._last["check"] = now
+            self.plans.check_statuses()
+            self.transfer.check()
+        if now - self._last["refresh"] >= REFRESH_SECONDS:
+            self._last["refresh"] = now
+            self.plans.refresh()
+
+    def loop(self) -> None:
+        while not self.stopping.is_set():
+            try:
+                self.tick()
+            except Exception:
+                log.exception("loop: a step failed; it runs again next time")
+            self.stopping.wait(self.cfg.poll_interval)
+
+    def start_api(self) -> None:
+        """The HTTP API on its own thread (Host/api.py), on 127.0.0.1 only."""
+        from Host.api import APIServer
+        self.api = APIServer(self, port=self.cfg.api_port, heartbeat=self.cfg.heartbeat, poll=self.cfg.poll_interval)
+        self.api.start()
+        log.info("API listening on http://127.0.0.1:%s", self.api.server_address[1])
+
+    def stop_api(self) -> None:
+        if self.api is not None:
+            self.api.stop()
+            self.api = None
+
+    def serve_forever(self) -> None:
+        self.startup()
+        self.start_api()
+        try:
+            self.loop()
+        finally:
+            self.stop_api()
+
+
+def doctor(app: HostApp) -> list:
+    """Health checks for `python3 -m Host doctor` and GET /v1/doctor (design section 6)."""
+    cfg, checks = app.cfg, []
+
+    def check(name: str, ok, detail: str) -> None:
+        checks.append({"name": name, "ok": bool(ok), "detail": detail})
+
+    version = claude_version(cfg)
+    try:
+        where = cfg.claude()
+    except Exception:
+        where = None
+    check("Claude Code", version, f"{version} at {where}" if version
+          else "Install Claude Code, or point RELAY_CLAUDE_BIN at it.")
+    try:
+        found = tmux_version(cfg.tmux_bin)
+        check("tmux", found >= TMUX_FLOOR, f"{found[0]}.{found[1]} at {cfg.tmux_bin}" + (
+            "" if found >= TMUX_FLOOR else f": too old, Relay needs {TMUX_FLOOR[0]}.{TMUX_FLOOR[1]} or newer"))
+    except Exception:
+        check("tmux", False, "Install tmux 3.3 or newer: brew install tmux")
+    rows = app.plans.list(refresh=True)
+    if not rows:
+        check("Plans", False, "Add a plan: python3 -m Host plans add <id> <label>")
+    for listed in rows:
+        plan_id = listed["id"]
+        row = app.plans.get(plan_id)
+        auth = row.get("auth") or {}
+        if signed_in(auth):
+            who = ", ".join(x for x in (mask_email(auth.get("email")), auth.get("subscriptionType")) if x)
+            check(f"Plan {plan_id} signed in", True, who or "signed in")
+            expires = expires_at(auth.get("loginExpiresAt"))
+            if expires is not None:
+                days = (expires - time.time()) / 86400
+                check(f"Plan {plan_id} sign-in expiry", days > EXPIRY_WARNING_DAYS,
+                      f"in {days:.0f} days" if days > EXPIRY_WARNING_DAYS
+                      else f"expires in {max(days, 0):.1f} days: run Add plan again to renew it")
+        else:
+            check(f"Plan {plan_id} signed in", False, "Run Add plan again")
+        conflicts = app.plans.store.portable_conflicts(Path(row["config"]))
+        check(f"Plan {plan_id} shared-home links", not conflicts,
+              "all linked" if not conflicts else "not linked: " + ", ".join(conflicts))
+    free = shutil.disk_usage(cfg.host).free
+    check("Disk space", free > DISK_FLOOR, f"{free / 1024 ** 3:.0f} GB free")
+    plist = launchagent.plist_path(cfg)
+    check("LaunchAgent", plist.exists(), str(plist) if plist.exists() else "Run python3 -m Host install")
+    tailscale = shutil.which("tailscale") or (str(TAILSCALE_APP) if TAILSCALE_APP.exists() else None)
+    serve = f"tailscale serve --bg --https=443 http://127.0.0.1:{cfg.api_port}"
+    check("Tailscale", tailscale, f"publish the API with: {serve}" if tailscale
+          else f"Install Tailscale, then run: {serve}")
+    return checks
+
+
+def _single(cfg: HostConfig):
+    """One daemon per host root: a second one exits instead of fighting the first over the port."""
+    fd = os.open(str(cfg.host / "daemon.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        holder = os.pread(fd, 32, 0).decode(errors="replace").strip() or "unknown"
+        os.close(fd)
+        raise HostError(f"Relay Host is already running (pid {holder}).", 409) from None
+    os.ftruncate(fd, 0)
+    os.pwrite(fd, str(os.getpid()).encode(), 0)
+    return fd
+
+
+def run(cfg: Optional[HostConfig] = None) -> int:
+    cfg = (cfg or load()).ensure()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    lock = _single(cfg)
+    try:
+        app = HostApp(cfg)
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, lambda *_: app.stopping.set())
+        log.info("Relay Host starting: host %s, tmux socket %s, port %s", cfg.host, cfg.socket, cfg.api_port)
+        app.serve_forever()
+        log.info("Relay Host stopped; tmux keeps the sessions running")
+        return 0
+    finally:
+        os.close(lock)
