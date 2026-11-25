@@ -315,14 +315,15 @@ public final class HostStore {
         requests.removeAll { $0.id == request.id }
     }
 
-    public func transferAll(to plan: String) async throws {
+    /// Moves every session to `plan`. Progress arrives as `transfer` events; a refusal lands in `problem`.
+    public func transferAll(to plan: String) async {
         do {
             let progress = try await client.transfer(to: plan)
             // The stream can report the end before this answer arrives.
             if !finishedTransfers.contains(progress.id) { transfer = progress }
         } catch {
             if case APIError.unauthorized = error { connection = .unauthorized }
-            throw error
+            problem = "Couldn't start the transfer to \(self.plan(plan)?.displayName ?? plan). \(error.localizedDescription)"
         }
     }
 
@@ -345,8 +346,14 @@ public final class HostStore {
         return session
     }
 
-    public func interrupt(_ session: String) async throws {
-        try await client.interrupt(session: session)
+    /// Stops the session's current turn. A failure lands in `problem`.
+    public func interrupt(_ session: String) async {
+        do {
+            try await client.interrupt(session: session)
+        } catch {
+            if case APIError.unauthorized = error { connection = .unauthorized }
+            problem = "Couldn't stop the turn. \(error.localizedDescription)"
+        }
     }
 
     public func terminal(_ session: String) async throws -> String {
