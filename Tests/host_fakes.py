@@ -30,6 +30,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -338,6 +339,17 @@ os.execv({str(cfg.claude_bin)!r}, [{str(cfg.claude_bin)!r}] + args)
     wrapper.chmod(0o755)
     cfg.claude_bin = str(wrapper)
     return timeline
+
+
+def hold_conversation(test, claude_id: str, seconds: float = 60.0) -> subprocess.Popen:
+    """Another claude on the mini with the conversation open, as `claude --resume <id>` in a terminal, for `seconds`.
+    Killed when the test ends."""
+    script = Path(tempfile.mkdtemp()) / "claude"
+    test.addCleanup(shutil.rmtree, script.parent, True)
+    script.write_text(f"import time\ntime.sleep({seconds})\n")
+    holder = subprocess.Popen([sys.executable, str(script), "--resume", claude_id])
+    test.addCleanup(lambda: (holder.kill(), holder.wait()))
+    return holder
 
 
 def stop_turn(transcript: Path, prompt: str, tool_use: bool = False) -> None:

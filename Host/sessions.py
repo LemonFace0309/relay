@@ -254,15 +254,18 @@ class Sessions:
 
     def holder(self, claude_id: str) -> Optional[int]:
         """The pid of another program on the mini that has this conversation open, if one does: a claude whose
-        arguments name it, as `--resume <id>` or `--session-id=<id>` do."""
+        arguments name it, as `--resume <id>` or `--session-id=<id>` do. The program itself is claude, or a script of
+        that name an interpreter runs; a shell or a search that only mentions the ID doesn't count."""
         try:
             listing = subprocess.run(["ps", "-axo", "pid=,args="], capture_output=True, text=True, timeout=10).stdout
         except (OSError, subprocess.SubprocessError):
             return None
         for line in listing.splitlines():
             pid, _, args = line.strip().partition(" ")
-            named = any(arg == claude_id or arg.endswith("=" + claude_id) for arg in args.split())
-            if named and "claude" in args and pid.isdigit() and int(pid) != os.getpid():
+            words = args.split()
+            program = " ".join(words[:2]).lower()  # a path to claude can have a space in it, as Application Support
+            named = any(word == claude_id or word.endswith("=" + claude_id) for word in words)
+            if named and "claude" in program and pid.isdigit() and int(pid) != os.getpid():
                 return int(pid)
         return None
 

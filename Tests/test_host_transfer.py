@@ -3,7 +3,6 @@ import os
 from pathlib import Path
 import shutil
 import signal
-import subprocess
 import sys
 import threading
 import time
@@ -385,10 +384,8 @@ class TransferTests(unittest.TestCase):
         for sid in (finishing, still_open):
             self.adopt(sid, folder, time.time() - 60)
         # Another program has each conversation open: one is finishing, the other stays.
-        holders = [subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({seconds})", "claude",
-                                     "--resume", sid]) for sid, seconds in ((finishing, 1.0), (still_open, 60))]
-        for holder in holders:
-            self.addCleanup(lambda holder=holder: (holder.kill(), holder.wait()))
+        holders = [host_fakes.hold_conversation(self, sid, seconds) for sid, seconds in ((finishing, 1.0),
+                                                                                        (still_open, 60))]
         self.transfer.release_wait = 4.0
         with self.assertLogs("relay.host", "WARNING") as logged:
             result = self.transfer.run("b")

@@ -443,12 +443,22 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(self.sessions.reap(), [])
         self.assertEqual(len(self.launches("moved", 2)), 2)
 
+    def test_only_a_claude_that_names_the_conversation_holds_it(self):
+        sid = "c41f0b2e-open"
+        for args in ([sys.executable, "-c", "import time; time.sleep(60)", "--resume", sid, "~/.claude"],  # not claude
+                     ["/bin/sh", "-c", f"sleep 60; echo {sid} ~/.claude/projects"],  # a shell mentioning it
+                     [sys.executable, "-c", "import time; time.sleep(60)", "claude", "--resume", sid + "-not"]):
+            others = subprocess.Popen(args)
+            self.addCleanup(lambda others=others: (others.kill(), others.wait()))
+        self.assertIsNone(self.sessions.holder(sid))
+        holder = host_fakes.hold_conversation(self, sid)
+        self.assertEqual(self.sessions.holder(sid), holder.pid)
+
     def test_a_chat_another_program_has_open_is_never_started_twice(self):
         sid = "5e1c9a43-held"
         self.window_chat(sid)
         self.end_program(sid)  # it crashes, and meanwhile Charles has the conversation open in a terminal
-        holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "claude", "--resume", sid])
-        self.addCleanup(lambda: (holder.kill(), holder.wait()))
+        holder = host_fakes.hold_conversation(self, sid)
         with self.assertLogs("relay.host", "WARNING") as logged:
             self.assertEqual(self.sessions.reap(), [sid])  # it rests instead of coming back
         self.assertIn("open in another program", logged.output[0])
