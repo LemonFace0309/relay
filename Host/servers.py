@@ -56,12 +56,21 @@ def _processes() -> list:
 
 
 def _started(pid: Optional[int]) -> Optional[float]:
-    """When the process started, from ps, to the second."""
-    found = process_start_time(pid) if pid else None
+    """When the process started, to the second: now, less how long ps says it has run ([dd-][hh:]mm:ss, which
+    unlike its start time reads the same in any language)."""
     try:
-        return time.mktime(time.strptime(" ".join(found.split()), "%a %b %d %H:%M:%S %Y")) if found else None
-    except ValueError:
+        ran = subprocess.run(["ps", "-o", "etime=", "-p", str(pid)], capture_output=True, text=True,
+                             timeout=10).stdout.strip() if pid else ""
+    except (OSError, subprocess.SubprocessError):
         return None
+    days, _, clock = ran.rpartition("-")
+    parts = clock.split(":")
+    if not ran or not all(part.isdigit() for part in parts) or (days and not days.isdigit()):
+        return None
+    seconds = 0
+    for part in parts:
+        seconds = seconds * 60 + int(part)
+    return time.time() - seconds - int(days or 0) * 86400
 
 
 def _running(family: dict) -> dict:
