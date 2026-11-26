@@ -515,3 +515,32 @@ private func folderJSON(_ name: String, state: String = "serving", url: String? 
     #expect(store.folders.map(\.name) == ["relay"])
     #expect(store.problem?.contains("The server won't stop.") == true)
 }
+
+@Test @MainActor func aStoppedEventWhileARemovalIsPendingDoesNotBringTheFolderBack() async throws {
+    for refused in [false, true] {
+        let (store, transport) = offlineStore()
+        var loaded = state(lastSeq: 10)
+        loaded.folders = [ServedFolder(name: "relay", path: "/Users/charles/Developer/relay", spawn: "same-dir", state: "serving",
+                                       url: nil, detail: nil)]
+        store.load(loaded)
+        let release = DispatchSemaphore(value: 0)
+        await transport.on("DELETE /v1/folders/relay") { _, _ in
+            release.wait()
+            return refused ? (409, #"{"error": "The server won't stop."}"#) : (200, "{}")
+        }
+
+        let removal = Task { await store.removeFolder(name: "relay") }
+        try await waitUntil("the DELETE is sent") { store.folders.isEmpty }
+        // The host reports the server stopping while the DELETE is still open.
+        store.apply(event(11, "folder.state", "{\"folder\": \(folderJSON("relay", state: "stopped", url: nil))}", session: nil))
+        release.signal()
+        await removal.value
+
+        if refused {
+            #expect(store.folders.map(\.name) == ["relay"])
+            #expect(store.folders.first?.state == "stopped")
+        } else {
+            #expect(store.folders.isEmpty)
+        }
+    }
+}

@@ -383,6 +383,8 @@ public final class HostStore {
         let removed = folders.remove(at: index)
         do {
             try await client.removeFolder(name: name)
+            // The host reports the server stopping while it answers, and that event brings the folder back.
+            folders.removeAll { $0.name == name }
         } catch {
             if case APIError.unauthorized = error { connection = .unauthorized }
             if !folders.contains(where: { $0.name == name }) { folders.insert(removed, at: min(index, folders.count)) }
