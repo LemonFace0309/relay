@@ -121,32 +121,16 @@ class HostApp:
         start again (a relaunch, their chats carried) once no turn is under way, or after SETTINGS_WAIT whatever
         runs, and until then each says it takes no new chats. A relaunch that fails is tried again SETTINGS_RETRY
         later. One whose server wouldn't stop can't cure it: that folder says so, and nothing starts every folder
-        again for it until the host next starts (Servers.stuck)."""
-        refusing = self.servers.refusing()
-        if not refusing:
-            self._restart_due = None
+        again for it until the host next starts (Servers.stuck). Skipped while another thread stops or starts a
+        server, which can take a minute: the next check comes round in seconds."""
+        if not self.servers.lock.acquire(blocking=False):
             return
-        now = time.time() if now is None else now
-        if write_rc_settings(self.cfg):
-            log.warning("the servers for %s refused chats: rc-settings.json had changed, so Relay put its own back",
-                        ", ".join(refusing))
-            self.servers.written_back()
-            refusing = self.servers.refusing()  # those started on other bytes, which only starting again cures
-            if not refusing:
-                self._restart_due = None
-                return
-        self.servers.restart_pending(refusing)
-        if self._restart_due is None:
-            self._restart_due = now
-            log.warning("the servers for %s refuse chats with Relay's own rc-settings.json, so the folders start "
-                        "again once no turn is under way", ", ".join(refusing))
-        busy = self.sessions.turns_under_way()
-        if (busy and now - self._restart_due < SETTINGS_WAIT) or now < self._restart_next:
+        try:
+            due = self._restart_now(time.time() if now is None else now)
+        finally:
+            self.servers.lock.release()  # a relaunch takes it as it needs it
+        if not due:
             return
-        if busy:
-            log.warning("%d turns were still under way after %.0f minutes, so the folders start again now",
-                        len(busy), SETTINGS_WAIT / 60)
-        self._restart_next = now + SETTINGS_RETRY
         try:
             result = self.transfer.relaunch(reason="settings")
         except HostError as error:
@@ -158,6 +142,32 @@ class HostApp:
         if stuck:  # starting every folder again can't cure them: no more of that for them until the host starts
             log.warning("the servers for %s wouldn't stop to take Relay's settings, so Relay leaves them until it "
                         "next starts", ", ".join(stuck))
+
+    def _restart_now(self, now: float) -> bool:
+        """Whether the folders start again now for servers that refuse chats (settle_refusals), once Relay's bytes
+        are back. Under Servers.lock."""
+        refusing = self.servers.refusing()
+        if refusing and write_rc_settings(self.cfg):
+            log.warning("the servers for %s refused chats: rc-settings.json had changed, so Relay put its own back",
+                        ", ".join(refusing))
+            self.servers.written_back()
+            refusing = self.servers.refusing()  # those started on other bytes, which only starting again cures
+        if not refusing:
+            self._restart_due = None
+            return False
+        self.servers.restart_pending(refusing)
+        if self._restart_due is None:
+            self._restart_due = now
+            log.warning("the servers for %s refuse chats with Relay's own rc-settings.json, so the folders start "
+                        "again once no turn is under way", ", ".join(refusing))
+        busy = self.sessions.turns_under_way()
+        if (busy and now - self._restart_due < SETTINGS_WAIT) or now < self._restart_next:
+            return False
+        if busy:
+            log.warning("%d turns were still under way after %.0f minutes, so the folders start again now",
+                        len(busy), SETTINGS_WAIT / 60)
+        self._restart_next = now + SETTINGS_RETRY
+        return True
 
     def keep_settings(self) -> None:
         """rc-settings.json as this Relay writes it. A server keeps the file's hash from its start and starts no chat

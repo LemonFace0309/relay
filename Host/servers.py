@@ -189,45 +189,55 @@ class Servers:
         """The windows of Relay's tmux where a server runs, whichever host or command started it."""
         return [window for window in self.tmux.windows() if window.startswith(PREFIX) and self.tmux.alive(window)]
 
+    # Refusals (HostApp.settle_refusals). Each reads and changes the servers under the lock, and only for folders
+    # still served: a folder removed meanwhile is never named again, nor its state posted.
+
+    def _served(self) -> list:
+        """(folder, record) for each served folder Relay looks after. Under the lock."""
+        return [(folder, self._records[folder["name"]]) for folder in self.folders.rows()
+                if folder["name"] in self._records]
+
     def refusing(self) -> list:
         """The folders whose server refused a chat because the settings file changed after it started, and that
         neither started again since nor was settled: such a server starts no chat until the file holds what it
-        started on, or it starts again (HostApp.settle_refusals). Not one that wouldn't stop to (stuck)."""
-        return sorted(name for name, record in self._records.items() if record["refusing"] in ("seen", "restart"))
+        started on, or it starts again. Not one that wouldn't stop to (stuck)."""
+        with self.lock:
+            return sorted(folder["name"] for folder, record in self._served()
+                          if record["refusing"] in ("seen", "restart"))
 
     def written_back(self) -> None:
         """Relay's own bytes are back in the file. A server started on them takes chats again: a refusal on its
         screen from now on is a new one. One started on other bytes is held to those, so from now on it refuses
         every chat, and one already waiting to start again refused with Relay's bytes in place: both need starting
         again (restart_pending)."""
-        for record in self._records.values():
-            if record["relays_bytes"] is False and record["refusing"] is None:
-                record["refusing"] = "seen"
-            elif record["relays_bytes"] is not False and record["refusing"] == "seen":
-                record["refusing"] = None
+        with self.lock:
+            for _, record in self._served():
+                if record["relays_bytes"] is False and record["refusing"] is None:
+                    record["refusing"] = "seen"
+                elif record["relays_bytes"] is not False and record["refusing"] == "seen":
+                    record["refusing"] = None
 
     def stuck(self, names: list) -> list:
         """These folders' servers wouldn't stop when the folders started again, so they can't take Relay's settings:
-        each says so, and isn't started again for them (HostApp.settle_refusals) until the host next starts. The
-        folders marked."""
-        now, marked = time.time(), []
-        for folder in self.folders.rows():
-            record = self._records.get(folder["name"])
-            if folder["name"] in names and record is not None and record["refusing"]:
-                record["refusing"] = "stuck"
-                self._set(folder, record, "error", "", STUCK, now, None)
-                marked.append(folder["name"])
-        return marked
+        each says so, and isn't started again for them until the host next starts. The folders marked."""
+        with self.lock:
+            now, marked = time.time(), []
+            for folder, record in self._served():
+                if folder["name"] in names and record["refusing"]:
+                    record["refusing"] = "stuck"
+                    self._set(folder, record, "error", "", STUCK, now, None)
+                    marked.append(folder["name"])
+            return marked
 
     def restart_pending(self, names: list) -> None:
         """These servers refuse chats with the file as Relay writes it, so only starting again cures them: until
         then each folder says it takes no new chats."""
-        now = time.time()
-        for folder in self.folders.rows():
-            record = self._records.get(folder["name"])
-            if folder["name"] in names and record is not None and record["refusing"] in ("seen", "restart"):
-                record["refusing"] = "restart"
-                self._set(folder, record, "starting", "", REFUSING, now, None)
+        with self.lock:
+            now = time.time()
+            for folder, record in self._served():
+                if folder["name"] in names and record["refusing"] in ("seen", "restart"):
+                    record["refusing"] = "restart"
+                    self._set(folder, record, "starting", "", REFUSING, now, None)
 
     def ended(self, grace: float, unserved: float, now: Optional[float] = None) -> dict:
         """The folders whose earlier server's chats are due to be looked at (Sessions.revive), each with the start of

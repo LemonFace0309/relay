@@ -905,6 +905,35 @@ class DaemonMoveTests(unittest.TestCase):
         host_fakes.wait_until(lambda: (self.check(restarted), restarted.servers.states()[0]["state"] == "serving")[1],
                               timeout=20, message="the folder was never served again")
 
+    def test_refusals_wait_while_another_thread_holds_the_servers(self):
+        # A folder's removal holds Servers.lock while its server stops, which can take a minute. The refusals wait
+        # for the next check, rather than hold the daemon up or meet a folder half removed.
+        self.cfg.rc_settings.write_bytes(self.cfg.rc_settings.read_bytes() + b"\n")
+        host_fakes.ask_for_chat(self.cfg, "relay")
+        host_fakes.wait_until(self.refusing)
+        with self.assertLogs("relay.host", "WARNING"):
+            self.daemon.servers.check()  # the refusal is seen
+        holding, done = threading.Event(), threading.Event()
+
+        def hold():
+            with self.daemon.servers.lock:
+                holding.set()
+                done.wait(10)
+        thread = threading.Thread(target=hold)
+        thread.start()
+        try:
+            holding.wait(5)
+            began = time.monotonic()
+            self.daemon.settle_refusals()
+            self.assertLess(time.monotonic() - began, 1.0)
+            self.assertFalse(overlay.rc_settings_current(self.cfg))  # nothing done in this round
+        finally:
+            done.set()
+            thread.join()
+        with self.assertLogs("relay.host", "WARNING"):
+            self.daemon.settle_refusals()
+        self.assertEqual((overlay.rc_settings_current(self.cfg), self.daemon.servers.refusing()), (True, []))
+
     def test_a_restart_for_a_refused_chat_waits_so_long_and_no_longer(self):
         self.busy_chat()
         self.held_to_other_bytes()

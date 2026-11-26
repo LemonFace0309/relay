@@ -219,6 +219,21 @@ class ServersTests(unittest.TestCase):
             self.servers.check()
         self.assertEqual(self.servers.refusing(), ["pathlete"])
 
+    def test_a_folder_removed_while_its_server_refused_never_comes_back(self):
+        # Its row goes before anything that settles refusals looks again: nothing names it, marks it or posts its
+        # state, or the app would show a removed folder again.
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        self.refuse_a_chat("pathlete")
+        with self.assertLogs("relay.host", "WARNING"):
+            self.servers.check()
+        self.folders.remove("pathlete")
+        posted = len(self.events())
+        self.assertEqual(self.servers.refusing(), [])
+        self.servers.restart_pending(["pathlete"])
+        self.assertEqual(self.servers.stuck(["pathlete"]), [])
+        self.assertEqual(len(self.events()), posted)
+
     def test_a_refusal_that_scrolled_away_is_never_read_again(self):
         host_fakes.set_mode(self.cfg, rc_drops_after=3.0)  # a hundred lines follow the refusal
         self.servers.start_all("a")
