@@ -23,7 +23,7 @@ from Host.ingest import Ingest  # noqa: E402
 from Host.plans import Plans  # noqa: E402
 from Host.sessions import CONTINUE, DIALOG_HOLD, RC_WAIT, REVIVE_AGAIN_SECONDS, Sessions, turn_stopped  # noqa: E402
 from Host.tmux import HostTmux  # noqa: E402
-from Host.transcripts import reply_began  # noqa: E402
+from Host.transcripts import asked_since, reply_began  # noqa: E402
 
 # What a session's environment may hold: Contracts.claude's short list and the four Relay sets. The rest are added
 # by the fake itself, not Relay: macOS adds __CF_USER_TEXT_ENCODING, /usr/bin/python3 (Xcode's shim) adds the
@@ -107,6 +107,26 @@ class TranscriptTests(unittest.TestCase):
         # Something asked after it starts a turn of its own, not yet answered.
         self.write(self.user("Now the signup screen"))
         self.assertFalse(reply_began(str(self.path)))
+
+    @staticmethod
+    def at(t):
+        return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + ".%03dZ" % int(t % 1 * 1000)
+
+    def test_something_asked_since_a_moment_is_read_by_its_time(self):   # Ruling 19
+        start = time.time()
+        self.assertFalse(asked_since(None, start))
+        self.write(self.user("Fix the login screen", timestamp=self.at(start - 60)),  # before the moment
+                   self.user("Count to ten"),  # no time: it can't be placed
+                   self.user(CONTINUE, timestamp=self.at(start + 1)),  # the one left out
+                   self.user([{"type": "text", "text": "[Request interrupted by user]"}], timestamp=self.at(start + 2)),
+                   self.user("Caveat: local commands", isMeta=True, timestamp=self.at(start + 2)),
+                   {"type": "assistant", "timestamp": self.at(start + 3),
+                    "message": {"role": "assistant", "content": [{"type": "text", "text": "Done"}]}})
+        self.assertFalse(asked_since(str(self.path), start, ignore=CONTINUE))
+        self.assertTrue(asked_since(str(self.path), start))  # the continue message, when nothing is left out
+        self.write(self.user("Never mind, fix the signup screen", timestamp=self.at(start + 4)))
+        self.assertTrue(asked_since(str(self.path), start, ignore=CONTINUE))
+        self.assertFalse(asked_since(str(self.path), start + 5, ignore=CONTINUE))
 
 
 @unittest.skipIf(shutil.which("tmux") is None, "tmux not installed")
@@ -702,6 +722,39 @@ class SessionsTests(unittest.TestCase):
                 time.sleep(0.05)
         self.assertIn("queued for an earlier program", logged.output[0])
         self.assertEqual((self.db.get("prompts", "p-old")["status"], self.prompts_to("restarted")), ("failed", []))
+
+    def test_a_continue_message_fails_once_charles_sends_a_prompt_of_his_own(self):   # Ruling 19
+        self.sessions.settle = 30.0  # each window has only just gone idle, so nothing is pasted yet
+        for sid in ("hooked", "written"):
+            self.window_chat(sid)
+            self.sessions.queue_prompt(sid, f"p-{sid}", CONTINUE)  # a cut-off turn about to carry on
+        # Charles types in one from his phone, and its hook says so.
+        host_fakes.spool_hook(self.cfg, "hooked", "UserPromptSubmit", prompt="Never mind, fix the signup screen")
+        self.ingest.poll()
+        self.assertEqual(self.prompt_states("p-hooked"), ["queued", "failed"])
+        # In the other, his prompt is in the transcript before its hook has come.
+        host_fakes.begin_turn(Path(self.db.get("sessions", "written")["transcript"]),
+                              "Never mind, fix the signup screen", replied=False)
+        self.sessions.deliver()
+        self.assertEqual(self.prompt_states("p-written"), ["queued", "failed"])
+        self.sessions.settle = 0.2
+        for _ in range(20):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual((self.prompts_to("hooked"), self.prompts_to("written")), ([], []))
+
+    def test_relays_own_continue_message_isnt_charles_moving_on(self):   # Ruling 19
+        self.window_chat("continuing")
+        self.sessions.queue_prompt("continuing", "p-first", CONTINUE)
+        host_fakes.wait_until(lambda: (self.sessions.deliver(), self.db.get("prompts", "p-first")["status"])[1]
+                              == "sent", message="the continue message was never pasted")
+        self.sessions.queue_prompt("continuing", "p-second", CONTINUE)  # queued before the first one's hook is read
+        host_fakes.wait_until(lambda: (self.ingest.poll(), self.db.get("prompts", "p-first")["status"])[1]
+                              == "delivered", message="the continue message's hook never came")
+        self.assertEqual(self.db.get("prompts", "p-second")["status"], "queued")
+        # Nor does the transcript, which holds the first, count it as his.
+        self.wait_prompt("p-second", "delivered")
+        self.assertEqual(self.prompts_to("continuing"), [CONTINUE, CONTINUE])
 
     def test_revive_brings_back_only_chats_from_the_last_day(self):   # Review Focus 5
         pids = {sid: self.window_chat(sid) for sid in ("fresh", "aged", "kept", "ended")}

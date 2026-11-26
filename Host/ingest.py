@@ -30,6 +30,10 @@ TITLE_CHARS = 60
 REQUEST_FALLBACK_AGE = 2.0  # a request file with no spool line yet is opened only once it's this old
 NOT_RUN = "No result: the tool didn't run."
 EFFORTS = ("low", "medium", "high", "xhigh", "max")  # the levels `claude --effort` takes
+# What Relay pastes to carry on a turn that a move, a restart or a crash cut off (Host.sessions). Ingest knows it so
+# that a prompt of Charles's own fails one still waiting (Ruling 19), and Relay's own is never taken for his.
+CONTINUE = ("Continue from where the previous turn stopped. Read the saved conversation and existing tool results "
+            "before repeating any action.")
 
 
 def number(value) -> bool:
@@ -299,8 +303,20 @@ class Ingest:
         if fields:
             update_session(self.db, s["id"], **fields)
         if not self._stale(s, t):
+            if normalize(text) != normalize(CONTINUE):
+                self._moved_on(s, t)
             self._end_turn(s["id"])  # after an interrupt (Escape sends no Stop) the old turn ends here
             set_state(self.db, s["id"], "running")
+
+    def _moved_on(self, s: dict, t: float) -> None:
+        """A prompt of Charles's own reached the program Relay last started for this conversation: a continue message
+        still waiting there fails, so a cut-off turn never carries on after he has moved on (Ruling 19)."""
+        if t < (s.get("launched") or 0):
+            return  # it reached the program before
+        for prompt in self.db.rows("prompts", "session = ? AND status = 'queued' AND text = ?", (s["id"], CONTINUE)):
+            self.db.upsert("prompts", {"id": prompt["id"], "status": "failed"})
+            self.db.add_event(s["id"], "prompt.status", {"id": prompt["id"], "status": "failed"})
+            log.info("ingest: %s got a prompt of Charles's own, so its continue message failed", s["id"])
 
     def _on_PreToolUse(self, s, data, t, record, plan):
         tool, tid = data.get("tool_name"), data.get("tool_use_id")

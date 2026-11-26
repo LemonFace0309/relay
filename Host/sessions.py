@@ -34,12 +34,12 @@ from Host import HostError, history, processes
 from Host.config import HostConfig
 from Host.db import HostDB, LIVE_STATES, MID_TURN, rest_state, session_object, set_state
 from Host.folders import Folders
-from Host.ingest import close_request, open_requests
+from Host.ingest import CONTINUE, close_request, open_requests
 from Host.overlay import write_overlay, write_rc_settings
 from Host.plans import Plans, claude_command
 from Host.screen import asking, prompt_up, turn_under_way
 from Host.tmux import HostTmux
-from Host.transcripts import REMOTE_ACTIVE, remote_said, reply_began, transcript_has, turn_stopped
+from Host.transcripts import REMOTE_ACTIVE, asked_since, remote_said, reply_began, transcript_has, turn_stopped
 
 log = logging.getLogger("relay.host")
 
@@ -60,8 +60,6 @@ HELD = "This conversation is open in another program on the mini. Close it there
 UNLISTED = -1  # holder() when the mini's programs can't be listed: not a pid, but held all the same
 RC_WAIT = 60.0  # how long a chat window has to show Remote Control active before it's stopped as unreachable
 DIALOG_HOLD = 120.0  # how long after a chat window starts a continue message waits for Claude's prompt
-CONTINUE = ("Continue from where the previous turn stopped. Read the saved conversation and existing tool results "
-            "before repeating any action.")
 
 
 class _HostLock:
@@ -698,7 +696,8 @@ class Sessions:
 
     def deliver(self) -> list:
         """Paste the oldest queued prompt of each idle session, and start a parked session of Relay's own that has
-        one waiting. Skipped while a transfer runs: its prompts send once their sessions are back."""
+        one waiting. Skipped while a transfer runs: its prompts send once their sessions are back. A continue message
+        is never pasted after a prompt of Charles's own (_moved_on)."""
         sent = []
         with exclusive(self.cfg, blocking=False) as held:
             if not held or self._transfer_unfinished():
@@ -710,6 +709,7 @@ class Sessions:
                 row = self.db.get("sessions", sid)
                 if row is None or row.get("archived"):
                     continue
+                self._moved_on(row)
                 if row.get("state") == "parked":
                     if row.get("remote"):
                         continue  # a Remote Control chat at rest starts again by Resume, not on a waiting prompt
@@ -730,7 +730,10 @@ class Sessions:
                         if blocked != "remote":  # one whose Remote Control doesn't come on is watch_remote's
                             self._hold(row, blocked)
                         continue
-                prompt = self.db.rows("prompts", "session = ? AND status = 'queued'", (sid,), order="created")[0]
+                queued = self.db.rows("prompts", "session = ? AND status = 'queued'", (sid,), order="created")
+                if not queued:
+                    continue
+                prompt = queued[0]
                 if prompt["text"] == CONTINUE and (prompt.get("created") or 0) < (row.get("launched") or 0):
                     log.warning("deliver: a continue message for %s was queued for an earlier program", sid)
                     self._mark(prompt, "failed")  # it belonged to a program that has ended (_end_continues)
@@ -748,6 +751,16 @@ class Sessions:
                     self._mark(prompt, "delivered")
                 sent.append(prompt["id"])
         return sent
+
+    def _moved_on(self, row: dict) -> None:
+        """A continue message waiting for a chat fails once its transcript shows Charles has asked something of the
+        program it waits for, before the hook that says so has come (Ingest fails it then): a cut-off turn never
+        carries on after he has moved on (Ruling 19). Relay's own continue message isn't his."""
+        waiting = self.db.rows("prompts", "session = ? AND status = 'queued' AND text = ?", (row["id"], CONTINUE))
+        if waiting and asked_since(row.get("transcript"), row.get("launched") or 0, ignore=CONTINUE):
+            log.info("%s has a prompt of Charles's own in its transcript, so its continue message failed", row["id"])
+            for prompt in waiting:
+                self._mark(prompt, "failed")
 
     def _blocked(self, row: dict) -> Optional[str]:
         """What keeps a chat window from taking a prompt, or None when nothing does. "remote" until its Remote Control

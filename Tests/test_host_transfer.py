@@ -499,6 +499,23 @@ class TransferTests(unittest.TestCase):
         self.assertEqual((self.prompts(), self.db.rows("prompts")), ([], []))
         self.assertEqual(self.host_notices(), ["Moved to Plan B"])
 
+    def test_a_cut_off_turn_doesnt_carry_on_once_charles_sends_his_own_prompt(self):   # Ruling 19
+        folder = self.serve("gleam")
+        self.adopt("busy", folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Fix the coupon bug"}))
+        self.sessions.settle = 5.0  # the moved chat has only just gone idle when Charles types in it
+        self.assertEqual(self.transfer.run("b")["moved"], ["busy"])
+        self.wait(lambda: self.state("busy") == "idle", "the moved chat never started")
+        self.assertEqual([p["status"] for p in self.db.rows("prompts")], ["queued"])  # its continue message
+        self.tmux.send_keys("busy", "-l", "Never mind, fix the signup screen")  # from his phone
+        self.tmux.send_keys("busy", "Enter")
+        self.wait(lambda: [p["status"] for p in self.db.rows("prompts")] == ["failed"],
+                  "the continue message never failed")
+        self.sessions.settle = 0.2
+        for _ in range(20):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual(self.prompts(), [("busy", "Never mind, fix the signup screen")])
+
     def test_a_move_finished_again_judges_a_mark_by_its_first_stop(self):
         folder = self.serve()
         host_fakes.set_mode(self.cfg, hold_turn=True, mark_on_term=True)

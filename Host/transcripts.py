@@ -138,6 +138,20 @@ def _when(line: dict) -> Optional[float]:
         return None
 
 
+def asked_since(path: Optional[str], since: float, ignore: Optional[str] = None) -> bool:
+    """Whether the transcript records something asked at or after `since`, by Claude Code's own time for the line,
+    other than `ignore`: a prompt typed into a program that started then, say. A line with no time can't be placed,
+    so it doesn't count."""
+    left_out = normalize(ignore) if ignore is not None else None
+    for line in _user_lines(_tail(path)):
+        when = _when(line)
+        if when is None or when < since or _turn_mark(line) != "asked":
+            continue
+        if left_out is None or normalize(strip_wrapper(_text_of(line["message"].get("content")))) != left_out:
+            return True
+    return False
+
+
 def remote_said(path: Optional[str], since: float, strict: bool = False) -> list:
     """What Claude Code recorded of the chat's Remote Control at or after `since`, oldest first. Claude Code 2.1.330
     writes a bridge_status line to the transcript each time a run with --remote-control connects ("/remote-control is
