@@ -37,7 +37,7 @@ from Host.folders import Folders
 from Host.ingest import close_request, open_requests
 from Host.overlay import write_overlay, write_rc_settings
 from Host.plans import Plans, claude_command
-from Host.screen import prompt_up
+from Host.screen import asking, prompt_up
 from Host.tmux import HostTmux
 from Host.transcripts import REMOTE_ACTIVE, remote_said, transcript_has, turn_stopped
 
@@ -60,10 +60,6 @@ HELD = "This conversation is open in another program on the mini. Close it there
 UNLISTED = -1  # holder() when the mini's programs can't be listed: not a pid, but held all the same
 RC_WAIT = 60.0  # how long a chat window has to show Remote Control active before it's stopped as unreachable
 DIALOG_HOLD = 120.0  # how long after a chat window starts a continue message waits for Claude's prompt
-# Questions Claude Code can ask in a resumed window, each known by its title and the options it draws below it. They
-# take any key: Relay's Enter would answer one.
-QUESTIONS = {"Resume this conversation?": ("Resume", "Start a new conversation")}
-ENABLE_ASK = "Enable Remote Control? (y/n)"  # asked once per account, at the bottom of the screen
 CONTINUE = ("Continue from where the previous turn stopped. Read the saved conversation and existing tool results "
             "before repeating any action.")
 
@@ -126,24 +122,6 @@ def _folder_of(path: Optional[str], folders: list) -> Optional[Path]:
         return None
     path = Path(path).resolve()
     return max((f for f in folders if path == f or f in path.parents), key=lambda f: len(f.parts), default=None)
-
-
-def _asking(screen: str) -> Optional[str]:
-    """The question Claude Code is asking on the screen, if it's one Relay knows: by its title with its own options
-    on lines below it, or the Enable prompt waiting on the bottom line. A reply that only quotes a title isn't one."""
-    lines = [line.strip() for line in screen.splitlines()]
-    for i, line in enumerate(lines):
-        for title, options in QUESTIONS.items():
-            below = lines[i + 1:i + 8]
-            if title in line and all(any(_option(text, label) for text in below) for label in options):
-                return title
-    shown = [line for line in lines if line]
-    return ENABLE_ASK if shown and shown[-1].endswith(ENABLE_ASK) else None
-
-
-def _option(text: str, label: str) -> bool:
-    """Whether the line is a question's option with this label: "❯ 1. Resume", "2. Start a new conversation"."""
-    return bool(re.match(r"(?:[\u276f\u203a>]\s*)?(?:\d+\.\s*)?" + re.escape(label) + r"(?:\s|$)", text))
 
 
 class Sessions:
@@ -716,7 +694,7 @@ class Sessions:
         if row.get("rc_pending") is not None and not self._remote_on(row):
             return "remote"
         screen = self.tmux.capture(row["id"], lines=0)
-        return None if prompt_up(screen) else _asking(screen) or "prompt"
+        return None if prompt_up(screen) else asking(screen) or "prompt"
 
     def _hold(self, row: dict, why: str) -> None:
         """A chat window that isn't at Claude's prompt holds its continue message until DIALOG_HOLD after it started.

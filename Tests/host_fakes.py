@@ -40,7 +40,8 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   which Relay's delivery waits out), and {"session_exits": text} prints text and exits 1 at once, as a release that
   refuses a flag would. With {"chat_asks_enable": true}, a --remote-control chat under an account whose Remote
   Control isn't enabled yet (<plan>/rc-enabled, as the server keeps it) first asks "Enable Remote Control? (y/n)" in
-  its box's place, as the server does, and y enables it. A session started with --name keeps the name in its
+  its box's place, as the server does, and y enables it ({"chat_asks_enable": "always"} asks an enabled account
+  again, as a release that forgot the answer would). A session started with --name keeps the name in its
   transcript, as a custom-title record, and draws it in its prompt box's top rule, as 2.1.332 does; resumed, it draws
   the name its transcript holds.
 - `remote-control` is a Remote Control server for the folder it runs in: it logs rc-start with the hash of its
@@ -401,7 +402,8 @@ def remote_control_on():
 
 
 ENABLED = os.path.join(config, "rc-enabled")  # as the server marks an account whose Remote Control is enabled
-enabling = "--remote-control" in args and bool(started.get("chat_asks_enable")) and not os.path.exists(ENABLED)
+asks = started.get("chat_asks_enable")  # true, or "always": an enabled account is asked again too
+enabling = "--remote-control" in args and bool(asks) and (asks == "always" or not os.path.exists(ENABLED))
 statusline(replied=False)
 if "--remote-control" in args:
     os.write(1, b"\x1b[?1049h")  # the alternate screen, as Claude Code's own: it keeps no history

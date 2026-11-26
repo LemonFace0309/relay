@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import sys
 import tempfile
 import time
@@ -26,10 +27,11 @@ from Host.plans import Plans  # noqa: E402
 from Host.release_check import NAME, RECALL, REMEMBER, STOP, CheckResult, ReleaseCheck, unread  # noqa: E402
 from Host.sessions import Sessions  # noqa: E402
 from Host.tmux import HostTmux  # noqa: E402
-from Host.transcripts import reply_blocks  # noqa: E402
+from Host.transcripts import remote_said, reply_blocks, turn_stopped  # noqa: E402
 from Host.usage_probe import SETTINGS as IDLE_SETTINGS  # noqa: E402
 
 SHORT = 3.0  # the step limit for a check meant to fail partway
+SID = "0b7a3c1e-2d4f-4a6b-8c9d-0e1f2a3b4c5d"
 
 
 def gone(pid: int) -> bool:
@@ -58,6 +60,37 @@ class ReadingTests(unittest.TestCase):
         # A tool's result is part of the reply; the stop mark ends it.
         self.assertEqual([b["type"] for b in reply_blocks(str(path), "What was the word?")], ["tool_use"])
         self.assertEqual(reply_blocks(str(path), "Never asked"), [])
+
+    def test_a_transcript_that_cant_be_read_is_nothing_to_sessions_and_an_error_to_the_check(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        unreadable = folder / "transcript.jsonl"
+        unreadable.mkdir()  # a read error other than a missing file
+        # Sessions read it as nothing written, as before.
+        self.assertFalse(turn_stopped(str(unreadable)))
+        self.assertEqual(remote_said(str(unreadable), 0), [])
+        self.assertEqual(reply_blocks(str(unreadable), "x"), [])
+        # The check reads a missing transcript as nothing yet, and any other read error as one.
+        self.assertEqual(reply_blocks(str(folder / "missing.jsonl"), "x", strict=True), [])
+        for read in (lambda: remote_said(str(unreadable), 0, strict=True),
+                     lambda: turn_stopped(str(unreadable), strict=True),
+                     lambda: reply_blocks(str(unreadable), "x", strict=True)):
+            with self.assertRaises(IsADirectoryError):
+                read()
+
+    def test_the_checks_transcript_is_none_until_written_and_an_unreadable_folder_is_an_error(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        plan = {"config": str(folder)}
+        self.assertIsNone(ReleaseCheck._transcript(plan, SID))  # no projects folder yet
+        (folder / "projects" / "-tmp-check").mkdir(parents=True)
+        self.assertIsNone(ReleaseCheck._transcript(plan, SID))
+        (folder / "projects" / "-tmp-check" / f"{SID}.jsonl").write_text("")
+        self.assertEqual(ReleaseCheck._transcript(plan, SID), str(folder / "projects" / "-tmp-check" / f"{SID}.jsonl"))
+        shutil.rmtree(folder / "projects")
+        (folder / "projects").write_text("")  # not a folder: an error, not a transcript yet to come
+        with self.assertRaises(NotADirectoryError):
+            ReleaseCheck._transcript(plan, SID)
 
     def test_usage_needs_a_reset_time_for_every_window_either_reading_shows(self):
         weekly = {"usedPercentage": 42.0, "resetsAt": 1795773600.0}
@@ -226,6 +259,43 @@ class ReleaseCheckTests(unittest.TestCase):
         self.assertEqual(self.run_check(), CheckResult(True, None, "The server, chat, move and usage steps passed."))
         self.assertTrue((self.cfg.plan_dir("b") / "rc-enabled").exists())
 
+    def test_a_chat_that_asks_to_enable_remote_control_again_fails_at_chat(self):
+        # The step before enabled the account. A release whose chats ask all the same would hold every chat of Relay's.
+        host_fakes.set_mode(self.cfg, chat_asks_enable="always")
+        self.assertEqual(self.run_check(timeout=SHORT), CheckResult(False, "chat", (
+            "The chat didn't show Claude's prompt box within 3 seconds. Its screen ended: Enable Remote Control? "
+            "(y/n)")))
+        self.assertEqual(host_fakes.calls(self.cfg, "enable-answered"), [])
+
+    def test_the_enable_answer_is_never_typed_above_a_live_box(self):
+        self.second_plan()
+        host_fakes.set_mode(self.cfg, say="Enable Remote Control? (y/n)\r\n")  # a reply quoting it, above the box
+        self.assertTrue(self.run_check().passed)
+        self.assertEqual([c["text"] for c in host_fakes.calls(self.cfg, "prompt")][1:], [STOP, RECALL])
+
+    def test_a_step_ends_within_its_limit_whatever_its_settle(self):
+        host_fakes.set_mode(self.cfg, no_statusline=True)
+        started = time.monotonic()
+        result = self.run_check(timeout=SHORT, settle=15.0)
+        self.assertEqual((result.passed, result.step), (False, "chat"))
+        self.assertLess(time.monotonic() - started, 2 * SHORT + 6)  # the server's step, the chat's, and their stops
+
+    def test_the_moved_chat_cant_learn_the_code_word_from_memory(self):
+        # What Claude's memory might have kept of the word during the chat step, in the check folder's project.
+        self.second_plan()
+        memory = self.cfg.plan_dir("a") / "projects" / "fake-project" / "memory"
+        memory.mkdir(parents=True)
+        (memory / "MEMORY.md").write_text("- code word: 3f9a1b2c\n")
+        opened, there = ReleaseCheck._open, []
+
+        def watched(check, run, window, plan, args):
+            if window == "check-move":
+                there.append(memory.exists())
+            return opened(check, run, window, plan, args)
+        with mock.patch.object(ReleaseCheck, "_open", watched):
+            self.assertTrue(self.run_check().passed)
+        self.assertEqual(there, [False])
+
     def test_the_second_prompt_waits_for_the_box_to_settle(self):
         # Claude's input takes a moment after a turn ends, as Relay's own delivery allows (contract C1).
         host_fakes.set_mode(self.cfg, deaf_after_turn=0.2)
@@ -246,6 +316,55 @@ class ReleaseCheckTests(unittest.TestCase):
             self.assertEqual(self.run_check(), CheckResult(False, None, (
                 "Relay couldn't run the check: tmux new-window failed (exit 1): no space left on device")))
         self.assertEqual(self.check_windows(), [])
+
+    def test_a_plan_that_isnt_there_is_no_verdict_on_the_release(self):
+        check = ReleaseCheck(self.cfg, self.tmux, self.plans, timeout=SHORT)
+        self.assertEqual(check.run(self.release, "nope"),
+                         CheckResult(False, None, "Relay couldn't run the check: There's no plan nope."))
+
+    def test_relays_database_failing_is_no_verdict_on_the_release(self):
+        with mock.patch.object(self.plans, "rows", side_effect=sqlite3.OperationalError("database is locked")):
+            self.assertEqual(self.run_check(),
+                             CheckResult(False, None, "Relay couldn't run the check: database is locked"))
+        self.assertEqual(self.check_windows(), [])
+
+    def test_an_unexpected_error_is_no_verdict_on_the_release(self):
+        with mock.patch.object(ReleaseCheck, "_server", side_effect=RuntimeError("boom")), \
+                self.assertLogs("relay.host", "ERROR"):
+            self.assertEqual(self.run_check(), CheckResult(False, None, "Relay couldn't run the check: boom"))
+        self.assertEqual(self.check_windows(), [])
+
+    def test_a_status_line_that_cant_be_read_is_no_verdict_on_the_release(self):
+        read = Path.read_text
+
+        def failing(path, *args, **kwargs):
+            if path.parent.name == "spool" and path.suffix == ".jsonl":  # the chat's status line, spooled
+                raise PermissionError(13, "Permission denied", str(path))
+            return read(path, *args, **kwargs)
+        with mock.patch.object(Path, "read_text", failing):
+            result = self.run_check(timeout=SHORT)
+        self.assertEqual((result.passed, result.step), (False, None))
+        self.assertTrue(result.detail.startswith("Relay couldn't run the check: [Errno 13] Permission denied"))
+
+    def test_a_transcript_that_cant_be_read_is_no_verdict_on_the_release(self):
+        opened = open
+
+        def failing(path, *args, **kwargs):
+            if str(path).endswith(".jsonl") and "/projects/" in str(path):
+                raise PermissionError(13, "Permission denied", str(path))
+            return opened(path, *args, **kwargs)
+        with mock.patch("Host.transcripts.open", failing, create=True):
+            result = self.run_check(timeout=SHORT)
+        self.assertEqual((result.passed, result.step), (False, None))
+        self.assertTrue(result.detail.startswith("Relay couldn't run the check: [Errno 13] Permission denied"))
+
+    def test_clear_never_raises(self):
+        check = ReleaseCheck(self.cfg, self.tmux, self.plans)
+        check.folder.parent.mkdir(parents=True, exist_ok=True)
+        check.folder.write_text("")  # a file where its folder goes: nothing can be cleared
+        with self.assertLogs("relay.host", "WARNING") as logged:
+            self.assertFalse(check.clear())
+        self.assertIn("release check: couldn't clear", logged.output[0])
 
     def test_clear_ends_what_a_check_that_died_left_unless_a_check_runs(self):
         check = ReleaseCheck(self.cfg, self.tmux, self.plans)

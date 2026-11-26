@@ -9,23 +9,26 @@ on, under the current plan, with Haiku, in the check folder (cfg.check_root). Th
    to idle.
 3. move, only when another plan has room by the test a move by hand uses (Plans.no_room): once the chat's program has
    ended, the chat resumes under that plan as Relay moves one, with --remote-control and the name its transcript
-   keeps. Its transcript records Remote Control as active again, and it still knows the code word.
+   keeps, answering the "Enable Remote Control? (y/n)" an account asks before its first Remote Control, as Relay's
+   servers answer it. Its transcript records Remote Control as active again, and it still knows the code word, with
+   nothing in the check project's memory to learn it from.
 4. usage: /usage in an idle claude, typed as the usage probe types it, reads every window the chat's status line
    reported or /usage shows, each with its reset time.
 
-Each step has `timeout` seconds. Nothing is typed into a window before Claude's prompt box is up there, and the
-"Enable Remote Control? (y/n)" an account asks before its first Remote Control is answered as Relay's servers answer
-it. The result names the first step that failed, with what didn't happen. When Relay couldn't run the check itself,
-as tmux or the disk failed or a window wouldn't stop, it names no step: that says nothing of the release, so the
-check can be tried again.
+Each step has `timeout` seconds, its waits and settles included. Nothing is typed into a window before Claude's prompt
+box is up there. The first chat and the idle claude never answer the Enable question: their account was enabled the
+step before, so a release that asks again fails there. run always returns a result. It names the first step that
+failed, with what didn't happen. When Relay couldn't run the check itself, it names no step: tmux, the disk, Relay's
+database or a read failed, a window wouldn't stop, or the plan is gone. That says nothing of the release, so the check
+can be tried again. Only a file that isn't there yet reads as nothing written; any other read error is Relay's.
 
 The check's programs run with Relay's Remote Control settings less their hooks, so Relay never adopts its chats, and
 with the status line spooling under the check's folder, where ingest never reads. Each runs in a window named check-*,
 stopped and closed, its programs gone, as soon as its step is over, and in any case before run returns. The chat's
 transcript is then deleted, and the check project's memory with it, so no "Relay release check" chat stays in the
 resume lists and the code word stays in no memory. One check runs at a time, and each starts by ending whatever a
-check that died left; clear() does only that, for the daemon's start. It takes neither Servers.lock nor the exclusive
-lock: it runs on a thread of its own while the daemon goes on.
+check that died left; clear() does only that, for the daemon's start, and never raises. It takes neither Servers.lock
+nor the exclusive lock: it runs on a thread of its own while the daemon goes on.
 """
 from __future__ import annotations
 
@@ -38,18 +41,19 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import sqlite3
 import subprocess
 import time
 from typing import NamedTuple, Optional
 import uuid
 
 from Contracts.tmux_session import TmuxError
-from Host import HostError
+from Host import HostError, processes
 from Host.config import HostConfig
 from Host.ingest import number, usage_from
 from Host.overlay import hook_command, rc_settings
 from Host.plans import Plans, claude_command
-from Host.screen import BYPASS_FOOTER, prompt_up, turn_under_way
+from Host.screen import BYPASS_FOOTER, ENABLE_ASK, asking, prompt_up, turn_under_way
 from Host.servers import DEAD, ENABLE_PROMPT, STOP_GRACE, family_of, server_args, serving, wait_out
 from Host.tmux import HostTmux
 from Host.transcripts import REMOTE_ACTIVE, remote_said, reply_blocks, turn_stopped
@@ -57,6 +61,10 @@ from Host.usage_probe import SETTINGS as IDLE_SETTINGS, UsageProbe
 from storage import atomic_json  # Engine/storage.py
 
 log = logging.getLogger("relay.host")
+
+# What Relay's own parts raise when they fail: tmux, the disk and other OS calls, the mini's process listing, its
+# database, and a window that won't stop. None of it is the release's doing.
+RELAYS_OWN = (HostError, TmuxError, OSError, subprocess.SubprocessError, processes.Unlisted, sqlite3.Error)
 
 # passed, or the step that failed (None when Relay couldn't run the check itself), and what didn't happen.
 CheckResult = NamedTuple("CheckResult", [("passed", bool), ("step", Optional[str]), ("detail", str)])
@@ -121,9 +129,9 @@ class ReleaseCheck:
         """Try the release at `binary` under the plan, step by step. It passes only if every step does; otherwise
         the first that failed is named, with what didn't happen. When Relay couldn't run the check itself, no step
         is named, and the check can be tried again."""
-        plan = self.plans.require(plan_id)
-        other = self._other_plan(plan_id)
         try:
+            plan = self.plans.require(plan_id)
+            other = self._other_plan(plan_id)
             self.folder.mkdir(parents=True, exist_ok=True)
             with self._alone():
                 try:
@@ -139,8 +147,11 @@ class ReleaseCheck:
                             return CheckResult(False, step, failed)
                 finally:
                     self._end_all(binary)
-        except (HostError, TmuxError, OSError, subprocess.SubprocessError, _Unstoppable) as error:
+        except RELAYS_OWN + (_Unstoppable,) as error:
             log.info("release check of %s couldn't run: %s", binary, error)
+            return CheckResult(False, None, f"Relay couldn't run the check: {error}")
+        except Exception as error:  # a fault of Relay's own, whatever it is: the caller always gets a result
+            log.exception("release check of %s couldn't run", binary)
             return CheckResult(False, None, f"Relay couldn't run the check: {error}")
         log.info("release check of %s passed", binary)
         if other is None:
@@ -152,12 +163,18 @@ class ReleaseCheck:
         """End whatever a check cut short left, as each check does before it starts: its windows and their programs,
         its chat's transcript and the check project's memory. For the daemon's start, after a restart cut a check
         short. A leftover server's chats aren't known by its binary here, so only the server itself is waited for.
-        False, with nothing ended, while a check runs: what's there is its own."""
-        self.folder.mkdir(parents=True, exist_ok=True)
-        with self._alone(blocking=False) as alone:
-            if alone:
-                self._end_all(None)
-        return alone
+        True once all of it has gone. False, with nothing touched, while a check runs, as what's there is its own, or
+        when something couldn't be ended, which is logged and tried again by the next check or clear(). It never
+        raises. It returns at once when nothing was left, and can take up to about three minutes when every leftover
+        program ignores being told to stop (STOP_GRACE and the ends after it, for a server, and SIGTERM, then SIGKILL,
+        for each other window), so call it off the daemon's loop."""
+        try:
+            self.folder.mkdir(parents=True, exist_ok=True)
+            with self._alone(blocking=False) as alone:
+                return alone and self._end_all(None)
+        except Exception as error:  # whatever it is: the daemon's start goes on
+            log.warning("release check: couldn't clear what a check left: %s", error)
+            return False
 
     def _settings(self) -> dict:
         """The settings Relay's Remote Control chats get (rc_settings), less Relay's hooks, so Relay never adopts the
@@ -231,22 +248,22 @@ class ReleaseCheck:
         remember = REMEMBER.format(word=run.word)
         if not self._type(CHAT, remember, deadline):
             return f"Claude's prompt box wasn't up for the chat's first prompt within {self._limit()}."
-        if not self._until(lambda: _texts(reply_blocks(path, remember)), deadline):
+        if not self._until(lambda: _texts(reply_blocks(path, remember, strict=True)), deadline):
             return f"The chat didn't reply within {self._limit()}."
         run.reported = self._until(lambda: self._status_usage(run.chat), deadline)
         if not run.reported:
             return f"The chat's status line didn't report usage within {self._limit()}."
         if not self._until(lambda: self._idle(CHAT), deadline):
             return f"Claude's footer still said the chat's first turn was under way after {self._limit()}."
-        time.sleep(self.settle)  # as Relay's own delivery waits once a session is idle again
+        self._settle(deadline)  # as Relay's own delivery waits once a session is idle again
         if not self._type(CHAT, STOP, deadline):
             return f"Claude's prompt box wasn't up for the chat's second prompt within {self._limit()}."
-        if not self._until(lambda: reply_blocks(path, STOP), deadline):
+        if not self._until(lambda: reply_blocks(path, STOP, strict=True), deadline):
             return f"The chat didn't start replying to its second prompt within {self._limit()}."
         if not self._until(lambda: turn_under_way(self.tmux.capture(CHAT, lines=0)), deadline):
             return "Claude's footer didn't say the chat's second turn was under way, so it wasn't stopped."
         self.tmux.send_keys(CHAT, "Escape")
-        if not self._until(lambda: turn_stopped(path), deadline):
+        if not self._until(lambda: turn_stopped(path, strict=True), deadline):
             return f"Escape didn't leave Claude Code's stop mark in the transcript within {self._limit()}."
         if not self._until(lambda: self._idle(CHAT), deadline):
             return f"Claude's footer still said the stopped turn was under way after {self._limit()}."
@@ -256,8 +273,9 @@ class ReleaseCheck:
         """The chat comes back under the other plan. Its program ended with the step before, as each step's windows
         close, so the conversation never has two."""
         where = run.other.get("label") or run.other["id"]
+        self._forget_memory(run.plan, run.chat)  # what it may have kept of the word in the chat step
         launched = self._open(run, MOVED, run.other, self._chat_args("--resume", run.chat))
-        failed = self._ready(MOVED, deadline, f"The chat resumed under {where}")
+        failed = self._ready(MOVED, deadline, f"The chat resumed under {where}", enable=True)
         if failed:
             return failed
         path = self._until(lambda: self._active(run.other, run.chat, launched), deadline)
@@ -269,7 +287,7 @@ class ReleaseCheck:
 
         def answered() -> list:
             """Its reply, once it names the word or its turn is over."""
-            texts = _texts(reply_blocks(path, RECALL))
+            texts = _texts(reply_blocks(path, RECALL, strict=True))
             done = any(run.word in text.lower() for text in texts) or (texts and self._idle(MOVED))
             return texts if done else []
         texts = self._until(answered, deadline)
@@ -312,26 +330,34 @@ class ReleaseCheck:
         self.tmux.open(window, claude_command(self.cfg, plan_dir, args, binary=run.binary), self.cfg.check_root)
         return started
 
-    def _ready(self, window: str, deadline: float, who: str, footer: Optional[tuple] = BYPASS_FOOTER) -> Optional[str]:
+    def _ready(self, window: str, deadline: float, who: str, footer: Optional[tuple] = BYPASS_FOOTER,
+               enable: bool = False) -> Optional[str]:
         """None once Claude's prompt box is up in the window, in bypass unless `footer` says otherwise, and its input
-        has had a moment; else what didn't happen, said of `who`. The "Enable Remote Control? (y/n)" an account asks
-        before its first Remote Control is answered as Relay's servers answer it."""
+        has had a moment; else what didn't happen, said of `who`. With `enable`, the "Enable Remote Control? (y/n)"
+        an account asks before its first Remote Control is answered once, as Relay's servers answer it: only while
+        it waits on the bottom line with no box up, so y is never typed into a prompt."""
         answered = False
 
         def up() -> bool:
             nonlocal answered
             screen = self.tmux.capture(window, lines=0)
-            if ENABLE_PROMPT in screen and not answered:
+            if prompt_up(screen, footer):
+                return True
+            if enable and not answered and asking(screen) == ENABLE_ASK:
                 answered = True
                 self.tmux.send_keys(window, "y", "Enter")
-            return prompt_up(screen, footer) or self.tmux.pane_dead(window)
+            return self.tmux.pane_dead(window)
         self._until(up, deadline)
         if prompt_up(self.tmux.capture(window, lines=0), footer):
-            time.sleep(self.settle)
+            self._settle(deadline)
             return None
         if self.tmux.pane_dead(window):
             return f"{who} stopped before it showed Claude's prompt box." + self._said(window)
         return f"{who} didn't show Claude's prompt box within {self._limit()}." + self._said(window)
+
+    def _settle(self, deadline: float) -> None:
+        """A moment for Claude's input to be ready (SETTLE), within the step's limit."""
+        time.sleep(min(self.settle, max(0.0, deadline - time.monotonic())))
 
     def _type(self, window: str, text: str, deadline: float) -> bool:
         """Paste the prompt and press Enter, as Relay delivers one, once Claude's prompt box is up."""
@@ -379,14 +405,30 @@ class ReleaseCheck:
         self.tmux.kill_window(window)
         return True
 
-    def _end_all(self, binary: Optional[str]) -> None:
+    def _end_all(self, binary: Optional[str]) -> bool:
         """Close every check window, then delete the transcripts of the chats the check started, under every plan's
         folder, what Claude's memory may hold of the code word in the check's project, and what the status line
-        spooled. A file that won't go is logged: it says nothing of the release."""
-        self._close_windows(binary)
+        spooled. True once all of it has gone. It never raises: what it couldn't do is logged, as it says nothing of
+        the release, and the next check or clear() tries again."""
+        done = True
+        try:
+            stuck = self._close_windows(binary)
+            if stuck:
+                log.warning("release check: what ran in %s wouldn't stop", ", ".join(stuck))
+                done = False
+            self._delete_chats()  # once their programs are gone
+        except RELAYS_OWN as error:
+            log.warning("release check: couldn't end what its chats left: %s", error)
+            done = False
+        shutil.rmtree(self.folder / "statusline", ignore_errors=True)
+        return done
+
+    def _delete_chats(self) -> None:
+        """Delete the transcripts of the chats the check started, under every plan's folder, and the check project's
+        memory with them. The record of them goes last, so a delete that fails is tried again."""
         try:
             started = self.chats.read_text().split()
-        except OSError:
+        except FileNotFoundError:
             started = []
         for session in started:
             try:
@@ -401,30 +443,42 @@ class ReleaseCheck:
                         os.unlink(path)
                     except FileNotFoundError:
                         pass  # the plans share one projects folder
-                    except OSError as error:
-                        log.warning("release check: couldn't delete %s: %s", path, error)
                     shutil.rmtree(Path(path).parent / "memory", ignore_errors=True)  # the check project's
-        try:
-            self.chats.unlink(missing_ok=True)
-        except OSError as error:
-            log.warning("release check: couldn't delete %s: %s", self.chats, error)
-        shutil.rmtree(self.folder / "statusline", ignore_errors=True)
+        self.chats.unlink(missing_ok=True)
+
+    def _forget_memory(self, plan: dict, session: str) -> None:
+        """Remove what Claude's memory keeps in the project of the chat's transcript: the check's own project."""
+        path = self._transcript(plan, session)
+        if path:
+            shutil.rmtree(Path(path).parent / "memory", ignore_errors=True)
 
     # Reading
 
     @staticmethod
     def _transcript(plan: dict, session: str) -> Optional[str]:
-        """The chat's transcript, as Claude Code keeps it under the plan's folder."""
-        found = sorted(glob.glob(os.path.join(glob.escape(str(plan["config"])), "projects", "*", session + ".jsonl")))
-        return found[0] if found else None
+        """The chat's transcript, as Claude Code keeps it under the plan's folder, or None while there's none. A folder
+        that can't be read raises: that isn't Claude Code writing nothing."""
+        try:
+            projects = sorted(entry.path for entry in os.scandir(Path(plan["config"]) / "projects") if entry.is_dir())
+        except FileNotFoundError:
+            return None
+        for project in projects:
+            path = os.path.join(project, session + ".jsonl")
+            try:
+                os.stat(path)
+            except FileNotFoundError:
+                continue
+            return path
+        return None
 
     def _active(self, plan: dict, session: str, since: float) -> Optional[str]:
         """The chat's transcript, once it records Remote Control as active since `since`."""
         path = self._transcript(plan, session)
-        return path if path and any(said.startswith(REMOTE_ACTIVE) for said in remote_said(path, since)) else None
+        return path if path and any(said.startswith(REMOTE_ACTIVE)
+                                    for said in remote_said(path, since, strict=True)) else None
 
     def _recorded(self, plan: dict, session: str, since: float) -> str:
-        said = remote_said(self._transcript(plan, session), since)
+        said = remote_said(self._transcript(plan, session), since, strict=True)
         return f" Claude Code recorded: {said[-1][:200]}" if said else ""
 
     def _status_usage(self, session: str) -> Optional[dict]:
@@ -432,7 +486,7 @@ class ReleaseCheck:
         reports any."""
         try:
             lines = (self.folder / "statusline" / "spool" / f"{session}.jsonl").read_text().splitlines()
-        except OSError:
+        except FileNotFoundError:
             return None
         usage = None
         for raw in lines:

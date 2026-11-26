@@ -14,6 +14,10 @@ BYPASS_FOOTER = ("\u23f5\u23f5", "bypass permissions on")
 # The mode footer starts with its mode's sign: ⏵⏵ for accepting edits or bypass, ⏸ for plan mode. With a status
 # line, 2.1.332 draws the status line's output first under the box and the mode footer after it.
 MODE_SIGNS = ("\u23f5\u23f5", "\u23f8")
+# Questions Claude Code can ask in a resumed window, each known by its title and the options it draws below it. They
+# take any key: Relay's Enter would answer one.
+QUESTIONS = {"Resume this conversation?": ("Resume", "Start a new conversation")}
+ENABLE_ASK = "Enable Remote Control? (y/n)"  # asked once per account, at the bottom of the screen
 # What the footer adds while a turn runs ("⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt · ← for
 # agents"), and drops once it's over.
 UNDER_WAY = "esc to interrupt"
@@ -57,3 +61,21 @@ def prompt_up(screen: str, footer: Optional[tuple] = BYPASS_FOOTER) -> bool:
 def turn_under_way(screen: str) -> bool:
     """Whether the mode footer under Claude's prompt box says a turn is running, which Escape would stop."""
     return any(UNDER_WAY in (_mode(below) or "") for below in _under_boxes(screen))
+
+
+def asking(screen: str) -> Optional[str]:
+    """The question Claude Code is asking on the screen, if it's one Relay knows: by its title with its own options
+    on lines below it, or the Enable prompt waiting on the bottom line. A reply that only quotes a title isn't one."""
+    lines = [line.strip() for line in screen.splitlines()]
+    for i, line in enumerate(lines):
+        for title, options in QUESTIONS.items():
+            below = lines[i + 1:i + 8]
+            if title in line and all(any(_option(text, label) for text in below) for label in options):
+                return title
+    shown = [line for line in lines if line]
+    return ENABLE_ASK if shown and shown[-1].endswith(ENABLE_ASK) else None
+
+
+def _option(text: str, label: str) -> bool:
+    """Whether the line is a question's option with this label: "❯ 1. Resume", "2. Start a new conversation"."""
+    return bool(re.match(r"(?:[\u276f\u203a>]\s*)?(?:\d+\.\s*)?" + re.escape(label) + r"(?:\s|$)", text))

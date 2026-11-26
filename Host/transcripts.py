@@ -1,6 +1,8 @@
 """Claude Code's transcript of a conversation, as Relay reads it: the JSONL record it keeps under the account's
 projects folder. Claude Code calls the format internal, so each reader takes only the fields it needs, skips a line it
-can't read, and reads no more than the transcript's last TRANSCRIPT_TAIL bytes."""
+can't read, and reads no more than the transcript's last TRANSCRIPT_TAIL bytes. A transcript that can't be read reads
+as nothing written; with strict, only a missing one does, and any other read error raises (Host.release_check, where
+an error must never read as Claude Code writing nothing)."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -27,7 +29,7 @@ def _text_of(content) -> str:
     return ""
 
 
-def _tail(path: Optional[str]) -> list:
+def _tail(path: Optional[str], strict: bool = False) -> list:
     """The transcript's last lines, as many as fit in TRANSCRIPT_TAIL; the first may be cut short."""
     if not path:
         return []
@@ -37,7 +39,11 @@ def _tail(path: Optional[str]) -> list:
             size = stream.tell()
             stream.seek(max(0, size - TRANSCRIPT_TAIL))
             return stream.read().decode("utf-8", "replace").splitlines()
+    except FileNotFoundError:
+        return []
     except OSError:
+        if strict:
+            raise
         return []
 
 
@@ -80,12 +86,12 @@ def _turn_mark(line: dict) -> Optional[str]:
     return "asked" if text.strip() and not NOT_ASKED.match(text) else None
 
 
-def reply_blocks(path: Optional[str], text: str) -> list:
+def reply_blocks(path: Optional[str], text: str, strict: bool = False) -> list:
     """What Claude wrote after the prompt's last line in the transcript, until something else was asked or the turn
     was stopped: the content blocks of its messages (thinking, tool calls, text), in order. Empty until its reply
     has begun: Claude Code records each block once it's whole."""
     target, found, replying = normalize(text), [], False
-    for raw in _tail(path):
+    for raw in _tail(path, strict):
         try:
             line = json.loads(raw)
         except ValueError:
@@ -113,12 +119,12 @@ def _when(line: dict) -> Optional[float]:
         return None
 
 
-def remote_said(path: Optional[str], since: float) -> list:
+def remote_said(path: Optional[str], since: float, strict: bool = False) -> list:
     """What Claude Code recorded of the chat's Remote Control at or after `since`, oldest first. Claude Code 2.1.330
     writes a bridge_status line to the transcript each time a run with --remote-control connects ("/remote-control is
     active · …"), and a resumed transcript keeps the lines of the runs before."""
     said = []
-    for raw in _tail(path):
+    for raw in _tail(path, strict):
         try:
             line = json.loads(raw)
         except ValueError:
@@ -129,13 +135,13 @@ def remote_said(path: Optional[str], since: float) -> list:
     return said
 
 
-def turn_stopped(path: Optional[str], before: Optional[float] = None) -> bool:
+def turn_stopped(path: Optional[str], before: Optional[float] = None, strict: bool = False) -> bool:
     """Whether the transcript's last turn was stopped by hand: the last user line that either asks something or is
     Claude Code's stop mark is the mark. With `before`, the moment Relay began stopping the chat's program itself,
     only a mark made before then counts: one made later came from that stop or the program started after it, not
     from Charles. A mark with no time counts, as it can't be told apart. The format is Claude Code's own, so this
     only ever rules a turn out."""
-    for line in _user_lines(reversed(_tail(path))):
+    for line in _user_lines(reversed(_tail(path, strict))):
         mark = _turn_mark(line)
         if mark == "stopped" and before is not None:
             when = _when(line)
