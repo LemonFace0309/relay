@@ -17,7 +17,7 @@ from Host.db import HostDB, session_object  # noqa: E402
 from Host.imports import Importer  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
 from Host.plans import Plans  # noqa: E402
-from Host.sessions import Sessions  # noqa: E402
+from Host.sessions import HELD, UNLISTED, Sessions  # noqa: E402
 from Host.tmux import HostTmux  # noqa: E402
 from Host.transfer import Transfer  # noqa: E402
 
@@ -378,7 +378,7 @@ class ImportTests(unittest.TestCase):
         self.sessions.holder = lambda claude_id: holder["pid"] if claude_id == SID else None
         with self.assertRaises(HostError) as caught:
             self.sessions.resume(SID)
-        self.assertEqual(caught.exception.status, 409)
+        self.assertEqual((str(caught.exception), caught.exception.status), (HELD, 409))
         self.sessions.queue_prompt(SID, "p1", "Add a fourth line")
         self.sessions.deliver()
         self.sessions.deliver()
@@ -386,13 +386,24 @@ class ImportTests(unittest.TestCase):
         notices = [e["data"] for e in self.db.events_after(0, 10000) if e["type"] == "notice" and e["session"] == SID]
         self.assertEqual(len(notices), 1)
         self.assertEqual(notices[0]["level"], "warn")
-        self.assertIn("open in another Claude", notices[0]["text"])
+        self.assertIn("open in another program on the mini", notices[0]["text"])
         # Closed there: the next try after the wait starts it.
         holder["pid"] = None
         self.sessions._held_elsewhere[SID] = 0.0
         host_fakes.wait_until(lambda: (self.ingest.poll(), self.sessions.deliver(),
                                        self.db.get("prompts", "p1")["status"])[2] == "delivered",
                               timeout=15, message="the prompt never went out once the other Claude closed it")
+
+    def test_a_conversation_relay_cant_check_isnt_said_to_be_open_elsewhere(self):
+        self.importer.scan()
+        self.sessions.holder = lambda claude_id: UNLISTED  # the mini's programs couldn't be listed
+        with self.assertRaises(HostError) as caught:
+            self.sessions.resume(SID)
+        self.assertEqual((str(caught.exception), caught.exception.status),
+                         ("Relay couldn't check whether another program on the mini has this conversation open. Try "
+                          "again in a moment.", 503))
+        self.assertEqual([e for e in self.db.events_after(0, 10000) if e["type"] == "notice"], [])
+        self.assertEqual(host_fakes.calls(self.cfg, "session"), [])
 
     def test_a_transfer_leaves_conversations_relay_never_ran(self):
         self.importer.scan()

@@ -17,7 +17,7 @@ from typing import Optional
 
 from Contracts.c1_prompt_delivery import WRAPPER
 from Host.config import HostConfig
-from Host.db import HostDB, LIVE_STATES, request_object, rest_state, session_object, set_state, update_session
+from Host.db import HostDB, request_object, rest_state, session_object, set_state, update_session
 
 log = logging.getLogger("relay.host")
 
@@ -243,8 +243,9 @@ class Ingest:
         """A hook from another program with this conversation open. When one of Relay's servers takes up a chat
         that's in a window of Relay's own (it starts, or a prompt reaches it there), the row follows that program
         from then on: Relay's prompts for its window are dropped, and Sessions.reap stops the window, so the
-        conversation keeps one program. Anything else from another program, such as the server's program for a moved
-        chat ending late, says nothing about the program the row follows."""
+        conversation keeps one program, and tells Charles (Sessions.yield_window). Anything else from another
+        program, such as the server's program for a moved chat ending late, says nothing about the program the row
+        follows."""
         if s.get("remote") != "window" or event not in ("SessionStart", "UserPromptSubmit") or self._stale(s, t):
             return
         log.warning("ingest: another program took up %s, so Relay's window for it gives way", s["id"])
@@ -252,10 +253,6 @@ class Ingest:
         for prompt in self.db.rows("prompts", "session = ? AND status IN ('queued', 'sent')", (s["id"],)):
             self.db.upsert("prompts", {"id": prompt["id"], "status": "failed"})
             self.db.add_event(s["id"], "prompt.status", {"id": prompt["id"], "status": "failed"})
-        if s.get("state") in LIVE_STATES:
-            where = s.get("title") or os.path.basename(s.get("cwd") or "") or s["id"]
-            self.db.add_event(None, "notice", {"level": "warn", "text": (
-                f"{where} was opened in another program on the mini, so Relay closed its own window for it.")})
         self._handle(self.db.get("sessions", s["id"]), event, data, t, record, plan)
 
     def _adopt(self, sid: str, data: dict, plan: str, t: float) -> dict:

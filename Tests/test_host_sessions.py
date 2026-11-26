@@ -472,6 +472,7 @@ class SessionsTests(unittest.TestCase):
         self.from_another_program("taken", "UserPromptSubmit", prompt="Fix the coupon bug")
         with self.assertLogs("relay.host", "WARNING"):
             self.ingest.poll()
+        self.assertEqual(self.host_notices(), [])  # nothing is said of Relay's window until it has closed
         self.sessions.reap()
         host_fakes.wait_until(lambda: not alive(pid), message="Relay's window for the chat never stopped")
         self.assertIsNone(self.tmux.window("taken"))
@@ -479,13 +480,29 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual((row["remote"], row["state"], row["pid"]), ("server", "running", None))
         self.assertEqual(self.db.get("prompts", "p-held")["status"], "failed")  # never pasted anywhere
         self.assertEqual(self.prompts_to("taken"), [])
-        (notice,) = self.host_notices()
-        self.assertIn("was opened in another program on the mini", notice)
+        self.assertEqual(self.host_notices(), ["gleam: Fix the coupon bug was opened in another program on the mini, "
+                                               "so Relay closed its own window for it."])
         # The last words of Relay's own program say nothing of the chat the other one runs.
         host_fakes.spool_hook(self.cfg, "taken", "SessionEnd", reason="other")
         self.ingest.poll()
         self.assertEqual(self.state("taken"), "running")
         self.assertEqual(self.sessions.reap(), [])
+
+    def test_relays_window_that_wont_give_way_says_so_once(self):
+        pid = self.window_chat("taken")
+        self.from_another_program("taken", "UserPromptSubmit", prompt="Fix the coupon bug")
+        with self.assertLogs("relay.host", "WARNING"):
+            self.ingest.poll()
+        with mock.patch.object(self.tmux, "stop", return_value=False), self.assertLogs("relay.host", "WARNING"):
+            self.assertEqual((self.sessions.reap(), self.sessions.reap()), ([], []))
+        self.assertTrue(alive(pid))
+        self.assertEqual(self.host_notices(), [
+            "gleam: Fix the coupon bug was opened in another program on the mini, but Relay's own window for it won't "
+            "close, so both have it open. Relay keeps trying. See it with: python3 -m Host attach taken"])
+        self.sessions.reap()  # and once it gives way, Charles is told that too
+        host_fakes.wait_until(lambda: not alive(pid), message="Relay's window for the chat never stopped")
+        self.assertEqual(self.host_notices()[1:], ["gleam: Fix the coupon bug was opened in another program on the "
+                                                   "mini, so Relay closed its own window for it."])
 
     def test_a_late_hook_from_the_program_before_leaves_a_chat_window_alone(self):
         self.window_chat("moved")
@@ -517,9 +534,28 @@ class SessionsTests(unittest.TestCase):
             self.assertTrue(self.sessions.holder("unlisted"))
             with self.assertRaises(HostError) as refused:
                 self.sessions.resume("unlisted")
-            self.assertEqual(refused.exception.status, 409)
-            self.assertFalse(self.sessions.released(self.db.get("sessions", "unlisted"), time.monotonic()))
+            self.assertEqual((str(refused.exception), refused.exception.status),
+                             ("Relay couldn't check whether another program on the mini has this conversation open. "
+                              "Try again in a moment.", 503))
+            self.assertEqual(self.sessions.still_held(self.db.get("sessions", "unlisted"), time.monotonic()),
+                             "Relay couldn't check whether another program has it open.")
         self.assertEqual(host_fakes.calls(self.cfg, "session"), [])
+
+    def test_a_chat_relay_cant_check_waits_for_resume_and_says_why(self):
+        self.window_chat("unchecked")
+        self.end_program("unchecked")
+        # ps answers for one program, but its listing of them all times out, as on a loaded Mac.
+        listing_fails = host_fakes.tool(self, "ps", 'case "$1" in -axo) echo "ps: sysctl: Operation timed out" >&2; '
+                                                    'exit 1;; esac\nexec /bin/ps "$@"')
+        with mock.patch.dict(os.environ, {"PATH": listing_fails + ":" + os.environ["PATH"]}), \
+                self.assertLogs("relay.host", "WARNING"):
+            self.assertEqual(self.sessions.reap(), ["unchecked"])  # it rests instead of coming back
+        self.assertEqual((self.state("unchecked"), len(self.launches("unchecked"))), ("parked", 1))
+        self.assertEqual(self.host_notices(), [
+            "Relay couldn't check whether another program on the mini has gleam open, so it didn't start it again. "
+            "Choose Resume to try again."])
+        self.sessions.resume("unchecked")  # once ps answers again
+        self.assertEqual(len(self.launches("unchecked", 2)), 2)
 
     def test_a_ps_that_says_nothing_never_reads_as_a_program_gone(self):
         # The session's window went with a tmux server that went away; the program Relay recorded runs on. A ps that
@@ -556,6 +592,30 @@ class SessionsTests(unittest.TestCase):
         holder.wait()
         self.sessions.resume(sid)  # closed there: Resume brings it back
         self.assertEqual(len(self.launches(sid, 2)), 2)
+
+    def test_a_chat_held_elsewhere_mid_turn_gets_one_notice(self):
+        sid = "7d2e8f10-held"
+        self.window_chat(sid)
+        host_fakes.set_mode(self.cfg, hold_turn=True)
+        self.sessions.queue_prompt(sid, "p1", "Run the long migration")
+        self.wait_state(sid, "running")
+        host_fakes.set_mode(self.cfg)
+        self.end_program(sid)  # it crashes mid-turn, and meanwhile Charles has it open in a terminal
+        host_fakes.hold_conversation(self, sid)
+        with self.assertLogs("relay.host", "WARNING"):
+            self.assertEqual(self.sessions.reap(), [sid])
+        self.assertEqual(self.state(sid), "stopped")
+        notices = [(e["session"], e["data"]["text"]) for e in self.db.events_after(0, 10000) if e["type"] == "notice"]
+        self.assertEqual(notices, [(None, "gleam: Run the long migration is open in another program on the mini, so "
+                                          "Relay didn't start it again. Choose Resume once it's closed there.")])
+
+    def test_a_chat_with_no_folder_says_relay_doesnt_know_it(self):
+        self.remote_chat("nowhere", state="parked", cwd=None)
+        with self.assertRaises(HostError) as refused:
+            self.sessions.resume("nowhere")
+        self.assertEqual((str(refused.exception), refused.exception.status),
+                         ("Relay doesn't know which folder this conversation is in.", 409))
+        self.assertEqual(host_fakes.calls(self.cfg, "session"), [])
 
     def test_a_resumed_chat_is_sent_a_prompt_only_once_remote_control_is_on_and_no_dialog_is_up(self):
         host_fakes.set_mode(self.cfg, rc_active_after=1.0, resume_dialog=True)
@@ -618,15 +678,15 @@ class SessionsTests(unittest.TestCase):
     def test_a_question_holds_a_continue_message_only_so_long(self):
         self.assertEqual(self.held_continue("asked", resume_dialog=True), ["queued", "failed"])
         (notice,) = self.host_notices()
-        self.assertEqual(notice, 'Relay didn\'t carry on gleam\'s cut-off turn: Claude Code is asking "Resume this '
-                                 'conversation?" in its window. See it with: python3 -m Host attach asked')
+        self.assertEqual(notice, 'Relay didn\'t carry on the cut-off turn in gleam: Claude Code is asking "Resume '
+                                 'this conversation?" in its window. See it with: python3 -m Host attach asked')
         self.assertEqual((host_fakes.calls(self.cfg, "dialog-answered"), self.prompts_to("asked")), ([], []))
 
     def test_a_window_not_at_claudes_prompt_holds_a_continue_message_only_so_long(self):
         self.assertEqual(self.held_continue("lost", no_prompt_box=True), ["queued", "failed"])
         (notice,) = self.host_notices()
-        self.assertEqual(notice, "Relay didn't carry on gleam's cut-off turn: its window isn't at Claude's prompt. "
-                                 "See it with: python3 -m Host attach lost")
+        self.assertEqual(notice, "Relay didn't carry on the cut-off turn in gleam: its window isn't at Claude's "
+                                 "prompt. See it with: python3 -m Host attach lost")
         self.assertEqual(self.prompts_to("lost"), [])
 
     def test_a_chat_window_without_remote_control_is_stopped_with_a_reason(self):

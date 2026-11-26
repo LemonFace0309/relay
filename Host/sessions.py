@@ -58,6 +58,8 @@ REVIVE_GRACE = 90.0             # how long a server started again has to bring b
 REVIVE_UNSERVED = 300.0         # how long a folder's chats wait for a server that serves before they come back
 HELD = "This conversation is open in another program on the mini. Close it there first."
 UNLISTED = -1  # holder() when the mini's programs can't be listed: not a pid, but held all the same
+UNCHECKED = ("Relay couldn't check whether another program on the mini has this conversation open. Try again in a "
+             "moment.")
 RC_WAIT = 60.0  # how long a chat window has to show Remote Control active before it's stopped as unreachable
 DIALOG_HOLD = 120.0  # how long after a chat window starts a continue message waits for Claude's prompt
 
@@ -147,8 +149,10 @@ class Sessions:
         self.confirm_seconds = CONFIRM_SECONDS
         self.rc_wait = RC_WAIT
         self.dialog_hold = DIALOG_HOLD
-        # Imported conversations another Claude on the mini has open, and when Relay last found them so.
+        # Imported conversations another program on the mini has open, and when Relay last found them so.
         self._held_elsewhere: dict = {}
+        # Chats whose window wouldn't give way to the program that took them up, which Charles has been told of.
+        self._unyielded: set = set()
 
     # Rows
 
@@ -203,18 +207,20 @@ class Sessions:
                 return found.pid
         return None
 
-    def released(self, row: dict, until: float) -> bool:
-        """Whether no other program has the conversation open, waiting until `until` (time.monotonic) for one that's
-        still finishing to let it go."""
+    def still_held(self, row: dict, until: float) -> Optional[str]:
+        """Why the conversation can't start yet: another program on the mini has it open, or Relay couldn't list the
+        mini's programs to see. None once no other program has it, waiting until `until` (time.monotonic) for one
+        that's still finishing to let it go."""
         claude_id = self.claude_id(row)
         while True:
             pid = self.holder(claude_id)
             if pid is None:
-                return True
+                return None
             if time.monotonic() >= until:
                 held = "a program Relay couldn't list" if pid == UNLISTED else f"pid {pid}: {processes.command(pid)}"
                 log.warning("%s is still open in %s", row["id"], held[:300])
-                return False
+                return ("Relay couldn't check whether another program has it open." if pid == UNLISTED
+                        else "Its old program is still running.")
             time.sleep(0.25)
 
     def objects(self) -> list:
@@ -268,16 +274,22 @@ class Sessions:
     def resume_remote(self, sid: str, plan_id: str) -> None:
         """Bring a Remote Control chat back in a window of its own under the plan, so it carries on in that account's
         Claude apps. The caller has made sure its old program is gone: Resume, or a move once the servers stop. Any
-        other program with the conversation open refuses it, so it never has two."""
+        other program with the conversation open refuses it, so it never has two, and so does a listing of the mini's
+        programs that fails, as Relay can't tell then."""
         with exclusive(self.cfg):
-            if self.holder(self.claude_id(self.require(sid))):
+            holder = self.holder(self.claude_id(self.require(sid)))
+            if holder == UNLISTED:
+                raise HostError(UNCHECKED, 503)
+            if holder:
                 raise HostError(HELD, 409)
             self._launch(sid, plan_id, remote=True)
 
     def _launch(self, sid: str, plan_id: str, remote: bool = False) -> None:
         row = self.require(sid)
-        if not row.get("cwd") or not Path(row["cwd"]).is_dir():  # tmux would start it in the home folder instead
-            raise HostError(f"{row.get('cwd')} isn't a folder on the mini any more.", 409)
+        if not row.get("cwd"):
+            raise HostError("Relay doesn't know which folder this conversation is in.", 409)
+        if not Path(row["cwd"]).is_dir():  # tmux would start it in the home folder instead
+            raise HostError(f"{row['cwd']} isn't a folder on the mini any more.", 409)
         if row.get("imported"):
             self._claim_imported(row)
         plan_dir = Path(self.plans.require(plan_id)["config"])
@@ -321,17 +333,18 @@ class Sessions:
         self.db.upsert("sessions", {"id": sid, "pid": pid, "pid_start": started})
 
     def _claim_imported(self, row: dict) -> None:
-        """Refuse a conversation another Claude has open, so one record never has two writers; tell its timeline
-        once. The first time Relay runs it, the hooks take over its history from that moment."""
+        """Refuse a conversation another program has open, so one record never has two writers; tell its timeline
+        once. One Relay can't check is refused too, for now. The first time Relay runs it, the hooks take over its
+        history from that moment."""
         sid = row["id"]
         holder = self.holder(self.claude_id(row))
         if holder:
-            if sid not in self._held_elsewhere:
+            if sid not in self._held_elsewhere and holder != UNLISTED:
                 self.db.add_event(sid, "notice", {"level": "warn", "text": (
-                    "This conversation is open in another Claude on the mini, so Relay can't continue it yet. "
+                    "This conversation is open in another program on the mini, so Relay can't continue it yet. "
                     "Your message goes out once it's closed there.")})
             self._held_elsewhere[sid] = time.time()
-            raise HostError("This conversation is open in another Claude on the mini. Close it there first.", 409)
+            raise HostError(UNCHECKED, 503) if holder == UNLISTED else HostError(HELD, 409)
         self._held_elsewhere.pop(sid, None)
         if row.get("history_until") is None:
             self.db.upsert("sessions", {"id": sid, "history_until": time.time()})
@@ -435,16 +448,28 @@ class Sessions:
 
     def yield_window(self, row: dict) -> bool:
         """Stop Relay's own window for a chat another program took up, which Ingest marks a server's chat, so the
-        conversation keeps one program. Its row follows the other program, so its state stays as it is. False if the
-        window's program wouldn't stop."""
+        conversation keeps one program. Its row follows the other program, so its state stays as it is. Charles is
+        told once the window has closed, or, once, that it won't. False if the window's program wouldn't stop."""
         with exclusive(self.cfg):
             sid = row["id"]
+            running = self.tmux.alive(sid) or self._recorded_runs(row) is True
             if not self.tmux.stop(sid) or not self._kill_recorded(row, 10.0):
                 log.warning("Relay's window for %s wouldn't stop, though another program runs it", sid)
+                if sid not in self._unyielded:
+                    self._unyielded.add(sid)
+                    self.db.add_event(None, "notice", {"level": "warn", "text": (
+                        f"{chat_name(row)} was opened in another program on the mini, but Relay's own window for it "
+                        f"won't close, so both have it open. Relay keeps trying. See it with: python3 -m Host attach "
+                        f"{sid}")})
                 return False
             self.tmux.kill_window(sid)
             self.db.upsert("sessions", {"id": sid, "pid": None, "pid_start": None})
             log.info("stopped Relay's window for %s, which another program runs now", sid)
+            self._unyielded.discard(sid)
+            if running:
+                self.db.add_event(None, "notice", {"level": "warn", "text": (
+                    f"{chat_name(row)} was opened in another program on the mini, so Relay closed its own window for "
+                    "it.")})
             return True
 
     def _caught_up(self, rows: list, gone) -> list:
@@ -458,19 +483,18 @@ class Sessions:
         fresh = [self.db.get("sessions", row["id"]) for row in found]
         return [row for row in fresh if row is not None and gone(row)]
 
-    def _rest(self, row: dict, state: Optional[str] = None, error: Optional[str] = None) -> None:
+    def _rest(self, row: dict, state: Optional[str] = None, error: Optional[str] = None, tell: bool = True) -> None:
         """A session whose program ended without a hook saying so: parked if it was idle, or stopped mid-turn, unless
-        `state` says otherwise, and you're told when it's stopped."""
+        `state` says otherwise, and you're told when it's stopped, unless the caller tells you why itself."""
         state = state or rest_state(row.get("state"))
         self.db.upsert("sessions", {"id": row["id"], "pid": None, "pid_start": None})
         for request in open_requests(self.db, row["id"]):
             close_request(self.db, self.cfg, request)
         self._end_continues(row["id"])
         set_state(self.db, row["id"], state, error=error)
-        if state == "stopped":
-            where = row.get("title") or os.path.basename(row.get("cwd") or "") or row["id"]
-            text = (f"Relay couldn't start {where} again. Choose Resume to try again." if error
-                    else f"Claude Code stopped mid-turn in {where}. Choose Resume to start it again.")
+        if state == "stopped" and tell:
+            text = (f"Relay couldn't start {chat_name(row)} again. Choose Resume to try again." if error
+                    else f"Claude Code stopped mid-turn in {chat_name(row)}. Choose Resume to start it again.")
             self.db.add_event(row["id"], "notice", {"text": text, "level": "warn"})
 
     def mid_turn(self, row: dict) -> bool:
@@ -576,13 +600,18 @@ class Sessions:
             self._rest(row, "stopped")
             return False
         holder = self.holder(self.claude_id(row))
+        if holder == UNLISTED:  # the mini's programs couldn't be listed: another may have it open
+            self._rest(row, error="unlisted", tell=False)
+            self.db.add_event(None, "notice", {"level": "warn", "text": (
+                f"Relay couldn't check whether another program on the mini has {chat_name(row)} open, so it didn't "
+                "start it again. Choose Resume to try again.")})
+            return False
         if holder:
             log.warning("%s is open in another program on the mini (pid %s), so it waits for Resume", sid, holder)
-            self._rest(row, error="held_elsewhere")
-            where = row.get("title") or os.path.basename(row.get("cwd") or "") or sid
+            self._rest(row, error="held_elsewhere", tell=False)
             self.db.add_event(None, "notice", {"level": "warn", "text": (
-                f"{where} is open in another program on the mini, so Relay didn't start it again. Choose Resume "
-                "once it's closed there.")})
+                f"{chat_name(row)} is open in another program on the mini, so Relay didn't start it again. Choose "
+                "Resume once it's closed there.")})
             return False
         try:
             self.db.upsert("sessions", {"id": sid, "revived": now})  # first, so a start that fails isn't retried
@@ -794,11 +823,11 @@ class Sessions:
         for prompt in held:
             self._mark(prompt, "failed")
         log.warning("%s isn't at Claude's prompt (%s), so its continue message failed", sid, why)
-        where = row.get("title") or os.path.basename(row.get("cwd") or "") or sid
         state = (f'Claude Code is asking "{why}" in its window' if why != "prompt"
                  else "its window isn't at Claude's prompt")
         self.db.add_event(None, "notice", {"level": "warn", "text": (
-            f"Relay didn't carry on {where}'s cut-off turn: {state}. See it with: python3 -m Host attach {sid}")})
+            f"Relay didn't carry on the cut-off turn in {chat_name(row)}: {state}. See it with: python3 -m Host "
+            f"attach {sid}")})
 
     def _remote_on(self, row: dict) -> bool:
         """Whether the chat window's Remote Control has come on since Relay started it, which it then notes (clearing
@@ -841,8 +870,7 @@ class Sessions:
                 self.tmux.kill_window(sid)
                 self.db.upsert("sessions", {"id": sid, "rc_pending": None})
                 set_state(self.db, sid, "stopped", error="remote_control")
-                where = row.get("title") or os.path.basename(row.get("cwd") or "") or sid
-                text = (f"Remote Control didn't start for {where}, so Relay stopped it there"
+                text = (f"Remote Control didn't start for {chat_name(row)}, so Relay stopped it there"
                         + (", and its cut-off turn won't carry on." if continuing else ".")
                         + " Choose Resume to try again.")
                 if said:
@@ -867,10 +895,9 @@ class Sessions:
                 self._mark(prompt, "delivered")
                 continue
             self._mark(prompt, "failed")
-            where = session.get("title") or os.path.basename(session.get("cwd") or "") or prompt["session"]
             self.db.add_event(prompt["session"], "notice", {
-                "text": f"A prompt to {where} didn't reach Claude Code. Check the terminal, then send it again.",
-                "level": "warn"})
+                "text": f"A prompt to {chat_name(session or {'id': prompt['session']})} didn't reach Claude Code. "
+                        "Check the terminal, then send it again.", "level": "warn"})
 
     def settle_sent(self, sid: str) -> None:
         """After the session's program is confirmed gone: a sent prompt the transcript has was delivered; one of

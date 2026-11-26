@@ -256,8 +256,9 @@ class Transfer:
                         continue
                     # The new program started just before the host died: it's the target's already.
                 else:
-                    if entry.get("remote") and not self.sessions.released(row, release_by):
-                        entry["failed"] = "Its old program is still running."  # it's never started on top of one
+                    held = self.sessions.still_held(row, release_by) if entry.get("remote") else None
+                    if held:  # it's never started on top of another program
+                        entry["failed"] = held
                         self._save(tid, data)
                         continue
                     if entry.get("midTurn") and "replied" not in entry:  # its old program is gone: what it wrote
