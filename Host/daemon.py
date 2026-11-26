@@ -64,8 +64,8 @@ class HostApp:
         self.db = HostDB(cfg.db_path)
         self.tmux = HostTmux(cfg)
         self.plans = Plans(self.db, cfg, self.tmux)
-        self.sessions = Sessions(self.db, cfg, self.tmux, self.plans)
         self.ingest = Ingest(self.db, cfg)
+        self.sessions = Sessions(self.db, cfg, self.tmux, self.plans, sync=self.ingest.poll)
         self.folders = Folders(self.db, cfg)
         self.servers = Servers(self.db, cfg, self.tmux, self.plans, self.folders)
         self.transfer = Transfer(self.db, cfg, self.sessions, self.plans, servers=self.servers, sync=self.ingest.poll)
@@ -83,8 +83,8 @@ class HostApp:
         self.db.set_setting("claude_version", claude_version(self.cfg))
         self.ingest.poll()        # what the hooks spooled while the host was down
         self.serve_folders()      # after finishing a transfer a dead host left half done
-        # Before the reaper ends them: the Remote Control chats from the last day whose programs ended while the host
-        # was down come back.
+        # The Remote Control chats whose programs ended while the host was down, among them the chats of each server
+        # that had to be started again, which the reaper can't tell from live ones.
         self.sessions.revive(restarted=self.servers.restarted())
         self.sessions.reap()      # after a restart: idle sessions parked, mid-turn ones stopped
         self.plans.refresh()

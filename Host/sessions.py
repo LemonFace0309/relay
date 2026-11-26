@@ -3,8 +3,9 @@ delivery.
 
 A session starts with `claude --session-id <id> --settings <overlay>` under its plan's folder, and comes back with
 `claude --resume`. A Remote Control chat comes back with `claude --resume <id> --remote-control` in bypass, with the
-Remote Control settings, in a window of its own. That window closes after three days without a prompt or a reply,
-and after a restart the chats that were live in the last day come back. Before any program starts for a session,
+Remote Control settings, in a window of its own. That window closes after three days without a prompt or a reply.
+When a Remote Control chat's program ends with no SessionEnd, in a crash or a restart, the chat comes back if it was
+live in the last day, and a turn it was cut off in carries on. Before any program starts for a session,
 Relay confirms the last one is gone by its pid and start time, so one conversation never has two writers. A prompt
 is pasted only into an idle session, once, and counts as delivered when Claude Code's own UserPromptSubmit hook
 reports it; when that report doesn't come, the transcript is checked and you're asked rather than the prompt sent
@@ -47,7 +48,10 @@ PROMPT_LIMIT = 500_000
 TERMINAL_LINES = 200
 TRANSCRIPT_TAIL = 4 * 1024 * 1024
 IDLE_CLOSE_SECONDS = 3 * 86400  # a chat window with no prompt or reply for this long is closed
-REVIVE_SECONDS = 24 * 3600      # a Remote Control chat live this recently comes back after a restart
+REVIVE_SECONDS = 24 * 3600      # a Remote Control chat live this recently comes back when its program ends
+REVIVE_AGAIN_SECONDS = 5 * 60   # one that ends again this soon after coming back waits for Resume, so it can't loop
+CONTINUE = ("Continue from where the previous turn stopped. Read the saved conversation and existing tool results "
+            "before repeating any action.")
 
 
 class _HostLock:
@@ -143,11 +147,14 @@ def transcript_has(path: Optional[str], text: str) -> bool:
 
 
 class Sessions:
-    def __init__(self, db: HostDB, cfg: HostConfig, tmux: Optional[HostTmux] = None, plans: Optional[Plans] = None):
+    def __init__(self, db: HostDB, cfg: HostConfig, tmux: Optional[HostTmux] = None, plans: Optional[Plans] = None,
+                 sync=None):
         self.db = db
         self.cfg = cfg
         self.tmux = tmux or HostTmux(cfg)
         self.plans = plans or Plans(db, cfg, self.tmux)
+        # Ingest.poll, so the reaper reads the hooks already spooled before it decides a program crashed.
+        self.sync = sync
         self.settle = SETTLE_SECONDS
         self.confirm_seconds = CONFIRM_SECONDS
         # Imported conversations another Claude on the mini has open, and when Relay last found them so.
@@ -367,27 +374,78 @@ class Sessions:
         return self.tmux.capture(sid, lines=TERMINAL_LINES)
 
     def reap(self) -> list:
-        """Sessions whose program has ended without a hook saying so (a crash, a restart of the mini): idle ones are
-        parked, mid-turn ones stopped, and nothing is resent on its own."""
+        """Sessions whose program has ended without a hook saying so (a crash, a restart of the mini). A Remote
+        Control chat window comes back, as _bring_back says. The others rest: idle ones are parked, mid-turn ones
+        stopped, and nothing is resent to them on its own. The sessions that rested."""
         ended = []
         with exclusive(self.cfg, blocking=False) as held:
             if not held:
                 return ended
-            for row in self.db.rows("sessions", "archived = 0"):
-                if row.get("state") not in LIVE_STATES or self.running(row):
+            now = time.time()
+            gone = [row for row in self.db.rows("sessions", "archived = 0")
+                    if row.get("state") in LIVE_STATES and not self.running(row)]
+            for row in self._caught_up(gone):
+                if row.get("remote") == "window" and self._bring_back(row, now):
                     continue
-                state = rest_state(row.get("state"))
-                self.db.upsert("sessions", {"id": row["id"], "pid": None, "pid_start": None})
-                for request in open_requests(self.db, row["id"]):
-                    close_request(self.db, self.cfg, request)
-                set_state(self.db, row["id"], state)
-                if state == "stopped":
-                    where = row.get("title") or os.path.basename(row.get("cwd") or "") or row["id"]
-                    self.db.add_event(row["id"], "notice", {
-                        "text": f"Claude Code stopped mid-turn in {where}. Choose Resume to start it again.",
-                        "level": "warn"})
+                self._rest(row)
                 ended.append(row["id"])
         return ended
+
+    def _caught_up(self, rows: list) -> list:
+        """These rows as they are once the spool has been read, the ones still live. A chat ended normally, by /exit
+        from the phone say, ran SessionEnd before its program went: read now, that rests it, so the end isn't taken
+        for a crash."""
+        if not rows or self.sync is None:
+            return rows
+        self.sync()
+        fresh = [self.db.get("sessions", row["id"]) for row in rows]
+        return [row for row in fresh if row is not None and row.get("state") in LIVE_STATES]
+
+    def _rest(self, row: dict) -> None:
+        """A session whose program ended without a hook saying so: parked if it was idle, or stopped mid-turn, and
+        you're told."""
+        state = rest_state(row.get("state"))
+        self.db.upsert("sessions", {"id": row["id"], "pid": None, "pid_start": None})
+        for request in open_requests(self.db, row["id"]):
+            close_request(self.db, self.cfg, request)
+        set_state(self.db, row["id"], state)
+        if state == "stopped":
+            where = row.get("title") or os.path.basename(row.get("cwd") or "") or row["id"]
+            self.db.add_event(row["id"], "notice", {
+                "text": f"Claude Code stopped mid-turn in {where}. Choose Resume to start it again.",
+                "level": "warn"})
+
+    def mid_turn(self, row: dict) -> bool:
+        """Whether the session is in the middle of a turn: running, waiting on you or failed partway, or with a
+        pasted prompt not yet confirmed, which may have started one."""
+        return row.get("state") in ("running", "needs_you", "error") or bool(
+            self.db.rows("prompts", "session = ? AND status = 'sent'", (row["id"],)))
+
+    def _bring_back(self, row: dict, now: float) -> bool:
+        """Start again, in a window of its own under the current plan, a Remote Control chat whose program ended
+        without a SessionEnd, if it was live in the last day. One cut off mid-turn gets the continue message, as after
+        a move. One that ended again within minutes of coming back isn't brought back again, so a crash can't loop:
+        it rests until Resume. Nothing comes back on its own while a transfer runs, which carries what it moves. True
+        once it's started."""
+        sid, plan_id = row["id"], self.plans.current()
+        if plan_id is None or self._transfer_unfinished() or now - (row.get("updated") or 0) > REVIVE_SECONDS:
+            return False
+        since = now - (row.get("revived") or 0)
+        if since < REVIVE_AGAIN_SECONDS:
+            log.warning("%s ended again %.0f seconds after it came back, so it waits for Resume", sid, since)
+            return False
+        cut_off = self.mid_turn(row)
+        self.settle_sent(sid)  # its program is gone: a prompt it never got goes back in the queue
+        try:
+            self.resume_remote(sid, plan_id)
+        except HostError as error:
+            log.warning("couldn't bring %s back: %s", sid, error)
+            return False
+        self.db.upsert("sessions", {"id": sid, "revived": now})
+        if cut_off:
+            self.queue_prompt(sid, str(uuid.uuid4()), CONTINUE)
+        log.info("brought %s back under plan %s%s", sid, plan_id, " to carry on its turn" if cut_off else "")
+        return True
 
     def close_idle(self, now: Optional[float] = None) -> list:
         """Close each chat window that has had no prompt or reply for three days. Ending or archiving a chat in
@@ -411,36 +469,29 @@ class Sessions:
         return closed
 
     def revive(self, now: Optional[float] = None, restarted: Iterable[str] = ()) -> list:
-        """After a restart, bring back under the current plan each Remote Control chat that was live in the last day
-        and whose program has gone: a chat window whose program no longer runs, or a chat a server ran in one of
-        the `restarted` folders, whose server had to be started because none was running. A server's chats are
-        known only by their hooks, and a server that went down with the mini sent none, so its chats look live until
-        they're ended here. An older chat stays on disk for Resume: one a server ran is ended here too, and the
-        reaper ends a window's. Nothing is sent on its own, even to a chat cut off mid-turn."""
+        """After a restart: the Remote Control chats whose programs ended while the host was down, each chat window
+        whose program no longer runs and each chat a server ran in one of the `restarted` folders, whose server had
+        to be started because none was running. A server's chats are known only by their hooks, and a server that
+        went down with the mini sent none. Each comes back as _bring_back says, or rests, and Resume brings an older
+        one back by hand. The chats that came back."""
         now = time.time() if now is None else now
         ended = [Path(folder).resolve() for folder in restarted]
+
+        def gone(row: dict) -> bool:
+            if row.get("state") not in LIVE_STATES:
+                return False
+            if row["remote"] == "server":
+                return _inside(row.get("cwd"), ended)  # else its server still runs, and the chat with it
+            return not self.running(row)
+
         revived = []
         with exclusive(self.cfg):
-            plan_id = self.plans.current()
-            if plan_id is None or self._transfer_unfinished():
-                return revived
-            for row in self.db.rows("sessions", "archived = 0 AND remote IS NOT NULL", order="created"):
-                if row.get("state") not in LIVE_STATES:
-                    continue
-                if row["remote"] == "server":
-                    if not _inside(row.get("cwd"), ended):
-                        continue  # its server still runs, and the chat with it
-                    set_state(self.db, row["id"], rest_state(row.get("state")))  # as its hooks would have said
-                elif self.running(row):
-                    continue
-                if now - (row.get("updated") or 0) > REVIVE_SECONDS:
-                    continue
-                try:
-                    self.resume_remote(row["id"], plan_id)
-                except HostError as error:
-                    log.warning("revive: couldn't bring back %s: %s", row["id"], error)
-                    continue
-                revived.append(row["id"])
+            rows = self.db.rows("sessions", "archived = 0 AND remote IS NOT NULL", order="created")
+            for row in self._caught_up([row for row in rows if gone(row)]):
+                if self._bring_back(row, now):
+                    revived.append(row["id"])
+                else:
+                    self._rest(row)
         return revived
 
     # Prompts
@@ -469,8 +520,8 @@ class Sessions:
         return bool(self.db.rows("transfers", "finished IS NULL"))
 
     def deliver(self) -> list:
-        """Paste the oldest queued prompt of each idle session, and start a parked session that has one waiting.
-        Skipped while a transfer runs: its prompts send once their sessions are back."""
+        """Paste the oldest queued prompt of each idle session, and start a parked session of Relay's own that has
+        one waiting. Skipped while a transfer runs: its prompts send once their sessions are back."""
         sent = []
         with exclusive(self.cfg, blocking=False) as held:
             if not held or self._transfer_unfinished():
@@ -483,6 +534,8 @@ class Sessions:
                 if row is None or row.get("archived"):
                     continue
                 if row.get("state") == "parked":
+                    if row.get("remote"):
+                        continue  # a Remote Control chat at rest starts again by Resume, not on a waiting prompt
                     if time.time() - self._held_elsewhere.get(sid, 0.0) < HELD_RETRY_SECONDS:
                         continue
                     try:

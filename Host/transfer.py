@@ -31,12 +31,10 @@ from Host.db import HostDB, LIVE_STATES, rest_state, set_state, update_session
 from Host.ingest import exhausted, number
 from Host.plans import Plans
 from Host.servers import Servers
-from Host.sessions import Sessions, exclusive
+from Host.sessions import CONTINUE, Sessions, exclusive
 
 log = logging.getLogger("relay.host")
 
-CONTINUE = ("Continue from where the previous turn stopped. Read the saved conversation and existing tool results "
-            "before repeating any action.")
 CARRY_SECONDS = 24 * 3600  # a Remote Control chat with a prompt or a reply this recent is carried to the target
 
 
@@ -126,10 +124,8 @@ class Transfer:
                 remote = row.get("remote")
                 if remote and not live:
                     continue   # a Remote Control chat that has ended stays on disk, under the plan it ran on
-                sent = bool(self.db.rows("prompts", "session = ? AND status = 'sent'", (row["id"],)))
                 entry = {"id": row["id"], "state": row.get("state"), "plan": row.get("plan"), "live": live,
-                         # A pasted prompt not yet confirmed may have started a turn: count it as one.
-                         "midTurn": row.get("state") in ("running", "needs_you", "error") or sent,
+                         "midTurn": self.sessions.mid_turn(row),
                          # Already running on the target: nothing to move, unless everything starts again.
                          "stay": live and row.get("plan") == target and not relaunch, "remote": remote}
                 if remote:

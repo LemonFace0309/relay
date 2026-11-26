@@ -16,7 +16,7 @@ from Host import HostError, overlay  # noqa: E402
 from Host.db import HostDB, set_state  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
 from Host.plans import Plans  # noqa: E402
-from Host.sessions import Sessions  # noqa: E402
+from Host.sessions import CONTINUE, REVIVE_AGAIN_SECONDS, Sessions  # noqa: E402
 from Host.tmux import HostTmux  # noqa: E402
 
 # What a session's environment may hold: Contracts.claude's short list and the four Relay sets. The rest are added
@@ -44,9 +44,9 @@ class SessionsTests(unittest.TestCase):
         self.plans = Plans(self.db, self.cfg, self.tmux)
         self.plans.add("a", "Plan A")
         host_fakes.sign_in(self.cfg, "a")
-        self.sessions = Sessions(self.db, self.cfg, self.tmux, self.plans)
-        self.sessions.settle = 0.2
         self.ingest = Ingest(self.db, self.cfg)
+        self.sessions = Sessions(self.db, self.cfg, self.tmux, self.plans, sync=self.ingest.poll)  # as the daemon
+        self.sessions.settle = 0.2
         self.project = self.cfg.test_tmp / "projects" / "gleam"
         self.project.mkdir(parents=True)
 
@@ -101,6 +101,16 @@ class SessionsTests(unittest.TestCase):
 
     def last_active(self, sid, seconds_ago):
         self.db.upsert("sessions", {"id": sid, "updated": time.time() - seconds_ago})
+
+    def end_program(self, sid):
+        """The session's program dies without a word, as in a crash."""
+        pid = self.db.get("sessions", sid)["pid"]
+        os.kill(pid, signal.SIGKILL)
+        host_fakes.wait_until(lambda: not alive(pid) and not self.tmux.alive(sid))
+
+    def prompts_to(self, sid):
+        """What the session's programs were sent, in order."""
+        return [c["text"] for c in host_fakes.calls(self.cfg, "prompt") if c["env"]["RELAY_SESSION"] == sid]
 
     def test_create_runs_claude_under_the_plans_config_dir(self):
         sid = self.sessions.create(self.project, model="opus", permission_mode="acceptEdits")
@@ -305,9 +315,9 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(second["env"]["CLAUDE_CONFIG_DIR"], str(self.cfg.plan_dir("a")))
         self.wait_state("fresh", "idle")
         self.assertEqual(self.db.get("sessions", "fresh")["remote"], "window")
-        # The one from 30 hours ago stays on disk, parked by the reaper; the one that outlived the host runs on.
-        self.assertEqual(self.sessions.reap(), ["aged"])
+        # The one from 30 hours ago stays on disk, parked; the one that outlived the host runs on.
         self.assertEqual(self.state("aged"), "parked")
+        self.assertEqual(self.sessions.reap(), [])
         self.assertEqual([len(self.launches(sid)) for sid in ("aged", "kept", "ended")], [1, 1, 1])
         self.assertEqual(self.state("ended"), "parked")
         self.assertTrue(alive(pids["kept"]))
@@ -334,14 +344,73 @@ class SessionsTests(unittest.TestCase):
                                           "--model", "claude-opus-5-5", "--effort", "high"])
         (busy,) = self.launches("busy", 1)
         self.assertEqual(Path(busy["cwd"]).resolve(), worktree.resolve())
+        # The one cut off mid-turn carries on, as after a move, and the other is sent nothing.
+        self.wait(lambda: self.prompts_to("busy") == [CONTINUE], "the continue message never arrived")
         self.wait(lambda: self.state("chosen") == "idle" and self.state("busy") == "idle",
                   "the chats never came back")
-        self.assertEqual(self.db.rows("prompts"), [])  # nothing is sent on its own, even after a cut-off turn
+        self.assertEqual(self.prompts_to("chosen"), [])
+        self.assertEqual([p["session"] for p in self.db.rows("prompts")], ["busy"])
         # The old one ended with its server: it stays on disk, and Resume brings it back by hand.
         self.assertEqual(self.state("old"), "parked")
         self.assertEqual(self.launches("old"), [])
         self.sessions.resume("old")
         self.assertEqual(self.launches("old", 1)[0]["argv"][:3], ["--resume", "old", "--remote-control"])
+
+    def test_a_chat_window_whose_program_dies_comes_back(self):
+        pids = {sid: self.window_chat(sid) for sid in ("calm", "busy", "pasted", "exited", "aged")}
+        host_fakes.set_mode(self.cfg, hold_turn=True)
+        self.sessions.queue_prompt("busy", "p-work", "Fix the coupon bug")
+        self.wait_state("busy", "running")
+        host_fakes.set_mode(self.cfg)
+        # A prompt pasted just before the crash, which Claude Code hadn't confirmed: it may have started a turn.
+        self.db.upsert("prompts", {"id": "p-pasted", "session": "pasted", "text": "Rename the lesson list",
+                                   "status": "sent", "created": time.time(), "sent": time.time(), "delivered": None})
+        self.last_active("aged", 30 * 3600)
+        # /exit from the phone: Claude Code runs SessionEnd before its program goes, and the reaper reads it first.
+        host_fakes.spool_hook(self.cfg, "exited", "SessionEnd", reason="prompt_input_exit")
+        for sid in pids:
+            self.end_program(sid)
+        self.assertEqual(self.sessions.reap(), ["aged"])
+        # The three that crashed come back in Remote Control under the current plan.
+        for sid in ("calm", "busy", "pasted"):
+            with self.subTest(sid=sid):
+                launch = self.launches(sid, 2)[-1]
+                self.assertEqual(launch["argv"][:3], ["--resume", sid, "--remote-control"])
+                self.assertEqual(launch["env"]["CLAUDE_CONFIG_DIR"], str(self.cfg.plan_dir("a")))
+        # A turn that was cut off carries on, after the prompt that never reached Claude Code.
+        self.wait(lambda: self.prompts_to("busy") == ["Fix the coupon bug", CONTINUE]
+                  and self.prompts_to("pasted") == ["Rename the lesson list", CONTINUE],
+                  "the cut-off turns never carried on")
+        self.wait(lambda: self.state("calm") == "idle", "the calm chat never came back")
+        self.assertEqual(self.prompts_to("calm"), [])
+        # The one ended with /exit stays ended, as does the one from 30 hours ago.
+        for sid in ("exited", "aged"):
+            with self.subTest(sid=sid):
+                self.assertEqual((self.state(sid), len(self.launches(sid))), ("parked", 1))
+
+    def test_a_chat_window_that_keeps_ending_waits_for_resume(self):
+        self.window_chat("flaky")
+        self.end_program("flaky")
+        self.assertEqual(self.sessions.reap(), [])  # it crashed, so it comes back
+        self.wait_state("flaky", "idle")
+        self.end_program("flaky")
+        with self.assertLogs("relay.host", "WARNING") as logged:
+            self.assertEqual(self.sessions.reap(), ["flaky"])  # again, within minutes: it rests
+        self.assertIn("flaky ended again", logged.output[0])
+        self.assertEqual((self.state("flaky"), len(self.launches("flaky"))), ("parked", 2))
+        self.sessions.queue_prompt("flaky", "p1", "Still there?")  # nor does a prompt waiting for it start it
+        for _ in range(10):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual((self.state("flaky"), len(self.launches("flaky"))), ("parked", 2))
+        # Resume starts it, and a crash a few minutes after its last return brings it back again.
+        self.sessions.resume("flaky")
+        self.wait_prompt("p1", "delivered")
+        self.wait_state("flaky", "idle")
+        self.db.upsert("sessions", {"id": "flaky", "revived": time.time() - REVIVE_AGAIN_SECONDS - 1})
+        self.end_program("flaky")
+        self.assertEqual(self.sessions.reap(), [])
+        self.assertEqual(len(self.launches("flaky", 4)), 4)
 
 
 if __name__ == "__main__":

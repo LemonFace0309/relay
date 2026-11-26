@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import sys
 import threading
 import time
@@ -381,6 +382,24 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(self.db.get("sessions", "recent")["plan"], "b")
         self.assertEqual(self.server_starts(), [str(self.cfg.plan_dir(p)) for p in ("a", "b")])
 
+    def test_a_chat_window_that_dies_during_a_move_comes_back_with_the_move(self):
+        folder = self.serve()
+        self.adopt("recent", folder, time.time() - 60)
+        set_state(self.db, "recent", "parked")  # its server ended it
+        self.sessions.resume("recent")
+        self.wait(lambda: self.state("recent") == "idle", "the chat window never started")
+        tid = self.transfer.begin("b")["id"]
+        pid = self.db.get("sessions", "recent")["pid"]
+        os.kill(pid, signal.SIGKILL)  # it crashes between the move's two steps
+        host_fakes.wait_until(lambda: not alive(pid) and not self.tmux.alive("recent"))
+        self.sessions.reap()
+        self.assertEqual(self.state("recent"), "parked")  # the move carries it, not the reaper
+        self.assertEqual(self.transfer.finish(tid)["moved"], ["recent"])
+        self.launches("recent", 2)
+        time.sleep(0.5)  # a chat started again would have logged its launch by now
+        self.assertEqual([c["env"]["CLAUDE_CONFIG_DIR"] for c in self.launches("recent")],
+                         [str(self.cfg.plan_dir(p)) for p in ("a", "b")])
+
     def test_relaunch_restarts_servers_and_resumes_chats_on_the_same_plan(self):
         folder = self.serve()
         now = time.time()
@@ -470,9 +489,10 @@ class DaemonMoveTests(unittest.TestCase):
 
     def chats(self):
         """Two chats the folder's server runs and two in windows of their own, one of each last active 2 hours ago
-        and the other 30 hours ago. The pids of the windows' programs."""
+        and the other 30 hours ago. The recent served one is mid-turn. The pids of the windows' programs."""
         windows = ("windowed", "windowed-old")
-        for sid in ("served", "served-old") + windows:
+        spool_chat(self.cfg, "served", self.folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Fix the bug"}))
+        for sid in ("served-old",) + windows:
             spool_chat(self.cfg, sid, self.folder, time.time() - 60)
         self.daemon.ingest.poll()
         for sid in windows:
@@ -545,7 +565,8 @@ class DaemonMoveTests(unittest.TestCase):
         pids = self.chats()
         Tmux(socket=self.cfg.socket, binary=self.cfg.tmux_bin).kill_server()  # the mini restarts
         host_fakes.wait_until(lambda: not any(alive(pid) for pid in pids.values()))
-        HostApp(self.cfg).startup()
+        restarted = HostApp(self.cfg)
+        restarted.startup()
         self.assertEqual(self.starts(), [str(self.cfg.plan_dir("a"))] * 2)  # the server started again
         # The chats from 2 hours ago carry on in windows of their own, in Remote Control under the current plan.
         for sid, count in (("served", 1), ("windowed", 2)):
@@ -555,6 +576,11 @@ class DaemonMoveTests(unittest.TestCase):
                 self.assertEqual(launch["env"]["CLAUDE_CONFIG_DIR"], str(self.cfg.plan_dir("a")))
                 row = self.daemon.db.get("sessions", sid)
                 self.assertEqual((row["remote"], row["plan"]), ("window", "a"))
+        # The turn the restart cut off carries on.
+        prompts = lambda: [c["text"] for c in host_fakes.calls(self.cfg, "prompt")
+                           if c["env"]["RELAY_SESSION"] == "served"]
+        host_fakes.wait_until(lambda: (restarted.tick(), prompts() == [CONTINUE])[1], timeout=15,
+                              message="the continue message never arrived")
         # The ones from 30 hours ago stay on disk, ended, for Resume by hand.
         time.sleep(0.5)  # a chat started again would have logged its launch by now
         for sid, count in (("served-old", 0), ("windowed-old", 1)):
@@ -567,10 +593,26 @@ class DaemonMoveTests(unittest.TestCase):
         HostApp(self.cfg).startup()  # the host restarts, and tmux keeps the server and the windows running
         self.assertEqual(self.starts(), [str(self.cfg.plan_dir("a"))])
         time.sleep(0.5)  # a chat started again would have logged its launch by now
-        for sid, count in (("served", 0), ("served-old", 0), ("windowed", 1), ("windowed-old", 1)):
+        for sid, state, count in (("served", "running", 0), ("served-old", "idle", 0), ("windowed", "idle", 1),
+                                  ("windowed-old", "idle", 1)):
             with self.subTest(sid=sid):
-                self.assertEqual((self.state(sid), len(self.launches(sid))), ("idle", count))
+                self.assertEqual((self.state(sid), len(self.launches(sid))), (state, count))
         self.assertTrue(all(alive(pid) for pid in pids.values()))
+        self.assertEqual(host_fakes.calls(self.cfg, "prompt"), [])
+
+    def test_a_chat_window_whose_program_dies_comes_back(self):
+        pids = self.chats()
+        # One is ended from the phone with /exit, which Claude Code reports in SessionEnd before its program goes;
+        # the other's program crashes. The reaper reads the spool itself before it decides.
+        self.daemon.db.upsert("sessions", {"id": "windowed-old", "updated": time.time() - 60})
+        host_fakes.spool_hook(self.cfg, "windowed-old", "SessionEnd", reason="prompt_input_exit")
+        for pid in pids.values():
+            os.kill(pid, signal.SIGKILL)
+        host_fakes.wait_until(lambda: not any(alive(pid) for pid in pids.values()))
+        self.assertEqual(self.daemon.sessions.reap(), [])
+        self.assertEqual(self.launches("windowed", 2)[-1]["argv"][:3], ["--resume", "windowed", "--remote-control"])
+        time.sleep(0.5)  # a chat started again would have logged its launch by now
+        self.assertEqual((self.state("windowed-old"), len(self.launches("windowed-old"))), ("parked", 1))
 
     def test_chat_windows_idle_for_three_days_are_closed(self):
         self.chats()

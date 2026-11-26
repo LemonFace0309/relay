@@ -253,6 +253,14 @@ def sign_in(cfg: HostConfig, plan_id: str, email: str = "charles@example.com", *
     (plan_dir / "fake-auth.json").write_text(json.dumps(auth))
 
 
+def spool_hook(cfg: HostConfig, sid: str, event: str, plan_id: str = "a", **data) -> None:
+    """One hook event of a session Relay started, as Host/hook.py appends it to the spool."""
+    record = {"t": time.time(), "event": event, "relay": sid, "config": str(cfg.plan_dir(plan_id)),
+              "data": dict(session_id=sid, hook_event_name=event, **data)}
+    with open(cfg.spool / f"{sid}.jsonl", "a") as stream:
+        stream.write(json.dumps(record) + "\n")
+
+
 def wait_until(condition, timeout: float = 10.0, interval: float = 0.05, message: str = "condition never held"):
     deadline = time.monotonic() + timeout
     while True:
