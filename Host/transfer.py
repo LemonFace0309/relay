@@ -11,8 +11,9 @@ transfer, and each step is written to it before it happens:
 5. each session that was mid-turn gets the continue message;
 6. session.moved for each session, then one notice.
 
-A host that dies partway finishes the journal when it starts (recover). A session is never started again while
-its old program might be running, so one conversation never has two writers.
+A journal left unfinished, by a host that died or a command cut short, is finished by the daemon's next check of
+its servers (recover). A session is never started again while its old program might be running, so one
+conversation never has two writers.
 """
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ import uuid
 
 from Host import HostError
 from Host.config import HostConfig
-from Host.db import HostDB, LIVE_STATES, update_session
+from Host.db import HostDB, LIVE_STATES, rest_state, set_state, update_session
 from Host.ingest import exhausted, number
 from Host.plans import Plans
 from Host.servers import Servers
@@ -174,11 +175,14 @@ class Transfer:
                     self._save(tid, data)
                     continue
                 if entry.get("remote") == "server":
-                    # It ran inside its folder's server. While a server still runs, so might it.
-                    if entry.get("carry") and data["stuckServers"]:
-                        entry["failed"] = "Its server wouldn't stop."
-                        self._save(tid, data)
-                        continue
+                    # It ran inside its folder's server, so it ended with the servers, unless one still runs.
+                    if data["stuckServers"]:
+                        if entry.get("carry"):
+                            entry["failed"] = "Its server wouldn't stop."
+                            self._save(tid, data)
+                            continue
+                    elif row.get("state") in LIVE_STATES:
+                        set_state(self.db, entry["id"], rest_state(row.get("state")))  # as if its hooks said so
                 elif entry["live"] or self.sessions.running(row):
                     if not self.sessions.stop(entry["id"]):
                         entry["failed"] = "Its program wouldn't stop."

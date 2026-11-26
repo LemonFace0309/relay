@@ -258,12 +258,16 @@ class TransferTests(unittest.TestCase):
         recent = self.db.get("sessions", "recent")
         self.assertEqual((recent["remote"], recent["plan"]), ("window", "b"))
         self.wait(lambda: self.state("recent") == "idle", "the moved chat never started")
-        # The one from two days ago stays on disk, as it was.
+        # The one from two days ago ended with its server and stays on disk, where Resume can bring it back.
         self.assertFalse([c for c in host_fakes.calls(self.cfg, "session") if "old" in c["argv"]])
         old = self.db.get("sessions", "old")
-        self.assertEqual((old["remote"], old["plan"]), ("server", "a"))
+        self.assertEqual((old["state"], old["remote"], old["plan"]), ("parked", "server", "a"))
         moved = [(e["session"], e["data"]) for e in self.events("session.moved")]
         self.assertEqual(moved, [("recent", {"from": "a", "to": "b", "reason": "transfer"})])
+        self.sessions.resume("old")  # python3 -m Host resume
+        (again,) = self.launches("old", 1)
+        self.assertEqual((again["argv"][:3], again["env"]["CLAUDE_CONFIG_DIR"]),
+                         (["--resume", "old", "--remote-control"], str(self.cfg.plan_dir("b"))))
 
     def test_a_move_to_a_plan_without_room_stops_nothing(self):   # Review Focus 3
         folder = self.serve()
@@ -319,7 +323,7 @@ class TransferTests(unittest.TestCase):
         time.sleep(0.5)  # a chat started on top of its old program would have logged its launch by now
         self.assertEqual(host_fakes.calls(self.cfg, "session"), [])
         recent = self.db.get("sessions", "recent")
-        self.assertEqual((recent["remote"], recent["plan"]), ("server", "a"))
+        self.assertEqual((recent["state"], recent["remote"], recent["plan"]), ("idle", "server", "a"))
         notice = [e["data"] for e in self.events("notice") if e["session"] is None][-1]
         self.assertEqual(notice, {"text": "Moved to Plan B · 1 session couldn't move: Its server wouldn't stop.",
                                   "level": "warn"})
@@ -404,11 +408,14 @@ class DaemonMoveTests(unittest.TestCase):
         host_fakes.wait_until(serving, timeout=15, message=f"the folder was never served under plan {plan_id}")
 
     def checking_midway(self, app):
-        """The daemon's check comes round in the middle of the app's move, after the servers stopped."""
+        """The daemon's check comes round in the middle of the app's move, after the servers stopped, on the daemon's
+        own thread."""
         switch = app.plans.set_current
 
         def check_then_switch(plan_id):
-            self.check()
+            daemon = threading.Thread(target=self.check)
+            daemon.start()
+            daemon.join()
             switch(plan_id)
         return mock.patch.object(app.plans, "set_current", side_effect=check_then_switch)
 
@@ -425,6 +432,16 @@ class DaemonMoveTests(unittest.TestCase):
         self.served("b")
         self.assertEqual(self.starts(), [str(self.cfg.plan_dir(p)) for p in ("a", "b")])
         self.assertEqual(self.daemon.servers.plan_id, "b")
+
+    def test_a_move_cut_short_on_the_command_line_is_finished_by_the_daemon(self):
+        cli = HostApp(self.cfg)  # python3 -m Host transfer b, stopped by Ctrl-C after the servers stopped
+        with mock.patch.object(cli.plans, "set_current", side_effect=KeyboardInterrupt("ctrl-c")):
+            with self.assertRaises(KeyboardInterrupt):
+                cli.transfer.run("b")
+        self.assertEqual([journal["phase"] for journal in self.daemon.transfer.unfinished()], ["switching"])
+        self.served("b")
+        self.assertEqual((self.daemon.transfer.unfinished(), self.daemon.plans.current()), ([], "b"))
+        self.assertEqual(self.starts(), [str(self.cfg.plan_dir(p)) for p in ("a", "b")])
 
     def test_the_daemon_stands_aside_while_a_move_holds_the_lock(self):
         # A move on another thread, or in another process, before its journal is written.

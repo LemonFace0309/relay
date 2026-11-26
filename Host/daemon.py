@@ -79,21 +79,22 @@ class HostApp:
         write_rc_settings(self.cfg)
         self.tmux.ensure_server()
         self.folders.seed()
-        self.serve_folders()
         self.db.set_setting("claude_version", claude_version(self.cfg))
         self.ingest.poll()        # what the hooks spooled while the host was down
-        self.transfer.recover()   # a transfer a dead host left half done
+        self.serve_folders()      # after finishing a transfer a dead host left half done
         self.sessions.reap()      # after a restart: idle sessions parked, mid-turn ones stopped
         self.plans.refresh()
         self.importer.scan()      # conversations from the Claude home that Relay didn't start
 
     def serve_folders(self) -> None:
         """Keep the folders served under the current plan: start the servers once there is one, take over those a move
-        from the command line started, and restart one that exits. A move stops and starts the servers itself, from
-        this process or another, so none of this runs while one does."""
+        from the command line started, and restart one that exits. A move stops and starts the servers itself, so this
+        stands aside while one holds the lock, in this process or another. With the lock held, no move runs anywhere:
+        a journal still open was left by a host that died or a command cut short, and it's finished first."""
         with exclusive(self.cfg, blocking=False) as held:
-            if not held or self.transfer.unfinished():
+            if not held:
                 return
+            self.transfer.recover()
             plan = self.plans.current()
             if plan and self.servers.plan_id != plan:
                 self.servers.start_all(plan)
