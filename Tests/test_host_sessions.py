@@ -21,7 +21,7 @@ from Host.db import HostDB, set_state  # noqa: E402
 from Host.folders import Folders  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
 from Host.plans import Plans  # noqa: E402
-from Host.sessions import CONTINUE, REVIVE_AGAIN_SECONDS, Sessions, turn_stopped  # noqa: E402
+from Host.sessions import CONTINUE, RC_WAIT, REVIVE_AGAIN_SECONDS, Sessions, turn_stopped  # noqa: E402
 from Host.tmux import HostTmux  # noqa: E402
 
 # What a session's environment may hold: Contracts.claude's short list and the four Relay sets. The rest are added
@@ -491,31 +491,69 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(self.prompts_to("moved"), [CONTINUE])
 
     def test_a_chat_window_without_remote_control_is_stopped_with_a_reason(self):
-        self.sessions.rc_wait = 1.0
         host_fakes.set_mode(self.cfg, rc_inactive=True)
         self.remote_chat("unseen", state="parked")
         self.sessions.resume("unseen")
         self.sessions.queue_prompt("unseen", "p-continue", CONTINUE)
         self.wait_state("unseen", "idle")
-        self.assertEqual(self.sessions.watch_remote(), [])  # it has a moment to come on
+        launched = self.db.get("sessions", "unseen")["rc_pending"]
+        self.assertEqual(self.sessions.watch_remote(now=launched + RC_WAIT - 1), [])  # it has a while to come on
         for _ in range(10):
             self.pump()
             time.sleep(0.05)
         self.assertEqual(self.db.get("prompts", "p-continue")["status"], "queued")  # nothing goes to a chat no app sees
-        time.sleep(1.0)
         with self.assertLogs("relay.host", "WARNING"):
-            self.assertEqual(self.sessions.watch_remote(), ["unseen"])
+            self.assertEqual(self.sessions.watch_remote(now=launched + RC_WAIT + 1), ["unseen"])
         self.assertEqual((self.state("unseen"), self.tmux.window("unseen")), ("stopped", None))
         (notice,) = self.host_notices()
-        self.assertTrue(notice.startswith("Remote Control didn't start for gleam, so Relay stopped it there."))
+        self.assertTrue(notice.startswith("Remote Control didn't start for gleam, so Relay stopped it there, and its "
+                                          "cut-off turn won't carry on."), notice)
         self.assertIn("Remote Control not started here", notice)  # what Claude Code said
-        self.assertEqual(self.prompts_to("unseen"), [])
-        # With Remote Control on, Resume brings it back, and the window is watched no more.
+        # Its continue message belonged to the program that's gone: it fails, and nothing pastes it later.
+        self.assertEqual(self.db.get("prompts", "p-continue")["status"], "failed")
+        self.assertEqual(self.prompt_states("p-continue"), ["queued", "failed"])
         host_fakes.set_mode(self.cfg)
-        self.sessions.resume("unseen")
-        self.wait_prompt("p-continue", "delivered")
+        self.sessions.resume("unseen")  # with Remote Control on, Resume brings it back
+        self.wait_state("unseen", "idle")
+        for _ in range(20):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual(self.prompts_to("unseen"), [])
         self.assertEqual(self.sessions.watch_remote(), [])
         self.assertIsNone(self.db.get("sessions", "unseen")["rc_pending"])
+
+    def prompt_states(self, prompt_id):
+        return [e["data"]["status"] for e in self.db.events_after(0, 10000)
+                if e["type"] == "prompt.status" and e["data"]["id"] == prompt_id]
+
+    def test_a_continue_message_goes_only_to_the_program_it_was_queued_for(self):
+        for sid in ("moved", "aged"):
+            self.window_chat(sid)
+            self.sessions.queue_prompt(sid, f"p-{sid}", CONTINUE)  # as a move does, for the program it started
+        self.last_active("aged", 30 * 3600)
+        for sid in ("moved", "aged"):
+            self.end_program(sid)  # each program ends before the message is pasted
+        self.assertEqual(self.sessions.reap(), ["aged"])  # one comes back, the other rests
+        self.launches("moved", 2)
+        self.wait_state("moved", "idle")
+        for _ in range(20):
+            self.pump()
+            time.sleep(0.05)
+        for sid in ("moved", "aged"):
+            with self.subTest(sid=sid):
+                self.assertEqual(self.prompt_states(f"p-{sid}"), ["queued", "failed"])
+                self.assertEqual(self.prompts_to(sid), [])  # never pasted into the program that came after
+
+    def test_a_continue_message_from_before_the_window_started_is_never_pasted(self):
+        self.window_chat("restarted")
+        launched = self.db.get("sessions", "restarted")["launched"]
+        # Left queued by a program before this one, as a host that died before it could fail it would.
+        self.db.upsert("prompts", {"id": "p-old", "session": "restarted", "text": CONTINUE, "status": "queued",
+                                   "created": launched - 10, "sent": None, "delivered": None})
+        for _ in range(20):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual((self.db.get("prompts", "p-old")["status"], self.prompts_to("restarted")), ("failed", []))
 
     def test_revive_brings_back_only_chats_from_the_last_day(self):   # Review Focus 5
         pids = {sid: self.window_chat(sid) for sid in ("fresh", "aged", "kept", "ended")}
@@ -626,7 +664,8 @@ class SessionsTests(unittest.TestCase):
         # A prompt pasted just before the crash, which Claude Code hadn't confirmed: it may have started a turn.
         self.db.upsert("prompts", {"id": "p-pasted", "session": "pasted", "text": "Rename the lesson list",
                                    "status": "sent", "created": time.time(), "sent": time.time(), "delivered": None})
-        # And a continue message pasted just before, after a move: it goes again, and isn't sent twice.
+        # And a continue message pasted just before, after a move, which Claude Code hadn't confirmed either: it
+        # belonged to the program that ended, so it fails, and the turn it may have started gets one of its own.
         self.db.upsert("prompts", {"id": "p-moved", "session": "continuing", "text": CONTINUE, "status": "sent",
                                    "created": time.time(), "sent": time.time(), "delivered": None})
         self.last_active("aged", 30 * 3600)
@@ -645,7 +684,8 @@ class SessionsTests(unittest.TestCase):
         self.wait(lambda: self.prompts_to("busy") == ["Fix the coupon bug", CONTINUE]
                   and self.prompts_to("pasted") == ["Rename the lesson list", CONTINUE]
                   and self.prompts_to("continuing") == [CONTINUE], "the cut-off turns never carried on")
-        self.assertEqual([p["id"] for p in self.db.rows("prompts", "session = 'continuing'")], ["p-moved"])
+        continuing = self.db.rows("prompts", "session = 'continuing'", order="created")
+        self.assertEqual([(p["id"] == "p-moved", p["status"]) for p in continuing], [(True, "failed"), (False, "delivered")])
         self.wait(lambda: self.state("calm") == "idle", "the calm chat never came back")
         self.assertEqual(self.prompts_to("calm"), [])
         # The one ended with /exit stays ended, as does the one from 30 hours ago.

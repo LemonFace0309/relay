@@ -43,7 +43,8 @@ TABLES = ("sessions", "plans", "requests", "prompts", "devices", "transfers")
 # Columns added since a table was first made, and the column a database from an older host fills one from, if any.
 ADDED_COLUMNS = {"sessions": (("imported", "REAL"), ("history_until", "REAL"), ("task", "TEXT"),
                             ("origin", "TEXT"), ("remote", "TEXT"), ("effort", "TEXT"), ("revived", "REAL"),
-                            ("last_start", "REAL"), ("last_activity", "REAL", "updated"), ("rc_pending", "REAL"))}
+                            ("last_start", "REAL"), ("last_activity", "REAL", "updated"), ("rc_pending", "REAL"),
+                            ("launched", "REAL"))}
 # Columns stored as JSON text and decoded on the way out.
 JSON_COLUMNS = {"plans": ("usage", "auth"), "requests": ("data", "answer"), "transfers": ("data",)}
 

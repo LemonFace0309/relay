@@ -378,8 +378,9 @@ class Sessions:
         # Starting, with this moment as `updated`, before the program runs: hooks from the program it replaces are
         # older than this, so ingest can tell them from the new program's.
         set_state(self.db, sid, "starting")
-        self.db.upsert("sessions", {"id": sid, "plan": plan_id, "updated": time.time(),
-                                    **({"remote": "window", "rc_pending": time.time()} if remote else {})})
+        launched = time.time()  # what Relay queues for this program from now on is this program's (_end_continues)
+        self.db.upsert("sessions", {"id": sid, "plan": plan_id, "updated": launched, "launched": launched,
+                                    **({"remote": "window", "rc_pending": launched} if remote else {})})
         try:
             pid = self.tmux.open(sid, argv, Path(row["cwd"]))
         except (TmuxError, OSError) as error:
@@ -431,6 +432,7 @@ class Sessions:
             self.db.upsert("sessions", {"id": sid, "pid": None, "pid_start": None})
             for request in open_requests(self.db, sid):
                 close_request(self.db, self.cfg, request)
+            self._end_continues(sid)
             set_state(self.db, sid, rest_state(row.get("state")))
             return True
 
@@ -524,6 +526,7 @@ class Sessions:
         self.db.upsert("sessions", {"id": row["id"], "pid": None, "pid_start": None})
         for request in open_requests(self.db, row["id"]):
             close_request(self.db, self.cfg, request)
+        self._end_continues(row["id"])
         set_state(self.db, row["id"], state, error=error)
         if state == "stopped":
             where = row.get("title") or os.path.basename(row.get("cwd") or "") or row["id"]
@@ -586,14 +589,13 @@ class Sessions:
             return False
         try:
             self.db.upsert("sessions", {"id": sid, "revived": now})  # first, so a start that fails isn't retried
-            self.settle_sent(sid)  # its program is gone: a prompt it never got goes back in the queue
+            self.settle_sent(sid)  # its program is gone: what it never got is settled, its continue message failed
             self.resume_remote(sid, plan_id)
         except (HostError, TmuxError, OSError, subprocess.SubprocessError, sqlite3.Error) as error:
             log.warning("couldn't bring %s back: %s", sid, error)
             self._rest(row, "stopped", error="start_failed")
             return False
-        continuing = self.db.rows("prompts", "session = ? AND status = 'queued' AND text = ?", (sid, CONTINUE))
-        if cut_off and not continuing:
+        if cut_off:
             self.queue_prompt(sid, str(uuid.uuid4()), CONTINUE)
         log.info("brought %s back under plan %s%s", sid, plan_id, " to carry on its turn" if cut_off else "")
         return True
@@ -729,6 +731,10 @@ class Sessions:
                 if row.get("remote") == "window" and not self._ready(row):
                     continue
                 prompt = self.db.rows("prompts", "session = ? AND status = 'queued'", (sid,), order="created")[0]
+                if prompt["text"] == CONTINUE and (prompt.get("created") or 0) < (row.get("launched") or 0):
+                    log.warning("deliver: a continue message for %s was queued for an earlier program", sid)
+                    self._mark(prompt, "failed")  # it belonged to a program that has ended (_end_continues)
+                    continue
                 try:
                     self.tmux.paste(sid, prompt["text"])
                     self.tmux.enter(sid)
@@ -778,14 +784,18 @@ class Sessions:
                              if "Remote Control" in line or "/remote-control" in line), "")  # its status, not the chat
                 log.warning("Remote Control didn't start for %s within %.0f seconds: %s", sid, self.rc_wait,
                             said or "nothing said")
-                if not self.stop(sid):
+                continuing = self.db.rows("prompts", "session = ? AND status IN ('queued', 'sent') AND text = ?",
+                                          (sid, CONTINUE))
+                if not self.stop(sid):  # its continue message, if it had one, fails with it
                     log.warning("watch_remote: the program for %s wouldn't stop", sid)
                     continue
                 self.tmux.kill_window(sid)
                 self.db.upsert("sessions", {"id": sid, "rc_pending": None})
                 set_state(self.db, sid, "stopped", error="remote_control")
                 where = row.get("title") or os.path.basename(row.get("cwd") or "") or sid
-                text = f"Remote Control didn't start for {where}, so Relay stopped it there. Choose Resume to try again."
+                text = (f"Remote Control didn't start for {where}, so Relay stopped it there"
+                        + (", and its cut-off turn won't carry on." if continuing else ".")
+                        + " Choose Resume to try again.")
                 if said:
                     text += f" Claude Code said: {said[:200]}"
                 self.db.add_event(None, "notice", {"level": "warn", "text": text})
@@ -814,8 +824,25 @@ class Sessions:
                 "level": "warn"})
 
     def settle_sent(self, sid: str) -> None:
-        """After the session's program is confirmed gone: a sent prompt the transcript has was delivered; one it
-        doesn't have never reached Claude, so it goes back in the queue for the next program."""
+        """After the session's program is confirmed gone: a sent prompt the transcript has was delivered; one of
+        Charles's it doesn't have never reached Claude, so it goes back in the queue for the next program. A continue
+        message belonged to the program that's gone, and fails (_end_continues)."""
+        self._end_continues(sid)
         for prompt in self.db.rows("prompts", "session = ? AND status = 'sent'", (sid,)):
             session = self.db.get("sessions", sid) or {}
             self._mark(prompt, "delivered" if transcript_has(session.get("transcript"), prompt["text"]) else "queued")
+
+    def _end_continues(self, sid: str) -> int:
+        """The program a continue message was queued for has ended, been stopped, or rested before the message was
+        pasted: it fails, so nothing pastes it into a later program, long after the turn it was for. One pasted that
+        the transcript has was delivered. How many failed."""
+        failed = 0
+        session = self.db.get("sessions", sid) or {}
+        for prompt in self.db.rows("prompts", "session = ? AND status IN ('queued', 'sent') AND text = ?",
+                                   (sid, CONTINUE)):
+            if prompt["status"] == "sent" and transcript_has(session.get("transcript"), prompt["text"]):
+                self._mark(prompt, "delivered")
+                continue
+            self._mark(prompt, "failed")
+            failed += 1
+        return failed
