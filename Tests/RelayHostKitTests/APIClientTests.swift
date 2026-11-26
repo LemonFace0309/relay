@@ -39,7 +39,7 @@ private let sessionJSON = #"{"id": "s1", "plan": "a", "cwd": "/Users/charles/Dev
     _ = try await client.answer(request: "s1-toolu_01", with: .allow)
     _ = try await client.answer(request: "s1-toolu_01", with: .deny(message: "Not on main"))
     _ = try await client.answer(request: "s1-toolu_01", with: .answers(["Red", "Blue, Green"]))
-    let signIn = try await client.addPlan(id: "b", label: "work")
+    let signIn = try await client.addPlan(label: "work")
     _ = try await client.submitSignInCode("abc123", plan: "b")
     let settings = try await client.setAutoTransfer(false)
     _ = try await client.projects()
@@ -74,7 +74,7 @@ private let sessionJSON = #"{"id": "s1", "plan": "a", "cwd": "/Users/charles/Dev
         ["answers": .array([.string("Red"), .string("Blue, Green")])]
     ])
     #expect(await transport.requests(to: "POST /v1/transfer").map(body(of:)) == [["plan": .string("b")]])
-    #expect(await transport.requests(to: "POST /v1/plans").map(body(of:)) == [["id": .string("b"), "label": .string("work")]])
+    #expect(await transport.requests(to: "POST /v1/plans").map(body(of:)) == [["label": .string("work")]])  // the mini picks the ID
     #expect(await transport.requests(to: "POST /v1/plans/b/code").map(body(of:)) == [["code": .string("abc123")]])
     #expect(await transport.requests(to: "POST /v1/settings").map(body(of:)) == [["autoTransfer": .bool(false)]])
     #expect(await transport.requests(to: "POST /v1/sessions/s1/interrupt").map(body(of:)) == [[:]])

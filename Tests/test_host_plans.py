@@ -45,6 +45,14 @@ class PlansTests(unittest.TestCase):
         with self.assertRaises(HostError):
             self.plans.add("../escape", "bad")
 
+    def test_create_picks_the_first_free_id(self):
+        self.plans.add("a", "personal")
+        self.assertEqual(self.plans.create("work"), "b")
+        self.assertEqual((self.db.get("plans", "b")["label"], self.db.get("plans", "b")["priority"]), ("work", 1))
+        # A folder left by an earlier plan still holds that plan's sign-in, so its ID isn't reused.
+        self.cfg.plan_dir("c").mkdir(parents=True)
+        self.assertEqual(self.plans.create("studio"), "d")
+
     def test_list_reports_each_plans_signin(self):
         self.plans.add("a", "A")
         self.plans.add("b", "B")

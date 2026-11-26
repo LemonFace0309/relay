@@ -360,34 +360,34 @@ private struct ProjectRow: View {
 
 // MARK: A new plan
 
-/// Adds a plan on the mini and signs it in: the mini runs claude auth login, and you open its page here.
+/// Adds a plan on the mini and signs it in: the mini picks its ID and runs claude auth login, and you open its page
+/// here.
 struct AddPlanView: View {
     let store: HostStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
-    @State private var id = ""
     @State private var label = ""
-    @State private var signIn: String?
+    /// The plan the mini made and the page that signs it in, once sign-in has started.
+    @State private var started: PlanSignIn?
     @State private var code = ""
     @State private var working = false
     @State private var error: String?
 
     var body: some View {
-        SheetLayout(title: signIn == nil ? "Add a plan" : "Sign in to \(label)", subtitle: subtitle) {
+        SheetLayout(title: started == nil ? "Add a plan" : "Sign in to \(label)", subtitle: subtitle) {
             VStack(alignment: .leading, spacing: 16) {
-                if let signIn {
+                if let page = started?.signin.url {
                     Button {
-                        if let url = URL(string: signIn) { openURL(url) }
+                        if let url = URL(string: page) { openURL(url) }
                     } label: {
                         Label("Open the Sign-In Page", systemImage: "arrow.up.right")
                             .labelStyle(.titleAndIcon)
                     }
                     .buttonStyle(PillButtonStyle(prominent: true))
-                    .help(signIn)
+                    .help(page)
                     Field(label: "Code", prompt: "Paste the code the page shows", text: $code, mono: true)
                 } else {
                     Field(label: "Name", prompt: "work", text: $label)
-                    Field(label: "ID", prompt: suggestedID, text: $id, note: "A short ID for the mini's commands, such as \(suggestedID).")
                 }
                 if let error { ProblemText(text: error) }
             }
@@ -397,38 +397,32 @@ struct AddPlanView: View {
             Button("Cancel", role: .cancel) { dismiss() }
                 .buttonStyle(PillButtonStyle())
                 .keyboardShortcut(.cancelAction)
-            Button(signIn == nil ? "Start Sign-In" : "Finish", action: next)
-                .buttonStyle(PillButtonStyle(prominent: signIn == nil))
+            Button(started == nil ? "Start Sign-In" : "Finish", action: next)
+                .buttonStyle(PillButtonStyle(prominent: started == nil))
                 .keyboardShortcut(.defaultAction)
-                .disabled(working || (signIn == nil ? label.isEmpty : code.isEmpty))
+                .disabled(working || (started == nil ? name.isEmpty : code.isEmpty))
         }
-        .animation(Theme.spring, value: signIn)
+        .animation(Theme.spring, value: started)
     }
 
     private var subtitle: String {
-        signIn == nil
-            ? "The mini signs it in with claude auth login, under the Claude account you choose."
+        started == nil
+            ? "Name it, then sign in with its Claude account."
             : "Sign in with this plan's Claude account, then paste the code the page shows."
     }
 
-    /// The first letter no plan uses yet.
-    private var suggestedID: String {
-        let taken = Set(store.plans.map(\.id))
-        return "abcdefghijklmnopqrstuvwxyz".map(String.init).first { !taken.contains($0) } ?? "plan"
-    }
+    private var name: String { label.trimmingCharacters(in: .whitespaces) }
 
     private func next() {
         working = true
         error = nil
-        let planID = id.trimmingCharacters(in: .whitespaces).isEmpty ? suggestedID : id.trimmingCharacters(in: .whitespaces)
         Task {
             do {
-                if signIn == nil {
-                    signIn = try await store.addPlan(id: planID, label: label.trimmingCharacters(in: .whitespaces))
-                    id = planID
-                } else {
-                    try await store.submitSignInCode(code.trimmingCharacters(in: .whitespacesAndNewlines), plan: planID)
+                if let plan = started?.plan.id {
+                    try await store.submitSignInCode(code.trimmingCharacters(in: .whitespacesAndNewlines), plan: plan)
                     dismiss()
+                } else {
+                    started = try await store.addPlan(label: name)
                 }
             } catch {
                 self.error = error.localizedDescription

@@ -366,11 +366,11 @@ public final class HostStore {
         try await client.doctor()
     }
 
-    /// Adds a plan and starts its sign-in; returns the URL to open.
-    public func addPlan(id: String, label: String) async throws -> String {
-        let added = try await client.addPlan(id: id, label: label)
+    /// Adds a plan and starts its sign-in; returns the plan, with the ID the mini gave it, and the URL to open.
+    public func addPlan(label: String) async throws -> PlanSignIn {
+        let added = try await client.addPlan(label: label)
         upsert(added.plan)
-        return added.signin.url
+        return added
     }
 
     public func submitSignInCode(_ code: String, plan: String) async throws {

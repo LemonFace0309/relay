@@ -282,7 +282,8 @@ class APITests(unittest.TestCase):
 
     @unittest.skipIf(shutil.which("tmux") is None, "tmux not installed")
     def test_adding_a_plan_starts_its_signin(self):
-        status, body = self.request("POST", "/v1/plans", {"id": "c", "label": "work"})
+        # The mini picks the ID: a and b are taken, so the new plan is c.
+        status, body = self.request("POST", "/v1/plans", {"label": "work"})
         self.assertEqual(status, 201)
         self.assertEqual(set(body), {"plan", "signin"})
         self.assertEqual(set(body["plan"]), PLAN_FIELDS)

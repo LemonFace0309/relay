@@ -480,9 +480,11 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, {"id": rid, "status": "answered"}, note=" %s" % json.dumps(body))
 
     def post_plan(self, query, body):
-        pid, label = body.get("id"), body.get("label")
-        if not pid or not label:
-            return self.reply(400, {"error": "A plan needs an id and a label."})
+        label = body.get("label")
+        if not label:
+            return self.reply(400, {"error": "A plan needs a label."})
+        taken = {p["id"] for p in self.host.plans}
+        pid = body.get("id") or next(c for c in "abcdefghijklmnopqrstuvwxyz" if c not in taken)
         plan = {"id": pid, "label": label, "priority": len(self.host.plans), "current": False, "signedIn": False,
                 "emailMasked": None, "subscription": None, "status": "signed_out", "loginExpiresAt": None, "usage": None}
         self.host.plans.append(plan)

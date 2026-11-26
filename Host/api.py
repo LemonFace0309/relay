@@ -220,8 +220,12 @@ def answer_request(h, app, rid, query, body):
 
 
 def add_plan(h, app, query, body):
-    plan_id = _text(body, "id", required=True)
-    app.plans.add(plan_id, _text(body, "label") or plan_id)
+    label = _text(body, "label") or ""
+    plan_id = _text(body, "id")  # optional: without one, the mini picks the next free letter
+    if plan_id is None:
+        plan_id = app.plans.create(label)
+    else:
+        app.plans.add(plan_id, label)
     url = app.plans.signin_start(plan_id)
     return 201, {"plan": app.plans.plan_object(app.plans.require(plan_id)), "signin": {"url": url}}
 

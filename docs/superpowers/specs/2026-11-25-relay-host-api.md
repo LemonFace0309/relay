@@ -93,11 +93,13 @@ The `summary` in `tool.started` comes from the tool's input:
 | `GET /v1/sessions/{id}/terminal` | | `{"text": "…"}`, the pane's last 200 lines |
 | `POST /v1/transfer` | `{"plan": "b"}` | `202 {"transfer": {"id": "…", "target": "b", "phase": "started"}}` |
 | `POST /v1/requests/{id}` | `{"behavior": "allow"}`, `{"behavior": "deny", "message": "…"}` or `{"answers": ["Red"]}` | `200 {"id": "…", "status": "answered"}`, or `409` when the request isn't open |
-| `POST /v1/plans` | `{"id": "c", "label": "work"}` | `201 {"plan": Plan, "signin": {"url": "https://…"}}` |
+| `POST /v1/plans` | `{"label": "work"}` | `201 {"plan": Plan, "signin": {"url": "https://…"}}` |
 | `POST /v1/plans/{id}/code` | `{"code": "…"}` | `200 {"plan": Plan}` |
 | `POST /v1/settings` | `{"autoTransfer": false}` | `200 {"settings": {"autoTransfer": false}}` |
 | `GET /v1/projects` | | `{"root": "/Users/charles/Developer", "projects": [{"name": "relay", "path": "/Users/charles/Developer/relay"}]}` |
 | `GET /v1/doctor` | | `{"checks": [{"name": "Plan b signed in", "ok": false, "detail": "Run Add plan again"}]}` |
+
+A new plan gets its ID from the mini: the first of `a`, `b`, `c`… that no plan uses and no folder left by an earlier plan holds, since that folder keeps its old sign-in. The returned `Plan` carries the ID to send the sign-in code to. A client may still pass `id` (letters, digits, `-` and `_`) to choose it.
 
 A conversation Relay didn't start shows its turns from Claude Code's own record: your prompts, each tool step and how it ended, and the last thing Claude said in each turn, as the same event types a live session gets. Those events have a negative `seq`, in record order, so they come before every live event and keep their numbers as the record grows. Once Relay runs the conversation, its turns from then on come from the hooks. Record events appear only in timeline pages, never on the event stream. Page back with `before` set to the oldest `seq` held, negative or not.
 

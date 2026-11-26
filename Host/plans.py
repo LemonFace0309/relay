@@ -8,10 +8,13 @@ or moves a sign-in token.
 from __future__ import annotations
 
 from datetime import datetime
+import itertools
 import json
 from pathlib import Path
 import re
+import string
 import subprocess
+import threading
 import time
 from typing import Iterable, Optional, Union
 
@@ -81,6 +84,7 @@ class Plans:
         self.cfg = cfg
         self.tmux = tmux or HostTmux(cfg)
         self.store = Store(root=cfg.store_root, default=cfg.shared_home)
+        self._creating = threading.Lock()  # two adds at once never pick the same ID
 
     # Rows
 
@@ -119,6 +123,19 @@ class Plans:
                 self.db.set_setting("current_plan", plan_id)
             self.emit(plan_id)
         return path
+
+    def create(self, label: str) -> str:
+        """A new plan named label, under the first of a, b, c… that's free. Returns the ID it got."""
+        with self._creating:
+            plan_id = self.free_id()
+            self.add(plan_id, label)
+        return plan_id
+
+    def free_id(self) -> str:
+        # A folder left by an earlier plan still holds that plan's sign-in, so its ID isn't reused.
+        taken = {row["id"] for row in self.rows()}
+        names = itertools.chain(string.ascii_lowercase, (f"plan{n}" for n in itertools.count(27)))
+        return next(n for n in names if n not in taken and not self.cfg.plan_dir(n).exists())
 
     # Sign-in state
 
