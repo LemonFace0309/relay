@@ -28,16 +28,17 @@ extension UsageWindow {
 }
 
 extension PlanUsage {
-    /// Read more than 15 minutes ago, so the numbers may have moved.
+    /// Read more than 45 minutes ago, so the numbers may have moved: the host reads every plan's `/usage` every
+    /// 30 minutes, so an older reading means a read was missed.
     public func isStale(at date: Date) -> Bool {
         Self.readAgo(observedAt, at: date) != nil
     }
 
-    /// "Read 20m ago" for a reading older than 15 minutes.
+    /// "Read 50m ago" for a reading older than 45 minutes.
     static func readAgo(_ observedAt: Double?, at date: Date) -> String? {
         guard let observedAt else { return nil }
         let seconds = date.timeIntervalSince1970 - observedAt
-        guard seconds > 900 else { return nil }
+        guard seconds > 2700 else { return nil }
         if seconds < 3600 { return "Read \(Int(seconds / 60))m ago" }
         if seconds < 86_400 { return "Read \(Int(seconds / 3600))h ago" }
         return "Read \(Int(seconds / 86_400))d ago"

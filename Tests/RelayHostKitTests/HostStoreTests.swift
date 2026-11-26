@@ -161,6 +161,46 @@ private func offlineStore(outbox: URL? = nil) -> (HostStore, MockTransport) {
     #expect(store.notice?.text == "Moved to Plan B · A resets 3:40 PM")
 }
 
+@Test @MainActor func anUpdateStartingEverythingAgainIsNotAMove() {
+    let (store, _) = offlineStore()
+    store.load(state())
+    store.apply(event(43, "transfer", #"{"id": "t1", "target": "a", "phase": "started", "reason": "update"}"#, session: nil))
+    #expect(store.transfer?.isUpdate == true)
+    #expect(store.move == nil)
+
+    store.apply(event(44, "transfer", #"{"id": "t1", "target": "a", "phase": "done", "reason": "update"}"#, session: nil))
+    store.apply(event(45, "transfer", #"{"id": "t2", "target": "b", "phase": "started", "reason": "button"}"#, session: nil))
+    #expect(store.move?.target == "b")
+}
+
+@Test @MainActor func aTransferThatFailsLeavesTheHostsNoticeToSayWhatHappened() {
+    let notices = [("t1", "b", "button", "Moved to Plan B · 1 session couldn't move: no transcript"),
+                   ("t2", "a", "update", "Restarted Claude Code on Plan A · 1 session couldn't restart: no transcript")]
+    for (id, target, reason, text) in notices {
+        let (store, _) = offlineStore()
+        store.load(state())
+        store.apply([
+            event(43, "transfer", "{\"id\": \"\(id)\", \"target\": \"\(target)\", \"phase\": \"started\", \"reason\": \"\(reason)\"}", session: nil),
+            event(44, "notice", "{\"text\": \"\(text)\", \"level\": \"warn\"}", session: nil),
+            event(45, "transfer", "{\"id\": \"\(id)\", \"target\": \"\(target)\", \"phase\": \"failed\", \"reason\": \"\(reason)\"}", session: nil)
+        ])
+        #expect(store.transfer == nil)
+        #expect(store.problem == nil)
+        #expect(store.notice == Notice(text: text, level: .warn))
+    }
+}
+
+@Test @MainActor func aRefusedMoveSaysWhy() async {
+    let (store, transport) = offlineStore()
+    store.load(state())
+    await transport.on("POST /v1/transfer") { _, _ in (409, #"{"error": "Plan B has no room until 3:40 PM."}"#) }
+
+    await store.transferAll(to: "b")
+
+    #expect(store.transfer == nil)
+    #expect(store.problem == "Couldn't move everything to Plan B. Plan B has no room until 3:40 PM.")
+}
+
 @Test @MainActor func planEventsUpdateUsageAndStatus() {
     let (store, _) = offlineStore()
     store.load(state())

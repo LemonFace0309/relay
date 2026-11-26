@@ -136,7 +136,7 @@ struct PairingView: View {
 
     var body: some View {
         SheetLayout(title: "Connect to your Mac mini",
-                    subtitle: "Your sessions run on the mini under Relay Host. Pair this Mac with it once; the token stays in this Mac's Keychain.") {
+                    subtitle: "Relay Host on the mini keeps your Claude accounts and serves your folders. Pair this Mac with it once; the token stays in this Mac's Keychain.") {
             VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("On the mini, run").font(Theme.meta).foregroundStyle(Theme.secondary)
@@ -158,6 +158,10 @@ struct PairingView: View {
                 .disabled(pairing || host.isEmpty || token.isEmpty)
         }
         .onAppear { host = model.hostURL?.absoluteString ?? "" }
+        // Paired some other way meanwhile, as a development build does from its environment.
+        .onChange(of: model.hostURL) { _, paired in
+            if paired != nil { dismiss() }
+        }
     }
 
     private func pair() {
@@ -166,6 +170,7 @@ struct PairingView: View {
         Task {
             do {
                 try await model.pair(host: host, token: token)
+                dismiss()
             } catch {
                 self.error = error.localizedDescription
             }
@@ -523,18 +528,23 @@ struct SettingsView: View {
             }
             Section {
                 HStack {
-                    Button("Pair Again…") {
-                        openWindow(id: "main")
-                        model.showsPairing = true
-                    }
+                    Button("Pair Again…", action: openPairing)
                     Spacer()
-                    Button("Forget Token", role: .destructive) { model.unpair() }
-                        .disabled(model.store == nil)
-                        .help("Removes this Mac's token from the Keychain and disconnects.")
+                    Button("Forget Token", role: .destructive) {
+                        model.unpair()
+                        openPairing()
+                    }
+                    .disabled(model.store == nil)
+                    .help("Removes this Mac's token from the Keychain and disconnects.")
                 }
             }
         }
         .formStyle(.grouped)
         .frame(width: 460)
+    }
+
+    private func openPairing() {
+        openWindow(id: PanelWindow.pairing)
+        NSApp.activate()
     }
 }

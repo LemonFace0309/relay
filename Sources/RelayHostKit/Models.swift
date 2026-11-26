@@ -498,7 +498,7 @@ public struct TransferProgress: Codable, Hashable, Sendable {
     public var id: String
     public var target: String
     public var phase: TransferPhase
-    /// `button` or `limit`.
+    /// `button`, `limit`, or `update` for a Claude Code update starting everything again on the current plan.
     public var reason: String?
     public init(id: String, target: String, phase: TransferPhase, reason: String?) {
         self.id = id

@@ -40,7 +40,7 @@ public final class HostStore {
     /// The latest host-wide notice.
     public private(set) var notice: Notice?
     public private(set) var outbox: [OutboxPrompt] = []
-    /// The last action that failed, in a sentence.
+    /// The last thing this Mac asked for that failed, in a sentence.
     public private(set) var problem: String?
     private var events: [String: [Event]] = [:]
     private var answers: [String: RequestAnswered] = [:]
@@ -251,9 +251,9 @@ public final class HostStore {
                 transfer = nil
                 makeCurrent(progress.target)
             case .failed:
+                // The host's notice just before this says which sessions didn't make it, and why.
                 finishedTransfers.insert(progress.id)
                 transfer = nil
-                problem = "The transfer to \(plan(progress.target)?.displayName ?? progress.target) failed."
             default:
                 transfer = progress
             }
@@ -324,7 +324,7 @@ public final class HostStore {
             if !finishedTransfers.contains(progress.id) { transfer = progress }
         } catch {
             if case APIError.unauthorized = error { connection = .unauthorized }
-            problem = "Couldn't start the transfer to \(self.plan(plan)?.displayName ?? plan). \(error.localizedDescription)"
+            problem = "Couldn't move everything to \(self.plan(plan)?.displayName ?? plan). \(error.localizedDescription)"
         }
     }
 

@@ -37,6 +37,8 @@ info = {
     'LSApplicationCategoryType': 'public.app-category.developer-tools',
     'NSHighResolutionCapable': True,
     'NSPrincipalClass': 'NSApplication',
+    # A menu bar app: no Dock icon and no menu bar of its own.
+    'LSUIElement': True,
     # Plain HTTP only to this Mac and the local network, for a host on http://127.0.0.1 while developing.
     # The mini itself is reached over HTTPS through tailscale serve.
     'NSAppTransportSecurity': {'NSAllowsLocalNetworking': True},

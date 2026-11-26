@@ -29,11 +29,18 @@ private let now = Date(timeIntervalSince1970: 1_764_020_000)
 
 @Test func anOldReadingSaysHowOldItIs() {
     let window = UsageWindow(usedPercentage: 10, resetsAt: now.timeIntervalSince1970 + 7200)
-    #expect(window.detail(observedAt: now.timeIntervalSince1970 - 20 * 60, at: now) == "Read 20m ago")
+    #expect(window.detail(observedAt: now.timeIntervalSince1970 - 50 * 60, at: now) == "Read 50m ago")
     #expect(window.detail(observedAt: now.timeIntervalSince1970 - 5 * 3600, at: now) == "Read 5h ago")
     #expect(window.detail(observedAt: now.timeIntervalSince1970 - 60, at: now) == "Resets 2h")
-    #expect(PlanUsage(fiveHour: window, sevenDay: nil, observedAt: now.timeIntervalSince1970 - 20 * 60).isStale(at: now))
+    #expect(PlanUsage(fiveHour: window, sevenDay: nil, observedAt: now.timeIntervalSince1970 - 50 * 60).isStale(at: now))
     #expect(!PlanUsage(fiveHour: window, sevenDay: nil, observedAt: now.timeIntervalSince1970 - 60).isStale(at: now))
+}
+
+@Test func aReadingFromTheLastUsageProbeIsCurrent() {
+    // The host asks every plan for /usage every 30 minutes, so a reading that old is the latest there is.
+    let window = UsageWindow(usedPercentage: 10, resetsAt: now.timeIntervalSince1970 + 7200)
+    #expect(window.detail(observedAt: now.timeIntervalSince1970 - 32 * 60, at: now) == "Resets 2h")
+    #expect(!PlanUsage(fiveHour: window, sevenDay: nil, observedAt: now.timeIntervalSince1970 - 32 * 60).isStale(at: now))
 }
 
 // MARK: Markdown, split into blocks a native Text can draw

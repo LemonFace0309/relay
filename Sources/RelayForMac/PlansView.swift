@@ -56,8 +56,8 @@ struct PlanFooter: View {
     }
 
     private var headline: String {
-        if let transfer = store.transfer {
-            return "Moving to \(store.plan(transfer.target)?.displayName ?? transfer.target)…"
+        if let move = store.move {
+            return "Moving to \(store.plan(move.target)?.displayName ?? move.target)…"
         }
         return store.currentPlan?.displayName ?? (store.isLoaded ? "No plan yet" : "Loading…")
     }
@@ -99,19 +99,30 @@ private struct PlansPopover: View {
     }
 }
 
-private struct PlanRow: View {
+/// One plan: who it signs in as and what keeps it from everyday use, both usage windows, and Current or Move
+/// everything here. Its text sits on the edge it's placed at; the current plan's fill reaches past it, as a menu's
+/// highlight does.
+struct PlanRow: View {
     let store: HostStore
     let plan: Plan
     let now: Date
-    @State private var hovering = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(plan.displayName)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(plan.signedIn ? Theme.primary : Theme.secondary)
-                    .lineLimit(1)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(plan.displayName)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(plan.signedIn ? Theme.primary : Theme.secondary)
+                        .lineLimit(1)
+                    if let account = plan.account {
+                        Text(account).font(Theme.meta).foregroundStyle(Theme.secondary).lineLimit(1)
+                    }
+                    // What keeps it from everyday use gets a line of its own, so a pill beside it never cuts it off.
+                    if let standing = plan.standing(at: now) {
+                        Text(standing.label).font(Theme.meta).foregroundStyle(Theme.signal).lineLimit(1)
+                    }
+                }
                 Spacer(minLength: 8)
                 trailing
             }
@@ -122,12 +133,15 @@ private struct PlanRow: View {
                 }
             }
         }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: Theme.radiusRow, style: .continuous)
-            .fill(Color.primary.opacity(plan.current ? 0.05 : hovering ? 0.03 : 0)))
-        .onHover { hovering = $0 }
-        .help([plan.emailMasked, plan.subscription.map { "\($0.capitalized) subscription" }].compactMap { $0 }
-            .joined(separator: "\n"))
+        .padding(.vertical, 10)
+        .background {
+            if plan.current {
+                RoundedRectangle(cornerRadius: Theme.radiusRow, style: .continuous)
+                    .fill(Theme.primary.opacity(0.05))
+                    .padding(.horizontal, -8)
+            }
+        }
+        .accessibilityElement(children: .contain)
     }
 
     @ViewBuilder private var trailing: some View {
@@ -136,21 +150,23 @@ private struct PlanRow: View {
                 .labelStyle(.titleAndIcon)
                 .font(Theme.small)
                 .foregroundStyle(Theme.secondary)
-        } else if !plan.signedIn {
-            Text("Signed out").font(Theme.small).foregroundStyle(Theme.muted)
-        } else if store.transfer?.target == plan.id {
-            Text("Moving here…").font(Theme.small).foregroundStyle(Theme.secondary)
-        } else {
+        } else if store.move?.target == plan.id {
+            HStack(spacing: 6) {
+                Spinner(size: 9)
+                Text("Moving here…").font(Theme.small).foregroundStyle(Theme.secondary)
+            }
+        } else if plan.takesMoves {
             Button("Move everything here") { Task { await store.transferAll(to: plan.id) } }
                 .buttonStyle(PillButtonStyle(compact: true))
-                .disabled(store.transfer != nil || store.connection != .live)
-                .help("Stops every session, replies in progress included, and resumes each on \(plan.displayName). Replies that were cut off carry on by themselves.")
+                .disabled(store.waitReason != nil)
+                .help(store.waitReason ?? "Stops every chat and starts the folders again on \(plan.displayName). "
+                      + "Chats from the last day carry on there, replies that were cut off included.")
         }
     }
 }
 
-/// One window in the popover: label, bar, amount and when it resets.
-private struct WindowLine: View {
+/// One usage window: label, bar, amount and when it resets.
+struct WindowLine: View {
     let label: String
     let window: UsageWindow?
     let usage: PlanUsage?
@@ -165,12 +181,14 @@ private struct WindowLine: View {
                 .font(.system(size: 11, weight: .medium))
                 .monospacedDigit()
                 .foregroundStyle(Theme.primary)
-                .frame(width: 32, alignment: .trailing)
+                .lineLimit(1)
+                .frame(width: 36, alignment: .trailing)
+            // Wide enough for the longest, "Resets Wed 12:02 PM".
             Text(window?.detail(observedAt: usage?.observedAt, at: now) ?? "Not reported")
                 .font(Theme.small)
                 .foregroundStyle(Theme.muted)
                 .lineLimit(1)
-                .frame(width: 96, alignment: .trailing)
+                .frame(width: 116, alignment: .trailing)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)

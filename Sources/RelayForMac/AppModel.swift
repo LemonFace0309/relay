@@ -2,11 +2,14 @@ import AppKit
 import Observation
 import RelayHostKit
 
-/// The paired host, the store that follows it, and what the window shows.
+/// The paired host and the store that follows it.
 @Observable
 final class AppModel {
     private(set) var store: HostStore?
     private(set) var hostURL: URL?
+
+    // MARK: The chat window's state, which nothing shows now
+
     var selection: String? {
         didSet { UserDefaults.standard.set(selection, forKey: Keys.selection) }
     }
@@ -30,28 +33,28 @@ final class AppModel {
         if let saved = UserDefaults.standard.string(forKey: Keys.host).flatMap(URL.init(string:)),
            let token = Keychain.token(for: saved) {
             connect(to: saved, token: token)
-        } else {
-            showsPairing = true
         }
         pairFromEnvironment()
     }
 
     /// A development aid. With RELAY_FOR_MAC_HOST and RELAY_FOR_MAC_TOKEN set, the app pairs at launch as the
-    /// Pair sheet would, so a build can run against scripts/mock-host.py without typing into the sheet.
+    /// pairing window would, so a build can run against scripts/mock-host.py without typing into it.
     private func pairFromEnvironment() {
         let environment = ProcessInfo.processInfo.environment
         guard let host = environment["RELAY_FOR_MAC_HOST"], let token = environment["RELAY_FOR_MAC_TOKEN"] else { return }
         Task {
             do {
-                try await pair(host: host, token: token)
+                try await pair(host: host, token: token, fromEnvironment: true)
             } catch {
                 FileHandle.standardError.write(Data("Pairing with \(host) failed: \(error.localizedDescription)\n".utf8))
             }
         }
     }
 
-    /// Checks the address and token against the host, then keeps the token in the Keychain and connects.
-    func pair(host: String, token: String) async throws {
+    /// Checks the address and token against the host, then connects. A pairing typed in is kept, in the Keychain
+    /// and the defaults, and replaces the host paired before. One from the environment lasts for this run only, so a
+    /// build pointed at a mock host leaves the real pairing as it was.
+    func pair(host: String, token: String, fromEnvironment: Bool = false) async throws {
         guard let url = APIClient.hostURL(from: host) else { throw PairingError.badAddress }
         let token = token.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !token.isEmpty else { throw PairingError.noToken }
@@ -60,11 +63,14 @@ final class AppModel {
         } catch APIError.unauthorized {
             throw PairingError.refused
         }
-        try Keychain.save(token, for: url)
-        if let old = hostURL, old != url { Keychain.delete(for: old) }
-        UserDefaults.standard.set(url.absoluteString, forKey: Keys.host)
+        if !fromEnvironment {
+            try Keychain.save(token, for: url)
+            UserDefaults.standard.set(url.absoluteString, forKey: Keys.host)
+        }
+        if let forgotten = PairingPolicy.tokenToForget(previous: hostURL, new: url, fromEnvironment: fromEnvironment) {
+            Keychain.delete(for: forgotten)
+        }
         connect(to: url, token: token)
-        showsPairing = false
     }
 
     /// Forgets the host and its token.
@@ -74,7 +80,6 @@ final class AppModel {
         if let hostURL { Keychain.delete(for: hostURL) }
         hostURL = nil
         UserDefaults.standard.removeObject(forKey: Keys.host)
-        showsPairing = true
     }
 
     private func connect(to url: URL, token: String) {

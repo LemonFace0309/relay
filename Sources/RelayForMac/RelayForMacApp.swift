@@ -1,17 +1,35 @@
+import RelayHostKit
 import SwiftUI
 
 @main
 struct RelayForMacApp: App {
     @State private var model = AppModel()
 
+    init() {
+        DevelopmentSnapshots.startIfRequested()
+    }
+
     var body: some Scene {
-        Window("Relay for Mac", id: "main") {
-            MainView(model: model)
-                .frame(minWidth: 880, minHeight: 540)
-                .onAppear { DevelopmentSnapshots.startIfRequested() }
+        MenuBarExtra("Relay for Mac", systemImage: "macmini") {
+            AccountsPanel(model: model)
         }
-        .defaultSize(width: 1180, height: 760)
-        .commands { RelayCommands(model: model) }
+        .menuBarExtraStyle(.window)
+
+        Window("Connect to your Mac mini", id: PanelWindow.pairing) {
+            PairingView(model: model)
+        }
+        // With nothing paired, there's nothing in the panel yet, so pairing opens by itself.
+        .utilityWindow(opensAtLaunch: model.store == nil)
+
+        Window("Add a plan", id: PanelWindow.addPlan) {
+            HostWindow(model: model) { AddPlanView(store: $0) }
+        }
+        .utilityWindow()
+
+        Window("Host checks", id: PanelWindow.checks) {
+            HostWindow(model: model) { HostChecksView(store: $0) }
+        }
+        .utilityWindow()
 
         Settings {
             SettingsView(model: model)
@@ -19,22 +37,29 @@ struct RelayForMacApp: App {
     }
 }
 
-struct RelayCommands: Commands {
-    let model: AppModel
-
-    var body: some Commands {
-        CommandGroup(replacing: .newItem) {
-            Button("New Session…") { model.showsNewSession = true }
-                .keyboardShortcut("n")
-                .disabled(model.store == nil)
+extension Scene {
+    /// A small window for one task, opened from the panel: centred and sized to what it shows.
+    func utilityWindow(opensAtLaunch: Bool = false) -> some Scene {
+        let window = windowStyle(.hiddenTitleBar).windowResizability(.contentSize).defaultPosition(.center)
+        if #available(macOS 15, *) {
+            return window.restorationBehavior(.disabled).defaultLaunchBehavior(opensAtLaunch ? .presented : .suppressed)
+        } else {
+            return window
         }
-        CommandMenu("Host") {
-            Button("Add Plan…") { model.showsAddPlan = true }
-                .disabled(model.store == nil)
-            Button("Host Checks…") { model.showsChecks = true }
-                .disabled(model.store == nil)
-            Divider()
-            Button("Pair Again…") { model.showsPairing = true }
+    }
+}
+
+/// A window about the paired host. It closes if the host is forgotten while it's open.
+private struct HostWindow<Content: View>: View {
+    let model: AppModel
+    @ViewBuilder let content: (HostStore) -> Content
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        if let store = model.store {
+            content(store)
+        } else {
+            Color.clear.frame(width: 1, height: 1).onAppear { dismiss() }
         }
     }
 }
