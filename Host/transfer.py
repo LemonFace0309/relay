@@ -29,7 +29,6 @@ log = logging.getLogger("relay.host")
 
 CONTINUE = ("Continue from where the previous turn stopped. Read the saved conversation and existing tool results "
             "before repeating any action.")
-REASONS = ("button", "limit")
 
 
 def continue_id(transfer_id: str, session_id: str) -> str:
@@ -69,10 +68,8 @@ class Transfer:
 
     # The transfer
 
-    def begin(self, target: str, reason: str = "button") -> dict:
+    def begin(self, target: str) -> dict:
         """Step 1: write the journal and announce the transfer. finish() does the rest."""
-        if reason not in REASONS:
-            raise ValueError(f"reason is one of {REASONS}")
         self.plans.require(target)
         if self.sync is not None:
             try:
@@ -100,14 +97,14 @@ class Transfer:
                     raise HostError("A transfer is already running.", 409)
                 self.db.upsert("transfers", {"id": tid, "target": target, "phase": "started", "started": time.time(),
                                              "finished": None,
-                                             "data": {"reason": reason, "from": source, "sessions": entries}})
+                                             "data": {"from": source, "sessions": entries}})
                 self.db.add_event(None, "transfer", {"id": tid, "target": target, "phase": "started",
-                                                     "reason": reason})
-        log.info("transfer %s: to %s (%s), %d sessions", tid, target, reason, len(entries))
+                                                     "reason": "button"})
+        log.info("transfer %s: to %s, %d sessions", tid, target, len(entries))
         return {"id": tid, "target": target, "phase": "started"}
 
-    def run(self, target: str, reason: str = "button") -> dict:
-        return self.finish(self.begin(target, reason)["id"])
+    def run(self, target: str) -> dict:
+        return self.finish(self.begin(target)["id"])
 
     def recover(self) -> list:
         """Finish every journal a host that died left unfinished."""
@@ -120,7 +117,7 @@ class Transfer:
             if journal is None:
                 raise HostError(f"There's no transfer {tid}.", 404)
             data, target = journal["data"], journal["target"]
-            reason, source = data.get("reason", "button"), data.get("from")
+            source = data.get("from")
             if journal.get("finished"):
                 return self._result(tid, target, journal.get("phase"), data)
             entries = data["sessions"]
@@ -175,13 +172,12 @@ class Transfer:
                     self.sessions.queue_prompt(entry["id"], continue_id(tid, entry["id"]), CONTINUE)
 
             self._save(tid, data, "announcing")
-            moved_reason = "limit" if reason == "limit" else "transfer"
             for entry in entries:
                 if entry.get("moved") or not entry.get("resumed"):
                     continue
                 if entry.get("plan") != target:
                     self.db.add_event(entry["id"], "session.moved",
-                                      {"from": entry.get("plan"), "to": target, "reason": moved_reason})
+                                      {"from": entry.get("plan"), "to": target, "reason": "transfer"})
                 entry["moved"] = True
                 self._save(tid, data)
             failed = [e["id"] for e in entries if e.get("failed")]
@@ -193,8 +189,7 @@ class Transfer:
             if failed:
                 self.plans.cool(target)
             self._save(tid, data, phase, finished=True)
-            self.db.add_event(None, "transfer", {"id": tid, "target": target, "phase": phase, "reason": reason})
-            self.db.set_setting("waiting_notice", None)
+            self.db.add_event(None, "transfer", {"id": tid, "target": target, "phase": phase, "reason": "button"})
             log.info("transfer %s: %s, %d failed", tid, phase, len(failed))
             return self._result(tid, target, phase, data)
 
@@ -220,47 +215,3 @@ class Transfer:
         if failed:
             text += f" · {len(failed)} session{'s' if len(failed) > 1 else ''} couldn't move: {failed[0]['failed']}"
         return text
-
-    # Automatic transfer
-
-    def on_limit(self, plan_id: str, reason: str) -> Optional[dict]:
-        """The current plan ran out (a StopFailure rate_limit, a status line at 100%, a failed sign-in): when
-        automatic transfer is on (the default) and a plan has room, move everything to it."""
-        if not self.db.setting("auto_transfer", True):
-            return None
-        current = self.plans.current()
-        if plan_id != current or self.unfinished():
-            return None
-        target = self.plans.next_with_room(exclude=current)
-        if target is None:
-            self._waiting(current)
-            return None
-        try:
-            return self.run(target, "limit")
-        except HostError as error:
-            log.warning("automatic transfer to %s didn't start: %s", target, error)
-            return None
-
-    def check(self) -> Optional[dict]:
-        """The daemon's periodic look: the current plan is limited and another plan has room. A plan that only looks
-        signed out isn't moved from here, because a slow `claude auth status` looks the same; a real sign-in failure
-        arrives as a StopFailure and moves everything through on_limit."""
-        current = self.plans.current()
-        row = self.plans.get(current) if current else None
-        if row is None:
-            return None
-        if self.plans.status(row) == "limited":
-            return self.on_limit(current, "usage")
-        if self.db.setting("waiting_notice") is not None:
-            self.db.set_setting("waiting_notice", None)
-        return None
-
-    def _waiting(self, current: Optional[str]) -> None:
-        """Every plan is limited: say so once, with the first reset Relay knows of."""
-        if self.db.setting("waiting_notice") == current:
-            return
-        resets = [r for r in (self._reset(p["id"]) for p in self.plans.rows()) if r]
-        text = "Every plan is limited or signed out. Waiting for a plan"
-        text += f" · next reset {clock(min(resets))}" if resets else "."
-        self.db.add_event(None, "notice", {"text": text, "level": "warn"})
-        self.db.set_setting("waiting_notice", current)

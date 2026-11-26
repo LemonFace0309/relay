@@ -73,32 +73,6 @@ class PlansTests(unittest.TestCase):
         self.assertAlmostEqual(plan["loginExpiresAt"], 1797622526.664, places=2)
         self.assertEqual(self.plans.plan_object(self.db.get("plans", "b"))["status"], "signed_out")
 
-    def test_next_with_room_skips_limited_signed_out_and_cooling(self):
-        for plan_id in "abcd":
-            self.plans.add(plan_id, plan_id.upper())
-            if plan_id != "c":
-                host_fakes.sign_in(self.cfg, plan_id, email=f"{plan_id}@example.com")
-        self.plans.refresh()
-        self.db.upsert("plans", {"id": "a", "usage": {"fiveHour": {"usedPercentage": 100.0, "resetsAt": FUTURE},
-                                                       "sevenDay": None, "observedAt": time.time()}})
-        self.plans.cool("b")  # a transfer to b just failed
-        statuses = {p: self.plans.plan_object(self.db.get("plans", p))["status"] for p in "abcd"}
-        self.assertEqual(statuses, {"a": "limited", "b": "cooling", "c": "signed_out", "d": "ok"})
-        self.assertEqual(self.plans.next_with_room(), "d")
-        self.assertIsNone(self.plans.next_with_room(exclude="d"))
-        # A window at 100% that has since reset doesn't count, and a cooldown ends after two minutes.
-        self.db.upsert("plans", {"id": "a", "usage": {"fiveHour": {"usedPercentage": 100.0, "resetsAt": 1.0},
-                                                       "sevenDay": {"usedPercentage": 20.0, "resetsAt": FUTURE},
-                                                       "observedAt": time.time()}})
-        self.assertEqual(self.plans.next_with_room(), "a")
-        self.assertEqual(self.plans.next_with_room(exclude={"a", "d"}), None)
-        self.db.upsert("plans", {"id": "b", "cooldown_until": time.time() - 1})
-        self.assertEqual(self.plans.next_with_room(exclude={"a"}), "b")
-        # A rate_limit failure marks a plan limited until its time passes, whatever the windows say.
-        self.db.upsert("plans", {"id": "d", "usage": {"fiveHour": None, "sevenDay": None, "observedAt": None,
-                                                       "limitedUntil": FUTURE}})
-        self.assertEqual(self.plans.plan_object(self.db.get("plans", "d"))["status"], "limited")
-
     def test_current_plan_round_trips(self):
         self.assertIsNone(self.plans.current())
         self.plans.add("a", "A")

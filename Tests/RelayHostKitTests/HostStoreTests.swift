@@ -16,7 +16,7 @@ private func plans() -> [Plan] {
 }
 
 private func state(lastSeq: Int = 42, sessions: [Session] = [session("s1")], requests: [Request] = []) -> HostState {
-    HostState(plans: plans(), sessions: sessions, requests: requests, settings: HostSettings(autoTransfer: true), lastSeq: lastSeq)
+    HostState(plans: plans(), sessions: sessions, requests: requests, lastSeq: lastSeq)
 }
 
 private func event(_ seq: Int, _ type: String, _ data: String, session: String? = "s1") -> Event {
@@ -410,19 +410,6 @@ private func sessionObject(_ id: String, title: String?, archived: Bool = false)
     await store.loadEarlier(for: "s1")
     #expect(store.timeline(for: "s1").map(\.id) == ["event-30", "event-41", "event-44"])
     #expect(!store.history(for: "s1").more)
-}
-
-// MARK: Settings
-
-@Test @MainActor func theAutoTransferSwitchRevertsWhenTheHostFails() async throws {
-    let (store, transport) = offlineStore()
-    await transport.on("POST /v1/settings") { _, _ in throw URLError(.timedOut) }
-    store.load(state())
-
-    await store.setAutoTransfer(false)
-
-    #expect(store.settings.autoTransfer)
-    #expect(store.problem != nil)
 }
 
 // MARK: Conversations Relay didn't start

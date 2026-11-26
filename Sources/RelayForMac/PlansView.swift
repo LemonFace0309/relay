@@ -84,21 +84,13 @@ private struct PlansPopover: View {
             }
             .padding(8)
             Rectangle().fill(Theme.hairline).frame(height: 1)
-            VStack(alignment: .leading, spacing: 12) {
-                Toggle(isOn: Binding(get: { store.settings.autoTransfer },
-                                     set: { on in Task { await store.setAutoTransfer(on) } })) {
-                    Text("Move automatically at the limit").font(Theme.control).foregroundStyle(Theme.primary)
-                }
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-                .disabled(!store.isLoaded)
-                Button(action: addPlan) {
-                    Label("Add plan…", systemImage: "plus")
-                        .font(Theme.control)
-                        .foregroundStyle(Theme.secondary)
-                }
-                .buttonStyle(.plain)
+            Button(action: addPlan) {
+                Label("Add plan…", systemImage: "plus")
+                    .font(Theme.control)
+                    .foregroundStyle(Theme.secondary)
             }
+            .buttonStyle(.plain)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(16)
         }
         .frame(width: 320)

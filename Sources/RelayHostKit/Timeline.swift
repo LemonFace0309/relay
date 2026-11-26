@@ -200,6 +200,6 @@ enum TimelineBuilder {
 
     private static func movedText(_ move: SessionMoved, plans: [Plan]) -> String {
         let target = plans.first { $0.id == move.to }?.displayName ?? "Plan \(move.to.uppercased())"
-        return "Moved to \(target)" + (move.reason == "limit" ? " at the usage limit" : "")
+        return "Moved to \(target)"
     }
 }

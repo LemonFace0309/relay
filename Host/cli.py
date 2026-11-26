@@ -166,7 +166,7 @@ def transfer(cfg, args, out, stdin) -> int:
         return 2
     app = _app(cfg)
     before = app.db.last_seq()
-    result = app.transfer.run(args[0], "button")
+    result = app.transfer.run(args[0])
     notices = [e["data"]["text"] for e in app.db.events_after(before, 100000)
                if e["type"] == "notice" and e["session"] is None]
     if notices:

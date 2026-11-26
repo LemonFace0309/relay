@@ -106,14 +106,14 @@ class APITests(unittest.TestCase):
         self.add_session()
         status, state = self.request("GET", "/v1/state")
         self.assertEqual(status, 200)
-        self.assertEqual(set(state), {"plans", "sessions", "requests", "settings", "lastSeq", "host"})
+        self.assertEqual(set(state), {"plans", "sessions", "requests", "lastSeq", "host"})
         self.assertEqual([set(p) for p in state["plans"]], [PLAN_FIELDS, PLAN_FIELDS])
         a = state["plans"][0]
         self.assertEqual((a["id"], a["current"], a["signedIn"], a["emailMasked"], a["status"], a["usage"]),
                          ("a", True, True, "aa•••@example.com", "ok", None))
         self.assertEqual([set(s) for s in state["sessions"]], [SESSION_FIELDS])
         self.assertEqual(state["sessions"][0]["project"], "gleam")
-        self.assertEqual((state["requests"], state["settings"]), ([], {"autoTransfer": True}))
+        self.assertEqual(state["requests"], [])
         self.assertEqual(state["lastSeq"], self.db.last_seq())
         self.assertEqual(state["host"]["version"], "1")
         self.assertIn("claudeVersion", state["host"])
@@ -269,11 +269,7 @@ class APITests(unittest.TestCase):
             "root": str(self.cfg.projects_root),
             "projects": [{"name": "gleam", "path": str(self.project)},
                          {"name": "relay", "path": str(self.cfg.projects_root / "relay")}]}))
-        self.assertEqual(self.request("POST", "/v1/settings", {"autoTransfer": False}),
-                         (200, {"settings": {"autoTransfer": False}}))
-        self.assertIs(self.db.setting("auto_transfer"), False)
-        self.assertEqual(self.request("GET", "/v1/state")[1]["settings"], {"autoTransfer": False})
-        self.assertEqual(self.request("POST", "/v1/settings", {"autoTransfer": "no"})[0], 400)
+        self.assertEqual(self.request("POST", "/v1/settings", {"autoTransfer": False})[0], 404)
         status, doctor = self.request("GET", "/v1/doctor")
         self.assertEqual(status, 200)
         names = {c["name"]: c for c in doctor["checks"]}

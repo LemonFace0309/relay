@@ -69,7 +69,6 @@ class Host:
         self.answered = {}
         self.turn_locks = {}
         self.interrupted = set()
-        self.settings = {"autoTransfer": True}
         now = time.time()
         self.plans = [
             {"id": "a", "label": "charles.liu0309", "priority": 0, "current": True, "signedIn": True,
@@ -106,7 +105,7 @@ class Host:
         self.emit(CHECKOUT, "tool.finished", {"toolUseId": "toolu_seed1", "tool": "Grep", "ok": True, "error": None}, t + 5)
         self.emit(CHECKOUT, "tool.started", {"toolUseId": "toolu_seed2", "tool": "Read", "summary": GLEAM + "/src/cart.ts"}, t + 6)
         self.emit(CHECKOUT, "tool.finished", {"toolUseId": "toolu_seed2", "tool": "Read", "ok": True, "error": None}, t + 6.4)
-        self.emit(CHECKOUT, "session.moved", {"from": "b", "to": "a", "reason": "limit"}, t + 30)
+        self.emit(CHECKOUT, "session.moved", {"from": "b", "to": "a", "reason": "transfer"}, t + 30)
         self.emit(CHECKOUT, "notice", {"text": "Moved to charles.liu0309 at the usage limit · work resets " + clock(now + 4 * 3600),
                                        "level": "info"}, t + 30.5)
         self.emit(CHECKOUT, "message.assistant", {"text": (
@@ -163,7 +162,7 @@ class Host:
         with self.lock:
             return {"plans": self.plans, "sessions": self.sessions,
                     "requests": [r for r in self.requests.values() if r["status"] == "open"],
-                    "settings": self.settings, "lastSeq": len(self.events),
+                    "lastSeq": len(self.events),
                     "host": {"version": "1", "claudeVersion": "2.1.330"}}
 
     # Requests
@@ -499,11 +498,6 @@ class Handler(BaseHTTPRequestHandler):
         self.host.emit(None, "plan.status", {"plan": plan})
         self.reply(200, {"plan": plan})
 
-    def post_settings(self, query, body):
-        if isinstance(body.get("autoTransfer"), bool):
-            self.host.settings["autoTransfer"] = body["autoTransfer"]
-        self.reply(200, {"settings": self.host.settings}, note=" %s" % json.dumps(self.host.settings))
-
     def get_projects(self, query, body):
         names = ["Daygram", "OpenCut", "Tracker", "gleam", "relay", "videos"]
         self.reply(200, {"root": "/Users/charles/Developer",
@@ -559,7 +553,6 @@ ROUTES = {
         (r"/v1/requests/([^/]+)", Handler.post_request),
         (r"/v1/plans", Handler.post_plan),
         (r"/v1/plans/([^/]+)/code", Handler.post_code),
-        (r"/v1/settings", Handler.post_settings),
     ],
 }
 

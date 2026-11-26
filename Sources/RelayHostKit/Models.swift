@@ -240,11 +240,6 @@ public struct Question: Codable, Hashable, Sendable {
     }
 }
 
-public struct HostSettings: Codable, Hashable, Sendable {
-    public var autoTransfer: Bool
-    public init(autoTransfer: Bool) { self.autoTransfer = autoTransfer }
-}
-
 public struct HostInfo: Codable, Hashable, Sendable {
     public var version: String
     public var claudeVersion: String?
@@ -525,16 +520,13 @@ public struct HostState: Codable, Hashable, Sendable {
     public var plans: [Plan]
     public var sessions: [Session]
     public var requests: [Request]
-    public var settings: HostSettings
     public var lastSeq: Int
     public var host: HostInfo?
 
-    public init(plans: [Plan], sessions: [Session], requests: [Request], settings: HostSettings,
-                lastSeq: Int, host: HostInfo? = nil) {
+    public init(plans: [Plan], sessions: [Session], requests: [Request], lastSeq: Int, host: HostInfo? = nil) {
         self.plans = plans
         self.sessions = sessions
         self.requests = requests
-        self.settings = settings
         self.lastSeq = lastSeq
         self.host = host
     }
@@ -574,10 +566,6 @@ public struct PlanSignIn: Codable, Hashable, Sendable {
 
 public struct PlanResponse: Codable, Hashable, Sendable {
     public var plan: Plan
-}
-
-public struct SettingsResponse: Codable, Hashable, Sendable {
-    public var settings: HostSettings
 }
 
 public struct Project: Codable, Hashable, Sendable, Identifiable {

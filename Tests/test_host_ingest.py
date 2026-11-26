@@ -35,13 +35,7 @@ class IngestTests(unittest.TestCase):
         for sid in (C2, C1):
             self.db.upsert("sessions", {"id": sid, "plan": "a", "cwd": "/Users/charles/.relay-contracts/project",
                                         "state": "starting", "created": 1.0, "updated": 1.0})
-        self.limits = []
-        self.ingest = ingest.Ingest(self.db, self.cfg, on_limit=self.on_limit)
-
-    def on_limit(self, plan, reason):
-        # Called after the events are stored and committed, never inside ingest's transaction.
-        stored = [e["data"].get("error") for e in self.db.events_after(0, 10000) if e["type"] == "session.state"]
-        self.limits.append((plan, reason, not self.db.conn().in_transaction and stored[-1:] == [reason]))
+        self.ingest = ingest.Ingest(self.db, self.cfg)
 
     def spool(self, records, config=None, relay=None):
         for r in records:
@@ -202,25 +196,14 @@ class IngestTests(unittest.TestCase):
                                                                          "resetsAt": 1795280000.0})
         self.assertIsNone(self.db.get("plans", "b")["usage"])
 
-    def test_a_rate_limit_failure_calls_on_limit(self):
+    def test_a_rate_limit_failure_marks_its_plan_limited(self):
         t = 1795269000.0
         self.spool([self.record("SessionStart", t, source="startup", model="m"),
                     self.record("UserPromptSubmit", t + 1, prompt="work"),
                     self.record("StopFailure", t + 2, error="rate_limit")])
         self.ingest.poll()
-        self.assertEqual(self.limits, [("a", "rate_limit", True)])
         self.assertEqual(self.events(C2, ("session.state",))[-1]["data"], {"state": "error", "error": "rate_limit"})
         self.assertGreater(self.db.get("plans", "a")["usage"]["limitedUntil"], t)
-        # A status line at 100% on the current plan calls it too; on another plan it doesn't.
-        full = {"five_hour": {"used_percentage": 100, "resets_at": 4102444800},
-                "seven_day": {"used_percentage": 30, "resets_at": 4102444800}}
-        self.spool([{"t": t + 3, "event": "statusline", "data": {"session_id": C2, "rate_limits": full}}],
-                   config=self.plan_b)
-        self.ingest.poll()
-        self.assertEqual(len(self.limits), 1)
-        self.spool([{"t": t + 4, "event": "statusline", "data": {"session_id": C2, "rate_limits": full}}])
-        self.ingest.poll()
-        self.assertEqual(self.limits[-1][:2], ("a", "usage"))
 
     def test_notifications_relay_already_shows_are_not_notices(self):
         # Claude Code tells the terminal it needs permission or is waiting; the request and the idle state say so.

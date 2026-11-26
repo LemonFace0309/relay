@@ -305,7 +305,6 @@ private func event(_ type: String, _ data: String, session: String? = "7f3c9a1e-
     #expect(state.plans.map(\.id) == ["a"])
     #expect(state.sessions.map(\.id) == ["7f3c9a1e-…"])
     #expect(state.requests.map(\.id) == ["7f3c9a1e-toolu_01AB"])
-    #expect(state.settings.autoTransfer)
     #expect(state.lastSeq == 42)
     #expect(state.host?.version == "1")
     #expect(state.host?.claudeVersion == "2.1.330")
@@ -338,9 +337,6 @@ private func event(_ type: String, _ data: String, session: String? = "7f3c9a1e-
 
     let coded = try decode(PlanResponse.self, "{\"plan\": \(planJSON)}")
     #expect(coded.plan.signedIn)
-
-    let settings = try decode(SettingsResponse.self, #"{"settings": {"autoTransfer": false}}"#)
-    #expect(!settings.settings.autoTransfer)
 
     let projects = try decode(ProjectList.self, #"{"root": "/Users/charles/Developer", "projects": [{"name": "relay", "path": "/Users/charles/Developer/relay"}]}"#)
     #expect(projects.projects.map(\.path) == ["/Users/charles/Developer/relay"])

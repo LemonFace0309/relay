@@ -16,7 +16,7 @@ import string
 import subprocess
 import threading
 import time
-from typing import Iterable, Optional, Union
+from typing import Optional
 
 from Contracts.claude import plan_env
 from Host import HostError
@@ -236,15 +236,6 @@ class Plans:
                 self.emit(row["id"])
                 changed.append(row["id"])
         return changed
-
-    def next_with_room(self, exclude: Union[str, Iterable[str], None] = None) -> Optional[str]:
-        """The first plan in priority order that isn't limited, signed out or cooling down."""
-        excluded = {exclude} if isinstance(exclude, str) else set(exclude or ())
-        now = time.time()
-        for row in self.rows():
-            if row["id"] not in excluded and self.status(row, now) == "ok":
-                return row["id"]
-        return None
 
     def cool(self, plan_id: str, seconds: float = COOLDOWN_SECONDS) -> None:
         self.db.upsert("plans", {"id": plan_id, "cooldown_until": time.time() + seconds})

@@ -13,7 +13,7 @@ import os
 from pathlib import Path
 import threading
 import time
-from typing import Callable, Optional
+from typing import Optional
 
 from Contracts.c1_prompt_delivery import WRAPPER
 from Host.config import HostConfig
@@ -24,7 +24,6 @@ log = logging.getLogger("relay.host")
 FILE_TOOLS = {"Read": "file_path", "Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path",
               "NotebookEdit": "notebook_path"}
 PATTERN_TOOLS = {"Glob": "pattern", "Grep": "pattern", "WebFetch": "url"}
-AUTH_FAILURES = ("authentication_failed", "account_on_hold", "billing_error")
 EXPIRED = "relay.request_expired"
 LIMIT_FALLBACK = 300.0  # how long a plan counts as limited after a rate_limit failure when no window shows why
 TITLE_CHARS = 60
@@ -144,30 +143,18 @@ def close_request(db: HostDB, cfg: HostConfig, request: dict, status: str = "exp
 
 
 class Ingest:
-    def __init__(self, db: HostDB, cfg: HostConfig, on_limit: Optional[Callable[[str, str], None]] = None):
+    def __init__(self, db: HostDB, cfg: HostConfig):
         self.db = db
         self.cfg = cfg
-        # Called with (plan id, reason) for a StopFailure rate_limit or sign-in failure, or a status line at 100% on
-        # the current plan. Always after the poll's events are committed, never inside its transaction.
-        self.on_limit = on_limit
         self._lock = threading.RLock()
-        self._depth = 0
-        self._limits = []
         self._pending = {}  # session -> {tool_use_id: tool} for tool calls with no result yet
 
     def poll(self) -> int:
         """Read everything new. Returns how many spool records were handled."""
-        with self._lock:
-            self._depth += 1
-            try:
-                with self.db.transaction():
-                    count = self._read_spool()
-                    self._scan_requests()
-            finally:
-                self._depth -= 1
-            if self._depth == 0:
-                self._fire_limits()
-            return count
+        with self._lock, self.db.transaction():
+            count = self._read_spool()
+            self._scan_requests()
+        return count
 
     # Reading
 
@@ -231,16 +218,6 @@ class Ingest:
         handler = getattr(self, "_on_" + str(event).replace(".", "_"), None)
         if handler is not None:
             handler(session, data, t, record, plan)
-
-    def _fire_limits(self) -> None:
-        limits, self._limits = self._limits, []
-        for plan, reason in dict.fromkeys(limits):
-            if self.on_limit is None or plan is None:
-                continue
-            try:
-                self.on_limit(plan, reason)
-            except Exception:
-                log.exception("ingest: on_limit failed for plan %s (%s)", plan, reason)
 
     @staticmethod
     def _stale(session: dict, t: float) -> bool:
@@ -338,8 +315,6 @@ class Ingest:
         set_state(self.db, s["id"], "error", error=error)
         if error == "rate_limit":
             self._mark_limited(plan, t)
-        if error == "rate_limit" or error in AUTH_FAILURES:
-            self._limits.append((plan, error))
 
     def _on_SessionEnd(self, s, data, t, record, plan):
         if self._stale(s, t):
@@ -378,8 +353,6 @@ class Ingest:
         self.db.upsert("plans", {"id": plan_id, "usage": usage})
         if changed:
             self.db.add_event(None, "plan.usage", {"plan": plan_id, "usage": usage})
-        if exhausted(usage, t) and plan_id == self.db.setting("current_plan"):
-            self._limits.append((plan_id, "usage"))
 
     def _mark_limited(self, plan_id, t):
         plan = self.db.get("plans", plan_id) if plan_id else None

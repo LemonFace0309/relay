@@ -50,7 +50,7 @@ The concept rules out tool rows at full weight, plan dashboards inside sessions,
 **Layout**
 - The sidebar groups sessions: "Needs you" first, then projects in a steady alphabetical order, each project's sessions newest first. Only a session that needs you moves, so nothing shifts under the pointer while Claude works. (The first build sorted by recent activity; the List left a ghost row when several rows and sections moved at once.)
 - Only these states get a mark: needs you (an amber dot), working (a quiet spinner) and error (a red dot).
-- The current plan and its two usage bars live at the foot of the sidebar. Clicking them opens every plan, where each other plan offers "Move everything here", along with the automatic switch.
+- The current plan and its two usage bars live at the foot of the sidebar. Clicking them opens every plan, where each other plan offers "Move everything here". (The automatic switch was removed on 26 November: moving is always by hand.)
 
 **Timeline**
 - Your prompts are raised bubbles on the right. Claude's replies are the page itself, at 14 pt in a 680 pt measure.

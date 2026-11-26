@@ -34,9 +34,9 @@ class HostDBTests(unittest.TestCase):
         self.assertEqual([e["seq"] for e in self.db.events_after(0, limit=2)], [first, second])
 
     def test_settings_round_trip(self):
-        self.assertTrue(self.db.setting("auto_transfer", True))
-        self.db.set_setting("auto_transfer", False)
-        self.assertIs(self.db.setting("auto_transfer", True), False)
+        self.assertTrue(self.db.setting("example", True))
+        self.db.set_setting("example", False)
+        self.assertIs(self.db.setting("example", True), False)
         self.db.set_setting("current_plan", "b")
         self.db.set_setting("spool:x.jsonl", 1234)
         self.assertEqual(self.db.setting("current_plan"), "b")

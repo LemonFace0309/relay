@@ -76,10 +76,6 @@ def _int(query: dict, key: str, default=None):
         raise HostError(f"{key} is a whole number.", 400) from None
 
 
-def _settings(app) -> dict:
-    return {"autoTransfer": bool(app.db.setting("auto_transfer", True))}
-
-
 def frame(event: dict) -> bytes:
     data = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
     return f"id: {event['seq']}\nevent: {event['type']}\ndata: {data}\n\n".encode("utf-8")
@@ -102,9 +98,8 @@ def state(h, app, query, body):
         plans = app.plans.objects()
         sessions = [session_object(r) for r in app.db.rows("sessions", "archived = 0", order="created")]
         requests = [request_object(r) for r in app.db.rows("requests", "status = 'open'", order="opened")]
-        settings = _settings(app)
         claude = app.db.setting("claude_version")
-    return 200, {"plans": plans, "sessions": sessions, "requests": requests, "settings": settings, "lastSeq": last,
+    return 200, {"plans": plans, "sessions": sessions, "requests": requests, "lastSeq": last,
                  "host": {"version": VERSION, "claudeVersion": claude}}
 
 
@@ -180,7 +175,7 @@ def _finish_transfer(app, tid: str) -> None:
 
 
 def post_transfer(h, app, query, body):
-    started = app.transfer.begin(_text(body, "plan", required=True), "button")
+    started = app.transfer.begin(_text(body, "plan", required=True))
     threading.Thread(target=_finish_transfer, args=(app, started["id"]), name="relay-transfer", daemon=True).start()
     return 202, {"transfer": started}
 
@@ -235,15 +230,6 @@ def plan_code(h, app, plan_id, query, body):
     return 200, {"plan": status["plan"]}
 
 
-def post_settings(h, app, query, body):
-    if "autoTransfer" in body:
-        if not isinstance(body["autoTransfer"], bool):
-            raise HostError("autoTransfer is true or false.", 400)
-        app.db.set_setting("auto_transfer", body["autoTransfer"])
-        app.db.add_event(None, "settings", {"settings": _settings(app)})
-    return 200, {"settings": _settings(app)}
-
-
 def projects(h, app, query, body):
     root = Path(app.cfg.projects_root)
     try:
@@ -272,7 +258,6 @@ ROUTES = [(method, re.compile(pattern), handler) for method, pattern, handler in
     ("POST", rf"/v1/requests/{ID}", answer_request),
     ("POST", r"/v1/plans", add_plan),
     ("POST", rf"/v1/plans/{ID}/code", plan_code),
-    ("POST", r"/v1/settings", post_settings),
     ("GET", r"/v1/projects", projects),
     ("GET", r"/v1/doctor", doctor),
 )]

@@ -17,6 +17,7 @@ from Host.ingest import Ingest  # noqa: E402
 from Host.plans import Plans  # noqa: E402
 from Host.sessions import Sessions  # noqa: E402
 from Host.tmux import HostTmux  # noqa: E402
+from Host.daemon import HostApp  # noqa: E402
 from Host.transfer import CONTINUE, Transfer  # noqa: E402
 
 FUTURE = time.time() + 3 * 3600
@@ -46,7 +47,6 @@ class TransferTests(unittest.TestCase):
         self.sessions.settle = 0.2
         self.ingest = Ingest(self.db, self.cfg)
         self.transfer = Transfer(self.db, self.cfg, self.sessions, self.plans, sync=self.ingest.poll)
-        self.ingest.on_limit = self.transfer.on_limit
         self.project = self.cfg.test_tmp / "projects" / "gleam"
         self.project.mkdir(parents=True)
 
@@ -86,7 +86,7 @@ class TransferTests(unittest.TestCase):
 
     def test_transfer_moves_every_session_and_continues_the_running_ones(self):
         idle, busy = self.two_sessions()
-        result = self.transfer.run("b", "button")
+        result = self.transfer.run("b")
         self.assertEqual((result["target"], result["phase"]), ("b", "done"))
         self.assertEqual(self.plans.current(), "b")
         for sid in (idle, busy):
@@ -123,7 +123,7 @@ class TransferTests(unittest.TestCase):
         # The busy session's program won't stop: it must not be started again on top of it.
         with mock.patch.object(self.sessions, "stop", side_effect=lambda sid, **kw: False if sid == busy
                                else real_stop(sid, **kw)):
-            result = self.transfer.run("b", "button")
+            result = self.transfer.run("b")
         self.assertEqual(result["phase"], "failed")
         self.assertEqual(result["failed"], [busy])
         self.assertEqual(len(self.launches(busy)), 1)
@@ -134,7 +134,7 @@ class TransferTests(unittest.TestCase):
         notices = [e["data"] for e in self.events("notice") if e["session"] is None]
         self.assertEqual(notices[-1]["level"], "warn")
         # A normal transfer afterwards: each session ends with exactly one live program.
-        self.transfer.run("c", "button")
+        self.transfer.run("c")
         for sid, launched in ((idle, 3), (busy, 2)):
             with self.subTest(sid=sid):
                 pids = [c["pid"] for c in self.launches(sid, launched)]
@@ -151,7 +151,7 @@ class TransferTests(unittest.TestCase):
             raise KeyboardInterrupt("host killed")
         with mock.patch.object(self.sessions, "resume", side_effect=crash_after_starting):
             with self.assertRaises(KeyboardInterrupt):
-                self.transfer.run("b", "button")
+                self.transfer.run("b")
         (journal,) = self.db.rows("transfers")
         self.assertIsNone(journal["finished"])
         self.assertEqual(self.sessions.deliver(), [])  # nothing is pasted while a transfer is unfinished
@@ -171,49 +171,22 @@ class TransferTests(unittest.TestCase):
         self.assertEqual([p["session"] for p in continues], [busy])
         self.assertEqual(len(self.events("session.moved")), 2)
 
-    def test_auto_transfer_picks_the_next_plan_with_room(self):
-        sid = self.sessions.create(self.project)
-        self.wait(lambda: self.state(sid) == "idle", "the session never started")
-        self.db.upsert("plans", {"id": "b", "usage": {"fiveHour": {"usedPercentage": 100.0, "resetsAt": FUTURE},
-                                                       "sevenDay": None, "observedAt": time.time()}})
-        self.assertIsNone(self.transfer.on_limit("c", "rate_limit"))  # not the current plan
-        self.db.upsert("plans", {"id": "a", "usage": {"fiveHour": {"usedPercentage": 100.0, "resetsAt": FUTURE},
-                                                       "sevenDay": None, "observedAt": time.time()}})
-        # A rate_limit failure on the current plan, as Claude Code's StopFailure hook reports it.
+    def test_a_limit_marks_the_plan_and_moves_nothing(self):
+        # The whole host, as the daemon runs it: you move sessions yourself, never Relay.
+        app = HostApp(self.cfg)
+        sid = app.sessions.create(self.project)
+        host_fakes.wait_until(lambda: (app.tick(), app.db.get("sessions", sid)["state"] == "idle")[1],
+                              timeout=15.0, message="the session never started")
         record = {"t": time.time(), "event": "StopFailure", "relay": sid, "config": str(self.cfg.plan_dir("a")),
                   "data": {"session_id": sid, "hook_event_name": "StopFailure", "error": "rate_limit"}}
         with open(self.cfg.spool / f"{sid}.jsonl", "a") as f:
             f.write(json.dumps(record) + "\n")
-        self.ingest.poll()
-        self.assertEqual(self.plans.current(), "c")  # b is limited, so c
-        (journal,) = self.db.rows("transfers")
-        self.assertEqual((journal["target"], journal["phase"], journal["data"]["reason"]), ("c", "done", "limit"))
-        self.assertEqual([e["data"] for e in self.events("session.moved")],
-                         [{"from": "a", "to": "c", "reason": "limit"}])
-        notice = [e["data"]["text"] for e in self.events("notice") if e["session"] is None][-1]
-        self.assertEqual(notice, "Moved to Plan C · Plan A resets " + time.strftime("%-I:%M %p",
-                                                                                     time.localtime(FUTURE)))
-        self.assertEqual(self.launches(sid, 2)[-1]["env"]["CLAUDE_CONFIG_DIR"], str(self.cfg.plan_dir("c")))
-
-    def test_auto_transfer_off_does_nothing(self):
-        sid = self.sessions.create(self.project)
-        self.wait(lambda: self.state(sid) == "idle", "the session never started")
-        self.db.set_setting("auto_transfer", False)
-        self.assertIsNone(self.transfer.on_limit("a", "rate_limit"))
-        self.assertEqual((self.plans.current(), self.db.rows("transfers")), ("a", []))
+        for _ in range(3):
+            app.tick()
+        self.assertEqual(app.plans.status(app.plans.get("a")), "limited")
+        self.assertEqual((app.plans.current(), app.db.get("sessions", sid)["plan"]), ("a", "a"))
+        self.assertEqual(app.db.rows("transfers"), [])
         self.assertEqual(len(self.launches(sid)), 1)
-        # On, but every other plan is limited: nothing moves, and you're told once.
-        self.db.set_setting("auto_transfer", True)
-        for plan_id in ("b", "c"):
-            self.db.upsert("plans", {"id": plan_id, "usage": {"fiveHour": None, "sevenDay": {
-                "usedPercentage": 100.0, "resetsAt": FUTURE}, "observedAt": time.time()}})
-        self.assertIsNone(self.transfer.on_limit("a", "rate_limit"))
-        self.assertIsNone(self.transfer.on_limit("a", "usage"))
-        self.assertEqual(self.db.rows("transfers"), [])
-        waiting = [e["data"] for e in self.events("notice") if e["session"] is None]
-        self.assertEqual(len(waiting), 1)
-        self.assertEqual(waiting[0]["level"], "warn")
-        self.assertTrue(waiting[0]["text"].startswith("Every plan is limited"))
 
 
 if __name__ == "__main__":

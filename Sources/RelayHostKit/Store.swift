@@ -30,7 +30,6 @@ public final class HostStore {
     public private(set) var sessions: [Session] = []
     /// Open requests, oldest first.
     public private(set) var requests: [Request] = []
-    public private(set) var settings = HostSettings(autoTransfer: true)
     public private(set) var host: HostInfo?
     /// The last event applied.
     public private(set) var lastSeq = 0
@@ -185,7 +184,6 @@ public final class HostStore {
         plans = state.plans.sorted { $0.priority < $1.priority }
         sessions = state.sessions
         requests = state.requests.filter { $0.status == .open }.sorted { $0.opened < $1.opened }
-        settings = state.settings
         host = state.host
         if state.lastSeq < lastSeq {
             // The host's event log started over, so the history held here belongs to the old one.
@@ -322,19 +320,6 @@ public final class HostStore {
         } catch {
             if case APIError.unauthorized = error { connection = .unauthorized }
             problem = "Couldn't start the transfer to \(self.plan(plan)?.displayName ?? plan). \(error.localizedDescription)"
-        }
-    }
-
-    /// Turns Transfer at usage limit on or off, showing the change at once and undoing it if the host says no.
-    public func setAutoTransfer(_ on: Bool) async {
-        let previous = settings
-        settings.autoTransfer = on
-        do {
-            settings = try await client.setAutoTransfer(on)
-        } catch {
-            settings = previous
-            if case APIError.unauthorized = error { connection = .unauthorized }
-            problem = "Couldn't change Transfer at usage limit. \(error.localizedDescription)"
         }
     }
 

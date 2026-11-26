@@ -118,11 +118,6 @@ public struct APIClient: Sendable {
         return response.plan
     }
 
-    public func setAutoTransfer(_ on: Bool) async throws -> HostSettings {
-        let response: SettingsResponse = try await send("POST", ["v1", "settings"], body: .object(["autoTransfer": .bool(on)]))
-        return response.settings
-    }
-
     public func projects() async throws -> ProjectList {
         try await send("GET", ["v1", "projects"])
     }

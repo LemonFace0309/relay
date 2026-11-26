@@ -64,7 +64,6 @@ class HostApp:
         self.sessions = Sessions(self.db, cfg, self.tmux, self.plans)
         self.ingest = Ingest(self.db, cfg)
         self.transfer = Transfer(self.db, cfg, self.sessions, self.plans, sync=self.ingest.poll)
-        self.ingest.on_limit = self.transfer.on_limit
         self.importer = Importer(self.db, cfg, self.plans)
         self.stopping = threading.Event()
         self.api = None
@@ -91,7 +90,6 @@ class HostApp:
         if now - self._last["check"] >= CHECK_SECONDS:
             self._last["check"] = now
             self.plans.check_statuses()
-            self.transfer.check()
         if now - self._last["refresh"] >= REFRESH_SECONDS:
             self._last["refresh"] = now
             self.plans.refresh()

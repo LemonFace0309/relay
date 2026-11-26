@@ -34,8 +34,7 @@ private func waiting(_ id: String, since opened: Double) -> Request {
 @MainActor private func store(_ sessions: [Session], requests: [Request] = []) -> HostStore {
     let client = APIClient(baseURL: URL(string: "http://127.0.0.1:7788")!, token: "t", transport: MockTransport())
     let store = HostStore(client: client, outboxURL: nil)
-    store.load(HostState(plans: [], sessions: sessions, requests: requests, settings: HostSettings(autoTransfer: true),
-                         lastSeq: 1))
+    store.load(HostState(plans: [], sessions: sessions, requests: requests, lastSeq: 1))
     return store
 }
 

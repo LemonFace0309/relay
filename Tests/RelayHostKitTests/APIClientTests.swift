@@ -23,7 +23,6 @@ private let sessionJSON = #"{"id": "s1", "plan": "a", "cwd": "/Users/charles/Dev
     await transport.on("POST /v1/requests/s1-toolu_01") { _, _ in (200, #"{"id": "s1-toolu_01", "status": "answered"}"#) }
     await transport.on("POST /v1/plans") { _, _ in (201, "{\"plan\": \(planJSON), \"signin\": {\"url\": \"https://claude.ai/oauth\"}}") }
     await transport.on("POST /v1/plans/b/code") { _, _ in (200, "{\"plan\": \(planJSON)}") }
-    await transport.on("POST /v1/settings") { _, _ in (200, #"{"settings": {"autoTransfer": false}}"#) }
     await transport.on("GET /v1/projects") { _, _ in (200, #"{"root": "/Users/charles/Developer", "projects": []}"#) }
     await transport.on("GET /v1/doctor") { _, _ in (200, #"{"checks": []}"#) }
     let client = APIClient(baseURL: base, token: "device-token", transport: transport)
@@ -41,7 +40,6 @@ private let sessionJSON = #"{"id": "s1", "plan": "a", "cwd": "/Users/charles/Dev
     _ = try await client.answer(request: "s1-toolu_01", with: .answers(["Red", "Blue, Green"]))
     let signIn = try await client.addPlan(label: "work")
     _ = try await client.submitSignInCode("abc123", plan: "b")
-    let settings = try await client.setAutoTransfer(false)
     _ = try await client.projects()
     _ = try await client.doctor()
 
@@ -51,7 +49,6 @@ private let sessionJSON = #"{"id": "s1", "plan": "a", "cwd": "/Users/charles/Dev
     #expect(terminal == "> ")
     #expect(transfer.target == "b")
     #expect(signIn.signin.url == "https://claude.ai/oauth")
-    #expect(!settings.autoTransfer)
 
     let requests = await transport.requests
     #expect(requests.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == "Bearer device-token" })
@@ -76,7 +73,6 @@ private let sessionJSON = #"{"id": "s1", "plan": "a", "cwd": "/Users/charles/Dev
     #expect(await transport.requests(to: "POST /v1/transfer").map(body(of:)) == [["plan": .string("b")]])
     #expect(await transport.requests(to: "POST /v1/plans").map(body(of:)) == [["label": .string("work")]])  // the mini picks the ID
     #expect(await transport.requests(to: "POST /v1/plans/b/code").map(body(of:)) == [["code": .string("abc123")]])
-    #expect(await transport.requests(to: "POST /v1/settings").map(body(of:)) == [["autoTransfer": .bool(false)]])
     #expect(await transport.requests(to: "POST /v1/sessions/s1/interrupt").map(body(of:)) == [[:]])
 }
 

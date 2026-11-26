@@ -8,7 +8,7 @@ Relay Host (`Host/api.py`) serves this API and Relay for Mac (`Sources/RelayHost
 - Every request needs `Authorization: Bearer <token>`. Tokens come from `python3 -m Host pair <device>` and are stored hashed. A missing or wrong token gets `401 {"error": "unauthorized"}`.
 - Request and response bodies are JSON (UTF-8). An error is `{"error": "<plain sentence>"}` with a 4xx or 5xx status.
 - Times are Unix seconds as numbers. Fields that may be missing are `null`, never absent.
-- `/v1` only grows. Clients ignore fields and event types they don't know.
+- `/v1` only grows. Clients ignore fields and event types they don't know. The one exception: on 26 November 2026 the automatic move at a usage limit was removed on request, with its `settings` in the state and `POST /v1/settings`. Moving plans is always done by hand. A plan that runs out is still marked `limited`.
 
 ## Objects
 
@@ -60,7 +60,7 @@ Relay Host (`Host/api.py`) serves this API and Relay for Mac (`Sources/RelayHost
 | `session.created` | `{"session": Session}` |
 | `session.updated` | `{"session": Session}`, the session as it is now, after its title, folder, task, archive state, plan, model or permission mode changed |
 | `session.state` | `{"state": "running", "error": null}`; `error` is StopFailure's type, e.g. `"rate_limit"` |
-| `session.moved` | `{"from": "a", "to": "b", "reason": "transfer"}`; `reason` is `transfer` or `limit` |
+| `session.moved` | `{"from": "a", "to": "b", "reason": "transfer"}`; `reason` is always `transfer` |
 | `message.user` | `{"text": "…", "promptId": "uuid or null"}` |
 | `message.assistant` | `{"text": "…"}`, Claude's final reply for the turn |
 | `tool.started` | `{"toolUseId": "toolu_…", "tool": "Bash", "summary": "npm test"}` |
@@ -70,7 +70,7 @@ Relay Host (`Host/api.py`) serves this API and Relay for Mac (`Sources/RelayHost
 | `prompt.status` | `{"id": "uuid", "status": "queued"}`; `status` is `queued`, `sent`, `delivered` or `failed` |
 | `plan.usage` | `{"plan": "a", "usage": {…as in Plan…}}` |
 | `plan.status` | `{"plan": Plan}` |
-| `transfer` | `{"id": "…", "target": "b", "phase": "started", "reason": "button"}`; `phase` is `started`, `done` or `failed`, and `reason` is `button` or `limit` |
+| `transfer` | `{"id": "…", "target": "b", "phase": "started", "reason": "button"}`; `phase` is `started`, `done` or `failed`, and `reason` is always `button` |
 | `notice` | `{"text": "Moved to Plan B · A resets 3:40 PM", "level": "info"}`; `level` is `info` or `warn` |
 
 The `summary` in `tool.started` comes from the tool's input:
@@ -84,7 +84,7 @@ The `summary` in `tool.started` comes from the tool's input:
 
 | Method and path | Body | Response |
 |---|---|---|
-| `GET /v1/state` | | `{"plans": [Plan], "sessions": [Session], "requests": [Request], "settings": {"autoTransfer": true}, "lastSeq": 42, "host": {"version": "1", "claudeVersion": "2.1.330"}}` |
+| `GET /v1/state` | | `{"plans": [Plan], "sessions": [Session], "requests": [Request], "lastSeq": 42, "host": {"version": "1", "claudeVersion": "2.1.330"}}` |
 | `GET /v1/events` | `Last-Event-ID: 42` header or `?after=42` | `text/event-stream`, described below |
 | `GET /v1/sessions/{id}/timeline?before=SEQ&limit=200` | | `{"events": [Event], "more": false}`, oldest first |
 | `POST /v1/sessions` | `{"cwd": "…", "plan": null, "model": null, "permissionMode": null}` | `201 {"session": Session}` |
@@ -95,7 +95,6 @@ The `summary` in `tool.started` comes from the tool's input:
 | `POST /v1/requests/{id}` | `{"behavior": "allow"}`, `{"behavior": "deny", "message": "…"}` or `{"answers": ["Red"]}` | `200 {"id": "…", "status": "answered"}`, or `409` when the request isn't open |
 | `POST /v1/plans` | `{"label": "work"}` | `201 {"plan": Plan, "signin": {"url": "https://…"}}` |
 | `POST /v1/plans/{id}/code` | `{"code": "…"}` | `200 {"plan": Plan}` |
-| `POST /v1/settings` | `{"autoTransfer": false}` | `200 {"settings": {"autoTransfer": false}}` |
 | `GET /v1/projects` | | `{"root": "/Users/charles/Developer", "projects": [{"name": "relay", "path": "/Users/charles/Developer/relay"}]}` |
 | `GET /v1/doctor` | | `{"checks": [{"name": "Plan b signed in", "ok": false, "detail": "Run Add plan again"}]}` |
 
