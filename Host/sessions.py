@@ -113,6 +113,12 @@ def exclusive(cfg: HostConfig, blocking: bool = True) -> Iterator[bool]:
         lock.release()
 
 
+def continue_id(transfer_id: str, session_id: str) -> str:
+    """The continue message's prompt ID for a session a transfer carried, the same however often its journal is
+    finished, so it's queued once."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"relay-continue:{transfer_id}:{session_id}"))
+
+
 def chat_name(row: dict) -> str:
     """How a notice names a session: its folder and title ("gleam: Fix the login screen"), or whichever it has."""
     folder, title = os.path.basename(row.get("cwd") or ""), row.get("title")
@@ -355,9 +361,11 @@ class Sessions:
             return False
         return processes.same_start(now, started) if started else None
 
-    def stop(self, sid: str, timeout: float = 10.0) -> bool:
+    def stop(self, sid: str, timeout: float = 10.0, tell: bool = True) -> bool:
         """Stop the session's program and confirm it's gone: SIGTERM to its process group, SIGKILL after `timeout`,
-        then the pid and start time Relay recorded are checked too. False if anything survived."""
+        then the pid and start time Relay recorded are checked too. False if anything survived. A continue message
+        still waiting fails with it, and Charles is told, unless `tell` is False for a caller that tells him itself
+        (_end_continues)."""
         with exclusive(self.cfg):
             row = self.require(sid)
             if not self.tmux.stop(sid, timeout=timeout) or not self._kill_recorded(row, timeout):
@@ -365,7 +373,7 @@ class Sessions:
             self.db.upsert("sessions", {"id": sid, "pid": None, "pid_start": None})
             for request in open_requests(self.db, sid):
                 close_request(self.db, self.cfg, request)
-            self._end_continues(sid)
+            self._end_continues(sid, tell)
             set_state(self.db, sid, rest_state(row.get("state")))
             return True
 
@@ -737,6 +745,7 @@ class Sessions:
                 if prompt["text"] == CONTINUE and (prompt.get("created") or 0) < (row.get("launched") or 0):
                     log.warning("deliver: a continue message for %s was queued for an earlier program", sid)
                     self._mark(prompt, "failed")  # it belonged to a program that has ended (_end_continues)
+                    self._cut_short(row, prompt)
                     continue
                 try:
                     self.tmux.paste(sid, prompt["text"])
@@ -826,7 +835,7 @@ class Sessions:
                             said or "nothing said")
                 continuing = self.db.rows("prompts", "session = ? AND status IN ('queued', 'sent') AND text = ?",
                                           (sid, CONTINUE))
-                if not self.stop(sid):  # its continue message, if it had one, fails with it
+                if not self.stop(sid, tell=False):  # its continue message, if it had one, fails with it: told here
                     log.warning("watch_remote: the program for %s wouldn't stop", sid)
                     continue
                 self.tmux.kill_window(sid)
@@ -872,17 +881,36 @@ class Sessions:
             session = self.db.get("sessions", sid) or {}
             self._mark(prompt, "delivered" if transcript_has(session.get("transcript"), prompt["text"]) else "queued")
 
-    def _end_continues(self, sid: str) -> int:
+    def _end_continues(self, sid: str, tell: bool = True) -> None:
         """The program a continue message was queued for has ended, been stopped, or rested before the message was
-        pasted: it fails, so nothing pastes it into a later program, long after the turn it was for. One pasted that
-        the transcript has was delivered. How many failed."""
-        failed = 0
+        pasted: it fails, so nothing pastes it into a later program, long after the turn it was for, and Charles is
+        told (_cut_short) unless the caller tells him itself. One pasted that the transcript has was delivered."""
         session = self.db.get("sessions", sid) or {}
+        failed = None
         for prompt in self.db.rows("prompts", "session = ? AND status IN ('queued', 'sent') AND text = ?",
                                    (sid, CONTINUE)):
             if prompt["status"] == "sent" and transcript_has(session.get("transcript"), prompt["text"]):
                 self._mark(prompt, "delivered")
                 continue
             self._mark(prompt, "failed")
-            failed += 1
-        return failed
+            failed = prompt
+        if failed is not None and tell:
+            self._cut_short(session, failed)
+
+    def _cut_short(self, row: dict, prompt: dict) -> None:
+        """Tell Charles that a cut-off turn didn't carry on: the program its continue message waited for ended first.
+        No second one is sent, as he may have moved on in that chat (Ruling 18); he can ask Claude himself."""
+        cause = self._cut_by(prompt)
+        text = (f"Claude's reply in {chat_name(row)} was cut off"
+                + {"move": " by the move", "restart": " by the restart", "end": ""}[cause]
+                + " and didn't carry on: Claude Code ended there" + (" again" if cause == "end" else "")
+                + " before Relay could continue it. Ask Claude to continue if you still want it.")
+        self.db.add_event(None, "notice", {"level": "warn", "text": text})
+
+    def _cut_by(self, prompt: dict) -> str:
+        """What cut off the turn a continue message was for: "move" or "restart" for one a transfer queued (its ID is
+        continue_id's), else "end", for one queued when its program ended on its own (_bring_back)."""
+        for journal in self.db.rows("transfers", "started <= ?", (prompt.get("created") or 0,), order="started DESC"):
+            if continue_id(journal["id"], prompt["session"]) == prompt["id"]:
+                return "restart" if (journal.get("data") or {}).get("relaunch") else "move"
+        return "end"

@@ -39,18 +39,13 @@ from Host.ingest import exhausted, number
 from Host.overlay import write_rc_settings
 from Host.plans import Plans
 from Host.servers import Servers
-from Host.sessions import CONTINUE, Sessions, exclusive
+from Host.sessions import CONTINUE, Sessions, continue_id, exclusive
 from Host.transcripts import reply_began, turn_stopped
 
 log = logging.getLogger("relay.host")
 
 CARRY_SECONDS = 24 * 3600  # a Remote Control chat with a prompt or a reply this recent is carried to the target
 RELEASE_WAIT = 10.0  # how long a move waits for another program to let go of a chat it carries
-
-
-def continue_id(transfer_id: str, session_id: str) -> str:
-    """The continue message's prompt ID, the same however often a journal is finished, so it's queued once."""
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"relay-continue:{transfer_id}:{session_id}"))
 
 
 def clock(ts: float) -> str:

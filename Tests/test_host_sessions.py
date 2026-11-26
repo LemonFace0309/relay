@@ -21,7 +21,8 @@ from Host.db import HostDB, set_state  # noqa: E402
 from Host.folders import Folders  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
 from Host.plans import Plans  # noqa: E402
-from Host.sessions import CONTINUE, DIALOG_HOLD, RC_WAIT, REVIVE_AGAIN_SECONDS, Sessions, turn_stopped  # noqa: E402
+from Host.sessions import (CONTINUE, DIALOG_HOLD, RC_WAIT, REVIVE_AGAIN_SECONDS, Sessions, continue_id,  # noqa: E402
+                           turn_stopped)
 from Host.tmux import HostTmux  # noqa: E402
 from Host.transcripts import asked_since, reply_began  # noqa: E402
 
@@ -713,15 +714,41 @@ class SessionsTests(unittest.TestCase):
     def test_a_continue_message_from_before_the_window_started_is_never_pasted(self):
         self.window_chat("restarted")
         launched = self.db.get("sessions", "restarted")["launched"]
-        # Left queued by a program before this one, as a host that died before it could fail it would.
-        self.db.upsert("prompts", {"id": "p-old", "session": "restarted", "text": CONTINUE, "status": "queued",
+        # Left queued by a restart's program before this one, as a host that died before it could fail it would.
+        self.db.upsert("transfers", {"id": "tr_restart", "target": "a", "phase": "done", "started": launched - 20,
+                                     "finished": launched - 5, "data": {"relaunch": True, "sessions": []}})
+        old = continue_id("tr_restart", "restarted")
+        self.db.upsert("prompts", {"id": old, "session": "restarted", "text": CONTINUE, "status": "queued",
                                    "created": launched - 10, "sent": None, "delivered": None})
         with self.assertLogs("relay.host", "WARNING") as logged:
             for _ in range(20):
                 self.pump()
                 time.sleep(0.05)
         self.assertIn("queued for an earlier program", logged.output[0])
-        self.assertEqual((self.db.get("prompts", "p-old")["status"], self.prompts_to("restarted")), ("failed", []))
+        self.assertEqual((self.db.get("prompts", old)["status"], self.prompts_to("restarted")), ("failed", []))
+        # Its turn doesn't carry on, and Charles is told why (Ruling 18).
+        self.assertEqual(self.host_notices(), [
+            "Claude's reply in gleam was cut off by the restart and didn't carry on: Claude Code ended there before "
+            "Relay could continue it. Ask Claude to continue if you still want it."])
+
+    def test_a_turn_brought_back_that_ends_again_before_it_carries_on_is_told(self):   # Ruling 18
+        self.window_chat("flaky")
+        host_fakes.set_mode(self.cfg, hold_turn=True)
+        self.sessions.queue_prompt("flaky", "p1", "Run the long migration")
+        self.wait_state("flaky", "running")
+        host_fakes.set_mode(self.cfg)
+        self.end_program("flaky")
+        self.sessions.settle = 30.0  # it comes back, and ends again before its continue message is pasted
+        self.assertEqual(self.sessions.reap(), [])
+        self.wait_state("flaky", "idle")
+        self.end_program("flaky")
+        with self.assertLogs("relay.host", "WARNING"):
+            self.assertEqual(self.sessions.reap(), ["flaky"])  # within minutes of coming back: it waits for Resume
+        self.assertEqual([(p["text"], p["status"]) for p in self.db.rows("prompts", order="created")],
+                         [("Run the long migration", "delivered"), (CONTINUE, "failed")])
+        self.assertEqual(self.host_notices(), [
+            "Claude's reply in gleam: Run the long migration was cut off and didn't carry on: Claude Code ended there "
+            "again before Relay could continue it. Ask Claude to continue if you still want it."])
 
     def test_a_continue_message_fails_once_charles_sends_a_prompt_of_his_own(self):   # Ruling 19
         self.sessions.settle = 30.0  # each window has only just gone idle, so nothing is pasted yet

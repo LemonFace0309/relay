@@ -516,6 +516,28 @@ class TransferTests(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual(self.prompts(), [("busy", "Never mind, fix the signup screen")])
 
+    def test_a_moved_chat_that_ends_before_its_turn_carries_on_is_told(self):   # Ruling 18
+        folder = self.serve("gleam")
+        self.adopt("busy", folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Fix the coupon bug"}))
+        self.sessions.settle = 30.0  # its window has only just gone idle when its program ends
+        self.assertEqual(self.transfer.run("b")["moved"], ["busy"])
+        self.wait(lambda: self.state("busy") == "idle", "the moved chat never started")
+        pid = self.db.get("sessions", "busy")["pid"]
+        os.kill(pid, signal.SIGKILL)
+        host_fakes.wait_until(lambda: not alive(pid) and not self.tmux.alive("busy"))
+        self.assertEqual(self.sessions.reap(), [])  # it comes back, but its cut-off turn doesn't carry on
+        self.assertEqual(len(self.launches("busy", 2)), 2)
+        self.wait(lambda: self.state("busy") == "idle", "the chat never came back")
+        self.sessions.settle = 0.2
+        for _ in range(20):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual((self.prompts(), [p["status"] for p in self.db.rows("prompts")]), ([], ["failed"]))
+        self.assertEqual(self.host_notices(), [
+            "Moved to Plan B",
+            "Claude's reply in gleam: Fix the coupon bug was cut off by the move and didn't carry on: Claude Code "
+            "ended there before Relay could continue it. Ask Claude to continue if you still want it."])
+
     def test_a_move_finished_again_judges_a_mark_by_its_first_stop(self):
         folder = self.serve()
         host_fakes.set_mode(self.cfg, hold_turn=True, mark_on_term=True)
