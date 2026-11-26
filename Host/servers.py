@@ -31,6 +31,7 @@ STOP_GRACE = 45.0  # a stopping server gives its chats 30 s to end, then archive
 END_WAIT = 5.0     # after the grace, for what's left to go on SIGTERM, then on SIGKILL
 STABLE = 60.0  # a server that has served this long before it exits starts the backoff again
 PREFIX = "rc-"  # every window named so is a server
+DOWN = "server_down:"  # the setting, per folder, for when it lost its server
 
 ENABLE_PROMPT = "Enable Remote Control? (y/n)"
 SERVED_BY_APP = "already served by the Claude app"
@@ -52,6 +53,15 @@ def _processes() -> list:
         if len(parts) >= 7 and parts[0].isdigit() and parts[1].isdigit():
             found.append((int(parts[0]), int(parts[1]), " ".join(parts[2:7]), parts[7] if len(parts) > 7 else ""))
     return found
+
+
+def _started(pid: Optional[int]) -> Optional[float]:
+    """When the process started, from ps, to the second."""
+    found = process_start_time(pid) if pid else None
+    try:
+        return time.mktime(time.strptime(" ".join(found.split()), "%a %b %d %H:%M:%S %Y")) if found else None
+    except ValueError:
+        return None
 
 
 def _running(family: dict) -> dict:
@@ -103,19 +113,32 @@ class Servers:
     def states(self) -> list:
         return [self._state(folder) for folder in self.folders.rows()]
 
-    def restarted(self) -> list:
-        """The paths of the folders whose server this process had to start, as none was running: the server before it
-        ended, and the chats it ran ended with it. A server this process took over still runs its chats."""
-        with self.lock:
-            return [folder["path"] for folder in self.folders.rows()
-                    if self._records.get(folder["name"], {}).get("restarted")]
-
-    def serving_since(self, path: str) -> Optional[float]:
-        """When the folder's server began serving, while it serves."""
-        with self.lock:
-            folder = next((f for f in self.folders.rows() if f["path"] == path), None)
-            record = self._records.get(folder["name"]) if folder else None
-            return record["served_since"] if record and record["state"] == "serving" else None
+    def ended(self, grace: float, unserved: float, now: Optional[float] = None) -> dict:
+        """The folders whose earlier server's chats are due to be looked at (Sessions.revive), each with the start of
+        the server now running there, or None when none runs: a chat Relay last saw start before that ended with an
+        earlier server, which sends no hook for its chats. A folder is due once its server has served for `grace`, as
+        a server started again brings back its own chats first, or once it has gone `unserved` seconds without a
+        server that serves. Skipped while another thread stops a server."""
+        now = time.time() if now is None else now
+        if not self.lock.acquire(blocking=False):
+            return {}
+        try:
+            due = {}
+            for folder in self.folders.rows():
+                record = self._records.get(folder["name"])
+                if record is None:
+                    continue  # not looked after: no plan, or stopped
+                if record["state"] == "serving":
+                    if now - record["served_since"] >= grace and record["started"] is not None:
+                        due[folder["path"]] = record["started"]
+                elif record["down_since"] is not None and now - record["down_since"] >= unserved:
+                    if not self.tmux.alive(self.window(folder["name"])):
+                        due[folder["path"]] = None
+                    elif record["started"] is not None:
+                        due[folder["path"]] = record["started"]
+            return due
+        finally:
+            self.lock.release()
 
     def start_all(self, plan_id: str) -> None:
         """Serve every folder under the plan. A server already running in its window is kept: one from before the
@@ -177,6 +200,7 @@ class Servers:
                 if not _end(family):
                     return False
             self.tmux.kill_window(window)
+        self.db.set_setting(DOWN + name, None)  # stopped by hand, not lost
         if self._records.pop(name, None) is not None:
             self._change(name, self._stopped(name), time.time())
         return True
@@ -228,24 +252,32 @@ class Servers:
         """Start the folder's server, or take over the one already running in its window."""
         name = folder["name"]
         window = self.window(name)
-        record = self._records.setdefault(name, {"failures": 0, "next": None, "served_since": None,
-                                                 "answered": False, "waiting": None, "state": None, "url": None,
-                                                 "detail": "", "restarted": False})
+        record = self._records.get(name)
+        if record is None:
+            # When the folder lost its server, if it has: the store keeps it across a restart of the host.
+            down = self.db.setting(DOWN + name)
+            record = self._records[name] = {
+                "failures": 0, "next": None, "served_since": None, "answered": False, "waiting": None,
+                "state": None, "url": None, "detail": "", "started": None, "taken_over": False, "down_since": down}
         if not Path(folder["path"]).is_dir():
             record.update(next=None)
+            self._down(name, record, now)
             self._set(folder, record, "error", "", f"Folder not found: {folder['path']}", now, changed)
         elif self.tmux.alive(window):
+            record.update(started=_started(self.tmux.pane_pid(window)), taken_over=True)
             self._set(folder, record, "starting", "", "", now, changed)
         else:
-            record["restarted"] = True
+            self._down(name, record, now)
             try:
                 self.plans.trust(Path(self.plans.require(self.plan_id)["config"]), folder["path"])
+                record["started"] = time.time()  # the server's chats can only start after this
                 self.tmux.open(window, self.argv(folder, self.plan_id), Path(folder["path"]))
             except (TmuxError, OSError, HostError) as error:
+                record["started"] = None
                 self._set(folder, record, "error", "", f"Couldn't start Remote Control: {error}", now, changed)
                 self._later(record, now)
                 return
-            record.update(answered=False, next=None)
+            record.update(answered=False, next=None, taken_over=False)
             self._set(folder, record, "starting", "", "", now, changed)
 
     def _look(self, folder: dict, record: dict, now: float, changed: list) -> None:
@@ -276,9 +308,12 @@ class Servers:
     def _read(self, folder: dict, record: dict, window: str, now: float, changed: list) -> None:
         screen = self.tmux.capture(window, lines=0, join=True)  # the server redraws its state in place
         url = URL.search(screen)
+        taken_over, record["taken_over"] = record["taken_over"], False
         if ("Ready · " in screen or "Connected · " in screen) and url:
             if record["state"] != "serving":
-                record["served_since"] = now
+                # One taken over serving has served since about when it started, under the host before.
+                record["served_since"] = record["started"] if taken_over and record["started"] else now
+                self._up(folder["name"], record)
             self._set(folder, record, "serving", url.group(0), "", now, changed)
         elif ENABLE_PROMPT in screen and not record["answered"]:
             record["answered"] = True
@@ -286,6 +321,7 @@ class Servers:
 
     def _exited(self, folder: dict, record: dict, screen: str, now: float, changed: list) -> None:
         name = folder["name"]
+        self._down(name, record, now)
         if SERVED_BY_APP in screen:
             record["next"] = now + BLOCKED_RETRY
             self._set(folder, record, "blocked", "",
@@ -350,6 +386,17 @@ class Servers:
                 return True
             pid = int(out)
         return False
+
+    def _down(self, name: str, record: dict, now: float) -> None:
+        """The folder has no server that serves, from now if it hadn't already."""
+        if record["down_since"] is None:
+            record["down_since"] = now
+            self.db.set_setting(DOWN + name, now)
+
+    def _up(self, name: str, record: dict) -> None:
+        if record["down_since"] is not None:
+            record["down_since"] = None
+            self.db.set_setting(DOWN + name, None)
 
     @staticmethod
     def _later(record: dict, now: float) -> None:

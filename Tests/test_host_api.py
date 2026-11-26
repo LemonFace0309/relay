@@ -117,6 +117,23 @@ class APITests(unittest.TestCase):
         self.request("DELETE", "/v1/folders/gleam")
         self.assertNotIn("rc-gleam", self.app.tmux.windows())
 
+    def test_a_removed_folders_chats_rest_for_resume_by_hand(self):
+        self.app.servers.start_all("a")
+        self.addCleanup(self.app.servers.stop_all)
+        nested = self.project / "app"  # served on its own, inside the folder
+        nested.mkdir()
+        for folder in (self.project, nested):
+            self.request("POST", "/v1/folders", {"path": str(folder)})
+        for sid, cwd in (("in-gleam", self.project), ("in-app", nested)):  # each adopted from its server's hooks
+            record = {"t": time.time(), "event": "SessionStart", "relay": None, "config": str(self.cfg.plan_dir("a")),
+                      "data": {"session_id": sid, "cwd": str(cwd), "source": "startup"}}
+            (self.cfg.spool / f"{sid}.jsonl").write_text(json.dumps(record) + "\n")
+        self.app.ingest.poll()
+        self.assertEqual(self.request("DELETE", "/v1/folders/gleam"), (200, {}))
+        # Its chat ended with its server: it rests, so Resume can bring it back. The inner folder's runs on.
+        self.assertEqual((self.db.get("sessions", "in-gleam")["state"], self.db.get("sessions", "in-app")["state"]),
+                         ("parked", "idle"))
+
     def test_servers_start_once_the_first_plan_appears(self):
         cfg = host_fakes.make_host(self)
         app = HostApp(cfg)

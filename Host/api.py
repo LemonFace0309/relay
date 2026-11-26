@@ -238,12 +238,15 @@ def add_folder(h, app, query, body):
 
 
 def remove_folder(h, app, name, query, body):
-    if app.folders.get(name) is None:
+    folder = app.folders.get(name)
+    if folder is None:
         raise HostError("There's no such folder.", 404)
     with app.servers.lock:  # so the daemon's check can't start the server again between the stop and the removal
         if not app.servers.stop(name):
             raise HostError(f"The server for {name} wouldn't stop. Try again.", 409)
+        served = [row["path"] for row in app.folders.rows()]
         app.folders.remove(name)
+    app.sessions.rest_folder(folder["path"], served)  # its chats ended with its server: Resume brings each back
     return 200, {}
 
 

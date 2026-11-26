@@ -544,9 +544,9 @@ class DaemonMoveTests(unittest.TestCase):
         self.served("a")
 
     def check(self, app=None):
-        """The daemon's next look at its servers."""
+        """The daemon's next look at its servers. Never its /usage probe, whose thread would outlive the test."""
         app = app or self.daemon
-        app._last["check"] = 0.0
+        app._last["check"], app._last["usage"] = 0.0, float("inf")
         app.tick()
 
     def starts(self, kind="rc-start"):
@@ -689,6 +689,50 @@ class DaemonMoveTests(unittest.TestCase):
             with self.subTest(sid=sid):
                 self.assertEqual(self.state(sid), "parked")
                 self.assertEqual(len(self.launches(sid)), count)
+
+    def test_a_server_that_dies_on_its_own_hands_back_its_chats(self):
+        self.daemon.revive_grace = 1.0
+        time.sleep(1.1)
+        self.check()  # its server has served past the grace since the host started: nothing to bring back
+        spool_chat(self.cfg, "busy", self.folder, time.time(), ("UserPromptSubmit", {"prompt": "Ship it"}))
+        for sid in ("calm", "old"):
+            spool_chat(self.cfg, sid, self.folder, time.time())
+        self.daemon.ingest.poll()
+        self.daemon.db.upsert("sessions", {"id": "old", "last_activity": time.time() - 30 * 3600})
+        (server,) = host_fakes.calls(self.cfg, "rc-server")
+        os.kill(server["pid"], signal.SIGKILL)  # it crashes, its chats with it, and no hook says so
+        prompts = lambda: [c["text"] for c in host_fakes.calls(self.cfg, "prompt")
+                           if c["env"]["RELAY_SESSION"] == "busy"]
+        host_fakes.wait_until(lambda: (self.check(), prompts() == [CONTINUE])[1], timeout=20,
+                              message="the cut-off turn never carried on")
+        self.assertEqual(self.starts(), [str(self.cfg.plan_dir("a"))] * 2)  # its server started again
+        # Once that server had served a while, its recent chats came back in windows of their own.
+        for sid in ("busy", "calm"):
+            with self.subTest(sid=sid):
+                (launch,) = self.launches(sid, 1)
+                self.assertEqual(launch["argv"][:3], ["--resume", sid, "--remote-control"])
+        self.assertEqual(self.daemon.db.get("sessions", "calm")["remote"], "window")
+        # The one from 30 hours ago rests, and Resume brings it back by hand.
+        self.assertEqual(self.state("old"), "parked")
+        self.daemon.sessions.resume("old")
+        self.assertEqual(len(self.launches("old", 1)), 1)
+
+    def test_a_host_started_twice_after_a_reboot_still_brings_back_a_cut_off_chat(self):
+        spool_chat(self.cfg, "cut-off", self.folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Ship it"}))
+        self.daemon.ingest.poll()
+        Tmux(socket=self.cfg.socket, binary=self.cfg.tmux_bin).kill_server()  # the mini restarts
+        first = HostApp(self.cfg)
+        first.revive_grace = 2.0
+        first.startup()  # it starts the server again
+        second = HostApp(self.cfg)
+        second.revive_grace = 2.0
+        second.startup()  # and the host starts again before the wait is over, taking the server over
+        prompts = lambda: [c["text"] for c in host_fakes.calls(self.cfg, "prompt")
+                           if c["env"]["RELAY_SESSION"] == "cut-off"]
+        host_fakes.wait_until(lambda: (self.check(second), prompts() == [CONTINUE])[1], timeout=20,
+                              message="the cut-off turn never carried on")
+        self.assertEqual(self.starts(), [str(self.cfg.plan_dir("a"))] * 2)
+        self.assertEqual(len(self.launches("cut-off", 1)), 1)
 
     def test_a_host_restart_leaves_the_chats_that_still_run(self):
         pids = self.chats()

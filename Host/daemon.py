@@ -3,7 +3,7 @@
 At start it writes the overlay, starts the tmux server, catches up on the spool, finishes any journaled transfer,
 brings back the Remote Control chat windows whose programs ended while it was down, and parks or stops the sessions
 whose programs are gone. Then it loops every 0.25 s: ingest, deliver, and every few seconds the reaper, the plans'
-statuses, the Remote Control servers and the chats of each server started anew that it didn't bring back itself,
+statuses, the Remote Control servers and the chats of each server that ended unseen (revive_served),
 every minute the Claude home for conversations Relay didn't start (Host.imports), and every ten minutes the plans'
 sign-ins and the chat windows idle for three days, and on a thread of its own each plan's /usage every half hour. The API serves on its own thread.
 tmux owns the sessions and the Remote Control servers, so restarting or upgrading the daemon never stops one.
@@ -32,7 +32,7 @@ from Host.ingest import Ingest
 from Host.overlay import write_overlay, write_rc_settings
 from Host.plans import Plans, expires_at, mask_email, signed_in
 from Host.servers import Servers
-from Host.sessions import REVIVE_GRACE, Sessions, exclusive
+from Host.sessions import REVIVE_GRACE, REVIVE_UNSERVED, Sessions, exclusive
 from Host.tmux import HostTmux
 from Host.transfer import Transfer
 from Host.usage_probe import UsageProbe
@@ -77,8 +77,6 @@ class HostApp:
         self.stopping = threading.Event()
         self.api = None
         self.revive_grace = REVIVE_GRACE
-        # Since when, and the folders whose server this host had to start anew: their chats wait (revive_restarted).
-        self._awaiting = None
         now = time.monotonic()
         self._last = {"reap": 0.0, "check": 0.0, "refresh": now, "import": now, "usage": now}
 
@@ -89,10 +87,8 @@ class HostApp:
         self.folders.seed()
         self.db.set_setting("claude_version", claude_version(self.cfg))
         self.ingest.poll()        # what the hooks spooled while the host was down
-        started = time.time()     # a chat that reports starting after this was brought back by its server
         self.serve_folders()      # after finishing a transfer a dead host left half done
         self.sessions.revive()    # the chat windows whose programs ended while the host was down
-        self._awaiting = (started, set(self.servers.restarted()))
         self.sessions.reap()      # after a restart: idle sessions parked, mid-turn ones stopped
         self.plans.refresh()
         self.importer.scan()      # conversations from the Claude home that Relay didn't start
@@ -111,27 +107,19 @@ class HostApp:
                 self.servers.start_all(plan)
             self.servers.check()
 
-    def revive_restarted(self) -> list:
-        """The chats of each server this host had to start anew, once that server has served for revive_grace. A
-        server started again brings back its own recent chats, which a reboot or a crash never archived, and each
-        one it brings back reports starting; only the others come back in windows of their own."""
-        if not self._awaiting or not self._awaiting[1]:
-            return []
-        since, folders = self._awaiting
-        folders &= {folder["path"] for folder in self.folders.rows()}  # a folder removed meanwhile is let go
-        now = time.time()
-        due = []
-        for path in folders:
-            began = self.servers.serving_since(path)
-            if began is not None and now - began >= self.revive_grace:
-                due.append(path)
+    def revive_served(self) -> list:
+        """The chats of each folder whose server ended with them still live, unseen: after a reboot, a crash, or a
+        server that gave up. Once the folder's server now running has served for revive_grace (a server started
+        again brings back its own recent chats first, each reporting starting), or once it has gone REVIVE_UNSERVED
+        without one that serves, the rest come back in windows of their own or rest (Sessions.revive). Nothing of
+        this is held in memory: a host started again in the wait, by a deploy say, waits out what's left of it."""
+        due = self.servers.ended(self.revive_grace, REVIVE_UNSERVED)
         if not due:
             return []
         with exclusive(self.cfg, blocking=False) as held:
             if not held:
                 return []
-            folders.difference_update(due)
-            return self.sessions.revive(restarted=due, since=since)
+            return self.sessions.revive(servers=due)
 
     def tick(self) -> None:
         self.ingest.poll()
@@ -144,7 +132,7 @@ class HostApp:
             self._last["check"] = now
             self.plans.check_statuses()
             self.serve_folders()
-            self.revive_restarted()
+            self.revive_served()
         if now - self._last["refresh"] >= REFRESH_SECONDS:
             self._last["refresh"] = now
             self.plans.refresh()

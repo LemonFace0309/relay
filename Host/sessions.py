@@ -26,7 +26,7 @@ import sqlite3
 import subprocess
 import threading
 import time
-from typing import Iterable, Iterator, Optional
+from typing import Iterator, Optional
 import uuid
 
 from Contracts.tmux_session import TmuxError, process_start_time
@@ -54,6 +54,7 @@ IDLE_CLOSE_SECONDS = 3 * 86400  # a chat window with no prompt or reply for this
 REVIVE_SECONDS = 24 * 3600      # a Remote Control chat active this recently comes back when its program ends
 REVIVE_AGAIN_SECONDS = 5 * 60   # one that ends again this soon after coming back waits for Resume, so it can't loop
 REVIVE_GRACE = 90.0             # how long a server started again has to bring back its own chats before Relay does
+REVIVE_UNSERVED = 300.0         # how long a folder's chats wait for a server that serves before they come back
 HELD = "This conversation is open in another program on the mini. Close it there first."
 CONTINUE = ("Continue from where the previous turn stopped. Read the saved conversation and existing tool results "
             "before repeating any action.")
@@ -610,33 +611,56 @@ class Sessions:
                 closed.append(row["id"])
         return closed
 
-    def revive(self, now: Optional[float] = None, restarted: Iterable[str] = (),
-               since: Optional[float] = None) -> list:
-        """After a restart, the Remote Control chats whose programs ended while the host was down: each chat window
-        whose program no longer runs and, given `since`, each chat a server ran in one of the `restarted` folders,
-        whose server had to start again because none was running. A server's chats are known only by their hooks,
-        and one that went down with the mini sent none. A server started again brings back its own recent chats, so
-        a chat that has reported starting since `since` came back that way. A chat counts for the deepest served
-        folder its own folder is in. Each comes back as _bring_back says, or rests. The chats that came back."""
+    def revive(self, now: Optional[float] = None, servers: Optional[dict] = None) -> list:
+        """The Remote Control chats whose programs ended unseen. Without `servers`, after a restart: each chat window
+        whose program no longer runs. With `servers`, {folder path: start of the server now running there, or None
+        when none runs}, for the folders whose earlier servers' chats are due (Servers.ended): each live chat such a
+        folder's server ran that Relay last saw start before that server did, or at all when none runs. A server's
+        chats are known only by their hooks, and one that ended, with the mini or on its own, sent none for them; a
+        server started again brings back its own recent chats, each reporting starting. A chat counts for the
+        deepest served folder its own folder is in. Each comes back as _bring_back says, or rests. Either way, a
+        server's chat whose folder isn't served any more rests, as its server has stopped. The chats that came
+        back."""
         now = time.time() if now is None else now
         served = [Path(folder["path"]).resolve() for folder in Folders(self.db, self.cfg).rows()]
-        ended = {Path(folder).resolve() for folder in restarted}
+        due = {Path(path).resolve(): start for path, start in (servers or {}).items()}
 
         def gone(row: dict) -> bool:
             if row.get("state") not in LIVE_STATES:
                 return False
             if row["remote"] != "server":
-                return not self.running(row)
-            return (since is not None and _folder_of(row.get("cwd"), served) in ended
-                    and (row.get("last_start") or 0) < since)
+                return servers is None and not self.running(row)
+            folder = _folder_of(row.get("cwd"), served)
+            if folder is None:
+                return True
+            return folder in due and (due[folder] is None or (row.get("last_start") or 0) < due[folder])
 
         revived = []
         with exclusive(self.cfg):
             rows = self.db.rows("sessions", "archived = 0 AND remote IS NOT NULL", order="created")
             for row in self._caught_up(rows, gone):
-                if self._bring_back(row, now):
+                if row["remote"] == "server" and _folder_of(row.get("cwd"), served) is None:
+                    self._rest_ended(row)
+                elif self._bring_back(row, now):
                     revived.append(row["id"])
         return revived
+
+    def rest_folder(self, path: str, served: list) -> list:
+        """The chats a folder's server ran, once that server has stopped for good, as when the folder is removed:
+        each rests, and Resume brings it back by hand. `served` is every served folder, this one among them, so a
+        chat of a folder served inside it stays its own. The chats that rested."""
+        folder, served = Path(path).resolve(), [Path(p).resolve() for p in served]
+        rested = []
+        for row in self.db.rows("sessions", "archived = 0 AND remote = 'server'"):
+            if row.get("state") in LIVE_STATES and _folder_of(row.get("cwd"), served) == folder:
+                self._rest_ended(row)
+                rested.append(row["id"])
+        return rested
+
+    def _rest_ended(self, row: dict) -> None:
+        """A server's chat that ended with its server, for good: it rests, as idle if Charles had stopped its turn."""
+        self.turn_open(row)
+        self._rest(self.db.get("sessions", row["id"]) or row)
 
     # Prompts
 

@@ -317,35 +317,43 @@ class ServersTests(unittest.TestCase):
         self.assertEqual(self.state("pathlete"), "stopped")
         self.assertEqual(host_fakes.calls(self.cfg, "rc-start"), [])
 
-    def test_serving_since_is_when_the_server_began_serving(self):
-        self.assertIsNone(self.servers.serving_since(str(self.path)))
+    def test_a_folder_is_due_once_its_server_has_served_for_the_grace(self):
+        # Due: its chats from before this server started ended with an earlier one, and come back, unless they
+        # reported starting since (a server started again brings back its own first).
         before = time.time()
         self.servers.start_all("a")
-        self.assertIsNone(self.servers.serving_since(str(self.path)))  # still starting
+        self.assertEqual(self.servers.ended(grace=0.0, unserved=600.0), {})  # still starting
         self.wait(lambda: self.state("pathlete") == "serving")
-        began = self.servers.serving_since(str(self.path))
-        self.assertGreaterEqual(began, before)
-        self.servers.check()
-        self.assertEqual(self.servers.serving_since(str(self.path)), began)
-        # It exits because the Claude app now serves the folder: blocked, it serves no longer.
-        folder, record = self.folders.get("pathlete"), self.servers._records["pathlete"]
-        self.servers._exited(folder, record, "Error: This folder is already served by the Claude app on this "
-                                             "device. Turn Remote Control off for it there first.", time.time(), [])
-        self.assertEqual((self.state("pathlete"), self.servers.serving_since(str(self.path))), ("blocked", None))
-        self.assertTrue(self.servers.stop("pathlete"))
-        self.assertIsNone(self.servers.serving_since(str(self.path)))
-
-    def test_a_running_server_is_adopted_when_the_host_restarts(self):
-        self.servers.start_all("a")
-        self.assertEqual(self.servers.restarted(), [str(self.path)])  # none was running
-        self.wait(lambda: self.state("pathlete") == "serving")
+        now = time.time()
+        self.assertEqual(self.servers.ended(grace=60.0, unserved=600.0, now=now), {})
+        (start,) = self.servers.ended(grace=60.0, unserved=600.0, now=now + 61).values()
+        self.assertTrue(before <= start <= now)
+        self.assertEqual(list(self.servers.ended(grace=60.0, unserved=600.0, now=now + 61)), [str(self.path)])
+        # A host started again takes the server over: it keeps the program's start, and the time it has served.
         again = Servers(self.db, self.cfg, self.tmux, self.plans, self.folders)
         again.start_all("a")
         again.check()
         self.assertEqual(again.states()[0]["state"], "serving")
-        self.assertEqual(again.restarted(), [])  # the chats it runs run on
+        (kept,) = again.ended(grace=0.5, unserved=600.0, now=time.time() + 0.5).values()
+        self.assertAlmostEqual(kept, start, delta=1.5)  # ps gives a program's start in whole seconds
         self.assertEqual(len(host_fakes.calls(self.cfg, "rc-start")), 1)
+        # Stopped, nothing is known of it: nothing is due.
+        self.assertTrue(again.stop("pathlete"))
+        self.assertEqual(again.ended(grace=0.0, unserved=0.0), {})
 
+    def test_a_folder_that_doesnt_serve_is_due_after_a_while_and_after_a_restart(self):
+        host_fakes.set_mode(self.cfg, rc_served_by_app=["pathlete"])
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "blocked")
+        now = time.time()
+        self.assertEqual(self.servers.ended(grace=0.0, unserved=600.0, now=now), {})
+        # No server runs there, so every chat it had is due.
+        self.assertEqual(self.servers.ended(grace=0.0, unserved=600.0, now=now + 601), {str(self.path): None})
+        # A host started again counts from when the folder lost its server, not from its own start.
+        again = Servers(self.db, self.cfg, self.tmux, self.plans, self.folders)
+        again.start_all("a")
+        host_fakes.wait_until(lambda: (again.check(), again.states()[0]["state"] == "blocked")[1])
+        self.assertEqual(again.ended(grace=0.0, unserved=600.0, now=now + 601), {str(self.path): None})
 
 if __name__ == "__main__":
     unittest.main()

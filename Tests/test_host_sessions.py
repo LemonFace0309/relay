@@ -490,9 +490,9 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(self.sessions.revive(), [])
 
     def test_revive_brings_back_a_servers_chats_once_that_server_has_ended(self):
-        # A server's chats are known only by their hooks, and a server that went down with the mini sent none. A
-        # server started again brings back its recent chats itself, and each reports starting: revive is told which
-        # folders' servers had to start again, and since when.
+        # A server's chats are known only by their hooks, and a server that ended (with the mini, or on its own) sent
+        # none for them. A server started again brings back its recent chats itself, and each reports starting:
+        # revive is told, for each folder due, when the server now running there started.
         nested = self.project / "app"  # served on its own, inside the project
         other = self.cfg.test_tmp / "projects" / "relay"
         worktree = self.project / ".claude" / "worktrees" / "feature"
@@ -505,12 +505,13 @@ class SessionsTests(unittest.TestCase):
         self.remote_chat("old", age=30 * 3600)
         self.remote_chat("restored", age=3600)
         self.remote_chat("in-app", age=3600, cwd=str(nested))
-        since = time.time()
-        self.db.upsert("sessions", {"id": "restored", "last_start": since + 1})  # its server brought it back
-        self.assertEqual(self.sessions.revive(since=since), [])  # every server outlived the host: its chats run on
-        self.assertEqual(self.sessions.revive(restarted=[str(other)], since=since), [])  # another folder's server
+        start = time.time()  # when the project's server started again
+        self.db.upsert("sessions", {"id": "restored", "last_start": start + 1})  # its server brought it back
+        self.assertEqual(self.sessions.revive(), [])  # at startup a server's chats wait for their server
+        self.assertEqual(self.sessions.revive(servers={str(other): start}), [])  # another folder's server
+        self.assertEqual(self.sessions.revive(servers={str(self.project): start - 31 * 3600}), [])  # ran them all
         self.assertEqual(host_fakes.calls(self.cfg, "session"), [])
-        self.assertEqual(sorted(self.sessions.revive(restarted=[str(self.project)], since=since)), ["busy", "chosen"])
+        self.assertEqual(sorted(self.sessions.revive(servers={str(self.project): start})), ["busy", "chosen"])
         # The one its server brought back runs on there, and so does the one in a folder served on its own.
         for sid in ("restored", "in-app"):
             with self.subTest(sid=sid):
@@ -534,6 +535,20 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(self.launches("old"), [])
         self.sessions.resume("old")
         self.assertEqual(self.launches("old", 1)[0]["argv"][:3], ["--resume", "old", "--remote-control"])
+
+    def test_a_servers_chats_rest_once_their_folder_isnt_served(self):
+        Folders(self.db, self.cfg).add(str(self.project))
+        removed = self.cfg.test_tmp / "projects" / "humanpost"
+        removed.mkdir()
+        self.remote_chat("served", age=600)
+        self.remote_chat("left", state="running", age=600, cwd=str(removed))  # its folder was removed
+        self.assertEqual(self.sessions.revive(), [])
+        self.assertEqual((self.state("served"), self.state("left")), ("idle", "stopped"))
+        self.assertEqual(host_fakes.calls(self.cfg, "session"), [])
+        self.sessions.resume("left")  # by hand, as python3 -m Host resume does
+        self.assertEqual(self.launches("left", 1)[0]["argv"][:3], ["--resume", "left", "--remote-control"])
+        # A folder where no server runs at all: every chat it had has ended.
+        self.assertEqual(self.sessions.revive(servers={str(self.project): None}), ["served"])
 
     def test_a_chat_window_whose_program_dies_comes_back(self):
         pids = {sid: self.window_chat(sid) for sid in ("calm", "busy", "pasted", "continuing", "exited", "aged")}
@@ -653,8 +668,10 @@ class SessionsTests(unittest.TestCase):
         # At startup too: a chat that can't start again rests, and the host carries on.
         self.window_chat("unwritable")
         self.end_program("unwritable")
-        with mock.patch.object(self.plans, "trust", side_effect=OSError(28, "No space left on device")):
+        with mock.patch.object(self.plans, "trust", side_effect=OSError(28, "No space left on device")), \
+                self.assertLogs("relay.host", "WARNING") as logged:
             self.assertEqual(self.sessions.revive(), [])
+        self.assertIn("couldn't bring unwritable back", logged.output[0])
         self.assertEqual(self.state("unwritable"), "stopped")
 
 
