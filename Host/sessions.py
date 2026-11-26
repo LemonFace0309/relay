@@ -439,7 +439,6 @@ class Sessions:
         if not remote and row.get("permission_mode") in PERMISSION_MODES:
             args += ["--permission-mode", row["permission_mode"]]
         argv = claude_command(self.cfg, plan_dir, args, extra_env={"RELAY_SESSION": sid})
-        self.tmux.ensure_server()
         # Starting, with this moment as `updated`, before the program runs: hooks from the program it replaces are
         # older than this, so ingest can tell them from the new program's.
         set_state(self.db, sid, "starting")

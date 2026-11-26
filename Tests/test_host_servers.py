@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
 from Host import overlay, processes  # noqa: E402
 from Host.db import HostDB  # noqa: E402
-from Contracts.tmux_session import TmuxError  # noqa: E402
+from Contracts.tmux_session import Tmux, TmuxError  # noqa: E402
 from Host.folders import Folders  # noqa: E402
 from Host.plans import Plans  # noqa: E402
 from Host.servers import BLOCKED_RETRY, RESTART_BACKOFF, STOP_GRACE, Servers  # noqa: E402
@@ -130,6 +130,15 @@ class ServersTests(unittest.TestCase):
         self.assertEqual(len(host_fakes.calls(self.cfg, "rc-start")), 1)
         self.servers.check(now=now + RESTART_BACKOFF[0] + 0.1)
         self.assertEqual(self.state("pathlete"), "starting")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        self.assertEqual(len(host_fakes.calls(self.cfg, "rc-start")), 2)
+
+    def test_a_tmux_server_that_went_away_is_started_again_with_the_servers(self):
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        Tmux(socket=self.cfg.socket, binary=self.cfg.tmux_bin).kill_server()  # it crashed, or was killed
+        self.servers.check(now=time.time() + RESTART_BACKOFF[0] + 0.1)
+        self.assertEqual((self.state("pathlete"), self.detail("pathlete")), ("starting", ""))
         self.wait(lambda: self.state("pathlete") == "serving")
         self.assertEqual(len(host_fakes.calls(self.cfg, "rc-start")), 2)
 

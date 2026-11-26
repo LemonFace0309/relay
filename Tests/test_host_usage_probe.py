@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
+from Contracts.tmux_session import Tmux  # noqa: E402
 from Host import usage_probe  # noqa: E402
 from Host.db import HostDB  # noqa: E402
 from Host.plans import Plans  # noqa: E402
@@ -75,6 +76,12 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(len(host_fakes.calls(self.cfg, "idle")), 2)
         self.assertEqual(len(host_fakes.calls(self.cfg, "usage")), 4)
         self.assertEqual(len([e for e in self.db.events_after(0) if e["type"] == "plan.usage"]), 2)
+
+    def test_a_tmux_server_that_went_away_is_started_again_for_the_next_reading(self):
+        self.assertEqual(self.probe.tick(self.now), ["a", "b"])
+        Tmux(socket=self.cfg.socket, binary=self.cfg.tmux_bin).kill_server()  # it crashed, or was killed
+        self.assertEqual(self.probe.tick(self.now + usage_probe.USAGE_SECONDS + 1), ["a", "b"])
+        self.assertEqual(len(host_fakes.calls(self.cfg, "usage")), 4)
 
     def test_a_limit_already_noted_survives_a_reading(self):
         self.db.upsert("plans", {"id": "a", "usage": {"fiveHour": None, "sevenDay": None, "observedAt": 1.0,

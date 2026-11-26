@@ -166,7 +166,6 @@ class Servers:
             if self.plan_id not in (None, plan_id):
                 self._records.clear()  # the plan changed under this process: what it knew of each server is gone
             self.plan_id = plan_id
-            self.tmux.ensure_server()
             now = time.time()
             for folder in self.folders.rows():
                 self._begin(folder, now)
