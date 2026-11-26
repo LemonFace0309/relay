@@ -124,6 +124,21 @@ private let sessionJSON = #"{"id": "s1", "plan": "a", "cwd": "/Users/charles/Dev
     #expect(body(of: post)["path"]?.stringValue == "/Users/charles/Developer/relay")
     #expect(body(of: post)["spawn"]?.stringValue == "worktree")
     let delete = try #require(await transport.requests(to: "DELETE /v1/folders/relay").first)
-    #expect(delete.timeoutInterval >= 30)
     #expect(delete.value(forHTTPHeaderField: "Authorization") == "Bearer device-token")
+}
+
+@Test func aFolderIsRemovedByItsNameWhateverLettersItHas() async throws {
+    let transport = MockTransport()
+    let names = ["My App", "café", "a+b"]
+    for name in names { await transport.on("DELETE /v1/folders/\(name)") { _, _ in (200, "{}") } }
+    let client = APIClient(baseURL: base, token: "device-token", transport: transport)
+
+    for name in names { try await client.removeFolder(name: name) }
+
+    // The host reads the name back from the path: Tests/test_host_api.py removes folders by these same paths.
+    let requests = await transport.requests
+    #expect(requests.map { $0.url?.path(percentEncoded: true) } == ["/v1/folders/My%20App", "/v1/folders/caf%C3%A9",
+                                                                    "/v1/folders/a+b"])
+    // Removing a folder waits for its server, which gives a busy chat 30 s, and more: up to about 55 s in all.
+    #expect(requests.allSatisfy { $0.timeoutInterval >= 75 })
 }

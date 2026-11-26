@@ -18,7 +18,7 @@ import re
 import socket
 import threading
 import time
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 from Host import VERSION, HostError
 from Host.db import request_object, session_object, set_state
@@ -30,6 +30,7 @@ MAX_BODY = 4 * 1024 * 1024
 LAST_SEEN_EVERY = 60.0
 TIMELINE_LIMIT = 200
 ID = r"([A-Za-z0-9._-]+)"
+NAME = r"([^/]+)"  # a folder's name: any letters but /, percent-encoded in the path ("My%20App", "caf%C3%A9")
 
 
 class APIServer(ThreadingHTTPServer):
@@ -279,7 +280,7 @@ ROUTES = [(method, re.compile(pattern), handler) for method, pattern, handler in
     ("POST", r"/v1/plans", add_plan),
     ("POST", rf"/v1/plans/{ID}/code", plan_code),
     ("POST", r"/v1/folders", add_folder),
-    ("DELETE", rf"/v1/folders/{ID}", remove_folder),
+    ("DELETE", rf"/v1/folders/{NAME}", remove_folder),
     ("GET", r"/v1/projects", projects),
     ("GET", r"/v1/doctor", doctor),
 )]
@@ -375,7 +376,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             body = self._body() if method == "POST" else {}
             handler, groups = chosen
-            result = handler(self, app, *groups, query=parse_qs(url.query), body=body)
+            result = handler(self, app, *map(unquote, groups), query=parse_qs(url.query), body=body)
             if result is not None:
                 self._send(*result)
         except HostError as error:

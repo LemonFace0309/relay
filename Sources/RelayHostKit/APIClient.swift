@@ -126,9 +126,10 @@ public struct APIClient: Sendable {
         return response.folder
     }
 
-    /// Stops serving a folder. The host stops its server first, which can take 15 seconds.
+    /// Stops serving a folder, by its name, which goes in the path percent-encoded ("My%20App"). The host stops its
+    /// server first, which waits for a busy chat: up to about 55 seconds.
     public func removeFolder(name: String) async throws {
-        let _: JSONValue = try await send("DELETE", ["v1", "folders", name], timeout: 30)
+        let _: JSONValue = try await send("DELETE", ["v1", "folders", name], timeout: 75)
     }
 
     public func projects() async throws -> ProjectList {

@@ -117,6 +117,24 @@ class APITests(unittest.TestCase):
         self.request("DELETE", "/v1/folders/gleam")
         self.assertNotIn("rc-gleam", self.app.tmux.windows())
 
+    def test_a_folder_whose_name_has_a_space_an_accent_or_a_plus_is_removed_by_that_name(self):
+        self.app.servers.start_all("a")
+        self.addCleanup(self.app.servers.stop_all)
+        # Each name as Relay for Mac sends it (Foundation's URL.append(component:)), and one encoded as Python does.
+        paths = {"My App": "/v1/folders/My%20App", "café": "/v1/folders/caf%C3%A9", "a+b": "/v1/folders/a+b",
+                 "c+d": "/v1/folders/c%2Bd"}
+        for name in paths:
+            (self.cfg.projects_root / name).mkdir()
+            status, body = self.request("POST", "/v1/folders", {"path": str(self.cfg.projects_root / name)})
+            self.assertEqual((status, body["folder"]["name"]), (201, name))
+        self.assertEqual(len([w for w in self.app.tmux.windows() if w.startswith("rc-")]), 4)
+        for name, path in paths.items():
+            with self.subTest(name=name):
+                self.assertEqual(self.request("DELETE", path), (200, {}))
+        self.assertEqual(self.request("GET", "/v1/state")[1]["folders"], [])
+        self.assertEqual([w for w in self.app.tmux.windows() if w.startswith("rc-")], [])
+        self.assertEqual(self.request("DELETE", "/v1/folders/My%20App")[0], 404)
+
     def test_a_removed_folders_chats_rest_for_resume_by_hand(self):
         self.app.servers.start_all("a")
         self.addCleanup(self.app.servers.stop_all)
