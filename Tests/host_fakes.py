@@ -11,7 +11,7 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   {"ignore_term": true} ignores SIGTERM.
 - `remote-control` is a Remote Control server for the folder it runs in: it logs rc-start, asks to enable Remote Control
   until <plan>/rc-enabled exists, then logs rc-server, prints it's connected and waits for SIGTERM or SIGINT. A folder
-  named in fake-mode.json's {"rc_served_by_app": [...]} is refused with exit status 69.
+  named in fake-mode.json's {"rc_served_by_app": [...]} is refused with exit status 69, as is one in {"rc_served_by_terminal": [...]} with the terminal's message.
 """
 from __future__ import annotations
 
@@ -96,6 +96,10 @@ if args[:1] == ["remote-control"]:
     if folder in mode().get("rc_served_by_app", []):
         print("Error: This folder is already served by the Claude app on this device. "
               "Turn Remote Control off for it there first.", flush=True)
+        sys.exit(69)
+    if folder in mode().get("rc_served_by_terminal", []):
+        print("Error: This folder is already served by a terminal `claude remote-control` on this device. "
+              "Stop it first.", flush=True)
         sys.exit(69)
     marker = os.path.join(config, "rc-enabled")
     if not os.path.exists(marker):

@@ -2,12 +2,15 @@
 `rc-<folder>`. The state of each is read off its screen and kept in memory: the daemon is the only writer."""
 from __future__ import annotations
 
+import os
 import re
+import subprocess
 import time
 from pathlib import Path
 from typing import Optional
 
-from Contracts.tmux_session import TmuxError
+from Contracts.tmux_session import TmuxError, process_start_time
+from Host import HostError
 from Host.config import HostConfig
 from Host.db import HostDB
 from Host.folders import Folders
@@ -99,7 +102,7 @@ class Servers:
         name = folder["name"]
         window = self.window(name)
         record = self._records.setdefault(name, {"failures": 0, "next": None, "served_since": None,
-                                                 "answered": False, "state": None, "url": None, "detail": ""})
+                                                 "answered": False, "waiting": None, "state": None, "url": None, "detail": ""})
         if not Path(folder["path"]).is_dir():
             record.update(next=None)
             self._set(folder, record, "error", "", f"Folder not found: {folder['path']}", now, changed)
@@ -107,8 +110,9 @@ class Servers:
             self._set(folder, record, "starting", "", "", now, changed)
         else:
             try:
+                self.plans.trust(Path(self.plans.require(self.plan_id)["config"]), folder["path"])
                 self.tmux.open(window, self.argv(folder, self.plan_id), Path(folder["path"]))
-            except (TmuxError, OSError) as error:
+            except (TmuxError, OSError, HostError) as error:
                 self._set(folder, record, "error", "", f"Couldn't start Remote Control: {error}", now, changed)
                 self._later(record, now)
                 return
@@ -123,13 +127,20 @@ class Servers:
                 self._begin(folder, now, changed)
             return
         if not self.tmux.window(window):
-            self._begin(folder, now, changed)
+            if record["next"] is None or now >= record["next"]:
+                self._begin(folder, now, changed)
             return
         if not self.tmux.pane_dead(window):
             self._read(folder, record, window, now, changed)
             return
         if record["next"] is None:  # first sight of this exit
             self._exited(folder, record, self.tmux.capture(window, join=True), now, changed)
+        elif record["waiting"]:  # for an old server of Relay's to exit
+            pid, started = record["waiting"]
+            if process_start_time(pid) == started:
+                return
+            record["waiting"] = None
+            self._begin(folder, now, changed)
         elif now >= record["next"]:
             self._begin(folder, now, changed)
 
@@ -151,17 +162,65 @@ class Servers:
             self._set(folder, record, "blocked", "",
                       f"Turn Remote Control off for {name} in the Claude app. Relay will try again.", now, changed)
             return
+        if SERVED_BY_TERMINAL in screen and self._wait_for_holder(folder, record, now, changed):
+            return
         status = DEAD.search(screen)
         code = f" with status {status.group(1)}" if status else ""
-        if SERVED_BY_TERMINAL in screen:
-            detail = f"Another claude remote-control is already serving {name}. Relay will try again."
-        else:
-            detail = f"Remote Control exited{code}. Relay will start it again."
+        detail = f"Remote Control exited{code}. Relay will start it again."
         if record["served_since"] is not None and now - record["served_since"] >= STABLE:
             record["failures"] = 0
         record["served_since"] = None
         self._later(record, now)
         self._set(folder, record, "error", "", detail, now, changed)
+
+    def _wait_for_holder(self, folder: dict, record: dict, now: float, changed: list) -> bool:
+        """Another `claude remote-control` serves the folder. If it's Relay's own, wait for it to exit and then start;
+        if it's someone else's, the folder is blocked. False when no such process can be found."""
+        found = self._holder(folder)
+        if found is None:
+            return False
+        pid, ours = found
+        record["next"] = now + BLOCKED_RETRY
+        if ours:
+            record["waiting"] = (pid, process_start_time(pid))
+            self._set(folder, record, "starting", "", f"Waiting for the old server for {folder['name']} to stop.",
+                      now, changed)
+        else:
+            self._set(folder, record, "blocked", "",
+                      f"Another claude remote-control on the mini serves {folder['name']}. Stop it first.",
+                      now, changed)
+        return True
+
+    def _holder(self, folder: dict) -> Optional[tuple]:
+        """(pid, is Relay's own) for the `claude remote-control` whose working folder is this one. Relay's own runs
+        under its tmux server, or is one it started."""
+        path = Path(folder["path"]).resolve()
+        server = self.tmux._run("display-message", "-p", "#{pid}", check=False).stdout.strip()
+        listing = subprocess.run(["ps", "-axwwo", "pid=,command="], capture_output=True, text=True).stdout
+        for line in listing.splitlines():
+            pid, _, command = line.strip().partition(" ")
+            if " remote-control" not in command or not pid.isdigit() or int(pid) == os.getpid():
+                continue
+            if self._cwd(int(pid)) == path:
+                return int(pid), self._under(int(pid), server)
+        return None
+
+    @staticmethod
+    def _cwd(pid: int) -> Optional[Path]:
+        out = subprocess.run(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"], capture_output=True, text=True).stdout
+        names = [line[1:] for line in out.splitlines() if line.startswith("n")]
+        return Path(names[0]).resolve() if names else None
+
+    @staticmethod
+    def _under(pid: int, ancestor: str) -> bool:
+        for _ in range(6):
+            out = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+            if not out.isdigit() or int(out) <= 1:
+                return False
+            if out == ancestor:
+                return True
+            pid = int(out)
+        return False
 
     @staticmethod
     def _later(record: dict, now: float) -> None:

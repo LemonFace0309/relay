@@ -1,10 +1,13 @@
+import json
 import os
 from pathlib import Path
 import shutil
 import signal
+import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -12,10 +15,19 @@ sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
 from Host import overlay  # noqa: E402
 from Host.db import HostDB  # noqa: E402
+from Contracts.tmux_session import TmuxError  # noqa: E402
 from Host.folders import Folders  # noqa: E402
 from Host.plans import Plans  # noqa: E402
 from Host.servers import BLOCKED_RETRY, RESTART_BACKOFF, Servers  # noqa: E402
 from Host.tmux import HostTmux  # noqa: E402
+
+
+def process_exists(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 @unittest.skipIf(shutil.which("tmux") is None, "tmux not installed")
@@ -125,6 +137,69 @@ class ServersTests(unittest.TestCase):
             self.assertEqual(len(host_fakes.calls(self.cfg, "rc-start")), starts)
             self.servers.check(now=now + delay + 0.1)
             self.assertEqual(self.state("pathlete"), "starting")
+
+    def test_the_folder_is_trusted_for_the_plan_before_the_server_starts(self):
+        self.servers.start_all("a")
+        config = json.loads((self.cfg.plan_dir("a") / ".claude.json").read_text())
+        self.assertTrue(config["projects"][str(self.path)]["hasTrustDialogAccepted"])
+
+    def old_server(self, config=None, window=None):
+        """A `claude remote-control` already serving the folder: in a window of Relay's own tmux, or on its own."""
+        config = config or self.cfg.plan_dir("a")
+        Path(config).mkdir(parents=True, exist_ok=True)
+        (Path(config) / "rc-enabled").touch()
+        argv = self.servers.argv(self.folders.get("pathlete"), "a")
+        argv = [a if not a.startswith("CLAUDE_CONFIG_DIR=") else f"CLAUDE_CONFIG_DIR={config}" for a in argv]
+        if window:
+            pid = self.tmux.start(window, argv, self.path)
+        else:
+            process = subprocess.Popen(argv, cwd=str(self.path), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+            self.addCleanup(lambda: (process.kill(), process.wait()))
+            pid = process.pid
+        host_fakes.wait_until(lambda: host_fakes.calls(self.cfg, "rc-server"))
+        return pid
+
+    def test_a_folder_served_by_relays_old_server_waits_for_it_to_exit(self):
+        pid = self.old_server(window="stray")
+        host_fakes.set_mode(self.cfg, rc_served_by_terminal=["pathlete"])
+        self.servers.start_all("a")
+        self.wait(lambda: self.tmux.pane_dead("rc-pathlete"))
+        starts = len(host_fakes.calls(self.cfg, "rc-start"))
+        self.servers.check(now=time.time() + 1000)
+        self.assertEqual(self.state("pathlete"), "starting")
+        self.assertIn("Waiting", self.detail("pathlete"))
+        self.assertEqual(len(host_fakes.calls(self.cfg, "rc-start")), starts)
+        self.tmux.kill_window("stray")
+        host_fakes.wait_until(lambda: not process_exists(pid))
+        host_fakes.set_mode(self.cfg)
+        self.servers.check(now=time.time())
+        self.wait(lambda: self.state("pathlete") == "serving")
+        self.assertEqual(len(host_fakes.calls(self.cfg, "rc-start")), starts + 1)
+
+    def test_a_folder_served_by_another_terminal_is_blocked_and_retried_slowly(self):
+        self.old_server(config=self.cfg.test_tmp / "elsewhere")
+        host_fakes.set_mode(self.cfg, rc_served_by_terminal=["pathlete"])
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "blocked")
+        self.assertEqual(self.detail("pathlete"),
+                         "Another claude remote-control on the mini serves pathlete. Stop it first.")
+        starts = len(host_fakes.calls(self.cfg, "rc-start"))
+        self.servers.check(now=time.time() + 60)
+        self.assertEqual(len(host_fakes.calls(self.cfg, "rc-start")), starts)
+        self.servers.check(now=time.time() + BLOCKED_RETRY + 1)
+        host_fakes.wait_until(lambda: len(host_fakes.calls(self.cfg, "rc-start")) == starts + 1)
+
+    def test_a_failing_start_backs_off_instead_of_retrying_every_check(self):
+        with mock.patch.object(self.tmux, "open", side_effect=TmuxError("no such binary")) as opened:
+            self.servers.start_all("a")
+            now = time.time()
+            self.assertEqual(self.state("pathlete"), "error")
+            self.servers.check(now=now + RESTART_BACKOFF[0] / 2)
+            self.assertEqual(opened.call_count, 1)
+            self.servers.check(now=now + RESTART_BACKOFF[0] + 0.1)
+            self.assertEqual(opened.call_count, 2)
+            self.servers.check(now=now + RESTART_BACKOFF[0] + 0.2)
+            self.assertEqual(opened.call_count, 2)
 
     def test_a_missing_folder_is_an_error_not_a_loop(self):
         self.path.rmdir()
