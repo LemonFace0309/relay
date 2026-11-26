@@ -4,10 +4,11 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
 - `--version` prints 2.1.330.
 - `auth status --json` prints <plan>/fake-auth.json, or signed out.
 - `auth login --claudeai` prints a sign-in link, reads a code, and signs the plan in for "good-code".
-- Without --settings it is a plain interactive claude: it draws "? for shortcuts" and answers a typed `/usage` with
-  Tests/fixtures/usage-2.1.330.txt, and clears the screen on Escape. It logs each Enter with the input it held.
-  fake-mode.json's {"no_prompt": true} draws nothing at start, as a claude held on a dialog would, and
-  {"usage_silent": true} never answers `/usage`.
+- Without --session-id or --resume it is a plain interactive claude: it draws "? for shortcuts" and answers a typed
+  `/usage` with Tests/fixtures/usage-2.1.330.txt, and clears the screen on Escape. It logs each Enter with the input it
+  held. It turns Remote Control on, logging remote-control-on, when remoteControlAtStartup is true in its settings:
+  --settings, a file or a JSON string, outranks the user's settings.json. fake-mode.json's {"no_prompt": true} draws
+  nothing at start, as a claude held on a dialog would, and {"usage_silent": true} never answers `/usage`.
 - Anything else is a session: it runs the overlay's hooks the way Claude Code does (SessionStart, then
   UserPromptSubmit and Stop for each prompt pasted and submitted), and stays up until it's killed. With
   --remote-control it draws in the alternate screen, which keeps no history, and first records Remote Control's
@@ -164,10 +165,32 @@ if args[:1] == ["remote-control"]:
                   "Control started, so this session did not start.", flush=True)
             refused = True
 
-if "--settings" not in args:  # a plain interactive claude, which answers `/usage` with the real panel
+if "--resume" not in args and "--session-id" not in args:  # a plain interactive claude, which answers `/usage`
     import tty
     log("idle")
+
+    def setting(key):
+        """The setting as Claude Code resolves it: --settings, a file or a JSON string, outranks settings.json."""
+        found = None
+        try:
+            with open(os.path.join(config, "settings.json")) as f:
+                found = json.load(f).get(key)
+        except (OSError, ValueError, AttributeError):
+            pass
+        if "--settings" in args:
+            given = args[args.index("--settings") + 1]
+            try:
+                value = json.loads(given) if given.lstrip().startswith("{") else json.load(open(given))
+                found = value.get(key, found)
+            except (OSError, ValueError, AttributeError):
+                pass
+        return found
+
     tty.setraw(0)
+    if setting("remoteControlAtStartup") is True:
+        log("remote-control-on")
+        os.write(1, "/remote-control is active \u00b7 Continue here, on your phone, or at "
+                    "https://claude.ai/code/session_fake\r\n".encode())
     if not mode().get("no_prompt"):
         os.write(1, b"? for shortcuts\r\n")
     draft = b""

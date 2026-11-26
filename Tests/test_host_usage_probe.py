@@ -1,4 +1,5 @@
 from datetime import date, datetime
+import json
 from pathlib import Path
 import shutil
 import sys
@@ -114,6 +115,13 @@ class ProbeTests(unittest.TestCase):
         host_fakes.set_mode(self.cfg)
         self.assertEqual(self.probe.tick(later + usage_probe.RETRY_SECONDS + 1), ["a", "b"])
         self.assertEqual(len(host_fakes.calls(self.cfg, "idle")), 4)  # each plan: the first claude and the one after recycling
+
+    def test_the_probes_claude_never_turns_remote_control_on(self):
+        # The shared settings can turn Remote Control on for every interactive claude: each usage window would be a
+        # session in that account's Claude apps.
+        (self.cfg.shared_home / "settings.json").write_text(json.dumps({"remoteControlAtStartup": True}))
+        self.assertEqual(self.probe.tick(self.now), ["a", "b"])
+        self.assertEqual(host_fakes.calls(self.cfg, "remote-control-on"), [])
 
     def test_nothing_is_typed_into_a_window_that_never_showed_a_prompt(self):
         host_fakes.set_mode(self.cfg, no_prompt=True)

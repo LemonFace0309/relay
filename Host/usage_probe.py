@@ -1,10 +1,12 @@
 """Usage from `/usage`: Remote Control chats probably don't run Relay's status line, so each signed-in plan keeps one
 idle interactive `claude` in its own window (`usage-<plan>`) that is asked for `/usage` every 30 minutes. The panel
 costs no model call. Its numbers are stored the way the status line's are (Host.ingest), with `limitedUntil` kept.
+The idle claude never turns Remote Control on, whatever the shared settings say.
 """
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+import json
 import logging
 from pathlib import Path
 import re
@@ -28,6 +30,9 @@ PANEL_WAIT = 10.0       # the real panel takes several seconds to show its numbe
 START_WAIT = 20.0       # for a new claude to draw its first screen
 FAILURE_LIMIT = 2       # failed readings in a row before the plan's window is closed and started anew
 SETTLE = 1.0            # after that screen, for the input to be ready
+# --settings outranks the shared settings, whose remoteControlAtStartup would make the idle claude a session in the
+# account's Claude apps, where a turn typed into it would run in Relay's window.
+SETTINGS = json.dumps({"remoteControlAtStartup": False}, separators=(",", ":"))
 TITLES = {"current session": "fiveHour", "current week (all models)": "sevenDay"}
 MONTHS = {name: number_ for number_, name in enumerate(
     ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
@@ -128,7 +133,7 @@ class UsageProbe:
         if not self.tmux.alive(name):
             self.cfg.check_root.mkdir(parents=True, exist_ok=True)
             self.plans.trust(plan_dir, self.cfg.check_root)
-            self.tmux.open(name, claude_command(self.cfg, plan_dir, []), self.cfg.check_root)
+            self.tmux.open(name, claude_command(self.cfg, plan_dir, ["--settings", SETTINGS]), self.cfg.check_root)
             if not self._wait(lambda: self.tmux.capture(name, 50).strip(), self.start_wait):
                 self.tmux.kill_window(name)  # nothing drawn: no key is sent to whatever it is stuck on
                 return None
