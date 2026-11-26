@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
-from Host import overlay  # noqa: E402
+from Host import overlay, processes  # noqa: E402
 from Host.db import HostDB  # noqa: E402
 from Contracts.tmux_session import TmuxError  # noqa: E402
 from Host.folders import Folders  # noqa: E402
@@ -62,6 +62,9 @@ class ServersTests(unittest.TestCase):
 
     def detail(self, name):
         return self.row(name)["detail"]
+
+    def window(self, name):
+        return self.servers.window(name)
 
     def events(self):
         return [e for e in self.db.events_after(0, 100000) if e["type"] == "folder.state"]
@@ -290,6 +293,43 @@ class ServersTests(unittest.TestCase):
             with self.assertLogs("relay.host", "WARNING"):
                 self.assertTrue(self.servers.stop("pathlete"))
         self.assertFalse(process_exists(chat))
+
+    def test_a_servers_chats_are_found_whatever_letters_claudes_path_has(self):
+        timeline = host_fakes.serve_with_chats(self.cfg, linger=None, folder=self.cfg.test_tmp / "café")
+        self.servers.stop_grace = 1.0
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        chat = host_fakes.chat_pid(timeline)
+        with self.assertLogs("relay.host", "WARNING") as logged:
+            self.assertTrue(self.servers.stop("pathlete"))
+        self.assertIn("so Relay ends them", logged.output[0])
+        self.assertFalse(process_exists(chat))  # it was ended before the stop counted
+
+    def served_by_another_terminal(self, tool, script):
+        """The folder's server exits as already served by a terminal, while `tool` runs the script: Relay can't tell
+        whose server holds the folder, and never takes that for nobody's. It waits rather than starting over it."""
+        self.old_server(config=self.cfg.test_tmp / "elsewhere")
+        host_fakes.set_mode(self.cfg, rc_served_by_terminal=["pathlete"])
+        path = host_fakes.tool(self, tool, script) + ":" + os.environ["PATH"]
+        with mock.patch.dict(os.environ, {"PATH": path}), mock.patch.object(processes, "TIMEOUT", 0.5), \
+                self.assertLogs("relay.host", "WARNING"):
+            self.servers.start_all("a")
+            self.wait(lambda: self.tmux.pane_dead(self.window("pathlete")))
+            self.servers.check()
+            self.assertEqual((self.state("pathlete"), self.detail("pathlete")), (
+                "blocked", "Another claude remote-control on the mini serves pathlete, and Relay couldn't tell "
+                           "whose. Relay will try again."))
+        return len(host_fakes.calls(self.cfg, "rc-start"))
+
+    def test_a_folders_server_whose_working_folder_cant_be_read_is_waited_for(self):
+        starts = self.served_by_another_terminal("lsof", "sleep 5")  # lsof hangs
+        self.servers.check(now=time.time() + 60)
+        self.assertEqual(len(host_fakes.calls(self.cfg, "rc-start")), starts)
+        self.servers.check(now=time.time() + BLOCKED_RETRY + 1)
+        host_fakes.wait_until(lambda: len(host_fakes.calls(self.cfg, "rc-start")) == starts + 1)
+
+    def test_a_folders_server_that_cant_be_looked_for_is_waited_for(self):
+        self.served_by_another_terminal("ps", "echo 'ps: sysctl: Operation timed out' >&2\nexit 1")
 
     def test_a_server_isnt_stopped_while_the_minis_programs_cant_be_listed(self):
         self.servers.start_all("a")

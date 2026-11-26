@@ -1,43 +1,57 @@
-"""The mini's programs, as ps lists them. Every listing runs in the C locale, so its columns read the same whatever
-the Mac's language (in Japanese, a start time is four words, not five), and a listing that fails raises Unlisted
-rather than reading as no programs at all. A caller that can't tell acts as if what it looks for might still run."""
+"""The mini's programs, as ps and lsof list them. Every listing runs in the LaunchAgent's own locale, en_US.UTF-8, so
+its columns read the same whatever the Mac's language (in Japanese, a start time is four words, not five), and its
+arguments and folders read as they are (the C locale escapes é as M-CM-)). A listing that fails, hangs or is cut short
+raises Unlisted rather than reading as no programs at all. A caller that can't tell acts as if what it looks for
+might still run."""
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import subprocess
 from typing import NamedTuple, Optional
 
 TIMEOUT = 10
+LOCALE = "en_US.UTF-8"
 
 
 class Unlisted(RuntimeError):
-    """ps couldn't list the mini's programs."""
+    """ps or lsof couldn't list the mini's programs."""
 
 
 class Process(NamedTuple):
     pid: int
     parent: int
-    started: str  # as ps prints it in the C locale: Thu Nov 26 22:57:01 2026
+    started: str  # as ps prints it: Thu Nov 26 22:57:01 2026
     args: str
 
 
-def _ps(*args: str) -> str:
-    """ps's output. A query for a pid that no process has prints nothing and exits 1 with nothing on stderr; a
-    failure says why on stderr."""
+def _run(*argv: str) -> subprocess.CompletedProcess:
+    """The tool's answer, however it exited. One that couldn't run, ran past TIMEOUT or was ended by a signal is
+    Unlisted: it said nothing that can be trusted."""
     try:
-        result = subprocess.run(["ps", *args], capture_output=True, text=True, timeout=TIMEOUT,
-                                env=dict(os.environ, LC_ALL="C"))
+        result = subprocess.run(list(argv), capture_output=True, encoding="utf-8", errors="replace",
+                                timeout=TIMEOUT, env=dict(os.environ, LC_ALL=LOCALE))
     except (OSError, subprocess.SubprocessError) as error:
-        raise Unlisted(f"ps {' '.join(args)}: {error}") from error
-    if result.returncode != 0 and result.stderr.strip():
-        raise Unlisted(f"ps {' '.join(args)}: {result.stderr.strip()[:300]}")
+        raise Unlisted(f"{' '.join(argv)}: {error}") from error
+    if result.returncode < 0:
+        raise Unlisted(f"{' '.join(argv)}: ended by signal {-result.returncode}")
+    return result
+
+
+def _ps(*args: str, whole: bool = False) -> str:
+    """ps's output. A query for a pid that no process has prints nothing and exits 1 with nothing on stderr; a
+    failure says why on stderr. A listing of every program (`whole`) counts only when ps exits 0: one that stopped
+    partway would leave programs out."""
+    result = _run("ps", *args)
+    if result.returncode != 0 and (whole or result.stderr.strip()):
+        raise Unlisted(f"ps {' '.join(args)} exited {result.returncode}: {result.stderr.strip()[:300]}")
     return result.stdout
 
 
 def listing() -> list:
     """Every process on the mini."""
     found = []
-    for line in _ps("-axo", "pid=,ppid=,lstart=,args=").splitlines():
+    for line in _ps("-axo", "pid=,ppid=,lstart=,args=", whole=True).splitlines():
         parts = line.split(None, 7)  # the pid, its parent's, five words of start time, then the arguments
         if len(parts) >= 7 and parts[0].isdigit() and parts[1].isdigit():
             args = parts[7] if len(parts) > 7 else ""
@@ -65,6 +79,19 @@ def elapsed(pid: int) -> Optional[float]:
     for part in parts:
         seconds = seconds * 60 + int(part)
     return float(seconds + int(days or 0) * 86400)
+
+
+def cwd(pid: int) -> Optional[Path]:
+    """The process's working folder, or None when no process has that pid: lsof then lists nothing and says nothing.
+    Unlisted when lsof can't say, so a folder never reads as another one for want of an answer."""
+    result = _run("lsof", "-a", "-p", str(int(pid)), "-d", "cwd", "-Fn")
+    names = [line[1:] for line in result.stdout.splitlines() if line.startswith("n")]
+    if names:
+        return Path(names[0]).resolve()
+    if result.returncode == 1 and not result.stdout.strip() and not result.stderr.strip():
+        return None
+    raise Unlisted(f"lsof found no working folder for {pid} (exit {result.returncode}): "
+                   f"{result.stderr.strip()[:300]}")
 
 
 def command(pid: int) -> str:

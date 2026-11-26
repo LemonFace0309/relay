@@ -389,13 +389,15 @@ def spool_hook(cfg: HostConfig, sid: str, event: str, plan_id: str = "a", **data
         stream.write(json.dumps(record) + "\n")
 
 
-def serve_with_chats(cfg: HostConfig, linger: Optional[float]) -> Path:
+def serve_with_chats(cfg: HostConfig, linger: Optional[float], folder: Optional[Path] = None) -> Path:
     """Put a claude in front of the fake whose Remote Control server starts a chat, as a real server does: a process
     of its own under the server, which takes `linger` seconds to end once it's told to stop. With None it ignores
-    being told and runs on, as a native claude would: the claude binary is its first argument. The file returned
-    notes the chat's pid, each write it makes, and each claude started."""
+    being told and runs on, as a native claude would: the claude binary is its first argument. The claude goes in
+    `folder`, or beside the fake. The file returned notes the chat's pid, each write it makes, and each claude
+    started."""
     timeline = cfg.fake_dir / "timeline.jsonl"
-    wrapper = cfg.fake_dir / "claude-with-chats"
+    wrapper = Path(folder or cfg.fake_dir) / "claude-with-chats"
+    wrapper.parent.mkdir(parents=True, exist_ok=True)
     wrapper.write_text(f'''#!/usr/bin/python3
 import json, os, signal, sys, time
 def note(**fields):
@@ -427,10 +429,15 @@ def chat_pid(timeline: Path) -> int:
 
 def failing_ps(test) -> str:
     """A folder whose `ps` fails, as one that times out on a loaded Mac would: put it first on PATH."""
+    return tool(test, "ps", "echo 'ps: sysctl: Operation timed out' >&2\nexit 1")
+
+
+def tool(test, name: str, script: str) -> str:
+    """A folder whose `name` runs the shell script, to put first on PATH. Removed when the test ends."""
     folder = Path(tempfile.mkdtemp())
     test.addCleanup(shutil.rmtree, folder, True)
-    (folder / "ps").write_text("#!/bin/sh\necho 'ps: sysctl: Operation timed out' >&2\nexit 1\n")
-    (folder / "ps").chmod(0o755)
+    (folder / name).write_text("#!/bin/sh\n" + script + "\n")
+    (folder / name).chmod(0o755)
     return str(folder)
 
 

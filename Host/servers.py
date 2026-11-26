@@ -9,7 +9,6 @@ import logging
 import os
 import re
 import signal
-import subprocess
 import threading
 import time
 from pathlib import Path
@@ -364,7 +363,8 @@ class Servers:
 
     def _wait_for_holder(self, folder: dict, record: dict, now: float, changed: list) -> bool:
         """Another `claude remote-control` serves the folder. If it's Relay's own, wait for it to exit and then start;
-        if it's someone else's, the folder is blocked. False when no such process can be found."""
+        if it's someone else's, or Relay can't tell whose, the folder is blocked for a while. False when no such
+        process runs."""
         found = self._holder(folder)
         if found is None:
             return False
@@ -377,6 +377,9 @@ class Servers:
                 record["waiting"] = (pid, None)
             self._set(folder, record, "starting", "", f"Waiting for the old server for {folder['name']} to stop.",
                       now, changed)
+        elif pid is None:
+            self._set(folder, record, "blocked", "", f"Another claude remote-control on the mini serves "
+                      f"{folder['name']}, and Relay couldn't tell whose. Relay will try again.", now, changed)
         else:
             self._set(folder, record, "blocked", "",
                       f"Another claude remote-control on the mini serves {folder['name']}. Stop it first.",
@@ -385,27 +388,29 @@ class Servers:
 
     def _holder(self, folder: dict) -> Optional[tuple]:
         """(pid, is Relay's own) for the `claude remote-control` whose working folder is this one. Relay's own runs
-        under its tmux server, or is one it started. None when none is found, or the mini's programs can't be
-        listed, and the exit then counts as any other."""
+        under its tmux server, or is one it started. None when none runs. (None, False) when Relay can't tell, as the
+        mini's programs, or a server's working folder, couldn't be read: never taken for no holder at all."""
         path = Path(folder["path"]).resolve()
         server = self.tmux._run("display-message", "-p", "#{pid}", check=False).stdout.strip()
         try:
             listed = processes.listing()
-        except processes.Unlisted:
-            return None
+        except processes.Unlisted as error:
+            log.warning("couldn't list the mini's programs to see who serves %s: %s", folder["name"], error)
+            return None, False
         parents = {found.pid: found.parent for found in listed}
+        unread = False
         for found in listed:
             if " remote-control" not in found.args or found.pid == os.getpid():
                 continue
-            if self._cwd(found.pid) == path:
+            try:
+                where = processes.cwd(found.pid)
+            except processes.Unlisted as error:
+                log.warning("couldn't read the working folder of pid %s: %s", found.pid, error)
+                unread = True
+                continue
+            if where == path:
                 return found.pid, _under(found.pid, int(server) if server.isdigit() else None, parents)
-        return None
-
-    @staticmethod
-    def _cwd(pid: int) -> Optional[Path]:
-        out = subprocess.run(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"], capture_output=True, text=True).stdout
-        names = [line[1:] for line in out.splitlines() if line.startswith("n")]
-        return Path(names[0]).resolve() if names else None
+        return (None, False) if unread else None
 
     def _down(self, name: str, record: dict, now: float) -> None:
         """The folder has no server that serves, from now if it hadn't already."""
