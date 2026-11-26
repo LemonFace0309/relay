@@ -1,6 +1,6 @@
-"""The settings overlay every session gets with --settings: Relay's hook on each event it reads, Relay's status
-line, and no automatic continue at the usage limit, so Relay alone reacts to a limit. Charles's own
-~/.claude/settings.json is never touched."""
+"""The settings overlay every session gets with --settings: Relay's hook on each event it reads, and Relay's status
+line. The usage limit is left to Claude Code's default, as Charles chose on 27 November: a chat a limit stopped waits,
+and carries on after the reset. Charles's own ~/.claude/settings.json is never touched."""
 from __future__ import annotations
 
 import json
@@ -39,8 +39,7 @@ def overlay(cfg: HostConfig) -> dict:
         if event in TOOL_EVENTS:
             group["matcher"] = "*"
         hooks[event] = [group]
-    return {"hooks": hooks, "statusLine": {"type": "command", "command": hook_command(cfg, "statusline")},
-            "autoContinueAtUsageLimit": False}
+    return {"hooks": hooks, "statusLine": {"type": "command", "command": hook_command(cfg, "statusline")}}
 
 
 def write_overlay(cfg: HostConfig) -> Path:
@@ -54,7 +53,7 @@ def rc_settings(cfg: HostConfig) -> dict:
     hooks = {event: [{"hooks": [{"type": "command", "command": command, "timeout": QUICK_TIMEOUT}]}]
              for event in RC_HOOK_EVENTS}
     return {"hooks": hooks, "statusLine": {"type": "command", "command": hook_command(cfg, "statusline")},
-            "skipDangerousModePermissionPrompt": True, "autoContinueAtUsageLimit": False}
+            "skipDangerousModePermissionPrompt": True}
 
 
 def _rc_bytes(cfg: HostConfig) -> bytes:

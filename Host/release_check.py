@@ -130,8 +130,7 @@ class ReleaseCheck:
     def _settings(self) -> dict:
         """The check's own settings: Relay's status line, spooling under the check's folder, and no hooks."""
         statusline = hook_command(self.cfg, "statusline", root=self.folder / "statusline")
-        return {"statusLine": {"type": "command", "command": statusline}, "skipDangerousModePermissionPrompt": True,
-                "autoContinueAtUsageLimit": False}
+        return {"statusLine": {"type": "command", "command": statusline}, "skipDangerousModePermissionPrompt": True}
 
     def _other_plan(self, plan_id: str) -> Optional[dict]:
         """The first other plan a move by hand would take (Plans.no_room), or None."""

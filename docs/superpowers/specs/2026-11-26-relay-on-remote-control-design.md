@@ -63,7 +63,7 @@ Relay writes `<host>/rc-settings.json` at start, alongside `overlay.json`. It ho
 - Relay's status line, for usage.
 - Relay's non-blocking hooks, so Relay knows each chat's session ID, transcript, account and turn state: SessionStart, UserPromptSubmit, Stop, StopFailure and SessionEnd. These only append to the spool.
 - `skipDangerousModePermissionPrompt: true`, because Charles chose bypass.
-- `autoContinueAtUsageLimit: false`, as in `overlay.json`.
+- Nothing about the usage limit: Relay leaves Claude Code's default, so a chat that a usage limit stopped waits and carries on after the reset. Charles chose this on 27 November 2026; `overlay.json` leaves it too.
 
 It has no PermissionRequest hook and no held PreToolUse. Every server and resumed chat gets `--settings <host>/rc-settings.json`.
 

@@ -213,7 +213,7 @@ class OverlayTests(unittest.TestCase):
                     self.assertGreater(hook["timeout"], self.cfg.hold_seconds)
         self.assertEqual(shlex.split(data["statusLine"]["command"]),
                          ["/usr/bin/python3", "-I", str(HOOK), "statusline", "--root", str(self.cfg.host)])
-        self.assertIs(data["autoContinueAtUsageLimit"], False)
+        self.assertNotIn("autoContinueAtUsageLimit", data)  # Claude Code's default: a chat a limit stopped carries on
         # The command runs as Claude Code runs it, through a shell, even with a space in the path.
         command = data["hooks"]["Stop"][0]["hooks"][0]["command"]
         result = subprocess.run(command, shell=True, input=json.dumps(STOP), text=True, capture_output=True,

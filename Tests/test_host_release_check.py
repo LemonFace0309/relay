@@ -129,7 +129,7 @@ class ReleaseCheckTests(unittest.TestCase):
         self.assertEqual(len(host_fakes.calls(self.cfg, "usage")), 1)
         # Never Relay's: the check's settings have no hooks, and nothing reached Relay's spool.
         written = json.loads(Path(settings).read_text())
-        self.assertEqual(set(written), {"statusLine", "skipDangerousModePermissionPrompt", "autoContinueAtUsageLimit"})
+        self.assertEqual(set(written), {"statusLine", "skipDangerousModePermissionPrompt"})
         self.assertEqual(list(self.cfg.spool.iterdir()), [])
         # No chat of the check's stays in the resume lists, and no window of its stays open.
         self.assertEqual(self.transcripts(), [])
