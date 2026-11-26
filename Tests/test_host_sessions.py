@@ -589,6 +589,20 @@ class SessionsTests(unittest.TestCase):
         self.sessions.resume("old")
         self.assertEqual(self.launches("old", 1)[0]["argv"][:3], ["--resume", "old", "--remote-control"])
 
+    def test_a_chat_whose_folder_is_gone_is_never_started_elsewhere(self):
+        Folders(self.db, self.cfg).add(str(self.project))
+        worktree = self.project / ".claude" / "worktrees" / "brave"  # a server's worktree, cleaned up when it stopped
+        self.remote_chat("gone", state="parked", cwd=str(worktree))
+        with self.assertRaises(HostError) as refused:
+            self.sessions.resume("gone")
+        self.assertEqual(refused.exception.status, 409)
+        self.assertIn(str(worktree), str(refused.exception))
+        self.remote_chat("crashed", cwd=str(worktree))  # live, its program gone: it rests instead of coming back
+        with self.assertLogs("relay.host", "WARNING"):
+            self.assertEqual(self.sessions.revive(servers={str(self.project): None}), [])
+        self.assertEqual(self.state("crashed"), "stopped")
+        self.assertEqual(host_fakes.calls(self.cfg, "session"), [])  # tmux would have started it in the home folder
+
     def test_a_servers_chats_rest_once_their_folder_isnt_served(self):
         Folders(self.db, self.cfg).add(str(self.project))
         removed = self.cfg.test_tmp / "projects" / "humanpost"

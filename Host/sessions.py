@@ -347,6 +347,8 @@ class Sessions:
 
     def _launch(self, sid: str, plan_id: str, remote: bool = False) -> None:
         row = self.require(sid)
+        if not row.get("cwd") or not Path(row["cwd"]).is_dir():  # tmux would start it in the home folder instead
+            raise HostError(f"{row.get('cwd')} isn't a folder on the mini any more.", 409)
         if row.get("imported"):
             self._claim_imported(row)
         plan_dir = Path(self.plans.require(plan_id)["config"])
@@ -772,7 +774,8 @@ class Sessions:
                     continue
                 if now - row["rc_pending"] < self.rc_wait:
                     continue
-                said = next((line.strip() for line in reversed(screen.splitlines()) if "Remote Control" in line), "")
+                said = next((line.strip() for line in reversed(self.tmux.capture(sid, lines=0).splitlines())
+                             if "Remote Control" in line or "/remote-control" in line), "")  # its status, not the chat
                 log.warning("Remote Control didn't start for %s within %.0f seconds: %s", sid, self.rc_wait,
                             said or "nothing said")
                 if not self.stop(sid):
