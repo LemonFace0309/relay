@@ -68,6 +68,7 @@ Relay Host (`Host/api.py`) serves this API and Relay for Mac (`Sources/RelayHost
 | `request.opened` | `{"request": Request}` |
 | `request.answered` | `{"id": "…", "behavior": "allow", "answers": null}` |
 | `prompt.status` | `{"id": "uuid", "status": "queued"}`; `status` is `queued`, `sent`, `delivered` or `failed` |
+| `folder.state` | `{"folder": Folder}`, the folder as it is now, whenever its server's state, link or detail changes |
 | `plan.usage` | `{"plan": "a", "usage": {…as in Plan…}}` |
 | `plan.status` | `{"plan": Plan}` |
 | `transfer` | `{"id": "…", "target": "b", "phase": "started", "reason": "button"}`; `phase` is `started`, `done` or `failed`, and `reason` is always `button` |
@@ -80,11 +81,15 @@ The `summary` in `tool.started` comes from the tool's input:
 - `WebFetch`: `url`.
 - Other tools: an empty string.
 
+## Folders
+
+Relay runs one Remote Control server for each folder it serves, under the current plan. A `Folder` is `{"name": "relay", "path": "/Users/charles/Developer/relay", "spawn": "same-dir", "state": "serving", "url": "https://claude.ai/code?environment=…", "detail": ""}`. `name` is the folder's last component and identifies it. `state` is `starting`, `serving`, `blocked` (the Claude app or another terminal already serves it; `detail` says what to turn off, and Relay tries again every 5 minutes), `error` (`detail` says why, and Relay starts it again with a growing delay) or `stopped`. `url` is the link that opens the folder in Claude, and is null until the server is `serving`. A chat one of these servers starts appears as a session like any other.
+
 ## Routes
 
 | Method and path | Body | Response |
 |---|---|---|
-| `GET /v1/state` | | `{"plans": [Plan], "sessions": [Session], "requests": [Request], "lastSeq": 42, "host": {"version": "1", "claudeVersion": "2.1.330"}}` |
+| `GET /v1/state` | | `{"plans": [Plan], "sessions": [Session], "requests": [Request], "folders": [Folder], "lastSeq": 42, "host": {"version": "1", "claudeVersion": "2.1.330"}}` |
 | `GET /v1/events` | `Last-Event-ID: 42` header or `?after=42` | `text/event-stream`, described below |
 | `GET /v1/sessions/{id}/timeline?before=SEQ&limit=200` | | `{"events": [Event], "more": false}`, oldest first |
 | `POST /v1/sessions` | `{"cwd": "…", "plan": null, "model": null, "permissionMode": null}` | `201 {"session": Session}` |
@@ -95,6 +100,8 @@ The `summary` in `tool.started` comes from the tool's input:
 | `POST /v1/requests/{id}` | `{"behavior": "allow"}`, `{"behavior": "deny", "message": "…"}` or `{"answers": ["Red"]}` | `200 {"id": "…", "status": "answered"}`, or `409` when the request isn't open |
 | `POST /v1/plans` | `{"label": "work"}` | `201 {"plan": Plan, "signin": {"url": "https://…"}}` |
 | `POST /v1/plans/{id}/code` | `{"code": "…"}` | `200 {"plan": Plan}` |
+| `POST /v1/folders` | `{"path": "/Users/charles/Developer/relay", "spawn": "same-dir"}` | `201 {"folder": Folder}`; `spawn` is `same-dir` (the default) or `worktree`. `400` for a path that isn't a folder, `409` when a folder with that name is already served |
+| `DELETE /v1/folders/{name}` | | `200 {}` once that folder's server has stopped; `404` for a name Relay doesn't serve |
 | `GET /v1/projects` | | `{"root": "/Users/charles/Developer", "projects": [{"name": "relay", "path": "/Users/charles/Developer/relay"}]}` |
 | `GET /v1/doctor` | | `{"checks": [{"name": "Plan b signed in", "ok": false, "detail": "Run Add plan again"}]}` |
 

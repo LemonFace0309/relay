@@ -45,6 +45,11 @@ class IngestTests(unittest.TestCase):
             with open(self.cfg.spool / f"{session}.jsonl", "a") as f:
                 f.write(json.dumps(line) + "\n")
 
+    def spool_raw(self, name, records):
+        with open(self.cfg.spool / f"{name}.jsonl", "a") as f:
+            for record in records:
+                f.write(json.dumps(record) + "\n")
+
     def events(self, session=None, types=None):
         return [e for e in self.db.events_after(0, 10000)
                 if (session is None or e["session"] == session) and (types is None or e["type"] in types)]
@@ -241,6 +246,32 @@ class IngestTests(unittest.TestCase):
         self.assertEqual(len([e for e in once if e["type"] == "message.user"]), 3)
         self.assertEqual(len([e for e in once if e["type"] == "message.assistant"]), 3)
 
+
+    def test_a_chat_a_server_started_is_adopted(self):
+        t = 1795269000.0
+        self.spool_raw("chat-1", [{"t": t, "event": "SessionStart", "relay": None, "config": self.plan_a,
+                                   "data": {"session_id": "chat-1", "cwd": "/Users/charles/Developer/relay",
+                                            "transcript_path": "/x/chat-1.jsonl", "source": "startup"}}])
+        self.ingest.poll()
+        row = self.db.get("sessions", "chat-1")
+        self.assertEqual((row["plan"], row["remote"], row["state"], row["cwd"], row["transcript"]),
+                         ("a", "server", "idle", "/Users/charles/Developer/relay", "/x/chat-1.jsonl"))
+        self.assertEqual(len(self.events("chat-1", ("session.created",))), 1)
+        self.spool_raw("chat-1", [{"t": t + 1, "event": "UserPromptSubmit", "relay": None, "config": self.plan_a,
+                                   "data": {"session_id": "chat-1", "prompt": "hi"}}])
+        self.ingest.poll()
+        self.assertEqual(self.db.get("sessions", "chat-1")["state"], "running")
+
+    def test_only_a_session_start_from_a_known_plan_adopts_a_chat(self):
+        t = 1795269000.0
+        data = {"session_id": "chat-2", "cwd": "/x", "transcript_path": "/x/chat-2.jsonl", "source": "startup"}
+        self.spool_raw("chat-2", [
+            {"t": t, "event": "UserPromptSubmit", "relay": None, "config": self.plan_a,
+             "data": {"session_id": "chat-2", "prompt": "hi"}},
+            {"t": t, "event": "SessionStart", "relay": None, "config": str(self.tmp / "other"), "data": data},
+            {"t": t, "event": "SessionStart", "relay": None, "config": None, "data": data}])
+        self.ingest.poll()
+        self.assertIsNone(self.db.get("sessions", "chat-2"))
 
 if __name__ == "__main__":
     unittest.main()

@@ -99,7 +99,8 @@ def state(h, app, query, body):
         sessions = [session_object(r) for r in app.db.rows("sessions", "archived = 0", order="created")]
         requests = [request_object(r) for r in app.db.rows("requests", "status = 'open'", order="opened")]
         claude = app.db.setting("claude_version")
-    return 200, {"plans": plans, "sessions": sessions, "requests": requests, "lastSeq": last,
+        folders = app.servers.states()
+    return 200, {"plans": plans, "sessions": sessions, "requests": requests, "folders": folders, "lastSeq": last,
                  "host": {"version": VERSION, "claudeVersion": claude}}
 
 
@@ -230,6 +231,21 @@ def plan_code(h, app, plan_id, query, body):
     return 200, {"plan": status["plan"]}
 
 
+def add_folder(h, app, query, body):
+    folder = app.folders.add(_text(body, "path", required=True), _text(body, "spawn") or "same-dir")
+    app.servers.start(folder["name"])
+    return 201, {"folder": next(f for f in app.servers.states() if f["name"] == folder["name"])}
+
+
+def remove_folder(h, app, name, query, body):
+    if app.folders.get(name) is None:
+        raise HostError("There's no such folder.", 404)
+    if not app.servers.stop(name):
+        raise HostError(f"The server for {name} wouldn't stop. Try again.", 409)
+    app.folders.remove(name)
+    return 200, {}
+
+
 def projects(h, app, query, body):
     root = Path(app.cfg.projects_root)
     try:
@@ -258,6 +274,8 @@ ROUTES = [(method, re.compile(pattern), handler) for method, pattern, handler in
     ("POST", rf"/v1/requests/{ID}", answer_request),
     ("POST", r"/v1/plans", add_plan),
     ("POST", rf"/v1/plans/{ID}/code", plan_code),
+    ("POST", r"/v1/folders", add_folder),
+    ("DELETE", rf"/v1/folders/{ID}", remove_folder),
     ("GET", r"/v1/projects", projects),
     ("GET", r"/v1/doctor", doctor),
 )]

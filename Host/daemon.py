@@ -4,7 +4,7 @@ At start it writes the overlay, starts the tmux server, catches up on the spool,
 and parks or stops the sessions whose programs are gone. Then it loops every 0.25 s: ingest, deliver, and every
 few seconds the reaper, the plans' statuses and the automatic-transfer check, and every minute the Claude home for
 conversations Relay didn't start (Host.imports). The API serves on its own thread.
-tmux owns the sessions, so restarting or upgrading the daemon never stops one.
+tmux owns the sessions and the Remote Control servers, so restarting or upgrading the daemon never stops one.
 """
 from __future__ import annotations
 
@@ -24,10 +24,12 @@ from Contracts.tmux_session import TMUX_FLOOR, tmux_version
 from Host import HostError, launchagent
 from Host.config import HostConfig, load
 from Host.db import HostDB
+from Host.folders import Folders
 from Host.imports import Importer
 from Host.ingest import Ingest
 from Host.overlay import write_overlay, write_rc_settings
 from Host.plans import Plans, expires_at, mask_email, signed_in
+from Host.servers import Servers
 from Host.sessions import Sessions
 from Host.tmux import HostTmux
 from Host.transfer import Transfer
@@ -65,6 +67,8 @@ class HostApp:
         self.ingest = Ingest(self.db, cfg)
         self.transfer = Transfer(self.db, cfg, self.sessions, self.plans, sync=self.ingest.poll)
         self.importer = Importer(self.db, cfg, self.plans)
+        self.folders = Folders(self.db, cfg)
+        self.servers = Servers(self.db, cfg, self.tmux, self.plans, self.folders)
         self.stopping = threading.Event()
         self.api = None
         now = time.monotonic()
@@ -74,6 +78,10 @@ class HostApp:
         write_overlay(self.cfg)
         write_rc_settings(self.cfg)
         self.tmux.ensure_server()
+        self.folders.seed()
+        plan = self.plans.current()
+        if plan:
+            self.servers.start_all(plan)
         self.db.set_setting("claude_version", claude_version(self.cfg))
         self.ingest.poll()        # what the hooks spooled while the host was down
         self.transfer.recover()   # a transfer a dead host left half done
@@ -91,6 +99,7 @@ class HostApp:
         if now - self._last["check"] >= CHECK_SECONDS:
             self._last["check"] = now
             self.plans.check_statuses()
+            self.servers.check()
         if now - self._last["refresh"] >= REFRESH_SECONDS:
             self._last["refresh"] = now
             self.plans.refresh()

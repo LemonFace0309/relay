@@ -225,6 +225,34 @@ class ServersTests(unittest.TestCase):
         self.servers.check(now=time.time() + 1000)
         self.assertEqual({r["state"] for r in self.servers.states()}, {"stopped"})
 
+    def test_a_single_folder_starts_and_stops_on_its_own(self):
+        other = self.cfg.test_tmp / "projects" / "relay"
+        other.mkdir()
+        self.folders.add(str(other))
+        self.servers.start_all("a")
+        self.wait(lambda: {self.state("pathlete"), self.state("relay")} == {"serving"})
+        self.assertTrue(self.servers.stop("relay"))
+        self.assertEqual(self.state("relay"), "stopped")
+        self.assertEqual(self.state("pathlete"), "serving")
+        self.assertNotIn("rc-relay", self.tmux.windows())
+        self.folders.remove("relay")
+        self.assertEqual([r["name"] for r in self.servers.states()], ["pathlete"])
+        self.assertEqual(self.servers.stop("nothing-here"), True)
+
+    def test_start_serves_a_folder_added_after_the_servers_began(self):
+        self.servers.start_all("a")
+        other = self.cfg.test_tmp / "projects" / "relay"
+        other.mkdir()
+        self.folders.add(str(other))
+        self.servers.start("relay")
+        self.assertEqual(self.state("relay"), "starting")
+        self.wait(lambda: self.state("relay") == "serving")
+
+    def test_start_with_no_plan_serves_nothing(self):
+        self.servers.start("pathlete")
+        self.assertEqual(self.state("pathlete"), "stopped")
+        self.assertEqual(host_fakes.calls(self.cfg, "rc-start"), [])
+
     def test_a_running_server_is_adopted_when_the_host_restarts(self):
         self.servers.start_all("a")
         self.wait(lambda: self.state("pathlete") == "serving")

@@ -17,7 +17,7 @@ from typing import Optional
 
 from Contracts.c1_prompt_delivery import WRAPPER
 from Host.config import HostConfig
-from Host.db import HostDB, request_object, rest_state, set_state, update_session
+from Host.db import HostDB, request_object, rest_state, session_object, set_state, update_session
 
 log = logging.getLogger("relay.host")
 
@@ -213,11 +213,20 @@ class Ingest:
         if event == "statusline":
             self._statusline(session, plan, data, t)
             return
+        if session is None and event == "SessionStart" and not record.get("relay") and plan:
+            session = self._adopt(sid, data, plan, t)  # a chat one of Relay's Remote Control servers started
         if session is None:
             return  # not a session Relay started
         handler = getattr(self, "_on_" + str(event).replace(".", "_"), None)
         if handler is not None:
             handler(session, data, t, record, plan)
+
+    def _adopt(self, sid: str, data: dict, plan: str, t: float) -> dict:
+        self.db.upsert("sessions", {"id": sid, "plan": plan, "cwd": data.get("cwd"), "state": "idle", "created": t,
+                                    "updated": t, "transcript": data.get("transcript_path"), "remote": "server"})
+        session = self.db.get("sessions", sid)
+        self.db.add_event(sid, "session.created", {"session": session_object(session)}, t)
+        return session
 
     @staticmethod
     def _stale(session: dict, t: float) -> bool:

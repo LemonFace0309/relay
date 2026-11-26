@@ -96,6 +96,25 @@ class APITests(unittest.TestCase):
         self.db.upsert("sessions", {"id": sid, "plan": "a", "cwd": str(self.project), "state": state,
                                     "created": 1.0, "updated": 1.0})
 
+    def test_folders_are_added_and_removed(self):
+        status, body = self.request("POST", "/v1/folders", {"path": str(self.project)})
+        self.assertEqual(status, 201)
+        self.assertEqual((body["folder"]["name"], body["folder"]["spawn"]), ("gleam", "same-dir"))
+        self.assertEqual([f["name"] for f in self.request("GET", "/v1/state")[1]["folders"]], ["gleam"])
+        self.assertEqual(self.request("POST", "/v1/folders", {"path": str(self.project)})[0], 409)
+        self.assertEqual(self.request("POST", "/v1/folders", {})[0], 400)
+        self.assertEqual(self.request("DELETE", "/v1/folders/gleam"), (200, {}))
+        self.assertEqual(self.request("GET", "/v1/state")[1]["folders"], [])
+        self.assertEqual(self.request("DELETE", "/v1/folders/gleam")[0], 404)
+
+    def test_a_folder_is_served_when_added_and_stopped_when_removed(self):
+        self.app.servers.start_all("a")
+        self.addCleanup(self.app.servers.stop_all)
+        self.request("POST", "/v1/folders", {"path": str(self.project)})
+        self.assertIn("rc-gleam", self.app.tmux.windows())
+        self.request("DELETE", "/v1/folders/gleam")
+        self.assertNotIn("rc-gleam", self.app.tmux.windows())
+
     def test_state_needs_a_token(self):
         self.assertEqual(self.server.server_address[0], "127.0.0.1")
         for token in (None, "wrong", ""):
@@ -106,7 +125,8 @@ class APITests(unittest.TestCase):
         self.add_session()
         status, state = self.request("GET", "/v1/state")
         self.assertEqual(status, 200)
-        self.assertEqual(set(state), {"plans", "sessions", "requests", "lastSeq", "host"})
+        self.assertEqual(set(state), {"plans", "sessions", "requests", "folders", "lastSeq", "host"})
+        self.assertEqual(state["folders"], [])
         self.assertEqual([set(p) for p in state["plans"]], [PLAN_FIELDS, PLAN_FIELDS])
         a = state["plans"][0]
         self.assertEqual((a["id"], a["current"], a["signedIn"], a["emailMasked"], a["status"], a["usage"]),

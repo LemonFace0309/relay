@@ -60,26 +60,40 @@ class Servers:
         for folder in self.folders.rows():
             self._begin(folder, now)
 
+    def start(self, name: str) -> None:
+        """Serve one folder, such as one just added. Nothing starts before the servers have a plan."""
+        folder = self.folders.get(name)
+        if folder is not None and self.plan_id is not None:
+            self._begin(folder, time.time())
+
+    def stop(self, name: str, timeout: float = 10.0) -> bool:
+        """Interrupt the folder's server and wait for it to exit. False when it wouldn't stop."""
+        if self.tmux.alive(self.window(name)):
+            self.tmux.send_keys(self.window(name), "C-c")
+        return self._finish(name, time.monotonic() + timeout)
+
     def stop_all(self, timeout: float = 10.0) -> list:
         """Interrupt every server and wait for each to exit. The names that wouldn't stop."""
         self.plan_id = None
-        running = [name for name in self._records if self.tmux.alive(self.window(name))]
-        for name in running:
-            self.tmux.send_keys(self.window(name), "C-c")
+        names = list(self._records)
+        for name in names:
+            if self.tmux.alive(self.window(name)):
+                self.tmux.send_keys(self.window(name), "C-c")
         deadline = time.monotonic() + timeout
-        stuck = []
-        for name in running:
-            window = self.window(name)
+        return [name for name in names if not self._finish(name, deadline)]
+
+    def _finish(self, name: str, deadline: float) -> bool:
+        """Wait for the interrupted server's program to end, close its window and forget it."""
+        window = self.window(name)
+        if self.tmux.window(window) is not None:
             while not self.tmux.pane_dead(window) and time.monotonic() < deadline:
                 time.sleep(0.05)
             if not self.tmux.pane_dead(window) and not self.tmux.stop(window, timeout=5.0):
-                stuck.append(name)
-        for name in list(self._records):
-            if name not in stuck:
-                self.tmux.kill_window(self.window(name))
-                self._records.pop(name)
-                self._change(name, self._stopped(name), time.time())
-        return stuck
+                return False
+            self.tmux.kill_window(window)
+        if self._records.pop(name, None) is not None:
+            self._change(name, self._stopped(name), time.time())
+        return True
 
     def check(self, now: Optional[float] = None) -> list:
         """Read each server's screen and move on whatever has changed. The folders whose state changed."""
