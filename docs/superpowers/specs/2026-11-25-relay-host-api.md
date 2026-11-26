@@ -101,7 +101,7 @@ Relay runs one Remote Control server for each folder it serves, under the curren
 | `POST /v1/plans` | `{"label": "work"}` | `201 {"plan": Plan, "signin": {"url": "https://…"}}` |
 | `POST /v1/plans/{id}/code` | `{"code": "…"}` | `200 {"plan": Plan}` |
 | `POST /v1/folders` | `{"path": "/Users/charles/Developer/relay", "spawn": "same-dir"}` | `201 {"folder": Folder}`; `spawn` is `same-dir` (the default) or `worktree`. `400` for a path that isn't a folder, `409` when a folder with that name is already served |
-| `DELETE /v1/folders/{name}` | | `200 {}` once that folder's server has stopped; `404` for a name Relay doesn't serve |
+| `DELETE /v1/folders/{name}` | | `200 {}` once that folder's server and the chats it ran have stopped, which can take up to a minute while a chat finishes (a server gives its chats 30 s); those chats rest, for Resume by hand. `404` for a name Relay doesn't serve, `409` when the server wouldn't stop |
 | `GET /v1/projects` | | `{"root": "/Users/charles/Developer", "projects": [{"name": "relay", "path": "/Users/charles/Developer/relay"}]}` |
 | `GET /v1/doctor` | | `{"checks": [{"name": "Plan b signed in", "ok": false, "detail": "Run Add plan again"}]}` |
 
