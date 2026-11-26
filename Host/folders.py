@@ -22,7 +22,7 @@ def window_name(name: str, path: str) -> str:
     """The window for a folder's server: rc-, the folder's name in plain lowercase letters, digits and dashes, and a
     short hash of its path, as in rc-c-sharp-3f9a1b. tmux reads formats in a window's name (C#Sharp would read as
     Crelayharp), and two folders of one name at two paths never share a window. A folder added by a host from before
-    this keeps rc-<name>, the window its server already runs in (HostDB's ADDED_COLUMNS)."""
+    this keeps rc-<name>, the window its server already runs in (HostDB's FILLED)."""
     plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii").lower()
     slug = re.sub(r"[^a-z0-9]+", "-", plain).strip("-")[:24].strip("-") or "folder"
     return f"{PREFIX}{slug}-{hashlib.sha256(path.encode('utf-8')).hexdigest()[:6]}"
