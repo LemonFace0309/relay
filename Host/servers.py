@@ -194,10 +194,12 @@ class Servers:
 
     def settled(self, names: list) -> None:
         """The file holds Relay's own bytes again, which these servers started on: they take chats again. A refusal
-        on their screens from now on is a new one."""
+        on their screens from now on is a new one. One already waiting to start again refused with Relay's bytes in
+        place, so it started on other bytes, and putting them back can't cure it: it waits on."""
         for name in names:
-            if name in self._records:
-                self._records[name]["refusing"] = None
+            record = self._records.get(name)
+            if record is not None and record["refusing"] == "seen":
+                record["refusing"] = None
 
     def restart_pending(self, names: list) -> None:
         """These servers refuse chats with the file as Relay writes it, so only starting again cures them: until

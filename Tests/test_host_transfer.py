@@ -828,6 +828,29 @@ class DaemonMoveTests(unittest.TestCase):
         self.relaunched_for_settings(self.daemon)
         self.assertEqual(self.daemon.servers.refusing(), [])
 
+    def test_a_pending_restart_outlasts_another_edit_of_the_settings(self):
+        # While the restart waits for the turn under way, the file is edited again, by that same chat say. Relay puts
+        # its own bytes back, which can't cure a server started on other bytes: the restart stays pending.
+        self.busy_chat()
+        self.held_to_other_bytes()
+        with self.assertLogs("relay.host", "WARNING"):
+            self.check()
+        self.cfg.rc_settings.write_bytes(self.cfg.rc_settings.read_bytes() + b"\n")
+        with self.assertLogs("relay.host", "WARNING"):
+            self.check()
+        self.assertTrue(overlay.rc_settings_current(self.cfg))
+        for _ in range(2):
+            self.check()
+        folder = self.daemon.servers.states()[0]
+        self.assertEqual((len(self.starts()), folder["state"], folder["url"], self.daemon.servers.refusing()),
+                         (2, "starting", None, ["relay"]))
+        self.assertIn("new chats here fail until Relay starts it again", folder["detail"])
+        spool_chat_hook(self.cfg, "busy", "Stop", last_assistant_message="Shipped.")
+        self.daemon.ingest.poll()
+        self.check()  # the turn ended: the folders start again
+        self.started_again()
+        self.assertEqual(self.daemon.servers.refusing(), [])
+
     def test_a_restart_for_a_refused_chat_waits_so_long_and_no_longer(self):
         self.busy_chat()
         self.held_to_other_bytes()
