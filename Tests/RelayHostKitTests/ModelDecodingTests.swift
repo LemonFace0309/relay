@@ -347,3 +347,31 @@ private func event(_ type: String, _ data: String, session: String? = "7f3c9a1e-
     let terminal = try decode(TerminalText.self, #"{"text": "$ claude\n> "}"#)
     #expect(terminal.text == "$ claude\n> ")
 }
+
+// MARK: Served folders
+
+@Test func foldersDecodeAndUpdateFromEvents() throws {
+    let state = try decode(HostState.self, """
+    {"plans": [], "sessions": [], "requests": [], "lastSeq": 1,
+     "folders": [{"name": "relay", "path": "/Users/charles/Developer/relay", "spawn": "worktree", "state": "serving",
+                  "url": "https://claude.ai/code?environment=env_01", "detail": null}]}
+    """)
+    #expect(state.folders.map(\.name) == ["relay"])
+    #expect(state.folders.first?.state == "serving")
+    #expect(state.folders.first?.url == "https://claude.ai/code?environment=env_01")
+    #expect(state.folders.first?.detail == nil)
+
+    // An older host's state has no folders.
+    let older = try decode(HostState.self, #"{"plans": [], "sessions": [], "requests": [], "lastSeq": 1}"#)
+    #expect(older.folders == [])
+
+    guard case .folderState(let change) = try event("folder.state", """
+    {"folder": {"name": "relay", "path": "/Users/charles/Developer/relay", "spawn": "same-dir", "state": "blocked",
+                "url": null, "detail": "The Claude app is serving this folder"}}
+    """, session: nil).data else {
+        Issue.record("folder.state didn't decode"); return
+    }
+    #expect(change.folder.state == "blocked")
+    #expect(change.folder.url == nil)
+    #expect(change.folder.detail == "The Claude app is serving this folder")
+}

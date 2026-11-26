@@ -442,3 +442,76 @@ private func eventBody(_ seq: Int, _ type: String, _ data: String) -> String {
     }
     #expect(befores == ["51", "-999999999936"])
 }
+
+// MARK: Folders
+
+private func folderJSON(_ name: String, state: String = "serving", url: String? = "https://claude.ai/code?environment=env_01") -> String {
+    let urlField = url.map { "\"\($0)\"" } ?? "null"
+    return "{\"name\": \"\(name)\", \"path\": \"/Users/charles/Developer/\(name)\", \"spawn\": \"same-dir\", \"state\": \"\(state)\", \"url\": \(urlField), \"detail\": null}"
+}
+
+@Test @MainActor func foldersLoadWithTheStateAndFollowEvents() {
+    let (store, _) = offlineStore()
+    var loaded = state(lastSeq: 10)
+    loaded.folders = [ServedFolder(name: "relay", path: "/Users/charles/Developer/relay", spawn: "same-dir", state: "serving",
+                                   url: "https://claude.ai/code?environment=env_01", detail: nil)]
+    store.load(loaded)
+    #expect(store.folders.map(\.name) == ["relay"])
+
+    // A restart gives the environment a new URL; the latest event wins.
+    store.apply(event(11, "folder.state", "{\"folder\": \(folderJSON("relay", state: "starting", url: "https://claude.ai/code?environment=env_02"))}", session: nil))
+    #expect(store.folders.count == 1)
+    #expect(store.folders.first?.url == "https://claude.ai/code?environment=env_02")
+    #expect(store.folders.first?.state == "starting")
+
+    store.apply(event(12, "folder.state", "{\"folder\": \(folderJSON("site"))}", session: nil))
+    #expect(store.folders.map(\.name) == ["relay", "site"])
+}
+
+@Test @MainActor func addFolderPostsThePathAndShowsItAtOnce() async {
+    let (store, transport) = offlineStore()
+    store.load(state())
+    await transport.on("POST /v1/folders") { _, _ in (201, "{\"folder\": \(folderJSON("relay", state: "starting", url: nil))}") }
+
+    await store.addFolder(path: "/Users/charles/Developer/relay")
+
+    #expect(store.folders.map(\.name) == ["relay"])
+    #expect(store.problem == nil)
+    let sent = await transport.requests(to: "POST /v1/folders")
+    #expect(sent.count == 1)
+    #expect(body(of: sent[0])["path"]?.stringValue == "/Users/charles/Developer/relay")
+    #expect(body(of: sent[0])["spawn"] == nil)
+}
+
+@Test @MainActor func aRefusedFolderIsReportedAndNotShown() async {
+    let (store, transport) = offlineStore()
+    store.load(state())
+    await transport.on("POST /v1/folders") { _, _ in (409, #"{"error": "A folder named app is already served."}"#) }
+
+    await store.addFolder(path: "/Users/charles/Work/app")
+
+    #expect(store.folders.isEmpty)
+    #expect(store.problem?.contains("A folder named app is already served.") == true)
+}
+
+@Test @MainActor func removeFolderTakesItOffAtOnceAndBringsItBackWhenRefused() async {
+    let (store, transport) = offlineStore()
+    var loaded = state()
+    loaded.folders = [ServedFolder(name: "relay", path: "/Users/charles/Developer/relay", spawn: "same-dir", state: "serving",
+                                   url: nil, detail: nil)]
+    store.load(loaded)
+    await transport.on("DELETE /v1/folders/relay") { _, _ in (200, "{}") }
+
+    await store.removeFolder(name: "relay")
+    #expect(store.folders.isEmpty)
+    #expect(store.problem == nil)
+    let sent = await transport.requests(to: "DELETE /v1/folders/relay")
+    #expect(sent.count == 1)
+    #expect(sent[0].timeoutInterval >= 30)
+
+    store.load(loaded)
+    await transport.on("DELETE /v1/folders/relay") { _, _ in (409, #"{"error": "The server won't stop."}"#) }
+    await store.removeFolder(name: "relay")
+    #expect(store.folders.map(\.name) == ["relay"])
+    #expect(store.problem?.contains("The server won't stop.") == true)
+}

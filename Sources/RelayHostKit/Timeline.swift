@@ -176,7 +176,7 @@ enum TimelineBuilder {
                     items.append(.marker(MarkerItem(id: id, text: "Stopped: " + error.replacingOccurrences(of: "_", with: " "),
                                                     kind: .problem, level: .warn)))
                 }
-            case .sessionCreated, .sessionUpdated, .promptStatus, .planUsage, .planStatus, .transfer, .unknown:
+            case .sessionCreated, .sessionUpdated, .promptStatus, .planUsage, .planStatus, .folderState, .transfer, .unknown:
                 break
             }
             if case .sessionMoved = event.data {

@@ -118,6 +118,19 @@ public struct APIClient: Sendable {
         return response.plan
     }
 
+    /// Starts serving a folder. `spawn` is `same-dir` or `worktree`; leave it out for the host's default.
+    public func addFolder(path: String, spawn: String? = nil) async throws -> ServedFolder {
+        var body: [String: JSONValue] = ["path": .string(path)]
+        if let spawn { body["spawn"] = .string(spawn) }
+        let response: FolderResponse = try await send("POST", ["v1", "folders"], body: .object(body))
+        return response.folder
+    }
+
+    /// Stops serving a folder. The host stops its server first, which can take 15 seconds.
+    public func removeFolder(name: String) async throws {
+        let _: JSONValue = try await send("DELETE", ["v1", "folders", name], timeout: 30)
+    }
+
     public func projects() async throws -> ProjectList {
         try await send("GET", ["v1", "projects"])
     }

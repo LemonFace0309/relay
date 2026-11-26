@@ -107,3 +107,23 @@ private let sessionJSON = #"{"id": "s1", "plan": "a", "cwd": "/Users/charles/Dev
     #expect(APIClient.hostURL(from: "ftp://example.com") == nil)
     #expect(APIClient.hostURL(from: "") == nil)
 }
+
+@Test func foldersAreAddedWithTheirPathAndRemovedByName() async throws {
+    let transport = MockTransport()
+    let folder = #"{"name": "relay", "path": "/Users/charles/Developer/relay", "spawn": "worktree", "state": "starting", "url": null, "detail": null}"#
+    await transport.on("POST /v1/folders") { _, _ in (201, "{\"folder\": \(folder)}") }
+    await transport.on("DELETE /v1/folders/relay") { _, _ in (200, "{}") }
+    let client = APIClient(baseURL: base, token: "device-token", transport: transport)
+
+    let added = try await client.addFolder(path: "/Users/charles/Developer/relay", spawn: "worktree")
+    try await client.removeFolder(name: "relay")
+
+    #expect(added.name == "relay")
+    #expect(added.state == "starting")
+    let post = try #require(await transport.requests(to: "POST /v1/folders").first)
+    #expect(body(of: post)["path"]?.stringValue == "/Users/charles/Developer/relay")
+    #expect(body(of: post)["spawn"]?.stringValue == "worktree")
+    let delete = try #require(await transport.requests(to: "DELETE /v1/folders/relay").first)
+    #expect(delete.timeoutInterval >= 30)
+    #expect(delete.value(forHTTPHeaderField: "Authorization") == "Bearer device-token")
+}

@@ -304,6 +304,7 @@ public enum EventData: Hashable, Sendable {
     case planStatus(PlanStatusChange)
     case transfer(TransferProgress)
     case notice(Notice)
+    case folderState(FolderStateChange)
     case unknown(JSONValue)
 
     /// The contract's name for this data's event type.
@@ -324,6 +325,7 @@ public enum EventData: Hashable, Sendable {
         case .planStatus: "plan.status"
         case .transfer: "transfer"
         case .notice: "notice"
+        case .folderState: "folder.state"
         case .unknown: nil
         }
     }
@@ -349,6 +351,7 @@ public enum EventData: Hashable, Sendable {
         case "plan.status": typed(PlanStatusChange.self).map(EventData.planStatus)
         case "transfer": typed(TransferProgress.self).map(EventData.transfer)
         case "notice": typed(Notice.self).map(EventData.notice)
+        case "folder.state": typed(FolderStateChange.self).map(EventData.folderState)
         default: nil
         }
         return decoded ?? .unknown(json)
@@ -376,6 +379,7 @@ public enum EventData: Hashable, Sendable {
         case .planStatus(let payload): value(payload)
         case .transfer(let payload): value(payload)
         case .notice(let payload): value(payload)
+        case .folderState(let payload): value(payload)
         case .unknown(let json): json
         }
     }
@@ -513,6 +517,38 @@ public struct Notice: Codable, Hashable, Sendable {
     }
 }
 
+/// A folder the host serves through Remote Control. `url` changes every time its server starts, so take it from
+/// the latest state or event.
+public struct ServedFolder: Codable, Hashable, Sendable, Identifiable {
+    public var name: String
+    public var path: String
+    /// `same-dir` or `worktree`.
+    public var spawn: String
+    /// `starting`, `serving`, `blocked`, `stopped` or `error`.
+    public var state: String
+    public var url: String?
+    public var detail: String?
+    public var id: String { name }
+
+    public init(name: String, path: String, spawn: String, state: String, url: String?, detail: String?) {
+        self.name = name
+        self.path = path
+        self.spawn = spawn
+        self.state = state
+        self.url = url
+        self.detail = detail
+    }
+}
+
+public struct FolderStateChange: Codable, Hashable, Sendable {
+    public var folder: ServedFolder
+    public init(folder: ServedFolder) { self.folder = folder }
+}
+
+public struct FolderResponse: Codable, Hashable, Sendable {
+    public var folder: ServedFolder
+}
+
 // MARK: Route bodies
 
 /// `GET /v1/state`: everything a screen needs to draw, as of event `lastSeq`.
@@ -522,13 +558,27 @@ public struct HostState: Codable, Hashable, Sendable {
     public var requests: [Request]
     public var lastSeq: Int
     public var host: HostInfo?
+    /// Empty from a host that doesn't serve folders.
+    public var folders: [ServedFolder]
 
-    public init(plans: [Plan], sessions: [Session], requests: [Request], lastSeq: Int, host: HostInfo? = nil) {
+    public init(plans: [Plan], sessions: [Session], requests: [Request], lastSeq: Int, host: HostInfo? = nil,
+                folders: [ServedFolder] = []) {
         self.plans = plans
         self.sessions = sessions
         self.requests = requests
         self.lastSeq = lastSeq
         self.host = host
+        self.folders = folders
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        plans = try container.decode([Plan].self, forKey: .plans)
+        sessions = try container.decode([Session].self, forKey: .sessions)
+        requests = try container.decode([Request].self, forKey: .requests)
+        lastSeq = try container.decode(Int.self, forKey: .lastSeq)
+        host = try container.decodeIfPresent(HostInfo.self, forKey: .host)
+        folders = try container.decodeIfPresent([ServedFolder].self, forKey: .folders) ?? []
     }
 }
 

@@ -31,6 +31,8 @@ public final class HostStore {
     /// Open requests, oldest first.
     public private(set) var requests: [Request] = []
     public private(set) var host: HostInfo?
+    /// The folders the host serves, in the order it listed them.
+    public private(set) var folders: [ServedFolder] = []
     /// The last event applied.
     public private(set) var lastSeq = 0
     /// A transfer that has started and not yet finished.
@@ -185,6 +187,7 @@ public final class HostStore {
         sessions = state.sessions
         requests = state.requests.filter { $0.status == .open }.sorted { $0.opened < $1.opened }
         host = state.host
+        folders = state.folders
         if state.lastSeq < lastSeq {
             // The host's event log started over, so the history held here belongs to the old one.
             events = [:]
@@ -256,6 +259,8 @@ public final class HostStore {
             }
         case .notice(let notice):
             if event.session == nil { self.notice = notice }
+        case .folderState(let change):
+            upsert(change.folder)
         case .assistantMessage, .toolStarted, .toolFinished, .unknown:
             break
         }
@@ -360,6 +365,29 @@ public final class HostStore {
 
     public func submitSignInCode(_ code: String, plan: String) async throws {
         upsert(try await client.submitSignInCode(code, plan: plan))
+    }
+
+    /// Starts serving a folder and shows it at once. A refusal lands in `problem`.
+    public func addFolder(path: String) async {
+        do {
+            upsert(try await client.addFolder(path: path))
+        } catch {
+            if case APIError.unauthorized = error { connection = .unauthorized }
+            problem = "Couldn't add the folder. \(error.localizedDescription)"
+        }
+    }
+
+    /// Takes a folder off the list at once and puts it back if the host won't stop serving it.
+    public func removeFolder(name: String) async {
+        guard let index = folders.firstIndex(where: { $0.name == name }) else { return }
+        let removed = folders.remove(at: index)
+        do {
+            try await client.removeFolder(name: name)
+        } catch {
+            if case APIError.unauthorized = error { connection = .unauthorized }
+            if !folders.contains(where: { $0.name == name }) { folders.insert(removed, at: min(index, folders.count)) }
+            problem = "Couldn't remove \(name). \(error.localizedDescription)"
+        }
     }
 
     public func dismissProblem() {
@@ -517,6 +545,14 @@ public final class HostStore {
             plans.sort { $0.priority < $1.priority }
         }
         if plan.current { makeCurrent(plan.id) }
+    }
+
+    private func upsert(_ folder: ServedFolder) {
+        if let index = folders.firstIndex(where: { $0.name == folder.name }) {
+            folders[index] = folder
+        } else {
+            folders.append(folder)
+        }
     }
 
     private func makeCurrent(_ id: String) {
