@@ -517,6 +517,20 @@ class SessionsTests(unittest.TestCase):
         self.wait_prompt("p-continue", "delivered")
         self.assertEqual(self.prompts_to("moved"), [CONTINUE])
 
+    def test_a_named_chat_takes_its_prompt_at_claudes_prompt(self):
+        # Claude Code 2.1.332 draws a named conversation's name in its prompt box's top rule. A chat started from
+        # Claude's apps, or with --name, keeps its name in its transcript, and a resumed one draws it again.
+        self.remote_chat("named", state="parked")
+        transcript = Path(self.db.get("sessions", "named")["transcript"])
+        transcript.write_text(json.dumps({"type": "custom-title", "customTitle": "Relay probe",
+                                          "sessionId": "named"}) + "\n")
+        self.sessions.resume("named")
+        self.sessions.queue_prompt("named", "p-named", CONTINUE)
+        self.wait_state("named", "idle")
+        host_fakes.wait_until(lambda: " Relay probe ─" in self.tmux.capture("named", lines=0))
+        self.wait_prompt("p-named", "delivered")
+        self.assertEqual(self.prompts_to("named"), [CONTINUE])
+
     def test_a_reply_that_quotes_a_question_doesnt_hold_a_prompt(self):
         # The chats in relay quote Claude Code's own words: only its prompt box says it's at its prompt.
         host_fakes.set_mode(self.cfg, say='The dialog reads "Resume this conversation?" after a long break.\r\n')

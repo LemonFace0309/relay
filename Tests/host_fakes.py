@@ -34,7 +34,9 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   goes back in the box. fake-mode.json beside it changes that: {"hold_turn": true} keeps each turn running, its reply
   begun, until Escape ({"mark_on_term": true} marks it so on SIGTERM too, and {"mark_on_resume": true} has a resumed
   one note a cut tool call first); {"drop_prompts": true} saves each prompt to the transcript but sends no hook for
-  it, {"lose_prompts": true} keeps no trace of it at all, and {"ignore_term": true} ignores SIGTERM.
+  it, {"lose_prompts": true} keeps no trace of it at all, and {"ignore_term": true} ignores SIGTERM. A session
+  started with --name keeps the name in its transcript, as a custom-title record, and draws it in its prompt box's
+  top rule, as 2.1.332 does; resumed, it draws the name its transcript holds.
 - `remote-control` is a Remote Control server for the folder it runs in: it logs rc-start with the hash of its
   --settings file, asks to enable Remote Control until <plan>/rc-enabled exists, then logs rc-server, prints the Ready
   screen (the Connected one with {"rc_connected": true}, only after a wait with {"rc_ready_after": seconds}, never
@@ -305,6 +307,19 @@ def hook(name, **extra):
 
 log("session", session=session)
 open(transcript, "a").close()
+# 2.1.332 keeps a session's name in its transcript, and a resumed one keeps the name it had.
+title = args[args.index("--name") + 1] if "--name" in args else None
+if title:
+    with open(transcript, "a") as f:
+        f.write(json.dumps({"type": "custom-title", "customTitle": title, "sessionId": session}) + "\n")
+else:
+    for line in open(transcript).read().splitlines():
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict) and record.get("type") == "custom-title":
+            title = record.get("customTitle") or None
 if resume and mode().get("mark_on_resume"):  # Claude Code's own note on a transcript cut in a tool call
     mark("[Request interrupted by user for tool use]")
 import tty
@@ -320,8 +335,10 @@ REFUSED = "The user doesn't want to proceed with this tool use."
 
 
 def box(typed="", under_way=False):
-    """Claude Code 2.1.330's prompt box in bypass, which a dialog takes the place of."""
-    return ("\u2500" * 60 + "\r\n\u276f " + typed + "\r\n" + "\u2500" * 60 + "\r\n" + FOOTER
+    """Claude Code 2.1.330's prompt box in bypass, which a dialog takes the place of. 2.1.332 draws a named session's
+    name in its top rule: "\u2500\u2500\u2500 Relay probe \u2500"."""
+    top = "\u2500" * (57 - len(title)) + " " + title + " \u2500" if title else "\u2500" * 60
+    return (top + "\r\n\u276f " + typed + "\r\n" + "\u2500" * 60 + "\r\n" + FOOTER
             + (UNDER_WAY if under_way and not started.get("quiet_footer") else "") + "\r\n")
 
 

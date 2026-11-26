@@ -37,6 +37,29 @@ class ScreenTests(unittest.TestCase):
         self.assertFalse(prompt_up(screen(RULE, "\u276f ", RULE, BYPASS, "a", "b", "c")))
         self.assertFalse(prompt_up(screen(RULE, "\u276f ", RULE, "a", "b", "c", "d"), footer=None))
 
+    def test_a_named_conversations_box_carries_its_name_in_its_top_rule(self):
+        # Claude Code 2.1.332 in a 200-column window, for a session started with --name "Relay probe", and resumed.
+        named = screen("─" * 186 + " Relay probe ─", '❯ Try "create a util logging.py that…"',
+                       "─" * 200, BYPASS + " · ← for agents")
+        self.assertEqual([len(line) for line in named.splitlines()], [200, 38, 200, 62])
+        self.assertTrue(prompt_up(named))
+        self.assertFalse(turn_under_way(named))
+        # A long name leaves little rule, the end of it most of all.
+        long = "A conversation with a name as long as a sentence, about the release check on the mini"
+        self.assertTrue(prompt_up(screen("─" * 6 + f" {long} " + "─" * 2, "❯ ", RULE, BYPASS)))
+        self.assertFalse(prompt_up(screen("─" * 5 + f" {long} " + "─" * 2, "❯ ", RULE, BYPASS)))
+        # Only the top rule carries it.
+        self.assertFalse(prompt_up(screen(RULE, "❯ ", "─" * 40 + " Relay probe ─", BYPASS)))
+
+    def test_a_reply_of_words_and_dashes_is_no_rule(self):
+        for top in ("Results ──────────",
+                    "────────── done",
+                    "──── a ──── b ────",
+                    "──────────Relay probe─",
+                    "──────────  ─"):
+            with self.subTest(top=top):
+                self.assertFalse(prompt_up(screen(top, "❯ ", RULE, BYPASS)))
+
     def test_the_footer_says_when_a_turn_is_under_way(self):
         # Claude Code 2.1.330 and 2.1.332, as they draw a turn running, and the same box at idle.
         running = screen("Counting\u2026", RULE, "\u276f ", RULE,
