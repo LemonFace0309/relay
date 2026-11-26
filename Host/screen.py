@@ -11,6 +11,9 @@ RULE = re.compile(r"\u2500{8,}")
 # ("──── Relay probe ─"): a session started with --name, and one resumed with the name its transcript keeps.
 TITLED_RULE = re.compile(r"(\u2500+) [^\u2500\s](?:[^\u2500]*[^\u2500\s])? (\u2500+)")
 BYPASS_FOOTER = ("\u23f5\u23f5", "bypass permissions on")
+# The mode footer starts with its mode's sign: ⏵⏵ for accepting edits or bypass, ⏸ for plan mode. With a status
+# line, 2.1.332 draws the status line's output first under the box and the mode footer after it.
+MODE_SIGNS = ("\u23f5\u23f5", "\u23f8")
 # What the footer adds while a turn runs ("⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt · ← for
 # agents"), and drops once it's over.
 UNDER_WAY = "esc to interrupt"
@@ -25,26 +28,32 @@ def _top_rule(line: str) -> bool:
     return bool(titled) and len(titled.group(1)) + len(titled.group(2)) >= 8
 
 
-def _footers(screen: str) -> list:
-    """The footer of each prompt box at the bottom of the screen: a top rule (_top_rule), a line starting "❯" (empty,
-    typed, or a placeholder), a plain rule, then at most three lines, the first of them the footer ("" when there are
-    none)."""
+def _under_boxes(screen: str) -> list:
+    """The lines under each prompt box at the bottom of the screen, at most three of them. A box is a top rule
+    (_top_rule), a line starting "❯" (empty, typed, or a placeholder), and a plain rule."""
     lines = [line.strip() for line in screen.splitlines() if line.strip()]
     found = []
     for i in range(max(0, len(lines) - 6), len(lines) - 2):
         if _top_rule(lines[i]) and lines[i + 1].startswith("\u276f") and RULE.fullmatch(lines[i + 2]):
             below = lines[i + 3:]
             if len(below) <= 3:
-                found.append(below[0] if below else "")
+                found.append(below)
     return found
 
 
+def _mode(below: list) -> Optional[str]:
+    """The mode footer among the lines under a box: the first that starts with a mode's sign. A status line can print
+    anything, the footer's own words among them, so no other line counts."""
+    return next((line for line in below if line.startswith(MODE_SIGNS)), None)
+
+
 def prompt_up(screen: str, footer: Optional[tuple] = BYPASS_FOOTER) -> bool:
-    """Whether Claude's prompt box is at the bottom of the screen. With `footer`, the line under it names the mode,
-    with one of its signs; with None, the mode can be any."""
-    return any(footer is None or any(sign in found for sign in footer) for found in _footers(screen))
+    """Whether Claude's prompt box is at the bottom of the screen. With `footer`, the mode footer under it has one of
+    its signs; with None, the mode can be any, or show no footer at all."""
+    return any(footer is None or any(sign in (_mode(below) or "") for sign in footer)
+               for below in _under_boxes(screen))
 
 
 def turn_under_way(screen: str) -> bool:
-    """Whether the footer under Claude's prompt box says a turn is running, which Escape would stop."""
-    return any(UNDER_WAY in found for found in _footers(screen))
+    """Whether the mode footer under Claude's prompt box says a turn is running, which Escape would stop."""
+    return any(UNDER_WAY in (_mode(below) or "") for below in _under_boxes(screen))

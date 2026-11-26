@@ -16,9 +16,10 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
 - Anything else is a session: it runs the overlay's hooks the way Claude Code does (SessionStart, then
   UserPromptSubmit and Stop for each prompt pasted and submitted), and stays up until it's killed. Each prompt's
   reply is recorded in the transcript, and recalls every prompt the transcript held before it ("Echo: <prompt> · You
-  said before: …"), so a resumed chat remembers what it was told only if its transcript came with it. After the
-  reply it runs the settings' status line, as 2.1.330 does once a reply has come, with the weekly usage only
-  ({"no_statusline": true} skips it). A prompt that names a command in backticks is a tool call instead, as Claude
+  said before: …"), so a resumed chat remembers what it was told only if its transcript came with it. It runs the
+  settings' status line at its start and after each reply, with the weekly usage only once a reply has come, as
+  2.1.330 does ({"no_statusline": true} skips it), and draws what it printed under its prompt box, above the footer,
+  as 2.1.332 does. A prompt that names a command in backticks is a tool call instead, as Claude
   makes it: its tool_use is recorded half a second in, and it runs until Escape. With --remote-control it draws in
   the alternate screen, which keeps no history, and first records Remote Control's active line in the transcript and
   prints it, as Claude Code 2.1.330 does ({"rc_active_after": seconds} later, with {"rc_then_lines": n} lines of
@@ -44,8 +45,9 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   waits for SIGTERM or SIGINT, then exits ({"rc_stop_after": seconds} later). As Claude Code 2.1.330 does, it keeps
   the settings file's hash from its start: each chat asked for from Claude's apps (ask_for_chat) starts, logging
   rc-chat, while the file's content is what it started on, and is refused, on its screen ("Session failed: … has
-  changed since Remote Control started …"), while it isn't. A folder named in fake-mode.json's {"rc_served_by_app": [...]} is refused with exit status 69, as is one in
-  {"rc_served_by_terminal": [...]} with the terminal's message.
+  changed since Remote Control started …"), while it isn't. A folder named in fake-mode.json's
+  {"rc_served_by_app": [...]} is refused with exit status 69, as is one in {"rc_served_by_terminal": [...]} with the
+  terminal's message.
 """
 from __future__ import annotations
 
@@ -338,11 +340,31 @@ THINK = 0.5  # how long Claude thinks over a prompt that names a command before 
 REFUSED = "The user doesn't want to proceed with this tool use."
 
 
+status = ""  # what the status line last printed, which 2.1.332 draws first under the prompt box
+
+
+def statusline(replied=True):
+    """The settings' status line, at the start and after each reply: 2.1.330 reports rate_limits only once a reply
+    has come, and for an account like Charles's only the weekly window (Tests/fixtures/host-hooks-2.1.330.jsonl).
+    What it prints goes under the prompt box, above the footer."""
+    global status
+    command = (settings.get("statusLine") or {}).get("command")
+    if not command or mode().get("no_statusline"):
+        return
+    payload = dict(session_id=session, transcript_path=transcript, cwd=os.getcwd(), version="2.1.330")
+    if replied:
+        payload["rate_limits"] = {"seven_day": {"used_percentage": 42, "resets_at": int(time.time()) + 3 * 86400}}
+    printed = subprocess.run(command, shell=True, input=json.dumps(payload), text=True, capture_output=True).stdout
+    status = (printed.strip().splitlines() or [""])[0]
+
+
 def box(typed="", under_way=False):
     """Claude Code 2.1.330's prompt box in bypass, which a dialog takes the place of. 2.1.332 draws a named session's
-    name in its top rule: "\u2500\u2500\u2500 Relay probe \u2500"."""
+    name in its top rule ("\u2500\u2500\u2500 Relay probe \u2500"), and the status line's output under the box, above
+    the footer."""
     top = "\u2500" * (57 - len(title)) + " " + title + " \u2500" if title else "\u2500" * 60
-    return (top + "\r\n\u276f " + typed + "\r\n" + "\u2500" * 60 + "\r\n" + FOOTER
+    under = ("  " + status + "\r\n" if status else "") + FOOTER
+    return (top + "\r\n\u276f " + typed + "\r\n" + "\u2500" * 60 + "\r\n" + under
             + (UNDER_WAY if under_way and not started.get("quiet_footer") else "") + "\r\n")
 
 
@@ -370,6 +392,7 @@ def remote_control_on():
     show(ACTIVE + "\r\n" + lines + started.get("say", ""))
 
 
+statusline(replied=False)
 if "--remote-control" in args:
     os.write(1, b"\x1b[?1049h")  # the alternate screen, as Claude Code's own: it keeps no history
     if dialog:
@@ -411,18 +434,6 @@ def said_before():
             if isinstance(content, str) and line.get("type") == "user":
                 found.append(content)
     return found
-
-
-def statusline():
-    """The status line, after a reply: 2.1.330 reports rate_limits only once one has come, and for an account like
-    Charles's only the weekly window (Tests/fixtures/host-hooks-2.1.330.jsonl)."""
-    command = (settings.get("statusLine") or {}).get("command")
-    if not command or mode().get("no_statusline"):
-        return
-    payload = dict(session_id=session, transcript_path=transcript, cwd=os.getcwd(), version="2.1.330", rate_limits={
-        "seven_day": {"used_percentage": 42, "resets_at": int(time.time()) + 3 * 86400}})
-    subprocess.run(command, shell=True, input=json.dumps(payload), text=True, stdout=subprocess.DEVNULL,
-                   stderr=subprocess.DEVNULL)
 
 
 def submit(raw):

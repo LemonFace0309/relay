@@ -60,6 +60,38 @@ class ScreenTests(unittest.TestCase):
             with self.subTest(top=top):
                 self.assertFalse(prompt_up(screen(top, "❯ ", RULE, BYPASS)))
 
+    def test_a_status_line_comes_first_under_the_box_and_the_mode_footer_after_it(self):
+        # Claude Code 2.1.332 in a 200-column window, for a session with a status line, as every chat of Relay's has.
+        status = "  Haiku 5.5 · 7d 42%"
+        idle = ["─" * 200, '❯ Try "create a util logging.py that…"', "─" * 200, status,
+                BYPASS + " · ← for agents"]
+        running = ["✶ Transfiguring… (5s · ↓ 94 tokens)", "─" * 200, "❯ ",
+                   "─" * 200, status, BYPASS + " · esc to interrupt"]
+        self.assertEqual([len(line) for line in idle], [200, 38, 200, 20, 62])
+        self.assertEqual([len(line) for line in running], [35, 200, 2, 200, 20, 66])
+        named = "─" * 186 + " Relay probe ─"  # with item 5's top rule, as a named chat draws it
+        for top, shown in (("plain", idle), ("named", [named] + idle[1:])):
+            with self.subTest(top=top, turn="idle"):
+                self.assertTrue(prompt_up(screen(*shown)))
+                self.assertFalse(turn_under_way(screen(*shown)))
+        for top, shown in (("plain", running), ("named", running[:1] + [named] + running[2:])):
+            with self.subTest(top=top, turn="running"):
+                self.assertTrue(prompt_up(screen(*shown)))
+                self.assertTrue(turn_under_way(screen(*shown)))
+
+    def test_only_the_line_that_starts_with_the_modes_sign_is_its_footer(self):
+        # A status line can print anything, the footer's words among them.
+        says = "  bypass permissions on · esc to interrupt"
+        self.assertFalse(prompt_up(screen(RULE, "❯ ", RULE, says)))
+        self.assertFalse(turn_under_way(screen(RULE, "❯ ", RULE, says)))
+        self.assertTrue(prompt_up(screen(RULE, "❯ ", RULE, says, BYPASS)))
+        self.assertFalse(turn_under_way(screen(RULE, "❯ ", RULE, says, BYPASS)))
+        # Plan mode's footer starts with its own sign: a box, but not in bypass.
+        plan = "  ⏸ plan mode on (shift+tab to cycle)"
+        self.assertFalse(prompt_up(screen(RULE, "❯ ", RULE, "  Haiku 5.5", plan)))
+        self.assertTrue(prompt_up(screen(RULE, "❯ ", RULE, "  Haiku 5.5", plan), footer=None))
+        self.assertTrue(turn_under_way(screen(RULE, "❯ ", RULE, "  Haiku 5.5", plan + " · esc to interrupt")))
+
     def test_the_footer_says_when_a_turn_is_under_way(self):
         # Claude Code 2.1.330 and 2.1.332, as they draw a turn running, and the same box at idle.
         running = screen("Counting\u2026", RULE, "\u276f ", RULE,
