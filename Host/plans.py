@@ -213,6 +213,19 @@ class Plans:
             return "cooling"
         return "ok"
 
+    def no_room(self, row: dict, now: Optional[float] = None) -> Optional[str]:
+        """What keeps chats from carrying on under the plan, as a move asks before anything stops: "signed_out",
+        "expired" for a sign-in past its time (Claude Code can still say it's logged in), or "limited". None when
+        nothing does: a plan cooling after a move to it failed takes them, as that's Charles's call."""
+        now = time.time() if now is None else now
+        status = self.status(row, now)
+        if status == "signed_out":
+            return "signed_out"
+        expires = expires_at((row.get("auth") or {}).get("loginExpiresAt"))
+        if expires is not None and expires <= now:
+            return "expired"
+        return "limited" if status == "limited" else None
+
     def plan_object(self, row: dict, now: Optional[float] = None, current: Optional[str] = None) -> dict:
         auth = row.get("auth") or {}
         current = self.current() if current is None else current

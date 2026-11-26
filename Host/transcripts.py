@@ -1,0 +1,122 @@
+"""Claude Code's transcript of a conversation, as Relay reads it: the JSONL record it keeps under the account's
+projects folder. Claude Code calls the format internal, so each reader takes only the fields it needs, skips a line it
+can't read, and reads no more than the transcript's last TRANSCRIPT_TAIL bytes."""
+from __future__ import annotations
+
+from datetime import datetime
+import json
+import os
+import re
+from typing import Iterator, Optional
+
+from Host.ingest import normalize, strip_wrapper
+
+TRANSCRIPT_TAIL = 4 * 1024 * 1024
+REMOTE_ACTIVE = "/remote-control is active"  # what Claude Code 2.1.330 says once a chat's Remote Control is on
+STOPPED_MARK = "[Request interrupted by user"  # how Claude Code 2.1.330 marks a turn stopped by hand, in its transcript
+# A user line that doesn't start a turn: one Claude Code wraps in a tag of its own (it skips the same ones), or a note
+# of its own in brackets, such as "[This turn ended before it finished.]".
+NOT_ASKED = re.compile(r"\s*(?:<[a-z][\w-]*[\s>]|\[[^\]\n]*\]\s*\Z)")
+
+
+def _text_of(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(str(b.get("text") or "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+    return ""
+
+
+def _tail(path: Optional[str]) -> list:
+    """The transcript's last lines, as many as fit in TRANSCRIPT_TAIL; the first may be cut short."""
+    if not path:
+        return []
+    try:
+        with open(path, "rb") as stream:
+            stream.seek(0, os.SEEK_END)
+            size = stream.tell()
+            stream.seek(max(0, size - TRANSCRIPT_TAIL))
+            return stream.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return []
+
+
+def _user_lines(lines) -> Iterator[dict]:
+    for raw in lines:
+        try:
+            line = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(line, dict) and line.get("type") == "user" and isinstance(line.get("message"), dict):
+            yield line
+
+
+def transcript_has(path: Optional[str], text: str) -> bool:
+    """Whether the conversation's transcript holds this prompt as a user message. Claude Code calls the format
+    internal, so this reads only `type` and `message.content`."""
+    target = normalize(text)
+    return any(normalize(strip_wrapper(_text_of(line["message"].get("content")))) == target
+               for line in _user_lines(_tail(path)))
+
+
+def _turn_mark(line: dict) -> Optional[str]:
+    """What a user line in a transcript says of its turn: "stopped" for Claude Code's mark of a turn stopped by hand,
+    "asked" for something you asked, which starts a turn, and None for the rest: tool results, Claude Code's own
+    notes, and what commands printed."""
+    if line.get("isMeta") or line.get("isCompactSummary"):
+        return None
+    content = line["message"].get("content")
+    blocks = ([{"type": "text", "text": content}] if isinstance(content, str)
+              else [b for b in content if isinstance(b, dict)] if isinstance(content, list) else [])
+    texts = [_text_of(b.get("content")) if b.get("type") == "tool_result" else str(b.get("text") or "")
+             for b in blocks if b.get("type") in ("text", "tool_result")]
+    if any(text.lstrip().startswith(STOPPED_MARK) for text in texts):
+        return "stopped"
+    if any(b.get("type") == "tool_result" for b in blocks):
+        return None
+    if any(b.get("type") in ("image", "document") for b in blocks):
+        return "asked"
+    text = strip_wrapper("".join(str(b.get("text") or "") for b in blocks if b.get("type") == "text"))
+    return "asked" if text.strip() and not NOT_ASKED.match(text) else None
+
+
+def _when(line: dict) -> Optional[float]:
+    """When Claude Code wrote the transcript line, from its own timestamp."""
+    value = line.get("timestamp")
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp() if isinstance(value, str) else None
+    except ValueError:
+        return None
+
+
+def remote_said(path: Optional[str], since: float) -> list:
+    """What Claude Code recorded of the chat's Remote Control at or after `since`, oldest first. Claude Code 2.1.330
+    writes a bridge_status line to the transcript each time a run with --remote-control connects ("/remote-control is
+    active · …"), and a resumed transcript keeps the lines of the runs before."""
+    said = []
+    for raw in _tail(path):
+        try:
+            line = json.loads(raw)
+        except ValueError:
+            continue
+        if (isinstance(line, dict) and line.get("type") == "system" and line.get("subtype") == "bridge_status"
+                and isinstance(line.get("content"), str) and (_when(line) or 0) >= since):
+            said.append(line["content"])
+    return said
+
+
+def turn_stopped(path: Optional[str], before: Optional[float] = None) -> bool:
+    """Whether the transcript's last turn was stopped by hand: the last user line that either asks something or is
+    Claude Code's stop mark is the mark. With `before`, the moment Relay began stopping the chat's program itself,
+    only a mark made before then counts: one made later came from that stop or the program started after it, not
+    from Charles. A mark with no time counts, as it can't be told apart. The format is Claude Code's own, so this
+    only ever rules a turn out."""
+    for line in _user_lines(reversed(_tail(path))):
+        mark = _turn_mark(line)
+        if mark == "stopped" and before is not None:
+            when = _when(line)
+            if when is not None and when >= before:
+                continue
+        if mark is not None:
+            return mark == "stopped"
+    return False

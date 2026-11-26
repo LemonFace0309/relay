@@ -83,6 +83,68 @@ def _end(family: Optional[dict]) -> bool:
     return _alive(family) == {}
 
 
+def server_args(spawn: str, settings: Path, prefix: str) -> list:
+    """claude's arguments for a Remote Control server: chats spawned as `spawn`, in bypass with the settings file,
+    named after the prefix, and no empty chat made at its start."""
+    return ["remote-control", "--spawn", spawn, "--permission-mode", "bypassPermissions", "--settings", str(settings),
+            "--remote-control-session-name-prefix", prefix, "--no-create-session-in-dir"]
+
+
+def serving(screen: str) -> Optional[str]:
+    """The environment's link, when the server's screen says it serves: Ready (with --no-create-session-in-dir) or
+    Connected, with the link. The screen as it is now: the server redraws its state in place."""
+    url = URL.search(screen)
+    return url.group(0) if url and ("Ready \u00b7 " in screen or "Connected \u00b7 " in screen) else None
+
+
+def family_of(tmux: HostTmux, window: str, binary: Optional[str]) -> Optional[dict]:
+    """The program running in the window and every program under it that runs the claude binary (the chats a server
+    started), as {pid: start time}. Without the binary, only the window's own program. None when the mini's programs
+    can't be listed, after a few tries."""
+    root = tmux.pane_pid(window)
+    for attempt in range(3):
+        try:
+            listed = processes.listing()
+            break
+        except processes.Unlisted as error:
+            if attempt == 2:
+                log.warning("couldn't list the server for %s's chats: %s", window, error)
+                return None
+            time.sleep(0.2)
+    children = {}
+    for found in listed:
+        children.setdefault(found.parent, []).append(found)
+    family = {found.pid: found.started for found in listed if found.pid == root}
+    below = [root] if family else []
+    while below:
+        for found in children.get(below.pop(), ()):
+            below.append(found.pid)
+            if binary and binary in found.args:
+                family[found.pid] = found.started
+    return family
+
+
+def wait_out(tmux: HostTmux, window: str, deadline: float, family: dict, label: str, grace: float) -> bool:
+    """Wait until the deadline (time.monotonic) for an interrupted server and the chats it started to end. Past it,
+    what's left is ended: the window's program on SIGTERM, then SIGKILL, and the rest of them likewise. The window is
+    closed once they're gone. False if any of them wouldn't end. `label` and `grace` name the server and its wait in
+    the warning."""
+    gone = lambda: tmux.pane_dead(window) and _alive(family) == {}
+    if tmux.window(window) is None:
+        return True
+    while not gone() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    if not gone():
+        log.warning("the server for %s and its chats hadn't stopped after %.0f seconds, so Relay ends them",
+                    label, grace)
+        if not tmux.pane_dead(window) and not tmux.stop(window, timeout=END_WAIT):
+            return False
+        if not _end(family):
+            return False
+    tmux.kill_window(window)
+    return True
+
+
 def _under(pid: int, ancestor: Optional[int], parents: dict) -> bool:
     """Whether the process runs under the ancestor, within six generations."""
     for _ in range(6):
@@ -114,10 +176,7 @@ class Servers:
 
     def argv(self, folder: dict, plan_id: str) -> list:
         plan_dir = Path(self.plans.require(plan_id)["config"])
-        args = ["remote-control", "--spawn", folder["spawn"], "--permission-mode", "bypassPermissions",
-                "--settings", str(self.cfg.rc_settings), "--remote-control-session-name-prefix", folder["name"],
-                "--no-create-session-in-dir"]
-        return claude_command(self.cfg, plan_dir, args)
+        return claude_command(self.cfg, plan_dir, server_args(folder["spawn"], self.cfg.rc_settings, folder["name"]))
 
     def states(self) -> list:
         return [self._state(folder) for folder in self.folders.rows()]
@@ -217,19 +276,10 @@ class Servers:
             return [servers[window] or window for window in stuck]
 
     def _finish(self, window: str, name: Optional[str], deadline: float, family: dict) -> bool:
-        """Wait for the interrupted server and its chats to end, close its window and forget its folder's."""
-        gone = lambda: self.tmux.pane_dead(window) and _alive(family) == {}
-        if self.tmux.window(window) is not None:
-            while not gone() and time.monotonic() < deadline:
-                time.sleep(0.1)
-            if not gone():
-                log.warning("the server for %s and its chats hadn't stopped after %.0f seconds, so Relay ends them",
-                            name or window, self.stop_grace)
-                if not self.tmux.pane_dead(window) and not self.tmux.stop(window, timeout=END_WAIT):
-                    return False
-                if not _end(family):
-                    return False
-            self.tmux.kill_window(window)
+        """Wait for the interrupted server and its chats to end (wait_out), close its window and forget its
+        folder's."""
+        if not wait_out(self.tmux, window, deadline, family, name or window, self.stop_grace):
+            return False
         if name is not None:
             self.db.set_setting(DOWN + name, None)  # stopped by hand, not lost
             if self._records.pop(name, None) is not None:
@@ -237,33 +287,12 @@ class Servers:
         return True
 
     def _family(self, window: str) -> Optional[dict]:
-        """The server running in the window and every program under it that runs Claude Code (the chats it
-        started), as {pid: start time}. None when the mini's programs can't be listed, after a few tries."""
-        root = self.tmux.pane_pid(window)
+        """The server running in the window and the chats it started (family_of), known by the pinned binary."""
         try:
             binary = self.cfg.claude()
         except Exception:  # without the binary's name, only the server itself is known
             binary = None
-        for attempt in range(3):
-            try:
-                listed = processes.listing()
-                break
-            except processes.Unlisted as error:
-                if attempt == 2:
-                    log.warning("couldn't list the server for %s's chats: %s", window, error)
-                    return None
-                time.sleep(0.2)
-        children = {}
-        for found in listed:
-            children.setdefault(found.parent, []).append(found)
-        family = {found.pid: found.started for found in listed if found.pid == root}
-        below = [root] if family else []
-        while below:
-            for found in children.get(below.pop(), ()):
-                below.append(found.pid)
-                if binary and binary in found.args:
-                    family[found.pid] = found.started
-        return family
+        return family_of(self.tmux, window, binary)
 
     def check(self, now: Optional[float] = None) -> list:
         """Read each server's screen and move on whatever has changed. The folders whose state changed. Skipped while
@@ -356,14 +385,14 @@ class Servers:
             self._refusals.add(folder["name"])
             log.warning("the server for %s refused a chat: its settings file changed after it started",
                         folder["name"])
-        url = URL.search(screen)
+        url = serving(screen)
         taken_over, record["taken_over"] = record["taken_over"], False
-        if ("Ready · " in screen or "Connected · " in screen) and url:
+        if url:
             if record["state"] != "serving":
                 # One taken over serving has served since about when it started, under the host before.
                 record["served_since"] = record["started"] if taken_over and record["started"] else now
                 self._up(folder["name"], record)
-            self._set(folder, record, "serving", url.group(0), "", now, changed)
+            self._set(folder, record, "serving", url, "", now, changed)
         elif ENABLE_PROMPT in screen and not record["answered"]:
             record["answered"] = True
             self.tmux.send_keys(window, "y", "Enter")

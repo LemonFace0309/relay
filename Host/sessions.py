@@ -16,9 +16,7 @@ you're asked rather than the prompt sent again.
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import datetime
 import fcntl
-import json
 import logging
 import os
 from pathlib import Path
@@ -36,11 +34,12 @@ from Host import HostError, history, processes
 from Host.config import HostConfig
 from Host.db import HostDB, LIVE_STATES, MID_TURN, rest_state, session_object, set_state
 from Host.folders import Folders
-from Host.ingest import close_request, normalize, open_requests, strip_wrapper
+from Host.ingest import close_request, open_requests
 from Host.overlay import write_overlay, write_rc_settings
 from Host.plans import Plans, claude_command
 from Host.screen import prompt_up
 from Host.tmux import HostTmux
+from Host.transcripts import REMOTE_ACTIVE, remote_said, transcript_has, turn_stopped
 
 log = logging.getLogger("relay.host")
 
@@ -52,7 +51,6 @@ CONFIRM_SECONDS = 20.0   # how long a pasted prompt waits for UserPromptSubmit b
 HELD_RETRY_SECONDS = 30.0  # how often a message to a conversation open elsewhere checks again
 PROMPT_LIMIT = 500_000
 TERMINAL_LINES = 200
-TRANSCRIPT_TAIL = 4 * 1024 * 1024
 IDLE_CLOSE_SECONDS = 3 * 86400  # a chat window with no prompt or reply for this long is closed
 REVIVE_SECONDS = 24 * 3600      # a Remote Control chat active this recently comes back when its program ends
 REVIVE_AGAIN_SECONDS = 5 * 60   # one that ends again this soon after coming back waits for Resume, so it can't loop
@@ -62,17 +60,12 @@ HELD = "This conversation is open in another program on the mini. Close it there
 UNLISTED = -1  # holder() when the mini's programs can't be listed: not a pid, but held all the same
 RC_WAIT = 60.0  # how long a chat window has to show Remote Control active before it's stopped as unreachable
 DIALOG_HOLD = 120.0  # how long after a chat window starts a continue message waits for Claude's prompt
-REMOTE_ACTIVE = "/remote-control is active"  # what Claude Code 2.1.330 says once a chat's Remote Control is on
 # Questions Claude Code can ask in a resumed window, each known by its title and the options it draws below it. They
 # take any key: Relay's Enter would answer one.
 QUESTIONS = {"Resume this conversation?": ("Resume", "Start a new conversation")}
 ENABLE_ASK = "Enable Remote Control? (y/n)"  # asked once per account, at the bottom of the screen
 CONTINUE = ("Continue from where the previous turn stopped. Read the saved conversation and existing tool results "
             "before repeating any action.")
-STOPPED_MARK = "[Request interrupted by user"  # how Claude Code 2.1.330 marks a turn stopped by hand, in its transcript
-# A user line that doesn't start a turn: one Claude Code wraps in a tag of its own (it skips the same ones), or a note
-# of its own in brackets, such as "[This turn ended before it finished.]".
-NOT_ASKED = re.compile(r"\s*(?:<[a-z][\w-]*[\s>]|\[[^\]\n]*\]\s*\Z)")
 
 
 class _HostLock:
@@ -135,76 +128,6 @@ def _folder_of(path: Optional[str], folders: list) -> Optional[Path]:
     return max((f for f in folders if path == f or f in path.parents), key=lambda f: len(f.parts), default=None)
 
 
-def _text_of(content) -> str:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "".join(str(b.get("text") or "") for b in content if isinstance(b, dict) and b.get("type") == "text")
-    return ""
-
-
-def _tail(path: Optional[str]) -> list:
-    """The transcript's last lines, as many as fit in TRANSCRIPT_TAIL; the first may be cut short."""
-    if not path:
-        return []
-    try:
-        with open(path, "rb") as stream:
-            stream.seek(0, os.SEEK_END)
-            size = stream.tell()
-            stream.seek(max(0, size - TRANSCRIPT_TAIL))
-            return stream.read().decode("utf-8", "replace").splitlines()
-    except OSError:
-        return []
-
-
-def _user_lines(lines) -> Iterator[dict]:
-    for raw in lines:
-        try:
-            line = json.loads(raw)
-        except ValueError:
-            continue
-        if isinstance(line, dict) and line.get("type") == "user" and isinstance(line.get("message"), dict):
-            yield line
-
-
-def transcript_has(path: Optional[str], text: str) -> bool:
-    """Whether the conversation's transcript holds this prompt as a user message. Claude Code calls the format
-    internal, so this reads only `type` and `message.content`."""
-    target = normalize(text)
-    return any(normalize(strip_wrapper(_text_of(line["message"].get("content")))) == target
-               for line in _user_lines(_tail(path)))
-
-
-def _turn_mark(line: dict) -> Optional[str]:
-    """What a user line in a transcript says of its turn: "stopped" for Claude Code's mark of a turn stopped by hand,
-    "asked" for something you asked, which starts a turn, and None for the rest: tool results, Claude Code's own
-    notes, and what commands printed."""
-    if line.get("isMeta") or line.get("isCompactSummary"):
-        return None
-    content = line["message"].get("content")
-    blocks = ([{"type": "text", "text": content}] if isinstance(content, str)
-              else [b for b in content if isinstance(b, dict)] if isinstance(content, list) else [])
-    texts = [_text_of(b.get("content")) if b.get("type") == "tool_result" else str(b.get("text") or "")
-             for b in blocks if b.get("type") in ("text", "tool_result")]
-    if any(text.lstrip().startswith(STOPPED_MARK) for text in texts):
-        return "stopped"
-    if any(b.get("type") == "tool_result" for b in blocks):
-        return None
-    if any(b.get("type") in ("image", "document") for b in blocks):
-        return "asked"
-    text = strip_wrapper("".join(str(b.get("text") or "") for b in blocks if b.get("type") == "text"))
-    return "asked" if text.strip() and not NOT_ASKED.match(text) else None
-
-
-def _when(line: dict) -> Optional[float]:
-    """When Claude Code wrote the transcript line, from its own timestamp."""
-    value = line.get("timestamp")
-    try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp() if isinstance(value, str) else None
-    except ValueError:
-        return None
-
-
 def _asking(screen: str) -> Optional[str]:
     """The question Claude Code is asking on the screen, if it's one Relay knows: by its title with its own options
     on lines below it, or the Enable prompt waiting on the bottom line. A reply that only quotes a title isn't one."""
@@ -221,39 +144,6 @@ def _asking(screen: str) -> Optional[str]:
 def _option(text: str, label: str) -> bool:
     """Whether the line is a question's option with this label: "❯ 1. Resume", "2. Start a new conversation"."""
     return bool(re.match(r"(?:[\u276f\u203a>]\s*)?(?:\d+\.\s*)?" + re.escape(label) + r"(?:\s|$)", text))
-
-
-def remote_said(path: Optional[str], since: float) -> list:
-    """What Claude Code recorded of the chat's Remote Control at or after `since`, oldest first. Claude Code 2.1.330
-    writes a bridge_status line to the transcript each time a run with --remote-control connects ("/remote-control is
-    active · …"), and a resumed transcript keeps the lines of the runs before."""
-    said = []
-    for raw in _tail(path):
-        try:
-            line = json.loads(raw)
-        except ValueError:
-            continue
-        if (isinstance(line, dict) and line.get("type") == "system" and line.get("subtype") == "bridge_status"
-                and isinstance(line.get("content"), str) and (_when(line) or 0) >= since):
-            said.append(line["content"])
-    return said
-
-
-def turn_stopped(path: Optional[str], before: Optional[float] = None) -> bool:
-    """Whether the transcript's last turn was stopped by hand: the last user line that either asks something or is
-    Claude Code's stop mark is the mark. With `before`, the moment Relay began stopping the chat's program itself,
-    only a mark made before then counts: one made later came from that stop or the program started after it, not
-    from Charles. A mark with no time counts, as it can't be told apart. The format is Claude Code's own, so this
-    only ever rules a turn out."""
-    for line in _user_lines(reversed(_tail(path))):
-        mark = _turn_mark(line)
-        if mark == "stopped" and before is not None:
-            when = _when(line)
-            if when is not None and when >= before:
-                continue
-        if mark is not None:
-            return mark == "stopped"
-    return False
 
 
 class Sessions:

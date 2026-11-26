@@ -34,9 +34,10 @@ from Host.config import HostConfig
 from Host.db import HostDB, LIVE_STATES, rest_state, set_state, update_session
 from Host.ingest import exhausted, number
 from Host.overlay import write_rc_settings
-from Host.plans import Plans, expires_at
+from Host.plans import Plans
 from Host.servers import Servers
-from Host.sessions import CONTINUE, Sessions, exclusive, turn_stopped
+from Host.sessions import CONTINUE, Sessions, exclusive
+from Host.transcripts import turn_stopped
 
 log = logging.getLogger("relay.host")
 
@@ -85,17 +86,15 @@ class Transfer:
     # The transfer
 
     def _require_room(self, plan_id: str) -> None:
-        """Refuse a plan the sessions couldn't carry on under, before anything stops: one signed out, one whose
-        sign-in has expired (Claude Code can still say it's logged in), or one with no room. A plan cooling after a
-        move to it failed takes one: that's Charles's call."""
+        """Refuse a plan the sessions couldn't carry on under (Plans.no_room), before anything stops: one signed out,
+        one whose sign-in has expired, or one with no room."""
         row = self.plans.require(plan_id)
-        status = self.plans.status(row)
-        if status == "signed_out":
+        why = self.plans.no_room(row)
+        if why == "signed_out":
             raise HostError(f"{self._label(plan_id)} is signed out.", 409)
-        expires = expires_at((row.get("auth") or {}).get("loginExpiresAt"))
-        if expires is not None and expires <= time.time():
+        if why == "expired":
             raise HostError(f"{self._label(plan_id)}'s sign-in expired. Sign in again first.", 409)
-        if status == "limited":
+        if why == "limited":
             until = self._room_at(row)
             when = f"until {clock(until)}" if until else "right now"
             raise HostError(f"{self._label(plan_id)} has no room {when}.", 409)

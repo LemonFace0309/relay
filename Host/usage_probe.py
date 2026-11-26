@@ -134,9 +134,8 @@ class UsageProbe:
         return read
 
     def _read(self, row: dict, now: float) -> Optional[dict]:
-        """The plan's usage from its window's panel, or None. A window that isn't at Claude's prompt, as one held on
-        a question or one that drew nothing, gets no key: the reading fails, and FAILURE_LIMIT of them start it
-        anew."""
+        """The plan's usage from its window's panel (ask), or None. A window that fails FAILURE_LIMIT readings in a
+        row is started anew."""
         name = f"usage-{row['id']}"
         plan_dir = Path(row["config"])
         if not self.tmux.alive(name):
@@ -145,9 +144,15 @@ class UsageProbe:
             self.tmux.open(name, claude_command(self.cfg, plan_dir, ["--settings", SETTINGS]), self.cfg.check_root)
             if self._wait(lambda: self._prompt(name), self.start_wait):
                 time.sleep(self.settle)
+        return self.ask(name, now)
+
+    def ask(self, name: str, now: float) -> Optional[dict]:
+        """The usage `/usage` shows in the window's idle claude, or None. A window that isn't at Claude's prompt, as
+        one held on a question or one that drew nothing, gets no key, and a panel that hasn't shown the numbers it
+        fetched within panel_wait isn't a reading."""
         before = self._prompt(name)
         if before is None:
-            log.info("usage: plan %s's window isn't at Claude's prompt, so nothing was typed in it", row["id"])
+            log.info("usage: %s isn't at Claude's prompt, so nothing was typed in it", name)
             return None
         self.tmux.send_keys(name, "C-u", "/usage")  # C-u first: a draft left behind would make it /usage/usage
         self.tmux.send_keys(name, "Enter")
