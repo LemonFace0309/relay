@@ -320,8 +320,9 @@ class Sessions:
             args += ["--settings", str(self.cfg.overlay)]
             if not self.cfg.overlay.exists():
                 write_overlay(self.cfg)
-        # The model it last ran with, and a Remote Control chat's effort, so it comes back as they were chosen.
-        if row.get("model"):
+        # The model is chosen for a new conversation: a resumed one keeps the model Claude Code saved with it, which
+        # --model would override. Effort isn't kept, so a Remote Control chat gets the one it last ran with.
+        if not resume and row.get("model"):
             args += ["--model", row["model"]]
         if remote and row.get("effort"):
             args += ["--effort", row["effort"]]

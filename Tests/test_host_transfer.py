@@ -469,11 +469,12 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(len(host_fakes.calls(self.cfg, "rc-stop")), 1)
         self.wait_served("a")
         self.assertEqual(self.server_starts(), [str(self.cfg.plan_dir("a"))] * 2)
-        # The recent chat carries on in a window of its own, with the model and effort it ran with.
+        # The recent chat carries on in a window of its own, with the effort it ran with (Claude Code doesn't keep
+        # that) and the model Claude Code saved with it (it does).
         (launch,) = self.launches("recent", 1)
         self.assertEqual(launch["argv"], ["--resume", "recent", "--remote-control", "--permission-mode",
                                           "bypassPermissions", "--settings", str(self.cfg.rc_settings),
-                                          "--model", "claude-opus-5-5", "--effort", "high"])
+                                          "--effort", "high"])
         self.assertEqual(launch["env"]["CLAUDE_CONFIG_DIR"], str(self.cfg.plan_dir("a")))
         self.assertEqual([c["env"]["CLAUDE_CONFIG_DIR"] for c in self.launches(own, 2)],
                          [str(self.cfg.plan_dir("a"))] * 2)

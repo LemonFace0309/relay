@@ -228,14 +228,16 @@ class SessionsTests(unittest.TestCase):
         self.assertTrue(host_fakes.calls(self.cfg, "escape"))
 
     def test_a_parked_session_starts_before_its_prompt(self):
-        sid = self.sessions.create(self.project)
+        sid = self.sessions.create(self.project, model="opus")
         self.wait_state(sid, "idle")
         self.assertTrue(self.sessions.stop(sid))
         self.assertEqual(self.state(sid), "parked")
         self.sessions.queue_prompt(sid, "p1", "wake up")
         self.wait_prompt("p1", "delivered")
-        launches = [c["argv"][:2] for c in host_fakes.calls(self.cfg, "session")]
-        self.assertEqual(launches, [["--session-id", sid], ["--resume", sid]])
+        launches = [c["argv"] for c in host_fakes.calls(self.cfg, "session")]
+        self.assertEqual([argv[:2] for argv in launches], [["--session-id", sid], ["--resume", sid]])
+        # The model is chosen for a new conversation; a resumed one keeps the model Claude Code saved with it.
+        self.assertEqual(["--model" in argv for argv in launches], [True, False])
         states = self.states(sid)
         parked = states.index("parked")
         self.assertEqual(states[parked:parked + 4], ["parked", "starting", "idle", "running"])
@@ -391,8 +393,8 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(self.sessions.revive(), ["fresh"])
         first, second = self.launches("fresh", 2)
         self.assertEqual(second["argv"], ["--resume", "fresh", "--remote-control", "--permission-mode",
-                                          "bypassPermissions", "--settings", str(self.cfg.rc_settings),
-                                          "--model", "claude-fake-1"])  # the model its SessionStart reported
+                                          "bypassPermissions", "--settings", str(self.cfg.rc_settings)])
+        # Not the model its SessionStart reported: a resumed conversation keeps the one Claude Code saved with it.
         self.assertEqual(second["env"]["CLAUDE_CONFIG_DIR"], str(self.cfg.plan_dir("a")))
         self.wait_state("fresh", "idle")
         self.assertEqual(self.db.get("sessions", "fresh")["remote"], "window")
@@ -430,11 +432,12 @@ class SessionsTests(unittest.TestCase):
         for sid in ("restored", "in-app"):
             with self.subTest(sid=sid):
                 self.assertEqual((self.state(sid), self.launches(sid)), ("idle", []))
-        # Each carries on in a window of its own, with the model and effort it ran with.
+        # Each carries on in a window of its own, with the effort it ran with, and on the model Claude Code saved with
+        # it, which a resumed conversation keeps unless --model says otherwise.
         (chosen,) = self.launches("chosen", 1)
         self.assertEqual(chosen["argv"], ["--resume", "chosen", "--remote-control", "--permission-mode",
                                           "bypassPermissions", "--settings", str(self.cfg.rc_settings),
-                                          "--model", "claude-opus-5-5", "--effort", "high"])
+                                          "--effort", "high"])
         (busy,) = self.launches("busy", 1)
         self.assertEqual(Path(busy["cwd"]).resolve(), worktree.resolve())
         # The one cut off mid-turn carries on, as after a move, and the other is sent nothing.
