@@ -71,8 +71,8 @@ Relay Host (`Host/api.py`) serves this API and Relay for Mac (`Sources/RelayHost
 | `folder.state` | `{"folder": Folder}`, the folder as it is now, whenever its server's state, link or detail changes |
 | `plan.usage` | `{"plan": "a", "usage": {…as in Plan…}}` |
 | `plan.status` | `{"plan": Plan}` |
-| `transfer` | `{"id": "…", "target": "b", "phase": "started", "reason": "button"}`; `phase` is `started`, `done` or `failed`, and `reason` is always `button` |
-| `notice` | `{"text": "Moved to Plan B · A resets 3:40 PM", "level": "info"}`; `level` is `info` or `warn` |
+| `transfer` | `{"id": "…", "target": "b", "phase": "started", "reason": "button"}`; `phase` is `started`, `done` or `failed`. `reason` is `button` for a move, or `update` when everything restarts on the current plan (the `target`) so that a new Claude Code release takes over |
+| `notice` | `{"text": "Moved to Plan B · A resets 3:40 PM", "level": "info"}`, or "Restarted Claude Code on Plan A" after a restart for an update; `level` is `info` or `warn` |
 
 The `summary` in `tool.started` comes from the tool's input:
 - `Bash`: `command`, first line, at most 120 characters.

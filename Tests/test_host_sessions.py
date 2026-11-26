@@ -26,6 +26,14 @@ ALLOWED_ENV = set(ENV_KEEP) | {"TERM", "DISABLE_AUTOUPDATER", "CLAUDE_CONFIG_DIR
                                "__CF_USER_TEXT_ENCODING", "SDKROOT", "CPATH", "LIBRARY_PATH", "MANPATH", "LC_CTYPE"}
 
 
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
 @unittest.skipIf(shutil.which("tmux") is None, "tmux not installed")
 class SessionsTests(unittest.TestCase):
     def setUp(self):
@@ -65,6 +73,34 @@ class SessionsTests(unittest.TestCase):
     def states(self, sid):
         return [e["data"]["state"] for e in self.db.events_after(0, 10000)
                 if e["session"] == sid and e["type"] == "session.state"]
+
+    def launches(self, sid, count=None):
+        """The fake's launch lines for a session, waiting until there are `count` of them."""
+        found = lambda: [c for c in host_fakes.calls(self.cfg, "session") if c["session"] == sid]
+        if count is not None:
+            host_fakes.wait_until(lambda: len(found()) >= count, message=f"{sid} wasn't started {count} times")
+        return found()
+
+    def remote_chat(self, sid, state="idle", age=0.0, **fields):
+        """A chat the project's Remote Control server started, its transcript on disk, last active `age` seconds ago."""
+        transcript = self.cfg.plan_dir("a") / "projects" / "fake-project" / f"{sid}.jsonl"
+        transcript.parent.mkdir(parents=True, exist_ok=True)
+        transcript.touch()
+        t = time.time() - age
+        self.db.upsert("sessions", dict({"id": sid, "plan": "a", "cwd": str(self.project), "state": state,
+                                         "created": t, "updated": t, "transcript": str(transcript),
+                                         "remote": "server"}, **fields))
+
+    def window_chat(self, sid):
+        """A Remote Control chat back in a window of its own, as a move or Resume brings one, once it's idle. Its
+        program's pid."""
+        self.remote_chat(sid, state="parked")
+        self.sessions.resume(sid)
+        self.wait_state(sid, "idle")
+        return self.db.get("sessions", sid)["pid"]
+
+    def last_active(self, sid, seconds_ago):
+        self.db.upsert("sessions", {"id": sid, "updated": time.time() - seconds_ago})
 
     def test_create_runs_claude_under_the_plans_config_dir(self):
         sid = self.sessions.create(self.project, model="opus", permission_mode="acceptEdits")
@@ -211,13 +247,7 @@ class SessionsTests(unittest.TestCase):
     def test_a_chat_a_server_runs_is_left_to_its_hooks(self):
         # Its program runs inside the Remote Control server, out of Relay's sight, so its hooks say whether it runs:
         # reaping leaves it alone, and Resume refuses it.
-        transcript = self.cfg.plan_dir("a") / "projects" / "fake-project" / "chat-1.jsonl"
-        transcript.parent.mkdir(parents=True, exist_ok=True)
-        transcript.touch()
-        now = time.time()
-        self.db.upsert("sessions", {"id": "chat-1", "plan": "a", "cwd": str(self.project), "state": "running",
-                                    "created": now, "updated": now, "transcript": str(transcript),
-                                    "remote": "server"})
+        self.remote_chat("chat-1", state="running")
         self.assertEqual(self.sessions.reap(), [])
         self.assertEqual(self.state("chat-1"), "running")
         with self.assertRaises(HostError) as refused:
@@ -236,6 +266,82 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual((row["remote"], row["plan"]), ("window", "a"))
         self.wait_state("chat-1", "idle")  # its hooks come through the Remote Control settings
         self.assertIn("/remote-control is active", self.tmux.capture("chat-1"))
+
+    def test_close_idle_closes_only_windows_idle_three_days(self):
+        pids = {sid: self.window_chat(sid) for sid in ("quiet", "recent", "busy")}
+        set_state(self.db, "busy", "running")  # a turn under way, its reply not in yet
+        self.remote_chat("served")  # its server runs it, so it ends with the server, never on its own
+        own = self.sessions.create(self.project)  # Relay's own session
+        self.wait_state(own, "idle")
+        for sid, days in (("quiet", 3.1), ("recent", 2.9), ("busy", 4), ("served", 4), (own, 4)):
+            self.last_active(sid, days * 86400)
+        self.assertEqual(self.sessions.close_idle(), ["quiet"])
+        self.assertEqual(self.state("quiet"), "parked")
+        self.assertFalse(alive(pids["quiet"]))
+        self.assertIsNone(self.tmux.window("quiet"))  # its window is closed
+        self.assertEqual([self.state(sid) for sid in ("recent", "busy", "served", own)],
+                         ["idle", "running", "idle", "idle"])
+        self.assertTrue(all(self.tmux.alive(sid) for sid in ("recent", "busy", own)))
+        self.last_active("quiet", 4 * 86400)
+        self.assertEqual(self.sessions.close_idle(), [])  # once parked, it's left alone
+        # The conversation stays on disk, and Resume brings it back in Remote Control.
+        self.sessions.resume("quiet")
+        self.assertEqual(self.launches("quiet", 2)[-1]["argv"][:3], ["--resume", "quiet", "--remote-control"])
+
+    def test_revive_brings_back_only_chats_from_the_last_day(self):   # Review Focus 5
+        pids = {sid: self.window_chat(sid) for sid in ("fresh", "aged", "kept", "ended")}
+        for sid, hours in (("fresh", 2), ("aged", 30), ("kept", 2)):
+            self.last_active(sid, hours * 3600)
+        self.assertTrue(self.sessions.stop("ended"))  # ended a minute before the restart, as /exit does
+        # The host restarts: two windows went with it, and one outlived it.
+        for sid in ("fresh", "aged", "ended"):
+            self.tmux.kill_window(sid)
+        host_fakes.wait_until(lambda: not alive(pids["fresh"]) and not alive(pids["aged"]))
+        self.assertEqual(self.sessions.revive(), ["fresh"])
+        first, second = self.launches("fresh", 2)
+        self.assertEqual(second["argv"], ["--resume", "fresh", "--remote-control", "--permission-mode",
+                                          "bypassPermissions", "--settings", str(self.cfg.rc_settings),
+                                          "--model", "claude-fake-1"])  # the model its SessionStart reported
+        self.assertEqual(second["env"]["CLAUDE_CONFIG_DIR"], str(self.cfg.plan_dir("a")))
+        self.wait_state("fresh", "idle")
+        self.assertEqual(self.db.get("sessions", "fresh")["remote"], "window")
+        # The one from 30 hours ago stays on disk, parked by the reaper; the one that outlived the host runs on.
+        self.assertEqual(self.sessions.reap(), ["aged"])
+        self.assertEqual(self.state("aged"), "parked")
+        self.assertEqual([len(self.launches(sid)) for sid in ("aged", "kept", "ended")], [1, 1, 1])
+        self.assertEqual(self.state("ended"), "parked")
+        self.assertTrue(alive(pids["kept"]))
+        self.assertEqual(self.sessions.revive(), [])
+
+    def test_revive_brings_back_a_servers_chats_once_that_server_has_ended(self):
+        # A server's chats are known only by their hooks, and a server that went down with the mini sent none, so
+        # revive is told which folders' servers had to be started again.
+        worktree = self.project / ".claude" / "worktrees" / "feature"
+        worktree.mkdir(parents=True)
+        self.remote_chat("chosen", age=2 * 3600, model="claude-opus-5-5", effort="high")
+        self.remote_chat("busy", state="running", age=3600, cwd=str(worktree))
+        self.remote_chat("old", age=30 * 3600)
+        other = self.cfg.test_tmp / "projects" / "relay"
+        other.mkdir()
+        self.assertEqual(self.sessions.revive(), [])  # the server outlived the host: its chats still run in it
+        self.assertEqual(self.sessions.revive(restarted=[str(other)]), [])  # another folder's server
+        self.assertEqual(host_fakes.calls(self.cfg, "session"), [])
+        self.assertEqual(sorted(self.sessions.revive(restarted=[str(self.project)])), ["busy", "chosen"])
+        # Each carries on in a window of its own, with the model and effort it ran with.
+        (chosen,) = self.launches("chosen", 1)
+        self.assertEqual(chosen["argv"], ["--resume", "chosen", "--remote-control", "--permission-mode",
+                                          "bypassPermissions", "--settings", str(self.cfg.rc_settings),
+                                          "--model", "claude-opus-5-5", "--effort", "high"])
+        (busy,) = self.launches("busy", 1)
+        self.assertEqual(Path(busy["cwd"]).resolve(), worktree.resolve())
+        self.wait(lambda: self.state("chosen") == "idle" and self.state("busy") == "idle",
+                  "the chats never came back")
+        self.assertEqual(self.db.rows("prompts"), [])  # nothing is sent on its own, even after a cut-off turn
+        # The old one ended with its server: it stays on disk, and Resume brings it back by hand.
+        self.assertEqual(self.state("old"), "parked")
+        self.assertEqual(self.launches("old"), [])
+        self.sessions.resume("old")
+        self.assertEqual(self.launches("old", 1)[0]["argv"][:3], ["--resume", "old", "--remote-control"])
 
 
 if __name__ == "__main__":

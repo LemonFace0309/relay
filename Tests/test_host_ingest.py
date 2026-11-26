@@ -93,6 +93,7 @@ class IngestTests(unittest.TestCase):
         self.assertEqual(self.states(C2), ["idle", "running", "idle", "running", "idle", "running", "idle", "parked"])
         session = self.db.get("sessions", C2)
         self.assertEqual(session["model"], "claude-haiku-5-5")
+        self.assertEqual(session["effort"], "medium")  # Stop and the status line report {"level": "medium"}
         self.assertTrue(session["transcript"].endswith(C2 + ".jsonl"))
         self.assertEqual(session["title"], "Relay-c2-allow.txt touch")  # Claude Code's own name for it
         self.assertEqual(session["permission_mode"], "default")
@@ -209,6 +210,18 @@ class IngestTests(unittest.TestCase):
         self.ingest.poll()
         self.assertEqual(self.events(C2, ("session.state",))[-1]["data"], {"state": "error", "error": "rate_limit"})
         self.assertGreater(self.db.get("plans", "a")["usage"]["limitedUntil"], t)
+
+    def test_the_effort_a_turn_ran_at_is_kept(self):
+        # A Remote Control chat may run no status line, and its Stop says the effort as well.
+        t = 1795269000.0
+        self.spool([self.record("SessionStart", t, source="startup", model="claude-opus-5-5"),
+                    self.record("UserPromptSubmit", t + 1, prompt="work"),
+                    self.record("Stop", t + 2, effort={"level": "xhigh"}, last_assistant_message="Done")])
+        self.ingest.poll()
+        self.assertEqual(self.db.get("sessions", C2)["effort"], "xhigh")
+        self.spool([self.record("Stop", t + 3, effort={"level": "extreme"})])  # not a level --effort takes
+        self.ingest.poll()
+        self.assertEqual(self.db.get("sessions", C2)["effort"], "xhigh")
 
     def test_notifications_relay_already_shows_are_not_notices(self):
         # Claude Code tells the terminal it needs permission or is waiting; the request and the idle state say so.

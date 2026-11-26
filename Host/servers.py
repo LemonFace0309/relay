@@ -55,6 +55,13 @@ class Servers:
     def states(self) -> list:
         return [self._state(folder) for folder in self.folders.rows()]
 
+    def restarted(self) -> list:
+        """The paths of the folders whose server this process had to start, as none was running: the server before it
+        ended, and the chats it ran ended with it. A server this process took over still runs its chats."""
+        with self.lock:
+            return [folder["path"] for folder in self.folders.rows()
+                    if self._records.get(folder["name"], {}).get("restarted")]
+
     def start_all(self, plan_id: str) -> None:
         """Serve every folder under the plan. A server already running in its window is kept: one from before the
         host restarted, or one a move from the command line started."""
@@ -131,13 +138,15 @@ class Servers:
         name = folder["name"]
         window = self.window(name)
         record = self._records.setdefault(name, {"failures": 0, "next": None, "served_since": None,
-                                                 "answered": False, "waiting": None, "state": None, "url": None, "detail": ""})
+                                                 "answered": False, "waiting": None, "state": None, "url": None,
+                                                 "detail": "", "restarted": False})
         if not Path(folder["path"]).is_dir():
             record.update(next=None)
             self._set(folder, record, "error", "", f"Folder not found: {folder['path']}", now, changed)
         elif self.tmux.alive(window):
             self._set(folder, record, "starting", "", "", now, changed)
         else:
+            record["restarted"] = True
             try:
                 self.plans.trust(Path(self.plans.require(self.plan_id)["config"]), folder["path"])
                 self.tmux.open(window, self.argv(folder, self.plan_id), Path(folder["path"]))

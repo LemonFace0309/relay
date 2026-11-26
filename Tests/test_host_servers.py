@@ -269,11 +269,13 @@ class ServersTests(unittest.TestCase):
 
     def test_a_running_server_is_adopted_when_the_host_restarts(self):
         self.servers.start_all("a")
+        self.assertEqual(self.servers.restarted(), [str(self.path)])  # none was running
         self.wait(lambda: self.state("pathlete") == "serving")
         again = Servers(self.db, self.cfg, self.tmux, self.plans, self.folders)
         again.start_all("a")
         again.check()
         self.assertEqual(again.states()[0]["state"], "serving")
+        self.assertEqual(again.restarted(), [])  # the chats it runs run on
         self.assertEqual(len(host_fakes.calls(self.cfg, "rc-start")), 1)
 
 

@@ -29,6 +29,7 @@ LIMIT_FALLBACK = 300.0  # how long a plan counts as limited after a rate_limit f
 TITLE_CHARS = 60
 REQUEST_FALLBACK_AGE = 2.0  # a request file with no spool line yet is opened only once it's this old
 NOT_RUN = "No result: the tool didn't run."
+EFFORTS = ("low", "medium", "high", "xhigh", "max")  # the levels `claude --effort` takes
 
 
 def number(value) -> bool:
@@ -312,6 +313,9 @@ class Ingest:
 
     def _on_Stop(self, s, data, t, record, plan):
         self.db.add_event(s["id"], "message.assistant", {"text": str(data.get("last_assistant_message") or "")})
+        fields = self._effort(data)
+        if fields:
+            update_session(self.db, s["id"], **fields)
         if not self._stale(s, t):
             self._end_turn(s["id"])
             set_state(self.db, s["id"], "idle")
@@ -348,6 +352,7 @@ class Ingest:
             model = data.get("model")
             if isinstance(model, dict) and isinstance(model.get("id"), str) and model["id"]:
                 fields["model"] = model["id"]
+            fields.update(self._effort(data))
             if fields:
                 update_session(self.db, s["id"], **fields)
         limits = data.get("rate_limits")
@@ -379,6 +384,14 @@ class Ingest:
     def _mode(data) -> dict:
         mode = data.get("permission_mode")
         return {"permission_mode": mode} if isinstance(mode, str) and mode else {}
+
+    @staticmethod
+    def _effort(data) -> dict:
+        """The effort the turn ran at, which Stop and the status line report as {"level": "high"}: a moved or revived
+        chat is started with it again."""
+        effort = data.get("effort")
+        level = effort.get("level") if isinstance(effort, dict) else None
+        return {"effort": level} if level in EFFORTS else {}
 
     def _match_prompt(self, sid: str, text: str):
         target = normalize(text)

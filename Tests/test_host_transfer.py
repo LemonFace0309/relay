@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
+from Contracts.tmux_session import Tmux  # noqa: E402
 from Host import HostError, overlay  # noqa: E402
 from Host.db import HostDB, set_state  # noqa: E402
 from Host.folders import Folders  # noqa: E402
@@ -20,7 +21,7 @@ from Host.plans import Plans  # noqa: E402
 from Host.servers import Servers  # noqa: E402
 from Host.sessions import Sessions, exclusive  # noqa: E402
 from Host.tmux import HostTmux  # noqa: E402
-from Host.daemon import HostApp  # noqa: E402
+from Host.daemon import REFRESH_SECONDS, HostApp  # noqa: E402
 from Host.transfer import CONTINUE, Transfer, clock  # noqa: E402
 
 FUTURE = time.time() + 3 * 3600
@@ -32,6 +33,23 @@ def alive(pid):
     except ProcessLookupError:
         return False
     return True
+
+
+def spool_chat(cfg, sid, folder, t, *hooks, model=None):
+    """The hooks of a chat the folder's server started under plan a at t, as they reach the spool: its SessionStart,
+    then each (event, data) a second later."""
+    transcript = cfg.plan_dir("a") / "projects" / "fake-project" / f"{sid}.jsonl"
+    transcript.parent.mkdir(parents=True, exist_ok=True)
+    transcript.touch()
+    start = {"session_id": sid, "cwd": str(folder), "transcript_path": str(transcript), "source": "startup"}
+    if model:
+        start["model"] = model
+    records = [{"t": t, "event": "SessionStart", "data": start}]
+    records += [{"t": t + 1, "event": event, "data": dict(session_id=sid, hook_event_name=event, **data)}
+                for event, data in hooks]
+    with open(cfg.spool / f"{sid}.jsonl", "a") as stream:
+        for record in records:
+            stream.write(json.dumps(dict(record, relay=None, config=str(cfg.plan_dir("a")))) + "\n")
 
 
 @unittest.skipIf(shutil.which("tmux") is None, "tmux not installed")
@@ -103,20 +121,10 @@ class TransferTests(unittest.TestCase):
         """The plan folder of each server start, in order."""
         return [c["env"]["CLAUDE_CONFIG_DIR"] for c in host_fakes.calls(self.cfg, "rc-start")]
 
-    def adopt(self, sid, folder, t, *hooks):
+    def adopt(self, sid, folder, t, *hooks, model=None):
         """A chat the folder's server started at t, adopted from its SessionStart hook as ingest does, then the hook
         events it sent after that."""
-        transcript = self.cfg.plan_dir("a") / "projects" / "fake-project" / f"{sid}.jsonl"
-        transcript.parent.mkdir(parents=True, exist_ok=True)
-        transcript.touch()
-        records = [{"t": t, "event": "SessionStart", "data": {"session_id": sid, "cwd": str(folder),
-                                                               "transcript_path": str(transcript),
-                                                               "source": "startup"}}]
-        records += [{"t": t + 1, "event": event, "data": dict(session_id=sid, hook_event_name=event, **data)}
-                    for event, data in hooks]
-        with open(self.cfg.spool / f"{sid}.jsonl", "a") as stream:
-            for record in records:
-                stream.write(json.dumps(dict(record, relay=None, config=str(self.cfg.plan_dir("a")))) + "\n")
+        spool_chat(self.cfg, sid, folder, t, *hooks, model=model)
         self.ingest.poll()
         self.assertEqual(self.db.get("sessions", sid)["remote"], "server")
 
@@ -373,10 +381,54 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(self.db.get("sessions", "recent")["plan"], "b")
         self.assertEqual(self.server_starts(), [str(self.cfg.plan_dir(p)) for p in ("a", "b")])
 
+    def test_relaunch_restarts_servers_and_resumes_chats_on_the_same_plan(self):
+        folder = self.serve()
+        now = time.time()
+        self.adopt("recent", folder, now - 3600, ("Stop", {"effort": {"level": "high"}}), model="claude-opus-5-5")
+        self.adopt("old", folder, now - 2 * 86400)
+        own = self.sessions.create(self.project)
+        self.wait(lambda: self.state(own) == "idle", "the session never started")
+        with self.assertRaises(HostError) as refused:  # a move needs another plan
+            self.transfer.run("a")
+        self.assertEqual((str(refused.exception), refused.exception.status),
+                         ("Plan A is already the current plan.", 409))
+        with self.assertRaises(HostError) as refused:  # and a relaunch never moves anything
+            self.transfer.begin("b", relaunch=True)
+        self.assertEqual((str(refused.exception), refused.exception.status), ("Plan B isn't the current plan.", 409))
+        self.assertEqual(self.db.rows("transfers"), [])
+        # Nothing moves, so a plan without room doesn't hold it up: everything carries on where it was.
+        self.db.upsert("plans", {"id": "a", "usage": {"fiveHour": {"usedPercentage": 100.0, "resetsAt": FUTURE},
+                                                      "sevenDay": None, "observedAt": now}})
+        result = self.transfer.relaunch()
+        self.assertEqual((result["target"], result["phase"], result["failed"]), ("a", "done", []))
+        self.assertEqual(self.plans.current(), "a")
+        self.assertEqual(len(host_fakes.calls(self.cfg, "rc-stop")), 1)
+        self.wait_served("a")
+        self.assertEqual(self.server_starts(), [str(self.cfg.plan_dir("a"))] * 2)
+        # The recent chat carries on in a window of its own, with the model and effort it ran with.
+        (launch,) = self.launches("recent", 1)
+        self.assertEqual(launch["argv"], ["--resume", "recent", "--remote-control", "--permission-mode",
+                                          "bypassPermissions", "--settings", str(self.cfg.rc_settings),
+                                          "--model", "claude-opus-5-5", "--effort", "high"])
+        self.assertEqual(launch["env"]["CLAUDE_CONFIG_DIR"], str(self.cfg.plan_dir("a")))
+        self.assertEqual([c["env"]["CLAUDE_CONFIG_DIR"] for c in self.launches(own, 2)],
+                         [str(self.cfg.plan_dir("a"))] * 2)
+        self.wait(lambda: self.state("recent") == "idle" and self.state(own) == "idle", "the chats never came back")
+        # The one from two days ago ended with its server and stays on disk.
+        old = self.db.get("sessions", "old")
+        self.assertEqual((old["state"], old["remote"], old["plan"]), ("parked", "server", "a"))
+        self.assertEqual(self.launches("old"), [])
+        self.assertEqual(self.events("session.moved"), [])
+        phases = [(e["data"]["phase"], e["data"]["reason"], e["data"]["target"]) for e in self.events("transfer")]
+        self.assertEqual(phases, [("started", "update", "a"), ("done", "update", "a")])
+        notice = [e["data"] for e in self.events("notice") if e["session"] is None][-1]
+        self.assertEqual(notice, {"text": "Restarted Claude Code on Plan A", "level": "info"})
+
 
 @unittest.skipIf(shutil.which("tmux") is None, "tmux not installed")
 class DaemonMoveTests(unittest.TestCase):
-    """Moves made while the daemon runs: from the app, on a thread of the daemon's own, and from the command line."""
+    """The daemon serving a folder: moves made while it runs (from the app, on a thread of the daemon's own, and from
+    the command line), what comes back when it restarts, and chat windows left idle."""
 
     def setUp(self):
         self.cfg = host_fakes.make_host(self)
@@ -384,9 +436,9 @@ class DaemonMoveTests(unittest.TestCase):
         for plan_id in ("a", "b"):
             self.daemon.plans.add(plan_id, f"Plan {plan_id.upper()}")
             host_fakes.sign_in(self.cfg, plan_id)
-        folder = self.cfg.projects_root / "relay"
-        folder.mkdir(parents=True)
-        self.daemon.folders.add(str(folder))
+        self.folder = self.cfg.projects_root / "relay"
+        self.folder.mkdir(parents=True)
+        self.daemon.folders.add(str(self.folder))
         self.daemon.startup()
         self.served("a")
 
@@ -406,6 +458,31 @@ class DaemonMoveTests(unittest.TestCase):
             return (self.daemon.servers.states()[0]["state"] == "serving" and self.starts()[-1:] == [config]
                     and self.starts("rc-server")[-1:] == [config])
         host_fakes.wait_until(serving, timeout=15, message=f"the folder was never served under plan {plan_id}")
+
+    def state(self, sid):
+        return self.daemon.db.get("sessions", sid)["state"]
+
+    def launches(self, sid, count=0):
+        """The fake's launch lines for a session, once there are at least `count` of them."""
+        found = lambda: [c for c in host_fakes.calls(self.cfg, "session") if c["session"] == sid]
+        host_fakes.wait_until(lambda: len(found()) >= count, message=f"{sid} wasn't started {count} times")
+        return found()
+
+    def chats(self):
+        """Two chats the folder's server runs and two in windows of their own, one of each last active 2 hours ago
+        and the other 30 hours ago. The pids of the windows' programs."""
+        windows = ("windowed", "windowed-old")
+        for sid in ("served", "served-old") + windows:
+            spool_chat(self.cfg, sid, self.folder, time.time() - 60)
+        self.daemon.ingest.poll()
+        for sid in windows:
+            set_state(self.daemon.db, sid, "parked")  # its server ended it
+            self.daemon.sessions.resume(sid)  # by hand, as python3 -m Host resume does
+        host_fakes.wait_until(lambda: (self.daemon.tick(), {self.state(sid) for sid in windows} == {"idle"})[1],
+                              timeout=15, message="the chat windows never started")
+        for sid, hours in (("served", 2), ("served-old", 30), ("windowed", 2), ("windowed-old", 30)):
+            self.daemon.db.upsert("sessions", {"id": sid, "updated": time.time() - hours * 3600})
+        return {sid: self.daemon.db.get("sessions", sid)["pid"] for sid in windows}
 
     def checking_midway(self, app):
         """The daemon's check comes round in the middle of the app's move, after the servers stopped, on the daemon's
@@ -463,6 +540,46 @@ class DaemonMoveTests(unittest.TestCase):
             thread.join()
         self.check()
         self.assertIn("rc-relay", self.daemon.tmux.windows())
+
+    def test_a_mini_restart_brings_back_the_chats_from_the_last_day(self):   # Review Focus 5
+        pids = self.chats()
+        Tmux(socket=self.cfg.socket, binary=self.cfg.tmux_bin).kill_server()  # the mini restarts
+        host_fakes.wait_until(lambda: not any(alive(pid) for pid in pids.values()))
+        HostApp(self.cfg).startup()
+        self.assertEqual(self.starts(), [str(self.cfg.plan_dir("a"))] * 2)  # the server started again
+        # The chats from 2 hours ago carry on in windows of their own, in Remote Control under the current plan.
+        for sid, count in (("served", 1), ("windowed", 2)):
+            with self.subTest(sid=sid):
+                launch = self.launches(sid, count)[-1]
+                self.assertEqual(launch["argv"][:3], ["--resume", sid, "--remote-control"])
+                self.assertEqual(launch["env"]["CLAUDE_CONFIG_DIR"], str(self.cfg.plan_dir("a")))
+                row = self.daemon.db.get("sessions", sid)
+                self.assertEqual((row["remote"], row["plan"]), ("window", "a"))
+        # The ones from 30 hours ago stay on disk, ended, for Resume by hand.
+        time.sleep(0.5)  # a chat started again would have logged its launch by now
+        for sid, count in (("served-old", 0), ("windowed-old", 1)):
+            with self.subTest(sid=sid):
+                self.assertEqual(self.state(sid), "parked")
+                self.assertEqual(len(self.launches(sid)), count)
+
+    def test_a_host_restart_leaves_the_chats_that_still_run(self):
+        pids = self.chats()
+        HostApp(self.cfg).startup()  # the host restarts, and tmux keeps the server and the windows running
+        self.assertEqual(self.starts(), [str(self.cfg.plan_dir("a"))])
+        time.sleep(0.5)  # a chat started again would have logged its launch by now
+        for sid, count in (("served", 0), ("served-old", 0), ("windowed", 1), ("windowed-old", 1)):
+            with self.subTest(sid=sid):
+                self.assertEqual((self.state(sid), len(self.launches(sid))), ("idle", count))
+        self.assertTrue(all(alive(pid) for pid in pids.values()))
+
+    def test_chat_windows_idle_for_three_days_are_closed(self):
+        self.chats()
+        self.daemon.db.upsert("sessions", {"id": "windowed-old", "updated": time.time() - 4 * 86400})
+        self.daemon.tick()
+        self.assertEqual(self.state("windowed-old"), "idle")  # looked for every ten minutes
+        self.daemon._last["refresh"] = time.monotonic() - REFRESH_SECONDS
+        self.daemon.tick()
+        self.assertEqual([self.state(sid) for sid in ("windowed", "windowed-old")], ["idle", "parked"])
 
 
 if __name__ == "__main__":

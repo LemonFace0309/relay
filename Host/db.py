@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS folders(name TEXT PRIMARY KEY, path TEXT NOT NULL UNI
 TABLES = ("sessions", "plans", "requests", "prompts", "devices", "transfers")
 # When a conversation came in from the Claude home, and until when its history comes from Claude Code's record.
 ADDED_COLUMNS = {"sessions": (("imported", "REAL"), ("history_until", "REAL"), ("task", "TEXT"),
-                            ("origin", "TEXT"), ("remote", "TEXT"))}
+                            ("origin", "TEXT"), ("remote", "TEXT"), ("effort", "TEXT"))}
 # Columns stored as JSON text and decoded on the way out.
 JSON_COLUMNS = {"plans": ("usage", "auth"), "requests": ("data", "answer"), "transfers": ("data",)}
 

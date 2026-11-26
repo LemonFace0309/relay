@@ -1,9 +1,10 @@
 """The Relay Host daemon: one process, run by the LaunchAgent in the mini's GUI session.
 
 At start it writes the overlay, starts the tmux server, catches up on the spool, finishes any journaled transfer,
-and parks or stops the sessions whose programs are gone. Then it loops every 0.25 s: ingest, deliver, and every
-few seconds the reaper, the plans' statuses and the Remote Control servers, and every minute the Claude home for
-conversations Relay didn't start (Host.imports). The API serves on its own thread.
+brings back the Remote Control chats that were live in the last day, and parks or stops the sessions whose programs
+are gone. Then it loops every 0.25 s: ingest, deliver, and every few seconds the reaper, the plans' statuses and the
+Remote Control servers, every minute the Claude home for conversations Relay didn't start (Host.imports), and every
+ten minutes the plans' sign-ins and the chat windows idle for three days. The API serves on its own thread.
 tmux owns the sessions and the Remote Control servers, so restarting or upgrading the daemon never stops one.
 """
 from __future__ import annotations
@@ -82,6 +83,9 @@ class HostApp:
         self.db.set_setting("claude_version", claude_version(self.cfg))
         self.ingest.poll()        # what the hooks spooled while the host was down
         self.serve_folders()      # after finishing a transfer a dead host left half done
+        # Before the reaper ends them: the Remote Control chats from the last day whose programs ended while the host
+        # was down come back.
+        self.sessions.revive(restarted=self.servers.restarted())
         self.sessions.reap()      # after a restart: idle sessions parked, mid-turn ones stopped
         self.plans.refresh()
         self.importer.scan()      # conversations from the Claude home that Relay didn't start
@@ -114,6 +118,7 @@ class HostApp:
         if now - self._last["refresh"] >= REFRESH_SECONDS:
             self._last["refresh"] = now
             self.plans.refresh()
+            self.sessions.close_idle()
         if now - self._last["import"] >= IMPORT_SECONDS:
             self._last["import"] = now
             self.importer.scan()

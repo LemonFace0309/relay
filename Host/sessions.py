@@ -3,10 +3,12 @@ delivery.
 
 A session starts with `claude --session-id <id> --settings <overlay>` under its plan's folder, and comes back with
 `claude --resume`. A Remote Control chat comes back with `claude --resume <id> --remote-control` in bypass, with the
-Remote Control settings, in a window of its own. Before any program starts for a session, Relay confirms the last
-one is gone by its pid and start time, so one conversation never has two writers. A prompt is pasted only into an
-idle session, once, and counts as delivered when Claude Code's own UserPromptSubmit hook reports it; when that
-report doesn't come, the transcript is checked and you're asked rather than the prompt sent again.
+Remote Control settings, in a window of its own. That window closes after three days without a prompt or a reply,
+and after a restart the chats that were live in the last day come back. Before any program starts for a session,
+Relay confirms the last one is gone by its pid and start time, so one conversation never has two writers. A prompt
+is pasted only into an idle session, once, and counts as delivered when Claude Code's own UserPromptSubmit hook
+reports it; when that report doesn't come, the transcript is checked and you're asked rather than the prompt sent
+again.
 """
 from __future__ import annotations
 
@@ -21,7 +23,7 @@ import signal
 import subprocess
 import threading
 import time
-from typing import Iterator, Optional
+from typing import Iterable, Iterator, Optional
 import uuid
 
 from Contracts.tmux_session import TmuxError, process_start_time
@@ -44,6 +46,8 @@ HELD_RETRY_SECONDS = 30.0  # how often a message to a conversation open elsewher
 PROMPT_LIMIT = 500_000
 TERMINAL_LINES = 200
 TRANSCRIPT_TAIL = 4 * 1024 * 1024
+IDLE_CLOSE_SECONDS = 3 * 86400  # a chat window with no prompt or reply for this long is closed
+REVIVE_SECONDS = 24 * 3600      # a Remote Control chat live this recently comes back after a restart
 
 
 class _HostLock:
@@ -95,6 +99,14 @@ def exclusive(cfg: HostConfig, blocking: bool = True) -> Iterator[bool]:
         yield True
     finally:
         lock.release()
+
+
+def _inside(path: Optional[str], folders: list) -> bool:
+    """Whether the path is one of the folders or inside one, as a chat in a server's worktree is."""
+    if not path:
+        return False
+    path = Path(path).resolve()
+    return any(path == folder or folder in path.parents for folder in folders)
 
 
 def _text_of(content) -> str:
@@ -252,12 +264,15 @@ class Sessions:
                 write_rc_settings(self.cfg)
         else:
             args += ["--settings", str(self.cfg.overlay)]
-            if row.get("model"):
-                args += ["--model", row["model"]]
-            if row.get("permission_mode") in PERMISSION_MODES:
-                args += ["--permission-mode", row["permission_mode"]]
             if not self.cfg.overlay.exists():
                 write_overlay(self.cfg)
+        # The model it last ran with, and a Remote Control chat's effort, so it comes back as they were chosen.
+        if row.get("model"):
+            args += ["--model", row["model"]]
+        if remote and row.get("effort"):
+            args += ["--effort", row["effort"]]
+        if not remote and row.get("permission_mode") in PERMISSION_MODES:
+            args += ["--permission-mode", row["permission_mode"]]
         argv = claude_command(self.cfg, plan_dir, args, extra_env={"RELAY_SESSION": sid})
         self.tmux.ensure_server()
         # Starting, with this moment as `updated`, before the program runs: hooks from the program it replaces are
@@ -373,6 +388,60 @@ class Sessions:
                         "level": "warn"})
                 ended.append(row["id"])
         return ended
+
+    def close_idle(self, now: Optional[float] = None) -> list:
+        """Close each chat window that has had no prompt or reply for three days. Ending or archiving a chat in
+        Claude's apps only disconnects it, so its program would run on. The program stops and the row rests, parked
+        unless it never got going, and Resume brings the conversation back. A chat mid-turn is left alone, and so is
+        one a server runs, which ends with its server. Nothing closes while a transfer runs."""
+        now = time.time() if now is None else now
+        closed = []
+        with exclusive(self.cfg, blocking=False) as held:
+            if not held or self._transfer_unfinished():
+                return closed
+            for row in self.db.rows("sessions", "archived = 0 AND remote = 'window'", order="created"):
+                state, quiet = row.get("state"), now - (row.get("updated") or 0)
+                if state not in LIVE_STATES or state in MID_TURN or quiet < IDLE_CLOSE_SECONDS:
+                    continue
+                if not self.stop(row["id"]):
+                    log.warning("close_idle: the program for %s wouldn't stop", row["id"])
+                    continue
+                self.tmux.kill_window(row["id"])
+                closed.append(row["id"])
+        return closed
+
+    def revive(self, now: Optional[float] = None, restarted: Iterable[str] = ()) -> list:
+        """After a restart, bring back under the current plan each Remote Control chat that was live in the last day
+        and whose program has gone: a chat window whose program no longer runs, or a chat a server ran in one of
+        the `restarted` folders, whose server had to be started because none was running. A server's chats are
+        known only by their hooks, and a server that went down with the mini sent none, so its chats look live until
+        they're ended here. An older chat stays on disk for Resume: one a server ran is ended here too, and the
+        reaper ends a window's. Nothing is sent on its own, even to a chat cut off mid-turn."""
+        now = time.time() if now is None else now
+        ended = [Path(folder).resolve() for folder in restarted]
+        revived = []
+        with exclusive(self.cfg):
+            plan_id = self.plans.current()
+            if plan_id is None or self._transfer_unfinished():
+                return revived
+            for row in self.db.rows("sessions", "archived = 0 AND remote IS NOT NULL", order="created"):
+                if row.get("state") not in LIVE_STATES:
+                    continue
+                if row["remote"] == "server":
+                    if not _inside(row.get("cwd"), ended):
+                        continue  # its server still runs, and the chat with it
+                    set_state(self.db, row["id"], rest_state(row.get("state")))  # as its hooks would have said
+                elif self.running(row):
+                    continue
+                if now - (row.get("updated") or 0) > REVIVE_SECONDS:
+                    continue
+                try:
+                    self.resume_remote(row["id"], plan_id)
+                except HostError as error:
+                    log.warning("revive: couldn't bring back %s: %s", row["id"], error)
+                    continue
+                revived.append(row["id"])
+        return revived
 
     # Prompts
 
