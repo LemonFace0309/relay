@@ -8,7 +8,8 @@ transfer, and each step is written to it before it happens:
 3. the current plan becomes the target, and the servers start under it;
 4. each session's program starts again with `claude --resume` in its own window, under the target. A Remote Control
    chat comes back with Remote Control, only when it had a prompt or a reply in the last day;
-5. each session that was mid-turn gets the continue message;
+5. each session that was mid-turn gets the continue message, but not a Remote Control chat whose turn Charles
+   stopped in Claude's apps, which its transcript says (Sessions.turn_open);
 6. session.moved for each session, then one notice.
 
 A relaunch runs the same journal with the current plan as the target, so that a new Claude Code release takes over:
@@ -31,7 +32,7 @@ from Host.db import HostDB, LIVE_STATES, rest_state, set_state, update_session
 from Host.ingest import exhausted, number
 from Host.plans import Plans
 from Host.servers import Servers
-from Host.sessions import CONTINUE, Sessions, exclusive
+from Host.sessions import CONTINUE, Sessions, exclusive, turn_stopped
 
 log = logging.getLogger("relay.host")
 
@@ -125,7 +126,7 @@ class Transfer:
                 if remote and not live:
                     continue   # a Remote Control chat that has ended stays on disk, under the plan it ran on
                 entry = {"id": row["id"], "state": row.get("state"), "plan": row.get("plan"), "live": live,
-                         "midTurn": self.sessions.mid_turn(row),
+                         "midTurn": self.sessions.turn_open(row),
                          # Already running on the target: nothing to move, unless everything starts again.
                          "stay": live and row.get("plan") == target and not relaunch, "remote": remote}
                 if remote:
@@ -240,8 +241,14 @@ class Transfer:
 
             self._save(tid, data, "continuing")
             for entry in entries:
-                if entry.get("resumed") and entry.get("live") and entry.get("midTurn"):
-                    self.sessions.queue_prompt(entry["id"], continue_id(tid, entry["id"]), CONTINUE)
+                if not (entry.get("resumed") and entry.get("live") and entry.get("midTurn")):
+                    continue
+                row = self.db.get("sessions", entry["id"]) or {}
+                if row.get("remote") and turn_stopped(row.get("transcript")):
+                    entry["midTurn"] = False  # Charles stopped it after the journal was written: it stays stopped
+                    self._save(tid, data)
+                    continue
+                self.sessions.queue_prompt(entry["id"], continue_id(tid, entry["id"]), CONTINUE)
 
             self._save(tid, data, "announcing")
             for entry in entries:

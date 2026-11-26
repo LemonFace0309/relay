@@ -321,6 +321,51 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(texts, [("busy", CONTINUE)])
         self.assertEqual([p["session"] for p in self.db.rows("prompts") if p["text"] == CONTINUE], ["busy"])
 
+    def transcript(self, sid):
+        return self.cfg.plan_dir("a") / "projects" / "fake-project" / f"{sid}.jsonl"
+
+    def prompts(self):
+        return [(c["env"]["RELAY_SESSION"], c["text"]) for c in host_fakes.calls(self.cfg, "prompt")]
+
+    def test_a_turn_stopped_in_claudes_apps_is_not_continued_after_a_move(self):
+        folder = self.serve()
+        asked = {"stopped": "Delete the old migrations", "stopped-in-a-tool": "Rename the lesson files",
+                 "busy": "Fix the coupon bug"}
+        for sid, prompt in asked.items():
+            self.adopt(sid, folder, time.time() - 600, ("UserPromptSubmit", {"prompt": prompt}))
+        # Charles stops two of the turns from his phone. Claude Code runs no hook for that, so their hooks still say
+        # running; it marks each transcript instead.
+        host_fakes.stop_turn(self.transcript("stopped"), asked["stopped"])
+        host_fakes.stop_turn(self.transcript("stopped-in-a-tool"), asked["stopped-in-a-tool"], tool_use=True)
+        self.assertEqual({self.state(sid) for sid in asked}, {"running"})
+        result = self.transfer.run("b")
+        self.assertEqual(sorted(result["moved"]), sorted(asked))
+        # Only the turn still under way when the move cut it carries on.
+        self.wait(lambda: self.prompts() == [("busy", CONTINUE)], "the continue message never arrived")
+        self.wait(lambda: {self.state(sid) for sid in asked} == {"idle"}, "the moved chats never started")
+        for _ in range(10):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual(self.prompts(), [("busy", CONTINUE)])
+        self.assertEqual([p["session"] for p in self.db.rows("prompts")], ["busy"])
+        journal = self.db.get("transfers", result["id"])
+        self.assertEqual({e["id"]: e["midTurn"] for e in journal["data"]["sessions"]},
+                         {"busy": True, "stopped": False, "stopped-in-a-tool": False})
+
+    def test_a_turn_stopped_after_the_journal_was_written_is_not_continued(self):
+        folder = self.serve()
+        self.adopt("busy", folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Fix the coupon bug"}))
+        tid = self.transfer.begin("b")["id"]  # a host that dies here finishes the journal when it starts again
+        host_fakes.stop_turn(self.transcript("busy"), "Fix the coupon bug")  # meanwhile, Charles stops the turn
+        self.assertEqual(self.transfer.finish(tid)["moved"], ["busy"])
+        self.wait(lambda: self.state("busy") == "idle", "the moved chat never started")
+        for _ in range(10):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual((self.prompts(), self.db.rows("prompts")), ([], []))
+        self.transfer.recover()  # and finishing it again changes nothing
+        self.assertEqual(self.db.rows("prompts"), [])
+
     def test_a_chat_whose_server_wouldnt_stop_is_left_where_it_runs(self):
         folder = self.serve()
         self.adopt("recent", folder, time.time() - 60)

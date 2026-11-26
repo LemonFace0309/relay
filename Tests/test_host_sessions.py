@@ -4,6 +4,7 @@ from pathlib import Path
 import shutil
 import signal
 import sys
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -19,7 +20,7 @@ from Host.db import HostDB, set_state  # noqa: E402
 from Host.folders import Folders  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
 from Host.plans import Plans  # noqa: E402
-from Host.sessions import CONTINUE, REVIVE_AGAIN_SECONDS, Sessions  # noqa: E402
+from Host.sessions import CONTINUE, REVIVE_AGAIN_SECONDS, Sessions, turn_stopped  # noqa: E402
 from Host.tmux import HostTmux  # noqa: E402
 
 # What a session's environment may hold: Contracts.claude's short list and the four Relay sets. The rest are added
@@ -35,6 +36,48 @@ def alive(pid):
     except ProcessLookupError:
         return False
     return True
+
+
+class TranscriptTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        self.path = Path(folder) / "chat.jsonl"
+
+    def write(self, *lines):
+        with open(self.path, "a") as stream:
+            for line in lines:
+                stream.write((line if isinstance(line, str) else json.dumps(line)) + "\n")
+
+    @staticmethod
+    def user(content, **extra):
+        return dict({"type": "user", "message": {"role": "user", "content": content}}, **extra)
+
+    def test_a_turn_is_stopped_when_its_last_mark_is_claude_codes(self):
+        self.assertFalse(turn_stopped(None))
+        self.assertFalse(turn_stopped(str(self.path)))  # no transcript yet
+        self.write(self.user("Delete the old migrations"),
+                   {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "On it"}]}})
+        self.assertFalse(turn_stopped(str(self.path)))  # under way
+        self.write(self.user([{"type": "text", "text": "[Request interrupted by user]"}]))
+        self.assertTrue(turn_stopped(str(self.path)))
+        # What Claude Code writes after the mark without a new turn leaves it stopped: its own notes, a command's
+        # output, a cut line.
+        self.write(self.user("<command-name>/model</command-name>"), self.user("Caveat: local commands", isMeta=True),
+                   self.user("[This turn ended before it finished.]"), '{"type": "user", "mess')
+        self.assertTrue(turn_stopped(str(self.path)))
+        # Something asked after it starts a turn of its own: a prompt, a long paste, or photos alone.
+        for asked in ("No, keep those", '\n\n<pasted_content id="1">\nkeep them\n</pasted_content id="1">\n',
+                      [{"type": "image", "source": {"type": "base64", "data": "AAAA"}}]):
+            with self.subTest(asked=asked):
+                self.path.unlink()
+                self.write(self.user("Delete them"), self.user([{"type": "text", "text": "[Request interrupted by user]"}]),
+                           self.user(asked))
+                self.assertFalse(turn_stopped(str(self.path)))
+        # Stopped during a tool call: its result, then the mark for tool use.
+        self.write(self.user([{"type": "tool_result", "tool_use_id": "t1", "content": "refused", "is_error": True}]),
+                   self.user([{"type": "text", "text": "[Request interrupted by user for tool use]"}]))
+        self.assertTrue(turn_stopped(str(self.path)))
 
 
 @unittest.skipIf(shutil.which("tmux") is None, "tmux not installed")
@@ -302,6 +345,39 @@ class SessionsTests(unittest.TestCase):
         self.sessions.resume("quiet")
         self.assertEqual(self.launches("quiet", 2)[-1]["argv"][:3], ["--resume", "quiet", "--remote-control"])
         self.assertEqual(self.sessions.close_idle(), [])
+
+    def stop_turn_from_the_phone(self, sid, prompt):
+        """Charles starts a turn in the chat window and then stops it in Claude's apps: Claude Code runs no hook for
+        that, so the chat's hooks still say running, and it marks the transcript instead."""
+        host_fakes.set_mode(self.cfg, hold_turn=True)
+        self.sessions.queue_prompt(sid, f"p-{sid}", prompt)
+        self.wait_state(sid, "running")
+        self.tmux.send_keys(sid, "Escape")
+        host_fakes.wait_until(lambda: [c for c in host_fakes.calls(self.cfg, "escape") if c["argv"][1] == sid])
+        host_fakes.set_mode(self.cfg)
+        self.pump()
+        self.assertEqual(self.state(sid), "running")
+
+    def test_a_window_whose_turn_was_stopped_comes_back_without_carrying_on(self):
+        self.window_chat("stopped")
+        self.stop_turn_from_the_phone("stopped", "Delete the old migrations")
+        self.end_program("stopped")
+        self.assertEqual(self.sessions.reap(), [])  # it crashed within the day, so it comes back
+        self.assertEqual(self.launches("stopped", 2)[-1]["argv"][:3], ["--resume", "stopped", "--remote-control"])
+        self.wait_state("stopped", "idle")
+        for _ in range(10):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual(self.prompts_to("stopped"), ["Delete the old migrations"])  # nothing told it to go on
+        self.assertEqual([p["text"] for p in self.db.rows("prompts")], ["Delete the old migrations"])
+
+    def test_close_idle_closes_a_window_whose_turn_was_stopped(self):
+        self.window_chat("stopped")
+        self.stop_turn_from_the_phone("stopped", "Delete the old migrations")
+        self.last_active("stopped", 3.1 * 86400)
+        self.assertEqual(self.sessions.close_idle(), ["stopped"])
+        self.assertEqual(self.state("stopped"), "parked")
+        self.assertIsNone(self.tmux.window("stopped"))
 
     def test_revive_brings_back_only_chats_from_the_last_day(self):   # Review Focus 5
         pids = {sid: self.window_chat(sid) for sid in ("fresh", "aged", "kept", "ended")}

@@ -55,6 +55,10 @@ REVIVE_AGAIN_SECONDS = 5 * 60   # one that ends again this soon after coming bac
 REVIVE_GRACE = 90.0             # how long a server started again has to bring back its own chats before Relay does
 CONTINUE = ("Continue from where the previous turn stopped. Read the saved conversation and existing tool results "
             "before repeating any action.")
+STOPPED_MARK = "[Request interrupted by user"  # how Claude Code 2.1.330 marks a turn stopped by hand, in its transcript
+# A user line that doesn't start a turn: one Claude Code wraps in a tag of its own (it skips the same ones), or a note
+# of its own in brackets, such as "[This turn ended before it finished.]".
+NOT_ASKED = re.compile(r"\s*(?:<[a-z][\w-]*[\s>]|\[[^\]\n]*\]\s*\Z)")
 
 
 class _HostLock:
@@ -125,28 +129,66 @@ def _text_of(content) -> str:
     return ""
 
 
-def transcript_has(path: Optional[str], text: str) -> bool:
-    """Whether the conversation's transcript holds this prompt as a user message. Claude Code calls the format
-    internal, so this reads only `type` and `message.content`."""
+def _tail(path: Optional[str]) -> list:
+    """The transcript's last lines, as many as fit in TRANSCRIPT_TAIL; the first may be cut short."""
     if not path:
-        return False
+        return []
     try:
         with open(path, "rb") as stream:
             stream.seek(0, os.SEEK_END)
             size = stream.tell()
             stream.seek(max(0, size - TRANSCRIPT_TAIL))
-            lines = stream.read().decode("utf-8", "replace").splitlines()
+            return stream.read().decode("utf-8", "replace").splitlines()
     except OSError:
-        return False
-    target = normalize(text)
-    for line in lines:
+        return []
+
+
+def _user_lines(lines) -> Iterator[dict]:
+    for raw in lines:
         try:
-            row = json.loads(line)
+            line = json.loads(raw)
         except ValueError:
             continue
-        message = row.get("message") if isinstance(row, dict) and row.get("type") == "user" else None
-        if isinstance(message, dict) and normalize(strip_wrapper(_text_of(message.get("content")))) == target:
-            return True
+        if isinstance(line, dict) and line.get("type") == "user" and isinstance(line.get("message"), dict):
+            yield line
+
+
+def transcript_has(path: Optional[str], text: str) -> bool:
+    """Whether the conversation's transcript holds this prompt as a user message. Claude Code calls the format
+    internal, so this reads only `type` and `message.content`."""
+    target = normalize(text)
+    return any(normalize(strip_wrapper(_text_of(line["message"].get("content")))) == target
+               for line in _user_lines(_tail(path)))
+
+
+def _turn_mark(line: dict) -> Optional[str]:
+    """What a user line in a transcript says of its turn: "stopped" for Claude Code's mark of a turn stopped by hand,
+    "asked" for something you asked, which starts a turn, and None for the rest: tool results, Claude Code's own
+    notes, and what commands printed."""
+    if line.get("isMeta") or line.get("isCompactSummary"):
+        return None
+    content = line["message"].get("content")
+    blocks = ([{"type": "text", "text": content}] if isinstance(content, str)
+              else [b for b in content if isinstance(b, dict)] if isinstance(content, list) else [])
+    texts = [_text_of(b.get("content")) if b.get("type") == "tool_result" else str(b.get("text") or "")
+             for b in blocks if b.get("type") in ("text", "tool_result")]
+    if any(text.lstrip().startswith(STOPPED_MARK) for text in texts):
+        return "stopped"
+    if any(b.get("type") == "tool_result" for b in blocks):
+        return None
+    if any(b.get("type") in ("image", "document") for b in blocks):
+        return "asked"
+    text = strip_wrapper("".join(str(b.get("text") or "") for b in blocks if b.get("type") == "text"))
+    return "asked" if text.strip() and not NOT_ASKED.match(text) else None
+
+
+def turn_stopped(path: Optional[str]) -> bool:
+    """Whether the transcript's last turn was stopped by hand: the last user line that either asks something or is
+    Claude Code's stop mark is the mark. The format is Claude Code's own, so this only ever rules a turn out."""
+    for line in _user_lines(reversed(_tail(path))):
+        mark = _turn_mark(line)
+        if mark is not None:
+            return mark == "stopped"
     return False
 
 
@@ -428,6 +470,19 @@ class Sessions:
         return row.get("state") in ("running", "needs_you", "error") or bool(
             self.db.rows("prompts", "session = ? AND status = 'sent'", (row["id"],)))
 
+    def turn_open(self, row: dict) -> bool:
+        """Whether a turn cut off now should carry on: the session is mid-turn, and it isn't a Remote Control chat
+        whose turn Charles stopped in Claude's apps. Claude Code runs no hook for a stopped turn, so the chat's hooks
+        still say running; its transcript ends the turn with Claude Code's mark instead, and the chat is set idle
+        here, as its turn is over."""
+        if not self.mid_turn(row):
+            return False
+        if not row.get("remote") or not turn_stopped(row.get("transcript")):
+            return True
+        if row.get("state") in MID_TURN:
+            set_state(self.db, row["id"], "idle")
+        return False
+
     def _bring_back(self, row: dict, now: float) -> bool:
         """Start again, in a window of its own under the current plan, a Remote Control chat whose program ended
         without a SessionEnd, if it had a prompt or a reply in the last day. Otherwise it rests, and Resume brings it
@@ -436,8 +491,10 @@ class Sessions:
         One cut off mid-turn gets the continue message, as after a move, unless it already came back on its own and
         nothing has been typed in it since: a turn that keeps ending its program waits for Resume, stopped. One that
         ends again within minutes of coming back waits too. Nothing comes back on its own while a transfer runs,
-        which carries what it moves."""
+        which carries what it moves. A turn Charles stopped himself is over, and nothing carries it on."""
         sid, plan_id = row["id"], self.plans.current()
+        cut_off = self.turn_open(row)
+        row = self.db.get("sessions", sid) or row  # a turn found stopped has just been set idle
         active, revived = row.get("last_activity") or 0, row.get("revived")
         if plan_id is None or self._transfer_unfinished() or now - active > REVIVE_SECONDS:
             self._rest(row)
@@ -446,7 +503,6 @@ class Sessions:
             log.warning("%s ended again %.0f seconds after it came back, so it waits for Resume", sid, now - revived)
             self._rest(row)
             return False
-        cut_off = self.mid_turn(row)
         if cut_off and revived and active <= revived:
             log.warning("%s was cut off mid-turn again, with nothing typed since it came back, so it waits for "
                         "Resume", sid)
@@ -469,8 +525,9 @@ class Sessions:
     def close_idle(self, now: Optional[float] = None) -> list:
         """Close each chat window that has had no prompt or reply in Claude's apps for three days. Ending or
         archiving a chat there only disconnects it, so its program would run on. The program stops and the row
-        rests, parked unless it never got going, and Resume brings the conversation back. A chat mid-turn is left
-        alone, and so is one a server runs, which ends with its server. Nothing closes while a transfer runs."""
+        rests, parked unless it never got going, and Resume brings the conversation back. A turn under way is left
+        alone, unless Charles stopped it in Claude's apps, and so is a chat a server runs, which ends with its
+        server. Nothing closes while a transfer runs."""
         now = time.time() if now is None else now
         closed = []
         with exclusive(self.cfg, blocking=False) as held:
@@ -478,7 +535,9 @@ class Sessions:
                 return closed
             for row in self.db.rows("sessions", "archived = 0 AND remote = 'window'", order="created"):
                 state, quiet = row.get("state"), now - (row.get("last_activity") or 0)
-                if state not in LIVE_STATES or state in MID_TURN or quiet < IDLE_CLOSE_SECONDS:
+                if state not in LIVE_STATES or quiet < IDLE_CLOSE_SECONDS:
+                    continue
+                if state in MID_TURN and self.turn_open(row):
                     continue
                 if not self.stop(row["id"]):
                     log.warning("close_idle: the program for %s wouldn't stop", row["id"])

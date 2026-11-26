@@ -11,7 +11,8 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
 - Anything else is a session: it runs the overlay's hooks the way Claude Code does (SessionStart, then
   UserPromptSubmit and Stop for each prompt pasted and submitted), and stays up until it's killed. With
   --remote-control it first prints Remote Control's active line, as Claude Code does. fake-mode.json
-  beside it changes that: {"hold_turn": true} keeps each turn running until Escape, {"drop_prompts": true} saves
+  beside it changes that: {"hold_turn": true} keeps each turn running until Escape, which marks the transcript
+  "[Request interrupted by user]" and sends no hook, as Claude Code does; {"drop_prompts": true} saves
   each prompt to the transcript but sends no hook for it, {"lose_prompts": true} keeps no trace of it at all, and
   {"ignore_term": true} ignores SIGTERM.
 - `remote-control` is a Remote Control server for the folder it runs in: it logs rc-start, asks to enable Remote Control
@@ -230,7 +231,11 @@ while True:
         elif buf.startswith(b"\x1b"):
             buf = buf[1:]
             log("escape")
-            running = False  # an interrupt: Claude Code sends no Stop for it
+            if running:  # an interrupt: Claude Code sends no Stop for it, and marks the transcript
+                with open(transcript, "a") as f:
+                    f.write(json.dumps({"type": "user", "message": {"role": "user", "content": [
+                        {"type": "text", "text": "[Request interrupted by user]"}]}}) + "\n")
+            running = False
         elif buf[:1] in (b"\r", b"\n"):
             buf = buf[1:]
             if draft:
@@ -298,6 +303,23 @@ def spool_hook(cfg: HostConfig, sid: str, event: str, plan_id: str = "a", **data
               "data": dict(session_id=sid, hook_event_name=event, **data)}
     with open(cfg.spool / f"{sid}.jsonl", "a") as stream:
         stream.write(json.dumps(record) + "\n")
+
+
+def stop_turn(transcript: Path, prompt: str, tool_use: bool = False) -> None:
+    """What Claude Code 2.1.330 writes to a transcript when a turn is stopped from Claude's apps: the prompt, then,
+    for a turn stopped during a tool call, the call and its refused result, then its mark. No hook runs for it."""
+    lines = [{"type": "user", "message": {"role": "user", "content": prompt}, "promptSource": "typed"}]
+    if tool_use:
+        lines += [{"type": "assistant", "message": {"role": "assistant", "content": [
+                      {"type": "tool_use", "id": "toolu_stopped", "name": "Bash", "input": {"command": "rm -r old"}}]}},
+                  {"type": "user", "message": {"role": "user", "content": [
+                      {"type": "tool_result", "tool_use_id": "toolu_stopped", "is_error": True,
+                       "content": "The user doesn't want to proceed with this tool use."}]}}]
+    mark = "[Request interrupted by user for tool use]" if tool_use else "[Request interrupted by user]"
+    lines.append({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": mark}]}})
+    with open(transcript, "a") as stream:
+        for line in lines:
+            stream.write(json.dumps(line) + "\n")
 
 
 def wait_until(condition, timeout: float = 10.0, interval: float = 0.05, message: str = "condition never held"):
