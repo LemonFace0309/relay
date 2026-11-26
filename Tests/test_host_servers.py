@@ -267,6 +267,24 @@ class ServersTests(unittest.TestCase):
         self.assertEqual(self.state("pathlete"), "stopped")
         self.assertEqual(host_fakes.calls(self.cfg, "rc-start"), [])
 
+    def test_serving_since_is_when_the_server_began_serving(self):
+        self.assertIsNone(self.servers.serving_since(str(self.path)))
+        before = time.time()
+        self.servers.start_all("a")
+        self.assertIsNone(self.servers.serving_since(str(self.path)))  # still starting
+        self.wait(lambda: self.state("pathlete") == "serving")
+        began = self.servers.serving_since(str(self.path))
+        self.assertGreaterEqual(began, before)
+        self.servers.check()
+        self.assertEqual(self.servers.serving_since(str(self.path)), began)
+        # It exits because the Claude app now serves the folder: blocked, it serves no longer.
+        folder, record = self.folders.get("pathlete"), self.servers._records["pathlete"]
+        self.servers._exited(folder, record, "Error: This folder is already served by the Claude app on this "
+                                             "device. Turn Remote Control off for it there first.", time.time(), [])
+        self.assertEqual((self.state("pathlete"), self.servers.serving_since(str(self.path))), ("blocked", None))
+        self.assertTrue(self.servers.stop("pathlete"))
+        self.assertIsNone(self.servers.serving_since(str(self.path)))
+
     def test_a_running_server_is_adopted_when_the_host_restarts(self):
         self.servers.start_all("a")
         self.assertEqual(self.servers.restarted(), [str(self.path)])  # none was running

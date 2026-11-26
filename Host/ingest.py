@@ -224,7 +224,8 @@ class Ingest:
 
     def _adopt(self, sid: str, data: dict, plan: str, t: float) -> dict:
         self.db.upsert("sessions", {"id": sid, "plan": plan, "cwd": data.get("cwd"), "state": "idle", "created": t,
-                                    "updated": t, "transcript": data.get("transcript_path"), "remote": "server"})
+                                    "updated": t, "transcript": data.get("transcript_path"), "remote": "server",
+                                    "last_activity": t})  # begun in Claude's apps
         session = self.db.get("sessions", sid)
         self.db.add_event(sid, "session.created", {"session": session_object(session)}, t)
         return session
@@ -237,13 +238,12 @@ class Ingest:
     # Hooks
 
     def _on_SessionStart(self, s, data, t, record, plan):
-        fields = {}
+        fields = {"last_start": t}  # a chat its server brings back after a restart says so here
         if data.get("transcript_path"):
             fields["transcript"] = str(data["transcript_path"])
         if isinstance(data.get("model"), str) and data["model"]:
             fields["model"] = data["model"]
-        if fields:
-            update_session(self.db, s["id"], **fields)
+        update_session(self.db, s["id"], **fields)
         if data.get("source") == "compact" and s.get("state") != "starting":
             return  # auto-compaction starts the session again mid-turn; the turn carries on
         if not self._stale(s, t):
@@ -258,6 +258,8 @@ class Ingest:
             self.db.add_event(s["id"], "prompt.status", {"id": prompt["id"], "status": "delivered"})
         self.db.add_event(s["id"], "message.user", {"text": text, "promptId": prompt["id"] if prompt else None})
         fields = self._mode(data)
+        if prompt is None:
+            fields["last_activity"] = t  # typed in Claude's apps, not pasted by Relay
         if not s.get("title"):
             title = cut_title(text)
             if title:
@@ -314,6 +316,8 @@ class Ingest:
     def _on_Stop(self, s, data, t, record, plan):
         self.db.add_event(s["id"], "message.assistant", {"text": str(data.get("last_assistant_message") or "")})
         fields = self._effort(data)
+        if not self._relays_turn(s["id"]):
+            fields["last_activity"] = t  # the reply to a prompt typed in Claude's apps
         if fields:
             update_session(self.db, s["id"], **fields)
         if not self._stale(s, t):
@@ -392,6 +396,13 @@ class Ingest:
         effort = data.get("effort")
         level = effort.get("level") if isinstance(effort, dict) else None
         return {"effort": level} if level in EFFORTS else {}
+
+    def _relays_turn(self, sid: str) -> bool:
+        """Whether the turn ending began with a prompt Relay pasted, such as the continue message, rather than one
+        typed in Claude's apps."""
+        row = self.db.conn().execute("SELECT data FROM events WHERE session = ? AND type = 'message.user' "
+                                     "ORDER BY seq DESC LIMIT 1", (sid,)).fetchone()
+        return bool(row and (json.loads(row["data"]) or {}).get("promptId"))
 
     def _match_prompt(self, sid: str, text: str):
         target = normalize(text)

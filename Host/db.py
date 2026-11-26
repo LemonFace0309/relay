@@ -40,9 +40,10 @@ CREATE TABLE IF NOT EXISTS folders(name TEXT PRIMARY KEY, path TEXT NOT NULL UNI
 """
 
 TABLES = ("sessions", "plans", "requests", "prompts", "devices", "transfers")
-# When a conversation came in from the Claude home, and until when its history comes from Claude Code's record.
+# Columns added since a table was first made, and the column a database from an older host fills one from, if any.
 ADDED_COLUMNS = {"sessions": (("imported", "REAL"), ("history_until", "REAL"), ("task", "TEXT"),
-                            ("origin", "TEXT"), ("remote", "TEXT"), ("effort", "TEXT"), ("revived", "REAL"))}
+                            ("origin", "TEXT"), ("remote", "TEXT"), ("effort", "TEXT"), ("revived", "REAL"),
+                            ("last_start", "REAL"), ("last_activity", "REAL", "updated"))}
 # Columns stored as JSON text and decoded on the way out.
 JSON_COLUMNS = {"plans": ("usage", "auth"), "requests": ("data", "answer"), "transfers": ("data",)}
 
@@ -71,13 +72,16 @@ class HostDB:
         self._add_columns()
 
     def _add_columns(self) -> None:
-        """Columns added since a table was first made: a database from an older host gains them, empty."""
+        """Columns added since a table was first made: a database from an older host gains them, empty or filled
+        from the column named."""
         conn = self.conn()
         for table, columns in ADDED_COLUMNS.items():
             have = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
-            for name, kind in columns:
+            for name, kind, *seed in columns:
                 if name not in have:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+                    if seed:
+                        conn.execute(f"UPDATE {table} SET {name} = {seed[0]}")
         conn.commit()
 
     def conn(self) -> sqlite3.Connection:

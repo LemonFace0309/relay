@@ -11,8 +11,10 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   each prompt to the transcript but sends no hook for it, {"lose_prompts": true} keeps no trace of it at all, and
   {"ignore_term": true} ignores SIGTERM.
 - `remote-control` is a Remote Control server for the folder it runs in: it logs rc-start, asks to enable Remote Control
-  until <plan>/rc-enabled exists, then logs rc-server, prints the Ready screen (the Connected one with {"rc_connected": true}) and waits for SIGTERM or SIGINT. A folder
-  named in fake-mode.json's {"rc_served_by_app": [...]} is refused with exit status 69, as is one in {"rc_served_by_terminal": [...]} with the terminal's message.
+  until <plan>/rc-enabled exists, then logs rc-server, prints the Ready screen (the Connected one with
+  {"rc_connected": true}, and only after a wait with {"rc_ready_after": seconds}) and waits for SIGTERM or SIGINT. A
+  folder named in fake-mode.json's {"rc_served_by_app": [...]} is refused with exit status 69, as is one in
+  {"rc_served_by_terminal": [...]} with the terminal's message.
 """
 from __future__ import annotations
 
@@ -110,6 +112,7 @@ if args[:1] == ["remote-control"]:
             sys.exit(1)
         open(marker, "w").close()
     log("rc-server")
+    time.sleep(mode().get("rc_ready_after", 0))  # no network yet, say
     if "--no-create-session-in-dir" in args and not mode().get("rc_connected"):
         print("\u00b7\u2714\ufe0e\u00b7 Ready \u00b7 " + folder, flush=True)
         print("    Capacity: 0/32 \u00b7 New sessions will be created in the current directory", flush=True)

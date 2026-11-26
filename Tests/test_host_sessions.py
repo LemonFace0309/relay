@@ -6,14 +6,17 @@ import signal
 import sys
 import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
 from Contracts.claude import ENV_KEEP  # noqa: E402
+from Contracts.tmux_session import TmuxError  # noqa: E402
 from Host import HostError, overlay  # noqa: E402
 from Host.db import HostDB, set_state  # noqa: E402
+from Host.folders import Folders  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
 from Host.plans import Plans  # noqa: E402
 from Host.sessions import CONTINUE, REVIVE_AGAIN_SECONDS, Sessions  # noqa: E402
@@ -88,8 +91,8 @@ class SessionsTests(unittest.TestCase):
         transcript.touch()
         t = time.time() - age
         self.db.upsert("sessions", dict({"id": sid, "plan": "a", "cwd": str(self.project), "state": state,
-                                         "created": t, "updated": t, "transcript": str(transcript),
-                                         "remote": "server"}, **fields))
+                                         "created": t, "updated": t, "last_start": t, "last_activity": t,
+                                         "transcript": str(transcript), "remote": "server"}, **fields))
 
     def window_chat(self, sid):
         """A Remote Control chat back in a window of its own, as a move or Resume brings one, once it's idle. Its
@@ -100,7 +103,8 @@ class SessionsTests(unittest.TestCase):
         return self.db.get("sessions", sid)["pid"]
 
     def last_active(self, sid, seconds_ago):
-        self.db.upsert("sessions", {"id": sid, "updated": time.time() - seconds_ago})
+        """The chat's last prompt or reply in Claude's apps was this long ago."""
+        self.db.upsert("sessions", {"id": sid, "last_activity": time.time() - seconds_ago})
 
     def end_program(self, sid):
         """The session's program dies without a word, as in a crash."""
@@ -294,9 +298,10 @@ class SessionsTests(unittest.TestCase):
         self.assertTrue(all(self.tmux.alive(sid) for sid in ("recent", "busy", own)))
         self.last_active("quiet", 4 * 86400)
         self.assertEqual(self.sessions.close_idle(), [])  # once parked, it's left alone
-        # The conversation stays on disk, and Resume brings it back in Remote Control.
+        # The conversation stays on disk, and Resume brings it back in Remote Control, its three days begun again.
         self.sessions.resume("quiet")
         self.assertEqual(self.launches("quiet", 2)[-1]["argv"][:3], ["--resume", "quiet", "--remote-control"])
+        self.assertEqual(self.sessions.close_idle(), [])
 
     def test_revive_brings_back_only_chats_from_the_last_day(self):   # Review Focus 5
         pids = {sid: self.window_chat(sid) for sid in ("fresh", "aged", "kept", "ended")}
@@ -324,19 +329,31 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(self.sessions.revive(), [])
 
     def test_revive_brings_back_a_servers_chats_once_that_server_has_ended(self):
-        # A server's chats are known only by their hooks, and a server that went down with the mini sent none, so
-        # revive is told which folders' servers had to be started again.
+        # A server's chats are known only by their hooks, and a server that went down with the mini sent none. A
+        # server started again brings back its recent chats itself, and each reports starting: revive is told which
+        # folders' servers had to start again, and since when.
+        nested = self.project / "app"  # served on its own, inside the project
+        other = self.cfg.test_tmp / "projects" / "relay"
         worktree = self.project / ".claude" / "worktrees" / "feature"
-        worktree.mkdir(parents=True)
+        for folder in (nested, other, worktree):
+            folder.mkdir(parents=True)
+        for folder in (self.project, nested, other):
+            Folders(self.db, self.cfg).add(str(folder))
         self.remote_chat("chosen", age=2 * 3600, model="claude-opus-5-5", effort="high")
         self.remote_chat("busy", state="running", age=3600, cwd=str(worktree))
         self.remote_chat("old", age=30 * 3600)
-        other = self.cfg.test_tmp / "projects" / "relay"
-        other.mkdir()
-        self.assertEqual(self.sessions.revive(), [])  # the server outlived the host: its chats still run in it
-        self.assertEqual(self.sessions.revive(restarted=[str(other)]), [])  # another folder's server
+        self.remote_chat("restored", age=3600)
+        self.remote_chat("in-app", age=3600, cwd=str(nested))
+        since = time.time()
+        self.db.upsert("sessions", {"id": "restored", "last_start": since + 1})  # its server brought it back
+        self.assertEqual(self.sessions.revive(since=since), [])  # every server outlived the host: its chats run on
+        self.assertEqual(self.sessions.revive(restarted=[str(other)], since=since), [])  # another folder's server
         self.assertEqual(host_fakes.calls(self.cfg, "session"), [])
-        self.assertEqual(sorted(self.sessions.revive(restarted=[str(self.project)])), ["busy", "chosen"])
+        self.assertEqual(sorted(self.sessions.revive(restarted=[str(self.project)], since=since)), ["busy", "chosen"])
+        # The one its server brought back runs on there, and so does the one in a folder served on its own.
+        for sid in ("restored", "in-app"):
+            with self.subTest(sid=sid):
+                self.assertEqual((self.state(sid), self.launches(sid)), ("idle", []))
         # Each carries on in a window of its own, with the model and effort it ran with.
         (chosen,) = self.launches("chosen", 1)
         self.assertEqual(chosen["argv"], ["--resume", "chosen", "--remote-control", "--permission-mode",
@@ -357,7 +374,7 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(self.launches("old", 1)[0]["argv"][:3], ["--resume", "old", "--remote-control"])
 
     def test_a_chat_window_whose_program_dies_comes_back(self):
-        pids = {sid: self.window_chat(sid) for sid in ("calm", "busy", "pasted", "exited", "aged")}
+        pids = {sid: self.window_chat(sid) for sid in ("calm", "busy", "pasted", "continuing", "exited", "aged")}
         host_fakes.set_mode(self.cfg, hold_turn=True)
         self.sessions.queue_prompt("busy", "p-work", "Fix the coupon bug")
         self.wait_state("busy", "running")
@@ -365,22 +382,26 @@ class SessionsTests(unittest.TestCase):
         # A prompt pasted just before the crash, which Claude Code hadn't confirmed: it may have started a turn.
         self.db.upsert("prompts", {"id": "p-pasted", "session": "pasted", "text": "Rename the lesson list",
                                    "status": "sent", "created": time.time(), "sent": time.time(), "delivered": None})
+        # And a continue message pasted just before, after a move: it goes again, and isn't sent twice.
+        self.db.upsert("prompts", {"id": "p-moved", "session": "continuing", "text": CONTINUE, "status": "sent",
+                                   "created": time.time(), "sent": time.time(), "delivered": None})
         self.last_active("aged", 30 * 3600)
         # /exit from the phone: Claude Code runs SessionEnd before its program goes, and the reaper reads it first.
         host_fakes.spool_hook(self.cfg, "exited", "SessionEnd", reason="prompt_input_exit")
         for sid in pids:
             self.end_program(sid)
         self.assertEqual(self.sessions.reap(), ["aged"])
-        # The three that crashed come back in Remote Control under the current plan.
-        for sid in ("calm", "busy", "pasted"):
+        # The four that crashed come back in Remote Control under the current plan.
+        for sid in ("calm", "busy", "pasted", "continuing"):
             with self.subTest(sid=sid):
                 launch = self.launches(sid, 2)[-1]
                 self.assertEqual(launch["argv"][:3], ["--resume", sid, "--remote-control"])
                 self.assertEqual(launch["env"]["CLAUDE_CONFIG_DIR"], str(self.cfg.plan_dir("a")))
         # A turn that was cut off carries on, after the prompt that never reached Claude Code.
         self.wait(lambda: self.prompts_to("busy") == ["Fix the coupon bug", CONTINUE]
-                  and self.prompts_to("pasted") == ["Rename the lesson list", CONTINUE],
-                  "the cut-off turns never carried on")
+                  and self.prompts_to("pasted") == ["Rename the lesson list", CONTINUE]
+                  and self.prompts_to("continuing") == [CONTINUE], "the cut-off turns never carried on")
+        self.assertEqual([p["id"] for p in self.db.rows("prompts", "session = 'continuing'")], ["p-moved"])
         self.wait(lambda: self.state("calm") == "idle", "the calm chat never came back")
         self.assertEqual(self.prompts_to("calm"), [])
         # The one ended with /exit stays ended, as does the one from 30 hours ago.
@@ -411,6 +432,68 @@ class SessionsTests(unittest.TestCase):
         self.end_program("flaky")
         self.assertEqual(self.sessions.reap(), [])
         self.assertEqual(len(self.launches("flaky", 4)), 4)
+
+    def test_a_turn_that_keeps_ending_its_program_carries_on_once(self):
+        self.window_chat("looping")
+        host_fakes.set_mode(self.cfg, hold_turn=True)
+        self.sessions.queue_prompt("looping", "p1", "Run the long migration")
+        self.wait_state("looping", "running")
+        self.end_program("looping")
+        self.assertEqual(self.sessions.reap(), [])  # cut off mid-turn: it comes back and carries on
+        self.wait(lambda: self.prompts_to("looping") == ["Run the long migration", CONTINUE]
+                  and self.state("looping") == "running", "the turn never carried on")
+        # Minutes later the turn ends its program again, with nothing typed since it came back: it waits for Resume.
+        self.db.upsert("sessions", {"id": "looping", "last_activity": time.time() - 600,
+                                    "revived": time.time() - REVIVE_AGAIN_SECONDS - 1})
+        self.end_program("looping")
+        with self.assertLogs("relay.host", "WARNING"):
+            self.assertEqual(self.sessions.reap(), ["looping"])
+        self.assertEqual((self.state("looping"), len(self.launches("looping"))), ("stopped", 2))
+        notices = [e["data"]["text"] for e in self.db.events_after(0, 10000)
+                   if e["type"] == "notice" and e["session"] == "looping"]
+        self.assertIn("Choose Resume", notices[-1])
+        self.assertEqual([p["text"] for p in self.db.rows("prompts") if p["text"] == CONTINUE], [CONTINUE])
+        # Once Charles types in it again, a turn cut off carries on again.
+        self.sessions.resume("looping")
+        self.wait_state("looping", "idle")
+        host_fakes.spool_hook(self.cfg, "looping", "UserPromptSubmit", prompt="Try the migration again")
+        self.wait_state("looping", "running")
+        self.db.upsert("sessions", {"id": "looping", "revived": time.time() - REVIVE_AGAIN_SECONDS - 1})
+        self.end_program("looping")
+        self.assertEqual(self.sessions.reap(), [])
+        self.wait(lambda: self.prompts_to("looping")[-1:] == [CONTINUE] and len(self.prompts_to("looping")) == 3,
+                  "the turn never carried on again")
+
+    def test_a_chat_that_cant_start_again_rests_with_a_reason(self):
+        for sid in ("broken", "fine"):
+            self.window_chat(sid)
+            self.end_program(sid)
+        real = self.sessions.resume_remote
+
+        def launch(sid, plan_id):
+            if sid == "broken":
+                raise TmuxError("tmux new-window failed (exit 1): server exited unexpectedly")
+            return real(sid, plan_id)
+        with mock.patch.object(self.sessions, "resume_remote", side_effect=launch), \
+                self.assertLogs("relay.host", "WARNING") as logged:
+            self.assertEqual(self.sessions.reap(), ["broken"])  # and the next chat still comes back
+        self.assertIn("couldn't bring broken back", logged.output[0])
+        row = self.db.get("sessions", "broken")
+        self.assertEqual(row["state"], "stopped")
+        self.assertIsNotNone(row["revived"])  # noted before the launch, so it isn't tried again at once
+        states = [e["data"] for e in self.db.events_after(0, 10000)
+                  if e["session"] == "broken" and e["type"] == "session.state"]
+        self.assertEqual(states[-1], {"state": "stopped", "error": "start_failed"})
+        notices = [e["data"]["text"] for e in self.db.events_after(0, 10000)
+                   if e["type"] == "notice" and e["session"] == "broken"]
+        self.assertIn("couldn't start", notices[-1])
+        self.assertEqual(len(self.launches("fine", 2)), 2)
+        # At startup too: a chat that can't start again rests, and the host carries on.
+        self.window_chat("unwritable")
+        self.end_program("unwritable")
+        with mock.patch.object(self.plans, "trust", side_effect=OSError(28, "No space left on device")):
+            self.assertEqual(self.sessions.revive(), [])
+        self.assertEqual(self.state("unwritable"), "stopped")
 
 
 if __name__ == "__main__":

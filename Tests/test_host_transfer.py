@@ -346,7 +346,7 @@ class TransferTests(unittest.TestCase):
         self.wait(lambda: self.state("fresh") == "idle" and self.state("aged") == "idle",
                   "the chat windows never started")
         pids = {sid: self.db.get("sessions", sid)["pid"] for sid in ("fresh", "aged")}
-        self.db.upsert("sessions", {"id": "aged", "updated": time.time() - 2 * 86400})
+        self.db.upsert("sessions", {"id": "aged", "last_activity": time.time() - 2 * 86400})
         result = self.transfer.run("b")
         self.assertEqual((result["phase"], result["moved"]), ("done", ["fresh"]))
         self.assertEqual((alive(pids["fresh"]), alive(pids["aged"])), (False, False))
@@ -461,10 +461,11 @@ class DaemonMoveTests(unittest.TestCase):
         self.daemon.startup()
         self.served("a")
 
-    def check(self):
+    def check(self, app=None):
         """The daemon's next look at its servers."""
-        self.daemon._last["check"] = 0.0
-        self.daemon.tick()
+        app = app or self.daemon
+        app._last["check"] = 0.0
+        app.tick()
 
     def starts(self, kind="rc-start"):
         return [c["env"]["CLAUDE_CONFIG_DIR"] for c in host_fakes.calls(self.cfg, kind)]
@@ -501,7 +502,7 @@ class DaemonMoveTests(unittest.TestCase):
         host_fakes.wait_until(lambda: (self.daemon.tick(), {self.state(sid) for sid in windows} == {"idle"})[1],
                               timeout=15, message="the chat windows never started")
         for sid, hours in (("served", 2), ("served-old", 30), ("windowed", 2), ("windowed-old", 30)):
-            self.daemon.db.upsert("sessions", {"id": sid, "updated": time.time() - hours * 3600})
+            self.daemon.db.upsert("sessions", {"id": sid, "last_activity": time.time() - hours * 3600})
         return {sid: self.daemon.db.get("sessions", sid)["pid"] for sid in windows}
 
     def checking_midway(self, app):
@@ -563,24 +564,43 @@ class DaemonMoveTests(unittest.TestCase):
 
     def test_a_mini_restart_brings_back_the_chats_from_the_last_day(self):   # Review Focus 5
         pids = self.chats()
+        spool_chat(self.cfg, "restored", self.folder, time.time() - 60)  # one its server will bring back itself
+        self.daemon.ingest.poll()
+        self.daemon.db.upsert("sessions", {"id": "restored", "last_activity": time.time() - 2 * 3600})
         Tmux(socket=self.cfg.socket, binary=self.cfg.tmux_bin).kill_server()  # the mini restarts
         host_fakes.wait_until(lambda: not any(alive(pid) for pid in pids.values()))
+        host_fakes.set_mode(self.cfg, rc_ready_after=2.0)  # its network takes a while
         restarted = HostApp(self.cfg)
+        restarted.revive_grace = 1.0
         restarted.startup()
         self.assertEqual(self.starts(), [str(self.cfg.plan_dir("a"))] * 2)  # the server started again
-        # The chats from 2 hours ago carry on in windows of their own, in Remote Control under the current plan.
-        for sid, count in (("served", 1), ("windowed", 2)):
-            with self.subTest(sid=sid):
-                launch = self.launches(sid, count)[-1]
-                self.assertEqual(launch["argv"][:3], ["--resume", sid, "--remote-control"])
-                self.assertEqual(launch["env"]["CLAUDE_CONFIG_DIR"], str(self.cfg.plan_dir("a")))
-                row = self.daemon.db.get("sessions", sid)
-                self.assertEqual((row["remote"], row["plan"]), ("window", "a"))
-        # The turn the restart cut off carries on.
+        # The chat window from 2 hours ago carries on at once, in Remote Control under the current plan.
+        launch = self.launches("windowed", 2)[-1]
+        self.assertEqual(launch["argv"][:3], ["--resume", "windowed", "--remote-control"])
+        self.assertEqual(launch["env"]["CLAUDE_CONFIG_DIR"], str(self.cfg.plan_dir("a")))
+        # The server's own chats wait for it: a server started again brings back its recent chats itself, and each
+        # reports starting. Once it has served a while, the one it didn't bring back comes back in a window, and
+        # the turn the restart cut off carries on.
+        self.assertEqual(self.launches("served"), [])
+        deadline = time.monotonic() + 1.5  # longer than the grace, but the server isn't serving yet
+        while time.monotonic() < deadline:
+            self.check(restarted)
+            time.sleep(0.1)
+        self.assertEqual(self.launches("served"), [])
+        spool_chat(self.cfg, "restored", self.folder, time.time())
         prompts = lambda: [c["text"] for c in host_fakes.calls(self.cfg, "prompt")
                            if c["env"]["RELAY_SESSION"] == "served"]
-        host_fakes.wait_until(lambda: (restarted.tick(), prompts() == [CONTINUE])[1], timeout=15,
+        host_fakes.wait_until(lambda: (self.check(restarted), prompts() == [CONTINUE])[1], timeout=20,
                               message="the continue message never arrived")
+        for _ in range(3):
+            self.check(restarted)
+        (launch,) = self.launches("served")
+        self.assertEqual((launch["argv"][:3], launch["env"]["CLAUDE_CONFIG_DIR"]),
+                         (["--resume", "served", "--remote-control"], str(self.cfg.plan_dir("a"))))
+        row = self.daemon.db.get("sessions", "served")
+        self.assertEqual((row["remote"], row["plan"]), ("window", "a"))
+        restored = self.daemon.db.get("sessions", "restored")
+        self.assertEqual((restored["remote"], restored["state"], self.launches("restored")), ("server", "idle", []))
         # The ones from 30 hours ago stay on disk, ended, for Resume by hand.
         time.sleep(0.5)  # a chat started again would have logged its launch by now
         for sid, count in (("served-old", 0), ("windowed-old", 1)):
@@ -604,7 +624,7 @@ class DaemonMoveTests(unittest.TestCase):
         pids = self.chats()
         # One is ended from the phone with /exit, which Claude Code reports in SessionEnd before its program goes;
         # the other's program crashes. The reaper reads the spool itself before it decides.
-        self.daemon.db.upsert("sessions", {"id": "windowed-old", "updated": time.time() - 60})
+        self.daemon.db.upsert("sessions", {"id": "windowed-old", "last_activity": time.time() - 60})
         host_fakes.spool_hook(self.cfg, "windowed-old", "SessionEnd", reason="prompt_input_exit")
         for pid in pids.values():
             os.kill(pid, signal.SIGKILL)
@@ -616,7 +636,7 @@ class DaemonMoveTests(unittest.TestCase):
 
     def test_chat_windows_idle_for_three_days_are_closed(self):
         self.chats()
-        self.daemon.db.upsert("sessions", {"id": "windowed-old", "updated": time.time() - 4 * 86400})
+        self.daemon.db.upsert("sessions", {"id": "windowed-old", "last_activity": time.time() - 4 * 86400})
         self.daemon.tick()
         self.assertEqual(self.state("windowed-old"), "idle")  # looked for every ten minutes
         self.daemon._last["refresh"] = time.monotonic() - REFRESH_SECONDS

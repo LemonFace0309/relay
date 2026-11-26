@@ -1,5 +1,6 @@
 from pathlib import Path
 import shutil
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -32,6 +33,21 @@ class HostDBTests(unittest.TestCase):
         self.assertIsInstance(after[1]["t"], float)
         self.assertEqual(self.db.events_after(third), [])
         self.assertEqual([e["seq"] for e in self.db.events_after(0, limit=2)], [first, second])
+
+    def test_an_older_database_gains_the_new_columns(self):
+        path = self.tmp / "old" / "host.db"
+        path.parent.mkdir()
+        conn = sqlite3.connect(str(path))
+        conn.execute("CREATE TABLE sessions(id TEXT PRIMARY KEY, plan TEXT, cwd TEXT, title TEXT, state TEXT, "
+                     "created REAL, updated REAL, transcript TEXT, model TEXT, permission_mode TEXT, pid INTEGER, "
+                     "pid_start TEXT, archived INTEGER NOT NULL DEFAULT 0)")
+        conn.execute("INSERT INTO sessions(id, state, created, updated) VALUES ('s1', 'idle', 1.0, 5.0)")
+        conn.commit()
+        conn.close()
+        row = hostdb.HostDB(path).get("sessions", "s1")
+        self.assertEqual({k: row[k] for k in ("remote", "effort", "revived", "last_start")},
+                         {"remote": None, "effort": None, "revived": None, "last_start": None})
+        self.assertEqual(row["last_activity"], 5.0)  # its last change is the best guess at its last prompt or reply
 
     def test_settings_round_trip(self):
         self.assertTrue(self.db.setting("example", True))

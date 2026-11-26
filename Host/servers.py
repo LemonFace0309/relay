@@ -62,6 +62,13 @@ class Servers:
             return [folder["path"] for folder in self.folders.rows()
                     if self._records.get(folder["name"], {}).get("restarted")]
 
+    def serving_since(self, path: str) -> Optional[float]:
+        """When the folder's server began serving, while it serves."""
+        with self.lock:
+            folder = next((f for f in self.folders.rows() if f["path"] == path), None)
+            record = self._records.get(folder["name"]) if folder else None
+            return record["served_since"] if record and record["state"] == "serving" else None
+
     def start_all(self, plan_id: str) -> None:
         """Serve every folder under the plan. A server already running in its window is kept: one from before the
         host restarted, or one a move from the command line started."""

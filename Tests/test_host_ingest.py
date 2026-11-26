@@ -275,6 +275,33 @@ class IngestTests(unittest.TestCase):
         self.ingest.poll()
         self.assertEqual(self.db.get("sessions", "chat-1")["state"], "running")
 
+    def test_a_chats_clocks_count_from_what_was_done_in_claudes_apps(self):
+        # Bringing a chat back and closing its window count from its last prompt or reply in Claude's apps, never
+        # from what Relay did: Relay's own prompt, and the reply to it, leave the clock alone.
+        t = 1795269000.0
+
+        def hook(event, at, **data):
+            return {"t": at, "event": event, "relay": None, "config": self.plan_a,
+                    "data": dict(session_id="chat-1", hook_event_name=event, **data)}
+        self.spool_raw("chat-1", [hook("SessionStart", t, cwd="/x", transcript_path="/x/chat-1.jsonl",
+                                       source="startup")])
+        self.ingest.poll()
+        row = self.db.get("sessions", "chat-1")
+        self.assertEqual((row["last_activity"], row["last_start"]), (t, t))  # it began in Claude's app
+        self.spool_raw("chat-1", [hook("UserPromptSubmit", t + 10, prompt="Fix the lesson list"),
+                                  hook("Stop", t + 20, last_assistant_message="Done")])
+        self.ingest.poll()
+        self.assertEqual(self.db.get("sessions", "chat-1")["last_activity"], t + 20)
+        self.db.upsert("prompts", {"id": "p-relay", "session": "chat-1", "text": "Carry on", "status": "sent",
+                                   "created": t + 30, "sent": t + 30, "delivered": None})
+        self.spool_raw("chat-1", [hook("SessionStart", t + 29, source="resume"),
+                                  hook("UserPromptSubmit", t + 31, prompt="Carry on"),
+                                  hook("Stop", t + 40, last_assistant_message="Carried on")])
+        self.ingest.poll()
+        row = self.db.get("sessions", "chat-1")
+        self.assertEqual((row["last_activity"], row["last_start"]), (t + 20, t + 29))
+        self.assertEqual(self.db.get("prompts", "p-relay")["status"], "delivered")
+
     def test_only_a_session_start_from_a_known_plan_adopts_a_chat(self):
         t = 1795269000.0
         data = {"session_id": "chat-2", "cwd": "/x", "transcript_path": "/x/chat-2.jsonl", "source": "startup"}

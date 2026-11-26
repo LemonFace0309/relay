@@ -131,7 +131,7 @@ class Transfer:
                 if remote:
                     # Its program stops either way; it comes back on the target only with a prompt or a reply in
                     # the last day.
-                    entry["carry"] = now - (row.get("updated") or 0) <= CARRY_SECONDS
+                    entry["carry"] = now - (row.get("last_activity") or 0) <= CARRY_SECONDS
                 entries.append(entry)
             tid = "tr_" + uuid.uuid4().hex[:12]
             with self.db.transaction():
