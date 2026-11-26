@@ -9,6 +9,9 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   beside it changes that: {"hold_turn": true} keeps each turn running until Escape, {"drop_prompts": true} saves
   each prompt to the transcript but sends no hook for it, {"lose_prompts": true} keeps no trace of it at all, and
   {"ignore_term": true} ignores SIGTERM.
+- `remote-control` is a Remote Control server for the folder it runs in: it logs rc-start, asks to enable Remote Control
+  until <plan>/rc-enabled exists, then logs rc-server, prints it's connected and waits for SIGTERM or SIGINT. A folder
+  named in fake-mode.json's {"rc_served_by_app": [...]} is refused with exit status 69.
 """
 from __future__ import annotations
 
@@ -79,6 +82,33 @@ if args[:2] == ["auth", "login"]:
                    "subscriptionType": "max", "loginExpiresAt": "2026-12-18T19:35:26.664Z"}, f)
     print("Login successful.")
     sys.exit(0)
+
+if args[:1] == ["remote-control"]:
+    log("rc-start")
+    folder = os.path.basename(os.getcwd())
+
+    def stop(*_):
+        log("rc-stop")
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    if folder in mode().get("rc_served_by_app", []):
+        print("Error: This folder is already served by the Claude app on this device. "
+              "Turn Remote Control off for it there first.", flush=True)
+        sys.exit(69)
+    marker = os.path.join(config, "rc-enabled")
+    if not os.path.exists(marker):
+        sys.stdout.write("Enable Remote Control? (y/n) ")
+        sys.stdout.flush()
+        if sys.stdin.readline().strip() != "y":
+            sys.exit(1)
+        open(marker, "w").close()
+    log("rc-server")
+    print("\u00b7\u2714\ufe0e\u00b7 Connected \u00b7 " + folder, flush=True)
+    print("https://claude.ai/code?environment=env_fake" + folder, flush=True)
+    while True:
+        time.sleep(1)
 
 # A session.
 settings = json.load(open(args[args.index("--settings") + 1]))

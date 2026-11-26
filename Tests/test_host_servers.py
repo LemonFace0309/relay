@@ -1,0 +1,164 @@
+import os
+from pathlib import Path
+import shutil
+import signal
+import sys
+import time
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "Tests"))
+import host_fakes  # noqa: E402
+from Host import overlay  # noqa: E402
+from Host.db import HostDB  # noqa: E402
+from Host.folders import Folders  # noqa: E402
+from Host.plans import Plans  # noqa: E402
+from Host.servers import BLOCKED_RETRY, RESTART_BACKOFF, Servers  # noqa: E402
+from Host.tmux import HostTmux  # noqa: E402
+
+
+@unittest.skipIf(shutil.which("tmux") is None, "tmux not installed")
+class ServersTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg = host_fakes.make_host(self)
+        self.db = HostDB(self.cfg.db_path)
+        overlay.write_rc_settings(self.cfg)
+        self.tmux = HostTmux(self.cfg)
+        self.tmux.ensure_server()
+        self.plans = Plans(self.db, self.cfg, self.tmux)
+        self.plans.add("a", "Plan A")
+        host_fakes.sign_in(self.cfg, "a")
+        self.plans.refresh()
+        self.folders = Folders(self.db, self.cfg)
+        self.path = self.cfg.test_tmp / "projects" / "pathlete"
+        self.path.mkdir(parents=True)
+        self.folders.add(str(self.path))
+        self.servers = Servers(self.db, self.cfg, self.tmux, self.plans, self.folders)
+
+    def wait(self, condition, timeout=15.0):
+        def check():
+            self.servers.check()
+            return condition()
+        return host_fakes.wait_until(check, timeout=timeout)
+
+    def row(self, name):
+        return next(r for r in self.servers.states() if r["name"] == name)
+
+    def state(self, name):
+        return self.row(name)["state"]
+
+    def detail(self, name):
+        return self.row(name)["detail"]
+
+    def events(self):
+        return [e for e in self.db.events_after(0, 100000) if e["type"] == "folder.state"]
+
+    def test_a_server_serves_its_folder_after_enabling_remote_control_once(self):
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        self.assertEqual(self.servers.states()[0]["url"], "https://claude.ai/code?environment=env_fakepathlete")
+        (call,) = host_fakes.calls(self.cfg, "rc-server")
+        self.assertEqual(call["argv"][:2], ["remote-control", "--spawn"])
+        self.assertIn("--no-create-session-in-dir", call["argv"])
+        self.assertEqual(call["argv"][call["argv"].index("--permission-mode") + 1], "bypassPermissions")
+        self.assertEqual(call["env"]["CLAUDE_CONFIG_DIR"], str(self.cfg.plan_dir("a")))
+        self.assertEqual(call["cwd"], str(self.path))
+        self.assertEqual(self.servers.window("pathlete"), "rc-pathlete")
+        self.assertEqual(len(host_fakes.calls(self.cfg, "rc-start")), 1)
+
+    def test_argv_is_the_server_command_for_the_folder(self):
+        folder = self.folders.get("pathlete")
+        argv = self.servers.argv(folder, "a")
+        self.assertEqual(argv[argv.index("remote-control"):],
+                         ["remote-control", "--spawn", "same-dir", "--permission-mode", "bypassPermissions",
+                          "--settings", str(self.cfg.rc_settings), "--remote-control-session-name-prefix",
+                          "pathlete", "--no-create-session-in-dir"])
+        self.assertIn(f"CLAUDE_CONFIG_DIR={self.cfg.plan_dir('a')}", argv)
+
+    def test_state_changes_are_emitted_as_events(self):
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        folders = [e["data"]["folder"] for e in self.events()]
+        self.assertEqual([f["state"] for f in folders], ["starting", "serving"])
+        self.assertEqual(folders[-1]["url"], "https://claude.ai/code?environment=env_fakepathlete")
+
+    def test_a_folder_the_claude_app_serves_is_blocked_and_retried_slowly(self):
+        host_fakes.set_mode(self.cfg, rc_served_by_app=["pathlete"])
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "blocked")
+        self.assertIn("Turn Remote Control off for pathlete in the Claude app", self.detail("pathlete"))
+        starts = len(host_fakes.calls(self.cfg, "rc-start"))
+        self.servers.check(now=time.time() + 60)
+        self.assertEqual(len(host_fakes.calls(self.cfg, "rc-start")), starts)
+        host_fakes.set_mode(self.cfg)
+        self.servers.check(now=time.time() + BLOCKED_RETRY + 1)
+        self.wait(lambda: self.state("pathlete") == "serving")
+
+    def test_a_server_that_exits_comes_back_with_backoff(self):
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        (call,) = host_fakes.calls(self.cfg, "rc-server")
+        os.kill(call["pid"], signal.SIGKILL)
+        host_fakes.wait_until(lambda: self.tmux.pane_dead("rc-pathlete"))
+        now = time.time()
+        self.servers.check(now=now)
+        self.assertEqual(self.state("pathlete"), "error")
+        self.assertEqual(len(host_fakes.calls(self.cfg, "rc-start")), 1)
+        self.servers.check(now=now + RESTART_BACKOFF[0] / 2)
+        self.assertEqual(len(host_fakes.calls(self.cfg, "rc-start")), 1)
+        self.servers.check(now=now + RESTART_BACKOFF[0] + 0.1)
+        self.assertEqual(self.state("pathlete"), "starting")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        self.assertEqual(len(host_fakes.calls(self.cfg, "rc-start")), 2)
+
+    def test_a_server_that_keeps_exiting_waits_longer_each_time(self):
+        self.servers.start_all("a")
+        for delay in RESTART_BACKOFF[:2]:
+            self.wait(lambda: self.state("pathlete") == "serving")
+            os.kill(host_fakes.calls(self.cfg, "rc-server")[-1]["pid"], signal.SIGKILL)
+            host_fakes.wait_until(lambda: self.tmux.pane_dead("rc-pathlete"))
+            now = time.time()
+            self.servers.check(now=now)
+            starts = len(host_fakes.calls(self.cfg, "rc-start"))
+            self.servers.check(now=now + delay - 0.5)
+            self.assertEqual(len(host_fakes.calls(self.cfg, "rc-start")), starts)
+            self.servers.check(now=now + delay + 0.1)
+            self.assertEqual(self.state("pathlete"), "starting")
+
+    def test_a_missing_folder_is_an_error_not_a_loop(self):
+        self.path.rmdir()
+        self.servers.start_all("a")
+        self.assertEqual(self.state("pathlete"), "error")
+        self.assertIn("Folder not found", self.detail("pathlete"))
+        for step in range(3):
+            self.servers.check(now=time.time() + 1000 * (step + 1))
+        self.assertEqual(host_fakes.calls(self.cfg, "rc-start"), [])
+        self.path.mkdir()
+        self.servers.check(now=time.time())
+        self.wait(lambda: self.state("pathlete") == "serving")
+
+    def test_stop_all_waits_for_each_server_to_exit(self):
+        other = self.cfg.test_tmp / "projects" / "relay"
+        other.mkdir()
+        self.folders.add(str(other))
+        self.servers.start_all("a")
+        self.wait(lambda: {self.state("pathlete"), self.state("relay")} == {"serving"})
+        self.assertEqual(self.servers.stop_all(), [])
+        self.assertEqual([n for n in self.tmux.windows() if n.startswith("rc-")], [])
+        self.assertEqual({r["state"] for r in self.servers.states()}, {"stopped"})
+        self.servers.check(now=time.time() + 1000)
+        self.assertEqual({r["state"] for r in self.servers.states()}, {"stopped"})
+
+    def test_a_running_server_is_adopted_when_the_host_restarts(self):
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        again = Servers(self.db, self.cfg, self.tmux, self.plans, self.folders)
+        again.start_all("a")
+        again.check()
+        self.assertEqual(again.states()[0]["state"], "serving")
+        self.assertEqual(len(host_fakes.calls(self.cfg, "rc-start")), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
