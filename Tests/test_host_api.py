@@ -292,6 +292,8 @@ class APITests(unittest.TestCase):
         status, body = self.request("POST", "/v1/plans/c/code", {"code": "good-code"})
         self.assertEqual(status, 200)
         self.assertEqual((body["plan"]["signedIn"], body["plan"]["status"]), (True, "ok"))
+        # Signed in, the login window closes: its screen still shows the pasted code.
+        self.assertIsNone(self.app.plans.tmux.window("login-c"))
         self.assertEqual(self.request("POST", "/v1/plans", {"id": "../x", "label": "bad"})[0], 400)
 
 

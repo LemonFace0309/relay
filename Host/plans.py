@@ -318,7 +318,10 @@ class Plans:
         deadline = time.monotonic() + timeout
         while self.tmux.alive(window) and time.monotonic() < deadline:
             time.sleep(0.1)
-        return self.signin_status(plan_id)
+        status = self.signin_status(plan_id)
+        if status["signedIn"] and not status["running"]:
+            self.tmux.kill_window(window)  # its screen still shows the pasted code
+        return status
 
     def signin_status(self, plan_id: str) -> dict:
         self.refresh(plan_id)

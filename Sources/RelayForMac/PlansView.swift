@@ -87,13 +87,7 @@ private struct PlansPopover: View {
             VStack(alignment: .leading, spacing: 12) {
                 Toggle(isOn: Binding(get: { store.settings.autoTransfer },
                                      set: { on in Task { await store.setAutoTransfer(on) } })) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Move automatically at the limit").font(Theme.control).foregroundStyle(Theme.primary)
-                        Text("When a plan runs out, every session moves to the next plan with room.")
-                            .font(Theme.small)
-                            .foregroundStyle(Theme.muted)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    Text("Move automatically at the limit").font(Theme.control).foregroundStyle(Theme.primary)
                 }
                 .toggleStyle(.switch)
                 .controlSize(.mini)
