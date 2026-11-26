@@ -176,28 +176,58 @@ class ServersTests(unittest.TestCase):
         changed after it started, and it keeps the file's hash from its start."""
         return "has changed since Remote Control started" in self.tmux.capture(self.window(name), lines=0, join=True)
 
-    def test_a_server_held_to_a_settings_file_that_changed_is_named_once(self):
+    def refuse_a_chat(self, name):
+        """A chat asked for from Claude's apps, with the settings file changed since the server started, as a chat in
+        bypass mode could change it: the server refuses it."""
+        self.cfg.rc_settings.write_bytes(self.cfg.rc_settings.read_bytes() + b"\n")
+        host_fakes.ask_for_chat(self.cfg, name)
+        host_fakes.wait_until(lambda: self.refusing(name))
+
+    def test_a_server_that_refused_a_chat_is_named_until_relay_settles_it(self):
         self.servers.start_all("a")
         self.wait(lambda: self.state("pathlete") == "serving")
-        self.assertEqual(self.servers.refused(), [])
-        self.cfg.rc_settings.write_bytes(self.cfg.rc_settings.read_bytes() + b"\n")  # a chat in bypass edits it
-        host_fakes.wait_until(lambda: self.refusing("pathlete"))
+        self.assertEqual(self.servers.refusing(), [])
+        self.refuse_a_chat("pathlete")
         with self.assertLogs("relay.host", "WARNING") as logged:
             self.servers.check()
         self.assertIn("pathlete", logged.output[0])
-        self.assertEqual(self.servers.refused(), ["pathlete"])
+        self.assertEqual(self.servers.refusing(), ["pathlete"])
         self.servers.check()
-        self.assertEqual(self.servers.refused(), [])  # once for each start of its server
+        self.assertEqual(self.servers.refusing(), ["pathlete"])  # until Relay puts its bytes back, or it starts again
+        self.servers.settled(["pathlete"])
+        self.assertEqual(self.servers.refusing(), [])
+        self.servers.check()  # the refusal still on its screen is the one Relay settled
+        self.assertEqual(self.servers.refusing(), [])
+        host_fakes.ask_for_chat(self.cfg, "pathlete")  # the file still differs: it refuses again
+        host_fakes.wait_until(lambda: self.tmux.capture(self.window("pathlete"), lines=0, join=True).count(
+            "has changed since Remote Control started") == 2)
+        with self.assertLogs("relay.host", "WARNING"):
+            self.servers.check()
+        self.assertEqual(self.servers.refusing(), ["pathlete"])
+
+    def test_a_server_waiting_to_start_again_says_it_takes_no_new_chats(self):
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        self.refuse_a_chat("pathlete")
+        with self.assertLogs("relay.host", "WARNING"):
+            self.servers.check()
+        self.servers.restart_pending(["pathlete"])
+        for _ in range(2):  # it stays so while its screen still says Ready
+            self.assertEqual((self.state("pathlete"), self.row("pathlete")["url"], self.detail("pathlete")),
+                             ("starting", None, "Its settings changed, so new chats here fail until Relay starts it "
+                                            "again, once no reply is under way."))
+            self.servers.check()
+        self.assertEqual(self.servers.refusing(), ["pathlete"])
 
     def test_a_refusal_that_scrolled_away_is_never_read_again(self):
         host_fakes.set_mode(self.cfg, rc_drops_after=3.0)  # a hundred lines follow the refusal
         self.servers.start_all("a")
         self.wait(lambda: self.state("pathlete") == "serving")
-        self.cfg.rc_settings.write_bytes(self.cfg.rc_settings.read_bytes() + b"\n")
+        self.refuse_a_chat("pathlete")
         host_fakes.wait_until(lambda: "Reconnecting" in self.tmux.capture(self.window("pathlete"), lines=0))
         self.assertIn("has changed since Remote Control started", self.tmux.capture(self.window("pathlete")))
         self.servers.check()
-        self.assertEqual(self.servers.refused(), [])
+        self.assertEqual(self.servers.refusing(), [])
 
     def test_a_server_that_keeps_exiting_waits_longer_each_time(self):
         self.servers.start_all("a")

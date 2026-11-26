@@ -502,6 +502,12 @@ class Sessions:
             set_state(self.db, row["id"], "idle")
         return False
 
+    def turns_under_way(self) -> list:
+        """The sessions in the middle of a turn: running, or waiting on you. A Remote Control chat whose turn Charles
+        stopped in Claude's apps isn't (turn_open sets it idle)."""
+        return [row["id"] for row in self.db.rows("sessions", "archived = 0")
+                if row.get("state") in MID_TURN and self.turn_open(row)]
+
     def _bring_back(self, row: dict, now: float) -> bool:
         """Start again, in a window of its own under the current plan, a Remote Control chat whose program ended
         without a SessionEnd, if it had a prompt or a reply in the last day. Otherwise it rests, and Resume brings it

@@ -42,9 +42,9 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   screen (the Connected one with {"rc_connected": true}, only after a wait with {"rc_ready_after": seconds}, never
   with {"rc_never_connects": true}, and scrolled away by a Reconnecting line {"rc_drops_after": seconds} later) and
   waits for SIGTERM or SIGINT, then exits ({"rc_stop_after": seconds} later). As Claude Code 2.1.330 does, it keeps
-  the settings file's hash from its start: once the content differs, the next chat asked for from Claude's apps is
-  refused, which the fake says on its screen at once ("Session failed: … has changed since Remote Control started
-  …"). A folder named in fake-mode.json's {"rc_served_by_app": [...]} is refused with exit status 69, as is one in
+  the settings file's hash from its start: each chat asked for from Claude's apps (ask_for_chat) starts, logging
+  rc-chat, while the file's content is what it started on, and is refused, on its screen ("Session failed: … has
+  changed since Remote Control started …"), while it isn't. A folder named in fake-mode.json's {"rc_served_by_app": [...]} is refused with exit status 69, as is one in
   {"rc_served_by_terminal": [...]} with the terminal's message.
 """
 from __future__ import annotations
@@ -170,16 +170,20 @@ if args[:1] == ["remote-control"]:
         print("Capacity: 0/32", flush=True)
         print("Continue coding in the Claude mobile app or https://claude.ai/code?environment=env_fake" + folder,
               flush=True)
-    drops, ready, refused = mode().get("rc_drops_after"), time.time(), False
+    drops, ready = mode().get("rc_drops_after"), time.time()
+    asked = os.path.join(HERE, "ask-chat-" + folder)
     while True:
         time.sleep(0.2)
         if drops is not None and time.time() - ready >= drops:  # its network goes: the Ready block scrolls away
             print("\n" * 100 + "Reconnecting \u00b7 retrying in 5s", flush=True)
             drops = None
-        if not refused and settings_hash() != bound:  # a chat asked for from Claude's apps doesn't start
-            print("Session failed: Error: The settings file " + str(settings_file) + " has changed since Remote "
-                  "Control started, so this session did not start.", flush=True)
-            refused = True
+        if os.path.exists(asked):  # a chat asked for from Claude's apps: it starts or is refused, then it's taken
+            if settings_hash() == bound:
+                log("rc-chat")
+            else:
+                print("Session failed: Error: The settings file " + str(settings_file) + " has changed since "
+                      "Remote Control started, so this session did not start.", flush=True)
+            os.unlink(asked)
 
 if "--resume" not in args and "--session-id" not in args:  # a plain interactive claude, which answers `/usage`
     import tty
@@ -622,6 +626,14 @@ os.execv({str(cfg.claude_bin)!r}, [{str(cfg.claude_bin)!r}] + args)
     wrapper.chmod(0o755)
     cfg.claude_bin = str(wrapper)
     return timeline
+
+
+def ask_for_chat(cfg: HostConfig, folder: str) -> None:
+    """A chat asked for from Claude's apps in the folder's environment, which its server starts or refuses, once the
+    server has taken the ask."""
+    asked = cfg.fake_dir / f"ask-chat-{folder}"
+    asked.touch()
+    wait_until(lambda: not asked.exists(), message=f"the server for {folder} never took the ask for a chat")
 
 
 def chat_pid(timeline: Path) -> int:

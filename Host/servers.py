@@ -38,6 +38,7 @@ SERVED_BY_TERMINAL = "already served by a terminal"
 # differs fails: "Session failed: Error: The settings file <path> has changed since Remote Control started, so this
 # session did not start."
 SETTINGS_CHANGED = "has changed since Remote Control started"
+REFUSING = "Its settings changed, so new chats here fail until Relay starts it again, once no reply is under way."
 URL = re.compile(r"https://claude\.ai/code\?environment=\S+")
 DEAD = re.compile(r"Pane is dead \(status (\d+)")
 
@@ -165,7 +166,6 @@ class Servers:
         self.folders = folders
         self.plan_id: Optional[str] = None
         self._records: dict = {}
-        self._refusals: set = set()  # folders whose server refused a chat over its settings, not yet told (refused)
         self.lock = threading.RLock()  # the API thread and the daemon loop both start and stop servers
         self.stop_grace = STOP_GRACE
 
@@ -186,12 +186,28 @@ class Servers:
         """The windows of Relay's tmux where a server runs, whichever host or command started it."""
         return [window for window in self.tmux.windows() if window.startswith(PREFIX) and self.tmux.alive(window)]
 
-    def refused(self) -> list:
-        """The folders whose server has refused a chat since this was last asked, because the settings file changed
-        after it started: such a server starts no chat until it starts again (HostApp.serve_folders). Each server is
-        named once."""
-        names, self._refusals = sorted(self._refusals), set()
-        return names
+    def refusing(self) -> list:
+        """The folders whose server refused a chat because the settings file changed after it started, and that
+        neither started again since nor was settled: such a server starts no chat until the file holds what it
+        started on, or it starts again (HostApp.settle_refusals)."""
+        return sorted(name for name, record in self._records.items() if record["refusing"])
+
+    def settled(self, names: list) -> None:
+        """The file holds Relay's own bytes again, which these servers started on: they take chats again. A refusal
+        on their screens from now on is a new one."""
+        for name in names:
+            if name in self._records:
+                self._records[name]["refusing"] = None
+
+    def restart_pending(self, names: list) -> None:
+        """These servers refuse chats with the file as Relay writes it, so only starting again cures them: until
+        then each folder says it takes no new chats."""
+        now = time.time()
+        for folder in self.folders.rows():
+            record = self._records.get(folder["name"])
+            if folder["name"] in names and record is not None and record["refusing"]:
+                record["refusing"] = "restart"
+                self._set(folder, record, "starting", "", REFUSING, now, None)
 
     def ended(self, grace: float, unserved: float, now: Optional[float] = None) -> dict:
         """The folders whose earlier server's chats are due to be looked at (Sessions.revive), each with the start of
@@ -328,7 +344,7 @@ class Servers:
             record = self._records[name] = {
                 "failures": 0, "next": None, "served_since": None, "answered": False, "waiting": None,
                 "state": None, "url": None, "detail": "", "started": None, "taken_over": False, "down_since": down,
-                "refused": False}
+                "refusals": 0, "refusing": None}
         if not Path(folder["path"]).is_dir():
             record.update(next=None)
             self._down(name, record, now)
@@ -347,7 +363,7 @@ class Servers:
                 self._set(folder, record, "error", "", f"Couldn't start Remote Control: {error}", now, changed)
                 self._later(record, now)
                 return
-            record.update(answered=False, next=None, taken_over=False, refused=False)
+            record.update(answered=False, next=None, taken_over=False, refusals=0, refusing=None)
             self._set(folder, record, "starting", "", "", now, changed)
 
     def _look(self, folder: dict, record: dict, now: float, changed: list) -> None:
@@ -381,14 +397,18 @@ class Servers:
 
     def _read(self, folder: dict, record: dict, window: str, now: float, changed: list) -> None:
         screen = self.tmux.capture(window, lines=0, join=True)  # the server redraws its state in place
-        if SETTINGS_CHANGED in screen and not record["refused"]:  # once for each program Relay starts
-            record["refused"] = True
-            self._refusals.add(folder["name"])
+        # A refusal since the last look: one more on the screen than then. One that scrolled away counts no more.
+        refusals = screen.count(SETTINGS_CHANGED)
+        if refusals > record["refusals"]:
+            record["refusing"] = record["refusing"] or "seen"
             log.warning("the server for %s refused a chat: its settings file changed after it started",
                         folder["name"])
+        record["refusals"] = refusals
         url = serving(screen)
         taken_over, record["taken_over"] = record["taken_over"], False
-        if url:
+        if url and record["refusing"] == "restart":
+            self._set(folder, record, "starting", "", REFUSING, now, changed)
+        elif url:
             if record["state"] != "serving":
                 # One taken over serving has served since about when it started, under the host before.
                 record["served_since"] = record["started"] if taken_over and record["started"] else now

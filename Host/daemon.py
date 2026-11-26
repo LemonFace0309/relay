@@ -47,6 +47,8 @@ REFRESH_SECONDS = 600.0
 IMPORT_SECONDS = 60.0   # how often the Claude home is checked for conversations Relay didn't start
 EXPIRY_WARNING_DAYS = 3.0
 DISK_FLOOR = 5 * 1024 ** 3
+SETTINGS_WAIT = 30 * 60.0  # how long a restart for a refused chat waits for the turns under way to end
+SETTINGS_RETRY = 300.0     # how soon a restart for a refused chat that failed, or left one refusing, is tried again
 TAILSCALE_APP = Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale")
 
 
@@ -79,6 +81,8 @@ class HostApp:
         self.stopping = threading.Event()
         self.api = None
         self.revive_grace = REVIVE_GRACE
+        self._restart_due = None  # when a folder's server first needed starting again to take chats (settle_refusals)
+        self._restart_next = 0.0  # the soonest a restart for that is tried again
         now = time.monotonic()
         self._last = {"reap": 0.0, "check": 0.0, "refresh": now, "import": now, "usage": now}
 
@@ -108,11 +112,43 @@ class HostApp:
             if plan and self.servers.plan_id != plan:
                 self.servers.start_all(plan)
             self.servers.check()
-            refused = self.servers.refused()
-            if refused:  # its settings file changed under it, as a chat in bypass mode can do: no chat starts there
-                log.warning("the servers for %s start no chats, so Relay starts the folders again with its own "
-                            "rc-settings.json", ", ".join(refused))
-                self.transfer.relaunch(reason="settings")
+            self.settle_refusals()
+
+    def settle_refusals(self, now: Optional[float] = None) -> None:
+        """Each server that refused a chat because rc-settings.json changed after it started (Servers.refusing), as
+        a chat in bypass mode can change it. Relay's own bytes go back first: a server started on them takes chats
+        again. One that refuses with them back started on other bytes, and only starting again cures it: the folders
+        start again (a relaunch, their chats carried) once no turn is under way, or after SETTINGS_WAIT whatever
+        runs, and until then each says it takes no new chats. A relaunch that fails, or that leaves one refusing, is
+        tried again SETTINGS_RETRY later."""
+        refusing = self.servers.refusing()
+        if not refusing:
+            self._restart_due = None
+            return
+        now = time.time() if now is None else now
+        if write_rc_settings(self.cfg):
+            log.warning("the servers for %s refused chats: rc-settings.json had changed, so Relay put its own back",
+                        ", ".join(refusing))
+            self.servers.settled(refusing)
+            return
+        self.servers.restart_pending(refusing)
+        if self._restart_due is None:
+            self._restart_due = now
+            log.warning("the servers for %s refuse chats with Relay's own rc-settings.json, so the folders start "
+                        "again once no turn is under way", ", ".join(refusing))
+        busy = self.sessions.turns_under_way()
+        if (busy and now - self._restart_due < SETTINGS_WAIT) or now < self._restart_next:
+            return
+        if busy:
+            log.warning("%d turns were still under way after %.0f minutes, so the folders start again now",
+                        len(busy), SETTINGS_WAIT / 60)
+        self._restart_next = now + SETTINGS_RETRY
+        try:
+            self.transfer.relaunch(reason="settings")
+        except HostError as error:
+            log.warning("the folders couldn't start again for their settings: %s", error)
+            return
+        self._restart_due = None
 
     def keep_settings(self) -> None:
         """rc-settings.json as this Relay writes it. A server keeps the file's hash from its start and starts no chat

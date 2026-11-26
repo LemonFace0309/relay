@@ -71,7 +71,8 @@ def rc_settings_current(cfg: HostConfig) -> bool:
 def write_rc_settings(cfg: HostConfig) -> bool:
     """Write rc-settings.json, only when what it holds changes. Claude Code 2.1.330's server keeps the file's hash from
     its start and starts no chat once the content differs, so a server runs on a file that never changes under it:
-    a change is written while no server runs (Transfer.finish, HostApp.keep_settings). True when it was written."""
+    Relay's change is written while no server runs (Transfer.finish, HostApp.keep_settings), and one made by someone
+    else is undone under the servers started on Relay's bytes (HostApp.settle_refusals). True when it was written."""
     if rc_settings_current(cfg):
         return False
     data, path = _rc_bytes(cfg), cfg.rc_settings

@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
 from Contracts.tmux_session import Tmux  # noqa: E402
-from Host import HostError, overlay  # noqa: E402
+from Host import HostError, daemon, overlay  # noqa: E402
 from Host.db import HostDB, set_state  # noqa: E402
 from Host.folders import Folders  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
@@ -52,6 +52,14 @@ def spool_chat(cfg, sid, folder, t, *hooks, model=None):
     with open(cfg.spool / f"{sid}.jsonl", "a") as stream:
         for record in records:
             stream.write(json.dumps(dict(record, relay=None, config=str(cfg.plan_dir("a")))) + "\n")
+
+
+def spool_chat_hook(cfg, sid, event, **data):
+    """One more hook event of a chat the folder's server started under plan a, as it reaches the spool now."""
+    record = {"t": time.time(), "event": event, "relay": None, "config": str(cfg.plan_dir("a")),
+              "data": dict(session_id=sid, hook_event_name=event, **data)}
+    with open(cfg.spool / f"{sid}.jsonl", "a") as stream:
+        stream.write(json.dumps(record) + "\n")
 
 
 @unittest.skipIf(shutil.which("tmux") is None, "tmux not installed")
@@ -748,24 +756,110 @@ class DaemonMoveTests(unittest.TestCase):
         self.carried_on(restarted, "busy")
         self.relaunched_for_settings(restarted)
 
-    def test_a_settings_file_a_chat_changed_is_put_back_and_the_folders_start_again(self):
+    def refusing(self):
+        """The folder's server says it refused a chat: its settings file changed after it started."""
+        return self.daemon.tmux.capture(self.window(), lines=0, join=True).count(
+            "has changed since Remote Control started")
+
+    def busy_chat(self):
+        """A chat of the folder's server, its turn under way."""
         spool_chat(self.cfg, "busy", self.folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Ship it"}))
         self.daemon.ingest.poll()
+        self.assertEqual(self.state("busy"), "running")
+
+    def held_to_other_bytes(self):
+        """The folder's server started while a chat in bypass mode had changed rc-settings.json, so it's held to that
+        file. Relay then put its own bytes back, as when another server refused a chat: this one refuses every chat
+        from now on, which only starting it again cures."""
+        written = self.cfg.rc_settings.read_bytes()
+        self.cfg.rc_settings.write_bytes(written + b"\n")
+        (server,) = host_fakes.calls(self.cfg, "rc-server")
+        os.kill(server["pid"], signal.SIGKILL)  # it crashes, and the daemon starts it again on the file as it is
+        host_fakes.wait_until(lambda: (self.check(), len(self.starts()) == 2)[1], timeout=20,
+                              message="the server never started again")
+        self.served("a")
+        self.assertTrue(overlay.write_rc_settings(self.cfg))
+        host_fakes.ask_for_chat(self.cfg, "relay")
+        host_fakes.wait_until(self.refusing)
+
+    def started_again(self):
+        """The folder's server started a third time, and serves."""
+        host_fakes.wait_until(lambda: len(self.starts()) == 3, message="the folder never started again")
+        self.served("a")
+
+    def test_a_settings_file_a_chat_changed_is_put_back_and_nothing_starts_again(self):
+        self.busy_chat()
         written = self.cfg.rc_settings.read_bytes()
         self.cfg.rc_settings.write_bytes(written + b"\n")  # a chat in bypass mode edits it
-        window = self.window()
-        host_fakes.wait_until(lambda: "has changed since Remote Control started"
-                              in self.daemon.tmux.capture(window, lines=0, join=True))
+        host_fakes.ask_for_chat(self.cfg, "relay")  # and the next chat Charles starts in the folder fails
+        host_fakes.wait_until(self.refusing)
         with self.assertLogs("relay.host", "WARNING"):
-            self.check()  # the next chat Charles starts in the folder would fail: the folder starts again
-            self.assertEqual(self.starts(), [str(self.cfg.plan_dir("a"))] * 2)
+            self.check()  # Relay's bytes go back: the server, started on them, takes chats again
         self.assertEqual(self.cfg.rc_settings.read_bytes(), written)
-        self.assertEqual(host_fakes.calls(self.cfg, "rc-start")[-1]["settings"], self.settings_hash())
-        self.carried_on(self.daemon, "busy")
-        self.relaunched_for_settings(self.daemon)
-        for _ in range(3):  # the server started again is held to the file as it is now, and refuses nothing
+        self.assertEqual((len(self.starts()), host_fakes.calls(self.cfg, "rc-stop"), self.daemon.db.rows("transfers")),
+                         (1, [], []))
+        self.assertEqual((self.state("busy"), self.daemon.servers.states()[0]["state"]), ("running", "serving"))
+        host_fakes.ask_for_chat(self.cfg, "relay")
+        self.assertEqual(len(host_fakes.calls(self.cfg, "rc-chat")), 1)
+        for _ in range(2):
             self.check()
-        self.assertEqual(len(host_fakes.calls(self.cfg, "rc-start")), 2)
+        self.assertEqual((len(self.starts()), self.daemon.servers.refusing()), (1, []))
+
+    def test_a_server_that_still_refuses_starts_again_once_no_turn_is_under_way(self):
+        self.busy_chat()
+        self.held_to_other_bytes()
+        with self.assertLogs("relay.host", "WARNING"):
+            self.check()
+        # The turn under way runs on, and the folder says it takes no new chats until it starts again.
+        for _ in range(2):
+            self.check()
+        folder = self.daemon.servers.states()[0]
+        self.assertEqual((len(self.starts()), folder["state"], folder["url"]), (2, "starting", None))
+        self.assertIn("new chats here fail until Relay starts it again", folder["detail"])
+        self.assertEqual(self.daemon.db.rows("transfers"), [])
+        spool_chat_hook(self.cfg, "busy", "Stop", last_assistant_message="Shipped.")
+        self.daemon.ingest.poll()
+        self.assertEqual(self.state("busy"), "idle")
+        self.check()  # no turn is under way: the folders start again, their chats carried
+        self.started_again()
+        self.assertEqual(host_fakes.calls(self.cfg, "rc-start")[-1]["settings"], self.settings_hash())
+        host_fakes.ask_for_chat(self.cfg, "relay")
+        self.assertEqual(len(host_fakes.calls(self.cfg, "rc-chat")), 1)
+        self.relaunched_for_settings(self.daemon)
+        self.assertEqual(self.daemon.servers.refusing(), [])
+
+    def test_a_restart_for_a_refused_chat_waits_so_long_and_no_longer(self):
+        self.busy_chat()
+        self.held_to_other_bytes()
+        with mock.patch.object(daemon, "SETTINGS_WAIT", 1.0), self.assertLogs("relay.host", "WARNING") as logged:
+            self.check()
+            self.assertEqual(len(self.starts()), 2)
+            time.sleep(1.1)
+            self.check()  # the turn runs on past the wait: the folders start again anyway, and the log says so
+        self.started_again()
+        self.assertTrue(any("still under way" in line for line in logged.output), logged.output)
+        self.relaunched_for_settings(self.daemon)
+
+    def test_a_restart_for_a_refused_chat_that_fails_is_tried_again(self):
+        self.held_to_other_bytes()
+        relaunch = self.daemon.transfer.relaunch
+        refused = [HostError("A transfer is already running.", 409)]
+
+        def failing_once(**kwargs):
+            if refused:
+                raise refused.pop()
+            return relaunch(**kwargs)
+        with mock.patch.object(self.daemon.transfer, "relaunch", side_effect=failing_once), \
+                mock.patch.object(daemon, "SETTINGS_RETRY", 0.5), self.assertLogs("relay.host", "WARNING"):
+            self.check()
+            self.assertEqual((len(self.starts()), self.daemon.servers.refusing()), (2, ["relay"]))
+            self.assertEqual(self.daemon.servers.states()[0]["state"], "starting")  # never shown as serving
+            self.check()
+            self.assertEqual(len(self.starts()), 2)  # not before the retry is due
+            time.sleep(0.6)
+            self.check()
+        self.started_again()
+        self.assertEqual(self.daemon.servers.refusing(), [])
 
     def test_a_mini_restart_brings_back_the_chats_from_the_last_day(self):   # Review Focus 5
         pids = self.chats()
