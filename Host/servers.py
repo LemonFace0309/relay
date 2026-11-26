@@ -168,7 +168,7 @@ class Servers:
     def _read(self, folder: dict, record: dict, window: str, now: float, changed: list) -> None:
         screen = self.tmux.capture(window, join=True)
         url = URL.search(screen)
-        if "Connected · " in screen and url:
+        if ("Ready · " in screen or "Connected · " in screen) and url:
             if record["state"] != "serving":
                 record["served_since"] = now
             self._set(folder, record, "serving", url.group(0), "", now, changed)

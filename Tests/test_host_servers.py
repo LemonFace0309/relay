@@ -79,6 +79,12 @@ class ServersTests(unittest.TestCase):
         self.assertEqual(self.servers.window("pathlete"), "rc-pathlete")
         self.assertEqual(len(host_fakes.calls(self.cfg, "rc-start")), 1)
 
+    def test_a_server_that_has_connected_a_chat_is_serving_too(self):
+        host_fakes.set_mode(self.cfg, rc_connected=True)
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        self.assertEqual(self.row("pathlete")["url"], "https://claude.ai/code?environment=env_fakepathlete")
+
     def test_argv_is_the_server_command_for_the_folder(self):
         folder = self.folders.get("pathlete")
         argv = self.servers.argv(folder, "a")
