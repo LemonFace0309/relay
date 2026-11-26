@@ -46,6 +46,9 @@ class HostConfig:
         self.logs = self.host / "logs"
         self.db_path = self.host / "host.db"
         self.overlay = self.host / "overlay.json"
+        self.rc_settings = self.host / "rc-settings.json"
+        self.check_root = self.host / "check"
+        self.releases = self.host / "claude"
         self.lock_path = self.host / "sessions.lock"
         self.socket = socket or ("relay-dev-" + hashlib.sha1(str(self.root).encode()).hexdigest()[:8])
         self.tmux_session = TMUX_SESSION

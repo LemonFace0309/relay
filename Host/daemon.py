@@ -26,7 +26,7 @@ from Host.config import HostConfig, load
 from Host.db import HostDB
 from Host.imports import Importer
 from Host.ingest import Ingest
-from Host.overlay import write_overlay
+from Host.overlay import write_overlay, write_rc_settings
 from Host.plans import Plans, expires_at, mask_email, signed_in
 from Host.sessions import Sessions
 from Host.tmux import HostTmux
@@ -72,6 +72,7 @@ class HostApp:
 
     def startup(self) -> None:
         write_overlay(self.cfg)
+        write_rc_settings(self.cfg)
         self.tmux.ensure_server()
         self.db.set_setting("claude_version", claude_version(self.cfg))
         self.ingest.poll()        # what the hooks spooled while the host was down

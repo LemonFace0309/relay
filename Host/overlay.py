@@ -3,6 +3,7 @@ line, and no automatic continue at the usage limit, so Relay alone reacts to a l
 ~/.claude/settings.json is never touched."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import shlex
 
@@ -15,6 +16,7 @@ HOOK_EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequ
 TOOL_EVENTS = ("PreToolUse", "PermissionRequest", "PostToolUse", "PostToolUseFailure")
 HELD_EVENTS = ("PreToolUse", "PermissionRequest")  # these may wait up to the hold for a screen's answer
 QUICK_TIMEOUT = 30
+RC_HOOK_EVENTS = ("SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "SessionEnd")  # none can hold a prompt
 
 
 def hook_command(cfg: HostConfig, mode: str) -> str:
@@ -40,3 +42,18 @@ def overlay(cfg: HostConfig) -> dict:
 def write_overlay(cfg: HostConfig) -> Path:
     atomic_json(cfg.overlay, overlay(cfg))
     return cfg.overlay
+
+
+def rc_settings(cfg: HostConfig) -> dict:
+    """The settings every Remote Control chat gets: hooks that only report, never hold a prompt or approval."""
+    command = hook_command(cfg, "hook")
+    hooks = {event: [{"hooks": [{"type": "command", "command": command, "timeout": QUICK_TIMEOUT}]}]
+             for event in RC_HOOK_EVENTS}
+    return {"hooks": hooks, "statusLine": {"type": "command", "command": hook_command(cfg, "statusline")},
+            "skipDangerousModePermissionPrompt": True, "autoContinueAtUsageLimit": False}
+
+
+def write_rc_settings(cfg: HostConfig) -> Path:
+    atomic_json(cfg.rc_settings, rc_settings(cfg))
+    os.chmod(cfg.rc_settings, 0o644)
+    return cfg.rc_settings
