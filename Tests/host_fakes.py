@@ -14,7 +14,8 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   later; {"rc_inactive": true} says it didn't start), and with {"resume_dialog": true} a resumed one first shows
   "Resume this conversation?", which takes every key until Enter answers it. fake-mode.json
   beside it changes that: {"hold_turn": true} keeps each turn running until Escape, which marks the transcript
-  "[Request interrupted by user]" and sends no hook, as Claude Code does; {"drop_prompts": true} saves
+  "[Request interrupted by user]" and sends no hook, as Claude Code does ({"mark_on_term": true} marks it so on
+  SIGTERM too, and {"mark_on_resume": true} has a resumed one note a cut tool call first); {"drop_prompts": true} saves
   each prompt to the transcript but sends no hook for it, {"lose_prompts": true} keeps no trace of it at all, and
   {"ignore_term": true} ignores SIGTERM.
 - `remote-control` is a Remote Control server for the folder it runs in: it logs rc-start, asks to enable Remote Control
@@ -183,6 +184,24 @@ if mode().get("ignore_term"):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
 
+def now_iso():
+    t = time.time()
+    return time.strftime("%%Y-%%m-%%dT%%H:%%M:%%S", time.gmtime(t)) + ".%%03dZ" %% int(t %% 1 * 1000)
+
+
+def mark(text):
+    with open(transcript, "a") as f:
+        f.write(json.dumps({"type": "user", "timestamp": now_iso(), "message": {"role": "user", "content": [
+            {"type": "text", "text": text}]}}) + "\n")
+
+
+if mode().get("mark_on_term"):  # as a program told to stop might mark the turn it was in
+    def marked_exit(*_):
+        mark("[Request interrupted by user]")
+        sys.exit(0)
+    signal.signal(signal.SIGTERM, marked_exit)
+
+
 def hook(name, **extra):
     payload = dict(session_id=session, transcript_path=transcript, cwd=os.getcwd(), hook_event_name=name, **extra)
     for group in settings.get("hooks", {}).get(name, []):
@@ -193,6 +212,8 @@ def hook(name, **extra):
 
 log("session", session=session)
 open(transcript, "a").close()
+if resume and mode().get("mark_on_resume"):  # Claude Code's own note on a transcript cut in a tool call
+    mark("[Request interrupted by user for tool use]")
 import tty
 tty.setraw(0)  # before SessionStart: setraw flushes pending input, which would eat a prompt sent after it
 os.write(1, b"\x1b[?2004h")  # bracketed paste, as Claude Code asks for
@@ -265,9 +286,7 @@ while True:
             buf = buf[1:]
             log("escape")
             if running:  # an interrupt: Claude Code sends no Stop for it, and marks the transcript
-                with open(transcript, "a") as f:
-                    f.write(json.dumps({"type": "user", "message": {"role": "user", "content": [
-                        {"type": "text", "text": "[Request interrupted by user]"}]}}) + "\n")
+                mark("[Request interrupted by user]")
             running = False
         elif buf[:1] in (b"\r", b"\n"):
             buf = buf[1:]
@@ -380,6 +399,8 @@ def hold_conversation(test, claude_id: str, seconds: float = 60.0) -> subprocess
 def stop_turn(transcript: Path, prompt: str, tool_use: bool = False) -> None:
     """What Claude Code 2.1.330 writes to a transcript when a turn is stopped from Claude's apps: the prompt, then,
     for a turn stopped during a tool call, the call and its refused result, then its mark. No hook runs for it."""
+    now = time.time()
+    at = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + ".%03dZ" % int(now % 1 * 1000)
     lines = [{"type": "user", "message": {"role": "user", "content": prompt}, "promptSource": "typed"}]
     if tool_use:
         lines += [{"type": "assistant", "message": {"role": "assistant", "content": [
@@ -391,7 +412,7 @@ def stop_turn(transcript: Path, prompt: str, tool_use: bool = False) -> None:
     lines.append({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": mark}]}})
     with open(transcript, "a") as stream:
         for line in lines:
-            stream.write(json.dumps(line) + "\n")
+            stream.write(json.dumps(dict(line, timestamp=at)) + "\n")
 
 
 def wait_until(condition, timeout: float = 10.0, interval: float = 0.05, message: str = "condition never held"):

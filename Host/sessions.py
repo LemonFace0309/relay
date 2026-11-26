@@ -16,6 +16,7 @@ you're asked rather than the prompt sent again.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from datetime import datetime
 import fcntl
 import json
 import logging
@@ -198,11 +199,27 @@ def _turn_mark(line: dict) -> Optional[str]:
     return "asked" if text.strip() and not NOT_ASKED.match(text) else None
 
 
-def turn_stopped(path: Optional[str]) -> bool:
+def _when(line: dict) -> Optional[float]:
+    """When Claude Code wrote the transcript line, from its own timestamp."""
+    value = line.get("timestamp")
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp() if isinstance(value, str) else None
+    except ValueError:
+        return None
+
+
+def turn_stopped(path: Optional[str], before: Optional[float] = None) -> bool:
     """Whether the transcript's last turn was stopped by hand: the last user line that either asks something or is
-    Claude Code's stop mark is the mark. The format is Claude Code's own, so this only ever rules a turn out."""
+    Claude Code's stop mark is the mark. With `before`, the moment Relay began stopping the chat's program itself,
+    only a mark made before then counts: one made later came from that stop or the program started after it, not
+    from Charles. A mark with no time counts, as it can't be told apart. The format is Claude Code's own, so this
+    only ever rules a turn out."""
     for line in _user_lines(reversed(_tail(path))):
         mark = _turn_mark(line)
+        if mark == "stopped" and before is not None:
+            when = _when(line)
+            if when is not None and when >= before:
+                continue
         if mark is not None:
             return mark == "stopped"
     return False

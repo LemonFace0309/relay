@@ -366,6 +366,49 @@ class TransferTests(unittest.TestCase):
         self.transfer.recover()  # and finishing it again changes nothing
         self.assertEqual(self.db.rows("prompts"), [])
 
+    def window_mid_turn(self, sid, folder, prompt):
+        """A chat in a window of Relay's own, its turn under way."""
+        self.adopt(sid, folder, time.time() - 60)
+        set_state(self.db, sid, "parked")  # its server ended it
+        self.sessions.resume(sid)
+        self.wait(lambda: self.state(sid) == "idle", f"{sid}'s window never started")
+        self.sessions.queue_prompt(sid, f"p-{sid}", prompt)
+        self.wait(lambda: self.state(sid) == "running", f"{sid}'s turn never started")
+
+    def test_a_mark_made_by_relays_own_stop_or_after_it_never_keeps_a_turn_from_carrying_on(self):
+        folder = self.serve()
+        # Should a program told to stop mark its turn stopped, and a resumed one note a tool call it was cut in, as
+        # Claude Code might: neither is Charles stopping it.
+        host_fakes.set_mode(self.cfg, hold_turn=True, mark_on_term=True, mark_on_resume=True)
+        self.window_mid_turn("windowed", folder, "Fix the coupon bug")
+        self.adopt("served", folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Run the migration"}))
+        stop_all = self.servers.stop_all
+
+        def stop_all_marking():  # the server's program for its chat marks the turn as it stops
+            stuck = stop_all()
+            host_fakes.stop_turn(self.transcript("served"), "Run the migration")
+            return stuck
+        with mock.patch.object(self.servers, "stop_all", side_effect=stop_all_marking):
+            result = self.transfer.run("b")
+        self.assertEqual(sorted(result["moved"]), ["served", "windowed"])
+        expected = sorted([("windowed", "Fix the coupon bug"), ("windowed", CONTINUE), ("served", CONTINUE)])
+        self.wait(lambda: sorted(self.prompts()) == expected, "the cut-off turns never carried on")
+        # The moments a mark has to predate are in the journal, so finishing it again judges the same way.
+        journal = self.db.get("transfers", result["id"])["data"]
+        (windowed,) = [e for e in journal["sessions"] if e["id"] == "windowed"]
+        self.assertLessEqual(journal["stoppingAt"], windowed["stoppingAt"])
+
+    def test_a_move_finished_again_judges_a_mark_by_its_first_stop(self):
+        folder = self.serve()
+        host_fakes.set_mode(self.cfg, hold_turn=True, mark_on_term=True)
+        self.window_mid_turn("windowed", folder, "Fix the coupon bug")
+        with mock.patch.object(self.plans, "set_current", side_effect=KeyboardInterrupt("host killed")):
+            with self.assertRaises(KeyboardInterrupt):  # after the stop, which marked the turn
+                self.transfer.run("b")
+        time.sleep(1.1)  # the host comes back a while later
+        self.transfer.recover()
+        self.wait(lambda: self.prompts()[-1:] == [("windowed", CONTINUE)], "the cut-off turn never carried on")
+
     def test_a_move_carries_a_servers_chat_only_once_its_own_program_is_gone(self):
         timeline = host_fakes.serve_with_chats(self.cfg, linger=2.0)
         folder = self.serve()

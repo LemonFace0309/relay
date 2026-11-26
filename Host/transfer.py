@@ -10,7 +10,8 @@ transfer, and each step is written to it before it happens:
    chat comes back with Remote Control, only when it had a prompt or a reply in the last day, and only once no other
    program has its conversation open: a moment is given for one finishing, then it's left where it is;
 5. each session that was mid-turn gets the continue message, but not a Remote Control chat whose turn Charles
-   stopped in Claude's apps, which its transcript says (Sessions.turn_open);
+   stopped in Claude's apps, which its transcript says (Sessions.turn_open) with a mark older than the moment Relay
+   began stopping its program, kept in the journal: a mark from that stop, or from the program after it, isn't his;
 6. session.moved for each session, then one notice.
 
 A relaunch runs the same journal with the current plan as the target, so that a new Claude Code release takes over:
@@ -178,6 +179,9 @@ class Transfer:
             entries = data["sessions"]
 
             self._save(tid, data, "stopping")
+            if "stoppingAt" not in data:  # once: a stop mark on a chat counts only if it's older (turn_stopped)
+                data["stoppingAt"] = time.time()
+                self._save(tid, data)
             if "stuckServers" not in data:  # once: a second run would stop the target's servers too
                 data["stuckServers"] = self.servers.stop_all() if self.servers is not None else []
                 self._save(tid, data)
@@ -206,6 +210,9 @@ class Transfer:
                     elif row.get("state") in LIVE_STATES:
                         set_state(self.db, entry["id"], rest_state(row.get("state")))  # as if its hooks said so
                 elif entry["live"] or self.sessions.running(row):
+                    if "stoppingAt" not in entry:  # once, before its program is told to stop
+                        entry["stoppingAt"] = time.time()
+                        self._save(tid, data)
                     if not self.sessions.stop(entry["id"]):
                         entry["failed"] = "Its program wouldn't stop."
                         self._save(tid, data)
@@ -257,8 +264,10 @@ class Transfer:
                 if not (entry.get("resumed") and entry.get("live") and entry.get("midTurn")):
                     continue
                 row = self.db.get("sessions", entry["id"]) or {}
-                if row.get("remote") and turn_stopped(row.get("transcript")):
-                    entry["midTurn"] = False  # Charles stopped it after the journal was written: it stays stopped
+                # Charles stopped it after the journal was written, before Relay stopped it: it stays stopped.
+                stopping = entry.get("stoppingAt", data.get("stoppingAt"))
+                if row.get("remote") and turn_stopped(row.get("transcript"), stopping):
+                    entry["midTurn"] = False
                     self._save(tid, data)
                     continue
                 self.sessions.queue_prompt(entry["id"], continue_id(tid, entry["id"]), CONTINUE)
