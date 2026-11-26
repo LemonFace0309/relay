@@ -48,16 +48,20 @@ class HostTmux(Tmux):
         return self.window(name) is not None and not self.pane_dead(name)
 
     def open(self, name: str, argv: list, cwd: Path) -> Optional[int]:
-        """Run argv in window `name`: a new window, or the same window again once its program has ended. A window
-        whose program still runs is refused, so one window never holds two programs."""
-        if self.window(name) is None:
-            return self.start(name, argv, cwd)
-        if not self.pane_dead(name):
-            raise TmuxError(f"window {name} still has a running program")
-        return self.respawn(name, argv, cwd)
+        """Run argv in a new window `name`, in place of one whose program has ended: a pane started again keeps lines
+        of its last program, which would read as this one's. A window whose program still runs is refused, so one
+        window never holds two programs."""
+        if self.window(name) is not None:
+            if not self.pane_dead(name):
+                raise TmuxError(f"window {name} still has a running program")
+            self.kill_window(name)
+        return self.start(name, argv, cwd)
 
     def capture(self, name: str, lines: int = 200, join: bool = False) -> str:
-        args = ["capture-pane", "-p", "-t", self._target(name), "-S", f"-{lines}"]
+        """The window's screen and the last `lines` lines above it; with lines=0, the screen as it is now."""
+        args = ["capture-pane", "-p", "-t", self._target(name)]
+        if lines:
+            args += ["-S", f"-{lines}"]
         if join:
             args.insert(2, "-J")  # rejoin lines the terminal wrapped, so a long link reads whole
         return self._run(*args).stdout

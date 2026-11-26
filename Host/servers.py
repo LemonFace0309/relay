@@ -190,7 +190,7 @@ class Servers:
             self._begin(folder, now, changed)
 
     def _read(self, folder: dict, record: dict, window: str, now: float, changed: list) -> None:
-        screen = self.tmux.capture(window, join=True)
+        screen = self.tmux.capture(window, lines=0, join=True)  # the server redraws its state in place
         url = URL.search(screen)
         if ("Ready · " in screen or "Connected · " in screen) and url:
             if record["state"] != "serving":

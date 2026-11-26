@@ -130,6 +130,34 @@ class ServersTests(unittest.TestCase):
         self.wait(lambda: self.state("pathlete") == "serving")
         self.assertEqual(len(host_fakes.calls(self.cfg, "rc-start")), 2)
 
+    def test_a_server_started_again_reads_only_its_own_screen(self):
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")  # its first run asked to enable Remote Control
+        os.kill(host_fakes.calls(self.cfg, "rc-server")[-1]["pid"], signal.SIGKILL)
+        host_fakes.wait_until(lambda: self.tmux.pane_dead("rc-pathlete"))
+        now = time.time()
+        self.servers.check(now=now)
+        host_fakes.set_mode(self.cfg, rc_ready_after=3.0)  # the next run takes a while to connect
+        self.servers.check(now=now + RESTART_BACKOFF[0] + 0.1)
+        host_fakes.wait_until(lambda: len(host_fakes.calls(self.cfg, "rc-server")) == 2)
+        # Nothing of the last run is left in the window: not its question, not its Ready line or its link.
+        screen = self.tmux.capture("rc-pathlete", lines=200)
+        self.assertNotIn("Enable Remote Control", screen)
+        self.assertNotIn("Ready", screen)
+        self.servers.check()
+        self.assertEqual((self.state("pathlete"), self.row("pathlete")["url"]), ("starting", None))
+        self.wait(lambda: self.state("pathlete") == "serving")
+
+    def test_a_server_is_serving_by_its_screen_now_not_its_scrollback(self):
+        host_fakes.set_mode(self.cfg, rc_drops_after=0.5)
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        host_fakes.wait_until(lambda: "Reconnecting" in self.tmux.capture("rc-pathlete"))
+        again = Servers(self.db, self.cfg, self.tmux, self.plans, self.folders)  # a restarted host takes it over
+        again.start_all("a")
+        again.check()
+        self.assertEqual(again.states()[0]["state"], "starting")
+
     def test_a_server_that_keeps_exiting_waits_longer_each_time(self):
         self.servers.start_all("a")
         for delay in RESTART_BACKOFF[:2]:

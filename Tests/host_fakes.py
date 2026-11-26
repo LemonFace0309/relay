@@ -17,7 +17,8 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   {"ignore_term": true} ignores SIGTERM.
 - `remote-control` is a Remote Control server for the folder it runs in: it logs rc-start, asks to enable Remote Control
   until <plan>/rc-enabled exists, then logs rc-server, prints the Ready screen (the Connected one with
-  {"rc_connected": true}, and only after a wait with {"rc_ready_after": seconds}) and waits for SIGTERM or SIGINT. A
+  {"rc_connected": true}, only after a wait with {"rc_ready_after": seconds}, and scrolled away by a Reconnecting
+  line {"rc_drops_after": seconds} later) and waits for SIGTERM or SIGINT. A
   folder named in fake-mode.json's {"rc_served_by_app": [...]} is refused with exit status 69, as is one in
   {"rc_served_by_terminal": [...]} with the terminal's message.
 """
@@ -128,6 +129,9 @@ if args[:1] == ["remote-control"]:
         print("Capacity: 0/32", flush=True)
         print("Continue coding in the Claude mobile app or https://claude.ai/code?environment=env_fake" + folder,
               flush=True)
+    if mode().get("rc_drops_after") is not None:  # its network goes: the Ready block scrolls away
+        time.sleep(mode()["rc_drops_after"])
+        print("\n" * 100 + "Reconnecting \u00b7 retrying in 5s", flush=True)
     while True:
         time.sleep(1)
 
