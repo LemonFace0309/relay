@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -16,7 +17,7 @@ import host_fakes  # noqa: E402
 from Host import overlay, processes  # noqa: E402
 from Host.db import HostDB  # noqa: E402
 from Contracts.tmux_session import Tmux, TmuxError  # noqa: E402
-from Host.folders import Folders  # noqa: E402
+from Host.folders import Folders, window_name  # noqa: E402
 from Host.plans import Plans  # noqa: E402
 from Host.servers import BLOCKED_RETRY, RESTART_BACKOFF, STOP_GRACE, Servers  # noqa: E402
 from Host.tmux import HostTmux  # noqa: E402
@@ -64,7 +65,7 @@ class ServersTests(unittest.TestCase):
         return self.row(name)["detail"]
 
     def window(self, name):
-        return self.servers.window(name)
+        return self.servers.window(self.folders.get(name))
 
     def events(self):
         return [e for e in self.db.events_after(0, 100000) if e["type"] == "folder.state"]
@@ -79,7 +80,7 @@ class ServersTests(unittest.TestCase):
         self.assertEqual(call["argv"][call["argv"].index("--permission-mode") + 1], "bypassPermissions")
         self.assertEqual(call["env"]["CLAUDE_CONFIG_DIR"], str(self.cfg.plan_dir("a")))
         self.assertEqual(call["cwd"], str(self.path))
-        self.assertEqual(self.servers.window("pathlete"), "rc-pathlete")
+        self.assertEqual(self.window("pathlete"), window_name("pathlete", str(self.path)))
         self.assertEqual(len(host_fakes.calls(self.cfg, "rc-start")), 1)
 
     def test_a_server_that_has_connected_a_chat_is_serving_too(self):
@@ -121,7 +122,7 @@ class ServersTests(unittest.TestCase):
         self.wait(lambda: self.state("pathlete") == "serving")
         (call,) = host_fakes.calls(self.cfg, "rc-server")
         os.kill(call["pid"], signal.SIGKILL)
-        host_fakes.wait_until(lambda: self.tmux.pane_dead("rc-pathlete"))
+        host_fakes.wait_until(lambda: self.tmux.pane_dead(self.window("pathlete")))
         now = time.time()
         self.servers.check(now=now)
         self.assertEqual(self.state("pathlete"), "error")
@@ -146,14 +147,14 @@ class ServersTests(unittest.TestCase):
         self.servers.start_all("a")
         self.wait(lambda: self.state("pathlete") == "serving")  # its first run asked to enable Remote Control
         os.kill(host_fakes.calls(self.cfg, "rc-server")[-1]["pid"], signal.SIGKILL)
-        host_fakes.wait_until(lambda: self.tmux.pane_dead("rc-pathlete"))
+        host_fakes.wait_until(lambda: self.tmux.pane_dead(self.window("pathlete")))
         now = time.time()
         self.servers.check(now=now)
         host_fakes.set_mode(self.cfg, rc_ready_after=3.0)  # the next run takes a while to connect
         self.servers.check(now=now + RESTART_BACKOFF[0] + 0.1)
         host_fakes.wait_until(lambda: len(host_fakes.calls(self.cfg, "rc-server")) == 2)
         # Nothing of the last run is left in the window: not its question, not its Ready line or its link.
-        screen = self.tmux.capture("rc-pathlete", lines=200)
+        screen = self.tmux.capture(self.window("pathlete"), lines=200)
         self.assertNotIn("Enable Remote Control", screen)
         self.assertNotIn("Ready", screen)
         self.servers.check()
@@ -164,7 +165,7 @@ class ServersTests(unittest.TestCase):
         host_fakes.set_mode(self.cfg, rc_drops_after=0.5)
         self.servers.start_all("a")
         self.wait(lambda: self.state("pathlete") == "serving")
-        host_fakes.wait_until(lambda: "Reconnecting" in self.tmux.capture("rc-pathlete"))
+        host_fakes.wait_until(lambda: "Reconnecting" in self.tmux.capture(self.window("pathlete")))
         again = Servers(self.db, self.cfg, self.tmux, self.plans, self.folders)  # a restarted host takes it over
         again.start_all("a")
         again.check()
@@ -203,7 +204,7 @@ class ServersTests(unittest.TestCase):
         for delay in RESTART_BACKOFF[:2]:
             self.wait(lambda: self.state("pathlete") == "serving")
             os.kill(host_fakes.calls(self.cfg, "rc-server")[-1]["pid"], signal.SIGKILL)
-            host_fakes.wait_until(lambda: self.tmux.pane_dead("rc-pathlete"))
+            host_fakes.wait_until(lambda: self.tmux.pane_dead(self.window("pathlete")))
             now = time.time()
             self.servers.check(now=now)
             starts = len(host_fakes.calls(self.cfg, "rc-start"))
@@ -237,7 +238,7 @@ class ServersTests(unittest.TestCase):
         pid = self.old_server(window="stray")
         host_fakes.set_mode(self.cfg, rc_served_by_terminal=["pathlete"])
         self.servers.start_all("a")
-        self.wait(lambda: self.tmux.pane_dead("rc-pathlete"))
+        self.wait(lambda: self.tmux.pane_dead(self.window("pathlete")))
         starts = len(host_fakes.calls(self.cfg, "rc-start"))
         self.servers.check(now=time.time() + 1000)
         self.assertEqual(self.state("pathlete"), "starting")
@@ -286,6 +287,74 @@ class ServersTests(unittest.TestCase):
         self.path.mkdir()
         self.servers.check(now=time.time())
         self.wait(lambda: self.state("pathlete") == "serving")
+
+    def test_a_folder_with_a_hash_in_its_name_is_served_once_and_in_that_folder(self):
+        # tmux reads formats in a window's name and start folder: #S is its session's name, so C#Sharp would read as
+        # Crelayharp, a folder that isn't there, and tmux would start the server in the home folder instead.
+        folder = self.cfg.test_tmp / "projects" / "C#Sharp"
+        folder.mkdir()
+        self.folders.add(str(folder))
+        starts = lambda: [c for c in host_fakes.calls(self.cfg, "rc-start") if "C#Sharp" in c["argv"]]
+        self.servers.start_all("a")
+        host_fakes.wait_until(starts)
+        self.assertEqual(starts()[0]["cwd"], str(folder))
+        self.wait(lambda: self.state("C#Sharp") == "serving")
+        for _ in range(3):
+            self.servers.check()
+        self.assertEqual(len(starts()), 1)
+        self.assertIn(self.window("C#Sharp"), self.tmux.windows())
+        self.assertNotIn("#", self.window("C#Sharp"))
+        self.assertEqual(self.servers.stop_all(), [])
+        self.assertEqual([w for w in self.tmux.windows() if w.startswith("rc-")], [])
+
+    def test_a_server_never_starts_outside_its_folder(self):
+        # The folder went between Relay's look and the start: tmux alone would start the server in the home folder.
+        gone = self.cfg.test_tmp / "projects" / "gone"
+        self.tmux.open("rc-gone", self.servers.argv(self.folders.get("pathlete"), "a"), gone)
+        host_fakes.wait_until(lambda: self.tmux.pane_dead("rc-gone") or host_fakes.calls(self.cfg, "rc-start"))
+        self.assertEqual(host_fakes.calls(self.cfg, "rc-start"), [])
+        host_fakes.wait_until(lambda: self.tmux.pane_dead("rc-gone"))
+
+    def test_a_folder_its_server_cant_start_in_is_an_error(self):
+        gone = self.cfg.test_tmp / "projects" / "gone"
+        gone.mkdir()
+        self.folders.add(str(gone))
+        gone.rmdir()
+        with mock.patch.object(Path, "is_dir", lambda path: True):  # it goes between Relay's look and the start
+            self.servers.start_all("a")
+        self.wait(lambda: self.state("gone") == "error")
+        self.assertEqual(self.detail("gone"), "Remote Control exited with status 1. Relay will start it again.")
+        self.assertEqual([c for c in host_fakes.calls(self.cfg, "rc-start") if "gone" in c["argv"]], [])
+        self.servers.check(now=time.time() + RESTART_BACKOFF[0] + 0.1)  # tried again: it isn't there
+        self.assertEqual(self.detail("gone"), f"Folder not found: {gone}")
+
+    def test_a_server_a_host_before_this_one_named_after_its_folder_is_kept(self):
+        # A host from before folders' windows had names of their own ran each folder's server in rc-<name>.
+        cfg = host_fakes.make_host(self)
+        folder = cfg.test_tmp / "projects" / "relay"
+        folder.mkdir(parents=True)
+        old = sqlite3.connect(str(cfg.db_path))
+        old.execute("CREATE TABLE folders(name TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, "
+                    "spawn TEXT NOT NULL DEFAULT 'same-dir', added REAL)")
+        old.execute("INSERT INTO folders VALUES ('relay', ?, 'same-dir', 1.0)", (str(folder),))
+        old.commit()
+        old.close()
+        db = HostDB(cfg.db_path)  # the new host opens the old store
+        tmux = HostTmux(cfg)
+        tmux.ensure_server()
+        plans = Plans(db, cfg, tmux)
+        plans.add("a", "Plan A")
+        host_fakes.sign_in(cfg, "a")
+        (cfg.plan_dir("a") / "rc-enabled").touch()
+        folders = Folders(db, cfg)
+        servers = Servers(db, cfg, tmux, plans, folders)
+        tmux.start("rc-relay", servers.argv(folders.get("relay"), "a"), folder)  # the old host's server
+        host_fakes.wait_until(lambda: host_fakes.calls(cfg, "rc-server"))
+        servers.start_all("a")
+        host_fakes.wait_until(lambda: (servers.check(), servers.states()[0]["state"] == "serving")[1])
+        self.assertEqual(len(host_fakes.calls(cfg, "rc-start")), 1)  # taken over, not started again
+        self.assertEqual(servers.stop_all(), [])
+        self.assertNotIn("rc-relay", tmux.windows())
 
     def test_stop_all_waits_for_each_server_to_exit(self):
         other = self.cfg.test_tmp / "projects" / "relay"
@@ -374,7 +443,7 @@ class ServersTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"PATH": host_fakes.failing_ps(self) + ":" + os.environ["PATH"]}):
             with self.assertLogs("relay.host", "WARNING"):
                 self.assertFalse(self.servers.stop("pathlete"))  # its chats couldn't be watched to their end
-        self.assertTrue(self.tmux.alive("rc-pathlete"))  # so it was never told to stop, and serves on
+        self.assertTrue(self.tmux.alive(self.window("pathlete")))  # so it was never told to stop, and serves on
         self.assertEqual(host_fakes.calls(self.cfg, "rc-stop"), [])
 
     def test_a_server_whose_chats_cant_be_listed_once_its_stopping_counts_as_stuck(self):
@@ -409,7 +478,7 @@ class ServersTests(unittest.TestCase):
         self.assertTrue(self.servers.stop("relay"))
         self.assertEqual(self.state("relay"), "stopped")
         self.assertEqual(self.state("pathlete"), "serving")
-        self.assertNotIn("rc-relay", self.tmux.windows())
+        self.assertNotIn(self.window("relay"), self.tmux.windows())
         self.folders.remove("relay")
         self.assertEqual([r["name"] for r in self.servers.states()], ["pathlete"])
         self.assertEqual(self.servers.stop("nothing-here"), True)

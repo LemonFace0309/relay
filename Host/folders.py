@@ -1,7 +1,11 @@
-"""The folders Relay serves: one Remote Control server runs for each, named for the folder."""
+"""The folders Relay serves: one Remote Control server runs for each, in a tmux window of its own whose name the
+folders table keeps (window_name)."""
 from __future__ import annotations
 
+import hashlib
+import re
 import time
+import unicodedata
 from pathlib import Path
 from typing import Optional
 
@@ -11,6 +15,17 @@ from Host.db import HostDB
 
 SPAWN_MODES = ("same-dir", "worktree")
 DEFAULT_FOLDERS = ("pathlete", "humanpost", "gleam", "claude-editing", "relay")
+PREFIX = "rc-"  # every window named so is a server
+
+
+def window_name(name: str, path: str) -> str:
+    """The window for a folder's server: rc-, the folder's name in plain lowercase letters, digits and dashes, and a
+    short hash of its path, as in rc-c-sharp-3f9a1b. tmux reads formats in a window's name (C#Sharp would read as
+    Crelayharp), and two folders of one name at two paths never share a window. A folder added by a host from before
+    this keeps rc-<name>, the window its server already runs in (HostDB's ADDED_COLUMNS)."""
+    plain = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii").lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", plain).strip("-")[:24].strip("-") or "folder"
+    return f"{PREFIX}{slug}-{hashlib.sha256(path.encode('utf-8')).hexdigest()[:6]}"
 
 
 class Folders:
@@ -36,8 +51,8 @@ class Folders:
         with self.db.transaction() as conn:
             if conn.execute("SELECT 1 FROM folders WHERE name = ?", (name,)).fetchone() is not None:
                 raise HostError(f"Relay already serves a folder named {name}.", 409)
-            conn.execute("INSERT INTO folders(name, path, spawn, added) VALUES (?, ?, ?, ?)",
-                         (name, str(folder), spawn, time.time()))
+            conn.execute("INSERT INTO folders(name, path, spawn, added, window) VALUES (?, ?, ?, ?, ?)",
+                         (name, str(folder), spawn, time.time(), window_name(name, str(folder))))
         return self.get(name)
 
     def remove(self, name: str) -> None:

@@ -1,8 +1,8 @@
-"""One `claude remote-control` server for each served folder, under the current plan, each in a tmux window named
-`rc-<folder>`. The state of each is read off its screen and kept in memory, by the daemon. A move from the command
-line stops and starts the windows itself, and the daemon takes them over afterwards. A server counts as stopped
-only once it, and every chat it started, has ended: a chat is a program of its own, which a stopping server gives
-up to 30 seconds."""
+"""One `claude remote-control` server for each served folder, under the current plan, each in the tmux window the
+folders table names for it (Host.folders.window_name), started in that folder and nowhere else. The state of each is
+read off its screen and kept in memory, by the daemon. A move from the command line stops and starts the windows
+itself, and the daemon takes them over afterwards. A server counts as stopped only once it, and every chat it
+started, has ended: a chat is a program of its own, which a stopping server gives up to 30 seconds."""
 from __future__ import annotations
 
 import logging
@@ -18,7 +18,7 @@ from Contracts.tmux_session import TmuxError
 from Host import HostError, processes
 from Host.config import HostConfig
 from Host.db import HostDB
-from Host.folders import Folders
+from Host.folders import PREFIX, Folders
 from Host.plans import Plans, claude_command
 from Host.tmux import HostTmux
 
@@ -29,7 +29,6 @@ BLOCKED_RETRY = 300.0
 STOP_GRACE = 45.0  # a stopping server gives its chats 30 s to end, then archives them: Relay waits that and more
 END_WAIT = 5.0     # after the grace, for what's left to go on SIGTERM, then on SIGKILL
 STABLE = 60.0  # a server that has served this long before it exits starts the backoff again
-PREFIX = "rc-"  # every window named so is a server
 DOWN = "server_down:"  # the setting, per folder, for when it lost its server
 
 ENABLE_PROMPT = "Enable Remote Control? (y/n)"
@@ -108,8 +107,10 @@ class Servers:
         self.lock = threading.RLock()  # the API thread and the daemon loop both start and stop servers
         self.stop_grace = STOP_GRACE
 
-    def window(self, name: str) -> str:
-        return PREFIX + name
+    @staticmethod
+    def window(folder: dict) -> str:
+        """The window of the folder's server, as the folders table keeps it."""
+        return folder["window"]
 
     def argv(self, folder: dict, plan_id: str) -> list:
         plan_dir = Path(self.plans.require(plan_id)["config"])
@@ -151,7 +152,7 @@ class Servers:
                     if now - record["served_since"] >= grace and record["started"] is not None:
                         due[folder["path"]] = record["started"]
                 elif record["down_since"] is not None and now - record["down_since"] >= unserved:
-                    if not self.tmux.alive(self.window(folder["name"])):
+                    if not self.tmux.alive(self.window(folder)):
                         due[folder["path"]] = None
                     elif record["started"] is not None:
                         due[folder["path"]] = record["started"]
@@ -179,55 +180,59 @@ class Servers:
 
     def stop(self, name: str) -> bool:
         """Interrupt the folder's server and wait for it and its chats to end. False when they wouldn't."""
-        return not self._stop([name])
+        folder = self.folders.get(name)
+        return folder is None or not self._stop({self.window(folder): name})
 
     def stop_all(self) -> list:
         """Interrupt every server, including those a host before this one or another process started, and wait for
-        each, and its chats, to end. The names that wouldn't stop."""
+        each, and its chats, to end. The folders, or the windows no folder has, that wouldn't stop."""
         with self.lock:
             self.plan_id = None
-            names = list(self._records)
+            folders = {self.window(folder): folder["name"] for folder in self.folders.rows()}
+            servers = {window: name for window, name in folders.items() if name in self._records}
             for window in self.tmux.windows():
-                if window.startswith(PREFIX) and window[len(PREFIX):] not in names:
-                    names.append(window[len(PREFIX):])
-            return self._stop(names)
+                if window.startswith(PREFIX):
+                    servers.setdefault(window, folders.get(window))
+            return self._stop(servers)
 
-    def _stop(self, names: list) -> list:
+    def _stop(self, servers: dict) -> list:
         """Ctrl-C each server, as at its terminal, and wait for it and the chats it started to end: past the grace,
-        what's left is ended. The names that still wouldn't stop."""
+        what's left is ended. `servers` maps each window to its folder's name, or to None for a window no folder
+        has. The names, or those windows, that still wouldn't stop."""
         with self.lock:
             families, unwatched = {}, []
-            for name in names:
-                if self.tmux.alive(self.window(name)):
-                    family = self._family(self.window(name))  # before the server lets go of its chats
+            for window, name in servers.items():
+                if self.tmux.alive(window):
+                    family = self._family(window)  # before the server lets go of its chats
                     if family is None:  # they couldn't be watched to their end: it serves on, stuck
-                        log.warning("couldn't list the mini's programs, so the server for %s wasn't stopped", name)
-                        unwatched.append(name)
+                        log.warning("couldn't list the mini's programs, so the server in %s wasn't stopped", window)
+                        unwatched.append(window)
                         continue
-                    families[name] = family
-                    self.tmux.send_keys(self.window(name), "C-c")
+                    families[window] = family
+                    self.tmux.send_keys(window, "C-c")
             deadline = time.monotonic() + self.stop_grace
-            return unwatched + [name for name in names if name not in unwatched
-                                and not self._finish(name, deadline, families.get(name, {}))]
+            stuck = unwatched + [window for window, name in servers.items() if window not in unwatched
+                                 and not self._finish(window, name, deadline, families.get(window, {}))]
+            return [servers[window] or window for window in stuck]
 
-    def _finish(self, name: str, deadline: float, family: dict) -> bool:
-        """Wait for the interrupted server and its chats to end, close its window and forget it."""
-        window = self.window(name)
+    def _finish(self, window: str, name: Optional[str], deadline: float, family: dict) -> bool:
+        """Wait for the interrupted server and its chats to end, close its window and forget its folder's."""
         gone = lambda: self.tmux.pane_dead(window) and _alive(family) == {}
         if self.tmux.window(window) is not None:
             while not gone() and time.monotonic() < deadline:
                 time.sleep(0.1)
             if not gone():
-                log.warning("the server for %s and its chats hadn't stopped after %.0f seconds, so Relay ends them",
-                            name, self.stop_grace)
+                log.warning("the server in %s and its chats hadn't stopped after %.0f seconds, so Relay ends them",
+                            window, self.stop_grace)
                 if not self.tmux.pane_dead(window) and not self.tmux.stop(window, timeout=END_WAIT):
                     return False
                 if not _end(family):
                     return False
             self.tmux.kill_window(window)
-        self.db.set_setting(DOWN + name, None)  # stopped by hand, not lost
-        if self._records.pop(name, None) is not None:
-            self._change(name, self._stopped(name), time.time())
+        if name is not None:
+            self.db.set_setting(DOWN + name, None)  # stopped by hand, not lost
+            if self._records.pop(name, None) is not None:
+                self._change(name, self._stopped(name), time.time())
         return True
 
     def _family(self, window: str) -> Optional[dict]:
@@ -284,7 +289,7 @@ class Servers:
     def _begin(self, folder: dict, now: float, changed: Optional[list] = None) -> None:
         """Start the folder's server, or take over the one already running in its window."""
         name = folder["name"]
-        window = self.window(name)
+        window = self.window(folder)
         record = self._records.get(name)
         if record is None:
             # When the folder lost its server, if it has: the store keeps it across a restart of the host.
@@ -315,8 +320,7 @@ class Servers:
             self._set(folder, record, "starting", "", "", now, changed)
 
     def _look(self, folder: dict, record: dict, now: float, changed: list) -> None:
-        name = folder["name"]
-        window = self.window(name)
+        window = self.window(folder)
         if record["state"] == "error" and record["next"] is None:  # waiting on the folder
             if Path(folder["path"]).is_dir():
                 self._begin(folder, now, changed)

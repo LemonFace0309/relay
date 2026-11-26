@@ -40,11 +40,14 @@ CREATE TABLE IF NOT EXISTS folders(name TEXT PRIMARY KEY, path TEXT NOT NULL UNI
 """
 
 TABLES = ("sessions", "plans", "requests", "prompts", "devices", "transfers")
-# Columns added since a table was first made, and the column a database from an older host fills one from, if any.
+# Columns added since a table was first made, and what a database from an older host fills one with, if anything: an
+# expression of its other columns. A folder added before folders' windows had names of their own keeps the window its
+# server runs in (Host.folders.window_name).
 ADDED_COLUMNS = {"sessions": (("imported", "REAL"), ("history_until", "REAL"), ("task", "TEXT"),
                             ("origin", "TEXT"), ("remote", "TEXT"), ("effort", "TEXT"), ("revived", "REAL"),
                             ("last_start", "REAL"), ("last_activity", "REAL", "updated"), ("rc_pending", "REAL"),
-                            ("launched", "REAL"))}
+                            ("launched", "REAL")),
+                 "folders": (("window", "TEXT", "'rc-' || name"),)}
 # Columns stored as JSON text and decoded on the way out.
 JSON_COLUMNS = {"plans": ("usage", "auth"), "requests": ("data", "answer"), "transfers": ("data",)}
 

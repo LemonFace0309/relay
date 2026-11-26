@@ -1,8 +1,10 @@
 """Relay's own tmux server (`tmux -L <socket>`): one session, `relay`, with a window per Claude session named after
-its ID, and a `login-<plan>` window per sign-in.
+its ID, a `login-<plan>` window per sign-in, a `usage-<plan>` window per plan, and a window per served folder's server
+(Host.folders.window_name).
 
 Windows are found by exact name and aimed at by window ID. tmux would otherwise take `login-a` to mean `login-ab`,
-and `display-message` quietly answers for another window when the one named doesn't exist.
+and `display-message` quietly answers for another window when the one named doesn't exist. A program starts only in
+the folder it's given (start).
 """
 from __future__ import annotations
 
@@ -57,6 +59,16 @@ class HostTmux(Tmux):
                 raise TmuxError(f"window {name} still has a running program")
             self.kill_window(name)
         return self.start(name, argv, cwd)
+
+    def start(self, name: str, argv: list, cwd: Path) -> Optional[int]:
+        """Run argv in a new window `name`, in the folder `cwd` and nowhere else. tmux reads formats in a window's name
+        and start folder (`#S` is the session's name; `##` is a #), so each # is doubled there. It starts a program in
+        the home folder when its start folder isn't there, so /bin/sh changes into the folder first, and when it
+        can't, nothing runs. A command in words of its own is run as it is, never read for formats or by the user's
+        own shell."""
+        self._run("new-window", "-d", "-t", f"{self.session}:", "-n", name.replace("#", "##"),
+                  "-c", str(cwd).replace("#", "##"), "/bin/sh", "-c", 'cd -- "$0" && exec "$@"', str(cwd), *argv)
+        return self.pane_pid(name)
 
     def capture(self, name: str, lines: int = 200, join: bool = False) -> str:
         """The window's screen and the last `lines` lines above it; with lines=0, the screen as it is now."""

@@ -590,6 +590,9 @@ class DaemonMoveTests(unittest.TestCase):
         app._last["check"], app._last["usage"] = 0.0, float("inf")
         app.tick()
 
+    def window(self):
+        return self.daemon.servers.window(self.daemon.folders.get("relay"))
+
     def starts(self, kind="rc-start"):
         return [c["env"]["CLAUDE_CONFIG_DIR"] for c in host_fakes.calls(self.cfg, kind)]
 
@@ -676,14 +679,14 @@ class DaemonMoveTests(unittest.TestCase):
         thread.start()
         try:
             holding.wait(5)
-            self.daemon.tmux.kill_window("rc-relay")  # the move has stopped the server
+            self.daemon.tmux.kill_window(self.window())  # the move has stopped the server
             self.check()
-            self.assertNotIn("rc-relay", self.daemon.tmux.windows())
+            self.assertNotIn(self.window(), self.daemon.tmux.windows())
         finally:
             done.set()
             thread.join()
         self.check()
-        self.assertIn("rc-relay", self.daemon.tmux.windows())
+        self.assertIn(self.window(), self.daemon.tmux.windows())
 
     def settings_hash(self):
         return hashlib.sha256(self.cfg.rc_settings.read_bytes()).hexdigest()
@@ -731,7 +734,7 @@ class DaemonMoveTests(unittest.TestCase):
         self.daemon.ingest.poll()
         written = self.cfg.rc_settings.read_bytes()
         self.cfg.rc_settings.write_bytes(written + b"\n")  # a chat in bypass mode edits it
-        window = self.daemon.servers.window("relay")
+        window = self.window()
         host_fakes.wait_until(lambda: "has changed since Remote Control started"
                               in self.daemon.tmux.capture(window, lines=0, join=True))
         with self.assertLogs("relay.host", "WARNING"):

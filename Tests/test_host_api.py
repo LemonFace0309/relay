@@ -113,9 +113,10 @@ class APITests(unittest.TestCase):
         self.app.servers.start_all("a")
         self.addCleanup(self.app.servers.stop_all)
         self.request("POST", "/v1/folders", {"path": str(self.project)})
-        self.assertIn("rc-gleam", self.app.tmux.windows())
+        window = self.app.servers.window(self.app.folders.get("gleam"))
+        self.assertIn(window, self.app.tmux.windows())
         self.request("DELETE", "/v1/folders/gleam")
-        self.assertNotIn("rc-gleam", self.app.tmux.windows())
+        self.assertNotIn(window, self.app.tmux.windows())
 
     def test_a_folder_whose_name_has_a_space_an_accent_or_a_plus_is_removed_by_that_name(self):
         self.app.servers.start_all("a")
@@ -166,13 +167,14 @@ class APITests(unittest.TestCase):
         host_fakes.sign_in(cfg, "a")
         app._last["check"] = 0.0
         app.tick()
-        self.assertIn("rc-gleam", app.tmux.windows())
+        self.assertIn(app.servers.window(app.folders.get("gleam")), app.tmux.windows())
         self.assertEqual(app.servers.states()[0]["state"], "starting")
 
     def test_a_check_during_removal_cannot_bring_the_server_back(self):
         self.app.servers.start_all("a")
         self.addCleanup(self.app.servers.stop_all)
         self.request("POST", "/v1/folders", {"path": str(self.project)})
+        window = self.app.servers.window(self.app.folders.get("gleam"))
         finish, threads = self.app.servers._finish, []
 
         def finish_then_check(*args):
@@ -187,7 +189,7 @@ class APITests(unittest.TestCase):
             self.assertEqual(self.request("DELETE", "/v1/folders/gleam"), (200, {}))
         for thread in threads:
             thread.join()
-        self.assertNotIn("rc-gleam", self.app.tmux.windows())
+        self.assertNotIn(window, self.app.tmux.windows())
 
     def test_state_needs_a_token(self):
         self.assertEqual(self.server.server_address[0], "127.0.0.1")

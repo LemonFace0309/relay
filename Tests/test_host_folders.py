@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 import sys
 import unittest
 
@@ -8,7 +9,7 @@ sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
 from Host import HostError  # noqa: E402
 from Host.db import HostDB  # noqa: E402
-from Host.folders import Folders  # noqa: E402
+from Host.folders import Folders, window_name  # noqa: E402
 
 
 class FoldersTests(unittest.TestCase):
@@ -50,6 +51,18 @@ class FoldersTests(unittest.TestCase):
         self.assertEqual(self.folders.seed(), ["pathlete", "relay"])
         self.folders.remove("relay")
         self.assertEqual(self.folders.seed(), [])
+
+    def test_each_folders_server_window_has_a_plain_name_of_its_own(self):
+        names = {"C#Sharp": "rc-c-sharp-", "café": "rc-cafe-", "My App": "rc-my-app-", "a+b": "rc-a-b-",
+                 "日本": "rc-folder-"}
+        for name, start in names.items():
+            with self.subTest(name=name):
+                (self.cfg.projects_root / name).mkdir(parents=True)
+                row = self.folders.add(str(self.cfg.projects_root / name))
+                self.assertEqual(row["window"], window_name(name, row["path"]))
+                self.assertRegex(row["window"], "^" + re.escape(start) + "[0-9a-f]{6}$")
+        # Two folders of one name at two paths never share a window, as one at a path reused would its old server.
+        self.assertNotEqual(window_name("app", "/Users/charles/Developer/app"), window_name("app", "/Users/charles/Work/app"))
 
     def test_an_older_database_gains_the_remote_column(self):
         columns = {row[1] for row in self.db.conn().execute("PRAGMA table_info(sessions)")}

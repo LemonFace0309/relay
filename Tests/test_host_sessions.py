@@ -710,6 +710,16 @@ class SessionsTests(unittest.TestCase):
         self.sessions.resume("old")
         self.assertEqual(self.launches("old", 1)[0]["argv"][:3], ["--resume", "old", "--remote-control"])
 
+    def test_a_chat_whose_folder_has_a_hash_in_its_name_starts_in_that_folder(self):
+        # tmux reads #S in a start folder as its session's name, and starts in the home folder when that isn't there.
+        folder = self.cfg.test_tmp / "projects" / "F#Scripts"
+        folder.mkdir()
+        self.remote_chat("hashed", state="parked", cwd=str(folder))
+        self.sessions.resume("hashed")
+        (launch,) = self.launches("hashed", 1)
+        self.assertEqual(Path(launch["cwd"]).resolve(), folder.resolve())
+        self.wait_state("hashed", "idle")
+
     def test_a_chat_whose_folder_is_gone_is_never_started_elsewhere(self):
         Folders(self.db, self.cfg).add(str(self.project))
         worktree = self.project / ".claude" / "worktrees" / "brave"  # a server's worktree, cleaned up when it stopped
