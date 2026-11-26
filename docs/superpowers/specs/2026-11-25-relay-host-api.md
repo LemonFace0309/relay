@@ -96,7 +96,7 @@ Relay runs one Remote Control server for each folder it serves, under the curren
 | `POST /v1/sessions/{id}/prompts` | `{"id": "uuid", "text": "…"}` | `202 {"id": "uuid", "status": "queued"}`; the same `id` again returns the existing status |
 | `POST /v1/sessions/{id}/interrupt` | `{}` | `202 {}` |
 | `GET /v1/sessions/{id}/terminal` | | `{"text": "…"}`, the pane's last 200 lines |
-| `POST /v1/transfer` | `{"plan": "b"}` | `202 {"transfer": {"id": "…", "target": "b", "phase": "started"}}`. `409` before anything stops when the plan is signed out ("Plan B is signed out.") or limited ("Plan B has no room until 3:40 PM."), is already current, or another transfer is running; `404` for an unknown plan |
+| `POST /v1/transfer` | `{"plan": "b"}` | `202 {"transfer": {"id": "…", "target": "b", "phase": "started"}}`. `409` before anything stops when the plan is signed out ("Plan B is signed out."), its sign-in has expired ("Plan B's sign-in expired. Sign in again first.") or it's limited ("Plan B has no room until 3:40 PM."), is already current, or another transfer is running; `404` for an unknown plan |
 | `POST /v1/requests/{id}` | `{"behavior": "allow"}`, `{"behavior": "deny", "message": "…"}` or `{"answers": ["Red"]}` | `200 {"id": "…", "status": "answered"}`, or `409` when the request isn't open |
 | `POST /v1/plans` | `{"label": "work"}` | `201 {"plan": Plan, "signin": {"url": "https://…"}}` |
 | `POST /v1/plans/{id}/code` | `{"code": "…"}` | `200 {"plan": Plan}` |

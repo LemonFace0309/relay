@@ -303,6 +303,25 @@ class TransferTests(unittest.TestCase):
         self.assertTrue(self.tmux.alive(sid))
         self.assertEqual(len(self.launches(sid)), 1)
 
+    def test_a_move_to_a_plan_whose_sign_in_expired_stops_nothing(self):   # Ruling 16
+        folder = self.serve()
+        self.adopt("recent", folder, time.time() - 60)
+        lapsed = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - 3600))
+        host_fakes.sign_in(self.cfg, "b", loginExpiresAt=lapsed)  # Claude Code may still say it's logged in
+        self.plans.refresh()
+        self.assertEqual(self.plans.status(self.plans.get("b")), "ok")
+        with self.assertRaises(HostError) as refused:
+            self.transfer.run("b")
+        self.assertEqual((str(refused.exception), refused.exception.status),
+                         ("Plan B's sign-in expired. Sign in again first.", 409))
+        self.assertEqual(host_fakes.calls(self.cfg, "rc-stop"), [])
+        self.assertEqual(self.db.rows("transfers"), [])
+        self.assertEqual((self.plans.current(), self.state("recent")), ("a", "idle"))
+        # A plan cooling after a move to it failed still takes one (Ruling 11): that's Charles's call.
+        self.plans.cool("c")
+        self.assertEqual(self.plans.status(self.plans.get("c")), "cooling")
+        self.assertEqual(self.transfer.run("c")["phase"], "done")
+
     def test_a_chat_that_was_mid_turn_continues_once_after_the_move(self):
         folder = self.serve()
         self.adopt("busy", folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Fix the coupon bug"}))

@@ -1,6 +1,6 @@
 """Transfer all: every session moves to another plan at once (design section 4.3).
 
-A target that's signed out or has no room is refused before anything stops. One journal row covers the whole
+A target that's signed out, whose sign-in has expired, or that has no room is refused before anything stops. One journal row covers the whole
 transfer, and each step is written to it before it happens:
 1. the journal: the target, and each session's ID, state and plan, and whether it's a Remote Control chat;
 2. the Remote Control servers stop, and the chats they started with them; then every other program is stopped, and
@@ -34,7 +34,7 @@ from Host.config import HostConfig
 from Host.db import HostDB, LIVE_STATES, rest_state, set_state, update_session
 from Host.ingest import exhausted, number
 from Host.overlay import write_rc_settings
-from Host.plans import Plans
+from Host.plans import Plans, expires_at
 from Host.servers import Servers
 from Host.sessions import CONTINUE, Sessions, exclusive, turn_stopped
 
@@ -85,11 +85,16 @@ class Transfer:
     # The transfer
 
     def _require_room(self, plan_id: str) -> None:
-        """Refuse a plan the sessions couldn't carry on under, before anything stops."""
+        """Refuse a plan the sessions couldn't carry on under, before anything stops: one signed out, one whose
+        sign-in has expired (Claude Code can still say it's logged in), or one with no room. A plan cooling after a
+        move to it failed takes one: that's Charles's call."""
         row = self.plans.require(plan_id)
         status = self.plans.status(row)
         if status == "signed_out":
             raise HostError(f"{self._label(plan_id)} is signed out.", 409)
+        expires = expires_at((row.get("auth") or {}).get("loginExpiresAt"))
+        if expires is not None and expires <= time.time():
+            raise HostError(f"{self._label(plan_id)}'s sign-in expired. Sign in again first.", 409)
         if status == "limited":
             until = self._room_at(row)
             when = f"until {clock(until)}" if until else "right now"
