@@ -1,0 +1,58 @@
+"""The folders Relay serves: one Remote Control server runs for each, named for the folder."""
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from typing import Optional
+
+from Host import HostError
+from Host.config import HostConfig
+from Host.db import HostDB
+
+SPAWN_MODES = ("same-dir", "worktree")
+DEFAULT_FOLDERS = ("pathlete", "humanpost", "gleam", "claude-editing", "relay")
+
+
+class Folders:
+    def __init__(self, db: HostDB, cfg: HostConfig):
+        self.db = db
+        self.cfg = cfg
+
+    def rows(self) -> list:
+        rows = self.db.conn().execute("SELECT * FROM folders ORDER BY name").fetchall()
+        return [dict(row) for row in rows]
+
+    def get(self, name: str) -> Optional[dict]:
+        row = self.db.conn().execute("SELECT * FROM folders WHERE name = ?", (name,)).fetchone()
+        return None if row is None else dict(row)
+
+    def add(self, path: str, spawn: str = "same-dir") -> dict:
+        if spawn not in SPAWN_MODES:
+            raise HostError(f"Relay can't spawn chats as {spawn}. Use one of: {', '.join(SPAWN_MODES)}.", 400)
+        folder = Path(path).expanduser().resolve()
+        if not folder.is_dir():
+            raise HostError(f"There's no folder at {path}.", 400)
+        name = folder.name
+        with self.db.transaction() as conn:
+            if conn.execute("SELECT 1 FROM folders WHERE name = ?", (name,)).fetchone() is not None:
+                raise HostError(f"Relay already serves a folder named {name}.", 409)
+            conn.execute("INSERT INTO folders(name, path, spawn, added) VALUES (?, ?, ?, ?)",
+                         (name, str(folder), spawn, time.time()))
+        return self.get(name)
+
+    def remove(self, name: str) -> None:
+        with self.db.transaction() as conn:
+            conn.execute("DELETE FROM folders WHERE name = ?", (name,))
+
+    def seed(self) -> list:
+        """On the first run, serve the default folders that exist. Later runs add nothing, so a removed folder stays gone."""
+        if self.db.setting("folders_seeded", False):
+            return []
+        added = []
+        for name in DEFAULT_FOLDERS:
+            folder = self.cfg.projects_root / name
+            if folder.is_dir() and self.get(name) is None:
+                self.add(str(folder))
+                added.append(name)
+        self.db.set_setting("folders_seeded", True)
+        return added

@@ -35,12 +35,14 @@ CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, name TEXT, token_hash TE
                                    last_seen REAL);
 CREATE TABLE IF NOT EXISTS transfers(id TEXT PRIMARY KEY, target TEXT, phase TEXT, data TEXT, started REAL,
                                      finished REAL);
+CREATE TABLE IF NOT EXISTS folders(name TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE,
+                                   spawn TEXT NOT NULL DEFAULT 'same-dir', added REAL);
 """
 
 TABLES = ("sessions", "plans", "requests", "prompts", "devices", "transfers")
 # When a conversation came in from the Claude home, and until when its history comes from Claude Code's record.
 ADDED_COLUMNS = {"sessions": (("imported", "REAL"), ("history_until", "REAL"), ("task", "TEXT"),
-                            ("origin", "TEXT"))}
+                            ("origin", "TEXT"), ("remote", "TEXT"))}
 # Columns stored as JSON text and decoded on the way out.
 JSON_COLUMNS = {"plans": ("usage", "auth"), "requests": ("data", "answer"), "transfers": ("data",)}
 
