@@ -129,8 +129,11 @@ class HostApp:
         if write_rc_settings(self.cfg):
             log.warning("the servers for %s refused chats: rc-settings.json had changed, so Relay put its own back",
                         ", ".join(refusing))
-            self.servers.settled(refusing)
-            return
+            self.servers.written_back()
+            refusing = self.servers.refusing()  # those started on other bytes, which only starting again cures
+            if not refusing:
+                self._restart_due = None
+                return
         self.servers.restart_pending(refusing)
         if self._restart_due is None:
             self._restart_due = now

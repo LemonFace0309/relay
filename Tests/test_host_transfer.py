@@ -851,6 +851,35 @@ class DaemonMoveTests(unittest.TestCase):
         self.started_again()
         self.assertEqual(self.daemon.servers.refusing(), [])
 
+    def test_putting_the_settings_back_marks_the_servers_started_on_other_bytes(self):
+        # A second folder's server crashed while a chat had the file edited, and started again on that file. When
+        # another folder's server refuses a chat and Relay puts its own bytes back, that one is held to the old ones:
+        # it waits to start again at once, without a chat of Charles's having to fail there first.
+        other = self.cfg.projects_root / "gleam"
+        other.mkdir()
+        self.daemon.folders.add(str(other))
+        states = lambda: [f["state"] for f in self.daemon.servers.states()]  # gleam, then relay
+        host_fakes.wait_until(lambda: (self.check(), states() == ["serving", "serving"])[1], timeout=20,
+                              message="gleam was never served")
+        self.busy_chat()
+        self.cfg.rc_settings.write_bytes(self.cfg.rc_settings.read_bytes() + b"\n")
+        gleam_starts = lambda: [c for c in host_fakes.calls(self.cfg, "rc-start") if c["cwd"] == str(other)]
+        (server,) = [c for c in host_fakes.calls(self.cfg, "rc-server") if c["cwd"] == str(other)]
+        os.kill(server["pid"], signal.SIGKILL)
+        host_fakes.wait_until(lambda: (self.check(), len(gleam_starts()) == 2 and states() == ["serving"] * 2)[1],
+                              timeout=20, message="gleam's server never started again")
+        host_fakes.ask_for_chat(self.cfg, "relay")  # relay's server started on Relay's bytes: it refuses
+        host_fakes.wait_until(self.refusing)
+        with self.assertLogs("relay.host", "WARNING"):
+            self.check()
+        self.assertTrue(overlay.rc_settings_current(self.cfg))
+        gleam, relay = self.daemon.servers.states()
+        self.assertEqual((relay["state"], gleam["state"], gleam["url"], self.daemon.servers.refusing()),
+                         ("serving", "starting", None, ["gleam"]))
+        host_fakes.ask_for_chat(self.cfg, "gleam")  # it is held to the old bytes
+        host_fakes.ask_for_chat(self.cfg, "relay")  # and relay takes chats again
+        self.assertEqual(len(host_fakes.calls(self.cfg, "rc-chat")), 1)
+
     def test_a_restart_for_a_refused_chat_waits_so_long_and_no_longer(self):
         self.busy_chat()
         self.held_to_other_bytes()

@@ -183,7 +183,7 @@ class ServersTests(unittest.TestCase):
         host_fakes.ask_for_chat(self.cfg, name)
         host_fakes.wait_until(lambda: self.refusing(name))
 
-    def test_a_server_that_refused_a_chat_is_named_until_relay_settles_it(self):
+    def test_a_server_that_refused_a_chat_is_named_until_relays_bytes_are_back(self):
         self.servers.start_all("a")
         self.wait(lambda: self.state("pathlete") == "serving")
         self.assertEqual(self.servers.refusing(), [])
@@ -194,7 +194,7 @@ class ServersTests(unittest.TestCase):
         self.assertEqual(self.servers.refusing(), ["pathlete"])
         self.servers.check()
         self.assertEqual(self.servers.refusing(), ["pathlete"])  # until Relay puts its bytes back, or it starts again
-        self.servers.settled(["pathlete"])
+        self.servers.written_back()  # it started on Relay's bytes, which are back
         self.assertEqual(self.servers.refusing(), [])
         self.servers.check()  # the refusal still on its screen is the one Relay settled
         self.assertEqual(self.servers.refusing(), [])

@@ -19,6 +19,7 @@ from Host import HostError, processes
 from Host.config import HostConfig
 from Host.db import HostDB
 from Host.folders import PREFIX, Folders
+from Host.overlay import rc_settings_current
 from Host.plans import Plans, claude_command
 from Host.tmux import HostTmux
 
@@ -192,13 +193,15 @@ class Servers:
         started on, or it starts again (HostApp.settle_refusals)."""
         return sorted(name for name, record in self._records.items() if record["refusing"])
 
-    def settled(self, names: list) -> None:
-        """The file holds Relay's own bytes again, which these servers started on: they take chats again. A refusal
-        on their screens from now on is a new one. One already waiting to start again refused with Relay's bytes in
-        place, so it started on other bytes, and putting them back can't cure it: it waits on."""
-        for name in names:
-            record = self._records.get(name)
-            if record is not None and record["refusing"] == "seen":
+    def written_back(self) -> None:
+        """Relay's own bytes are back in the file. A server started on them takes chats again: a refusal on its
+        screen from now on is a new one. One started on other bytes is held to those, so from now on it refuses
+        every chat, and one already waiting to start again refused with Relay's bytes in place: both need starting
+        again (restart_pending)."""
+        for record in self._records.values():
+            if record["relays_bytes"] is False and record["refusing"] is None:
+                record["refusing"] = "seen"
+            elif record["relays_bytes"] is not False and record["refusing"] == "seen":
                 record["refusing"] = None
 
     def restart_pending(self, names: list) -> None:
@@ -346,7 +349,7 @@ class Servers:
             record = self._records[name] = {
                 "failures": 0, "next": None, "served_since": None, "answered": False, "waiting": None,
                 "state": None, "url": None, "detail": "", "started": None, "taken_over": False, "down_since": down,
-                "refusals": 0, "refusing": None}
+                "refusals": 0, "refusing": None, "relays_bytes": None}
         if not Path(folder["path"]).is_dir():
             record.update(next=None)
             self._down(name, record, now)
@@ -359,6 +362,9 @@ class Servers:
             try:
                 self.plans.trust(Path(self.plans.require(self.plan_id)["config"]), folder["path"])
                 record["started"] = time.time()  # the server's chats can only start after this
+                # What its chats are held to: Relay's own bytes, or a file someone changed (HostApp.settle_refusals).
+                # Unknown for one taken over.
+                record["relays_bytes"] = rc_settings_current(self.cfg)
                 self.tmux.open(window, self.argv(folder, self.plan_id), Path(folder["path"]))
             except (TmuxError, OSError, HostError) as error:
                 record["started"] = None
