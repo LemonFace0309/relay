@@ -26,6 +26,7 @@ USAGE_SECONDS = 1800.0
 RETRY_SECONDS = 300.0   # a plan whose panel couldn't be read is asked again sooner
 PANEL_WAIT = 10.0       # the real panel takes several seconds to show its numbers after Enter
 START_WAIT = 20.0       # for a new claude to draw its first screen
+FAILURE_LIMIT = 2       # failed readings in a row before the plan's window is closed and started anew
 SETTLE = 1.0            # after that screen, for the input to be ready
 TITLES = {"current session": "fiveHour", "current week (all models)": "sevenDay"}
 MONTHS = {name: number_ for number_, name in enumerate(
@@ -90,6 +91,7 @@ class UsageProbe:
         self.tmux = tmux
         self.plans = plans
         self._due = {}  # plan -> when it is next asked
+        self._failures = {}  # plan -> failed readings in a row
         self.panel_wait = PANEL_WAIT
         self.start_wait = START_WAIT
         self.settle = SETTLE
@@ -109,7 +111,12 @@ class UsageProbe:
                 usage = None
             if usage is None:
                 self._due[plan_id] = now + RETRY_SECONDS
+                self._failures[plan_id] = self._failures.get(plan_id, 0) + 1
+                if self._failures[plan_id] >= FAILURE_LIMIT:  # wedged on a dialog, say: the next try starts afresh
+                    self._failures[plan_id] = 0
+                    self.tmux.kill_window(f"usage-{plan_id}")
                 continue
+            self._failures[plan_id] = 0
             self._due[plan_id] = now + USAGE_SECONDS
             self._store(plan_id, usage, now)
             read.append(plan_id)
@@ -123,10 +130,11 @@ class UsageProbe:
             self.plans.trust(plan_dir, self.cfg.check_root)
             self.tmux.open(name, claude_command(self.cfg, plan_dir, []), self.cfg.check_root)
             if not self._wait(lambda: self.tmux.capture(name, 50).strip(), self.start_wait):
+                self.tmux.kill_window(name)  # nothing drawn: no key is sent to whatever it is stuck on
                 return None
             time.sleep(self.settle)
         before = self.tmux.capture(name, 100)
-        self.tmux.send_keys(name, "/usage")
+        self.tmux.send_keys(name, "C-u", "/usage")  # C-u first: a draft left behind would make it /usage/usage
         self.tmux.send_keys(name, "Enter")
         try:
             screen = self._wait(lambda: self._panel(name, before), self.panel_wait)

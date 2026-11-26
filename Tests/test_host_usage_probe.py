@@ -96,6 +96,25 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(self.probe.tick(self.now + usage_probe.RETRY_SECONDS + 1), [])
         self.assertEqual(self.db.get("plans", "a")["usage"], old)
 
+    def test_a_window_that_never_answers_is_started_again_after_two_failures(self):
+        host_fakes.set_mode(self.cfg, usage_silent=True)
+        self.probe.panel_wait = 0.5
+        self.assertEqual(self.probe.tick(self.now), [])
+        self.assertTrue(self.tmux.alive("usage-a"))
+        later = self.now + usage_probe.RETRY_SECONDS + 1
+        self.assertEqual(self.probe.tick(later), [])
+        self.assertFalse(self.tmux.alive("usage-a"))  # wedged: recycled
+        host_fakes.set_mode(self.cfg)
+        self.assertEqual(self.probe.tick(later + usage_probe.RETRY_SECONDS + 1), ["a", "b"])
+        self.assertEqual(len(host_fakes.calls(self.cfg, "idle")), 4)  # each plan: the first claude and the one after recycling
+
+    def test_nothing_is_typed_into_a_window_that_never_showed_a_prompt(self):
+        host_fakes.set_mode(self.cfg, no_prompt=True)
+        self.probe.start_wait = 0.5
+        self.assertEqual(self.probe.tick(self.now), [])
+        self.assertFalse(self.tmux.alive("usage-a"))
+        self.assertEqual(host_fakes.calls(self.cfg, "enter"), [])
+
 
 if __name__ == "__main__":
     unittest.main()
