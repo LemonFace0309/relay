@@ -231,6 +231,14 @@ class ServersTests(unittest.TestCase):
         self.servers.check(now=time.time() + 1000)
         self.assertEqual({r["state"] for r in self.servers.states()}, {"stopped"})
 
+    def test_stop_all_stops_servers_a_host_before_this_one_started(self):
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        again = Servers(self.db, self.cfg, self.tmux, self.plans, self.folders)  # a restarted host, or the CLI
+        self.assertEqual(again.stop_all(), [])
+        self.assertEqual([n for n in self.tmux.windows() if n.startswith("rc-")], [])
+        self.assertEqual(len(host_fakes.calls(self.cfg, "rc-stop")), 1)
+
     def test_a_single_folder_starts_and_stops_on_its_own(self):
         other = self.cfg.test_tmp / "projects" / "relay"
         other.mkdir()

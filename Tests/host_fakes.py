@@ -5,7 +5,8 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
 - `auth status --json` prints <plan>/fake-auth.json, or signed out.
 - `auth login --claudeai` prints a sign-in link, reads a code, and signs the plan in for "good-code".
 - Anything else is a session: it runs the overlay's hooks the way Claude Code does (SessionStart, then
-  UserPromptSubmit and Stop for each prompt pasted and submitted), and stays up until it's killed. fake-mode.json
+  UserPromptSubmit and Stop for each prompt pasted and submitted), and stays up until it's killed. With
+  --remote-control it first prints Remote Control's active line, as Claude Code does. fake-mode.json
   beside it changes that: {"hold_turn": true} keeps each turn running until Escape, {"drop_prompts": true} saves
   each prompt to the transcript but sends no hook for it, {"lose_prompts": true} keeps no trace of it at all, and
   {"ignore_term": true} ignores SIGTERM.
@@ -145,6 +146,9 @@ open(transcript, "a").close()
 import tty
 tty.setraw(0)  # before SessionStart: setraw flushes pending input, which would eat a prompt sent after it
 os.write(1, b"\x1b[?2004h")  # bracketed paste, as Claude Code asks for
+if "--remote-control" in args:
+    os.write(1, ("/remote-control is active \u00b7 Continue here, on your phone, or at "
+                 "https://claude.ai/code/session_fake\r\n").encode())
 hook("SessionStart", source="resume" if resume else "startup", model="claude-fake-1")
 draft, buf, running, turns = b"", b"", False, 0
 
@@ -239,12 +243,14 @@ def set_mode(cfg: HostConfig, **mode) -> None:
 
 
 def sign_in(cfg: HostConfig, plan_id: str, email: str = "charles@example.com", **extra) -> None:
-    """Sign a plan in as the fake's `auth status` will report it."""
+    """Sign a plan in as the fake's `auth status` will report it. Extra fields replace these, so loggedIn=False
+    signs it out."""
     plan_dir = cfg.plan_dir(plan_id)
     plan_dir.mkdir(parents=True, exist_ok=True)
-    (plan_dir / "fake-auth.json").write_text(json.dumps(dict(
-        loggedIn=True, authMethod="claude.ai", email=email, subscriptionType="max",
-        loginExpiresAt="2026-12-18T19:35:26.664Z", **extra)))
+    auth = dict(loggedIn=True, authMethod="claude.ai", email=email, subscriptionType="max",
+                loginExpiresAt="2026-12-18T19:35:26.664Z")
+    auth.update(extra)
+    (plan_dir / "fake-auth.json").write_text(json.dumps(auth))
 
 
 def wait_until(condition, timeout: float = 10.0, interval: float = 0.05, message: str = "condition never held"):

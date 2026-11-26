@@ -1,10 +1,13 @@
 """Transfer all: every session moves to another plan at once (design section 4.3).
 
-One journal row covers the whole transfer, and each step is written to it before it happens:
-1. the journal: the target, and each session's ID, state and plan;
-2. every program is stopped, and each is confirmed gone by pid and start time;
-3. the current plan becomes the target;
-4. each session's program starts again with `claude --resume` in its own window, under the target;
+A target that's signed out or has no room is refused before anything stops. One journal row covers the whole
+transfer, and each step is written to it before it happens:
+1. the journal: the target, and each session's ID, state and plan, and whether it's a Remote Control chat;
+2. the Remote Control servers stop, and the chats they started with them; then every other program is stopped, and
+   each is confirmed gone by pid and start time;
+3. the current plan becomes the target, and the servers start under it;
+4. each session's program starts again with `claude --resume` in its own window, under the target. A Remote Control
+   chat comes back with Remote Control, only when it had a prompt or a reply in the last day;
 5. each session that was mid-turn gets the continue message;
 6. session.moved for each session, then one notice.
 
@@ -23,12 +26,14 @@ from Host.config import HostConfig
 from Host.db import HostDB, LIVE_STATES, update_session
 from Host.ingest import exhausted, number
 from Host.plans import Plans
+from Host.servers import Servers
 from Host.sessions import Sessions, exclusive
 
 log = logging.getLogger("relay.host")
 
 CONTINUE = ("Continue from where the previous turn stopped. Read the saved conversation and existing tool results "
             "before repeating any action.")
+CARRY_SECONDS = 24 * 3600  # a Remote Control chat with a prompt or a reply this recent is carried to the target
 
 
 def continue_id(transfer_id: str, session_id: str) -> str:
@@ -43,11 +48,13 @@ def clock(ts: float) -> str:
 
 
 class Transfer:
-    def __init__(self, db: HostDB, cfg: HostConfig, sessions: Sessions, plans: Plans, sync=None):
+    def __init__(self, db: HostDB, cfg: HostConfig, sessions: Sessions, plans: Plans,
+                 servers: Optional[Servers] = None, sync=None):
         self.db = db
         self.cfg = cfg
         self.sessions = sessions
         self.plans = plans
+        self.servers = servers
         # Ingest.poll, so the journal sees every hook already spooled: a turn that began a moment ago is mid-turn.
         self.sync = sync
 
@@ -68,9 +75,30 @@ class Transfer:
 
     # The transfer
 
+    def _require_room(self, plan_id: str) -> None:
+        """Refuse a plan the sessions couldn't carry on under, before anything stops."""
+        row = self.plans.require(plan_id)
+        status = self.plans.status(row)
+        if status == "signed_out":
+            raise HostError(f"{self._label(plan_id)} is signed out.", 409)
+        if status == "limited":
+            until = self._room_at(row)
+            when = f"until {clock(until)}" if until else "right now"
+            raise HostError(f"{self._label(plan_id)} has no room {when}.", 409)
+
+    @staticmethod
+    def _room_at(row: dict) -> Optional[float]:
+        """When a limited plan has room again: the last of its exhausted windows' resets and the limit Relay noted.
+        None when Claude Code didn't say when a window resets."""
+        usage, now = row.get("usage") if isinstance(row.get("usage"), dict) else {}, time.time()
+        times = [window.get("resetsAt") for window in exhausted(usage, now)]
+        if number(usage.get("limitedUntil")) and usage["limitedUntil"] > now:
+            times.append(usage["limitedUntil"])
+        return max(times) if times and all(number(t) for t in times) else None
+
     def begin(self, target: str) -> dict:
         """Step 1: write the journal and announce the transfer. finish() does the rest."""
-        self.plans.require(target)
+        self._require_room(target)
         if self.sync is not None:
             try:
                 self.sync()
@@ -80,17 +108,26 @@ class Transfer:
             source = self.plans.current()
             if source == target:
                 raise HostError(f"{self._label(target)} is already the current plan.", 409)
+            now = time.time()
             entries = []
             for row in self.db.rows("sessions", "archived = 0", order="created"):
                 if row.get("imported") and row.get("history_until") is None:
                     continue   # a conversation Relay hasn't run yet starts on the current plan whenever it does
-                sent = bool(self.db.rows("prompts", "session = ? AND status = 'sent'", (row["id"],)))
                 live = row.get("state") in LIVE_STATES or self.sessions.running(row)
-                entries.append({"id": row["id"], "state": row.get("state"), "plan": row.get("plan"), "live": live,
-                                # A pasted prompt not yet confirmed may have started a turn: count it as one.
-                                "midTurn": row.get("state") in ("running", "needs_you", "error") or sent,
-                                # Already running on the target: nothing to move.
-                                "stay": live and row.get("plan") == target})
+                remote = row.get("remote")
+                if remote and not live:
+                    continue   # a Remote Control chat that has ended stays on disk, under the plan it ran on
+                sent = bool(self.db.rows("prompts", "session = ? AND status = 'sent'", (row["id"],)))
+                entry = {"id": row["id"], "state": row.get("state"), "plan": row.get("plan"), "live": live,
+                         # A pasted prompt not yet confirmed may have started a turn: count it as one.
+                         "midTurn": row.get("state") in ("running", "needs_you", "error") or sent,
+                         # Already running on the target: nothing to move.
+                         "stay": live and row.get("plan") == target, "remote": remote}
+                if remote:
+                    # Its program stops either way; it comes back on the target only with a prompt or a reply in
+                    # the last day.
+                    entry["carry"] = now - (row.get("updated") or 0) <= CARRY_SECONDS
+                entries.append(entry)
             tid = "tr_" + uuid.uuid4().hex[:12]
             with self.db.transaction():
                 if self.unfinished():
@@ -123,6 +160,11 @@ class Transfer:
             entries = data["sessions"]
 
             self._save(tid, data, "stopping")
+            if "stuckServers" not in data:  # once: a second run would stop the target's servers too
+                data["stuckServers"] = self.servers.stop_all() if self.servers is not None else []
+                self._save(tid, data)
+                if data["stuckServers"]:
+                    log.warning("transfer %s: the servers for %s wouldn't stop", tid, ", ".join(data["stuckServers"]))
             for entry in entries:
                 if entry.get("stopped") or entry.get("stay") or entry.get("failed"):
                     continue
@@ -131,7 +173,13 @@ class Transfer:
                     entry["failed"] = "The session is gone."
                     self._save(tid, data)
                     continue
-                if entry["live"] or self.sessions.running(row):
+                if entry.get("remote") == "server":
+                    # It ran inside its folder's server. While a server still runs, so might it.
+                    if entry.get("carry") and data["stuckServers"]:
+                        entry["failed"] = "Its server wouldn't stop."
+                        self._save(tid, data)
+                        continue
+                elif entry["live"] or self.sessions.running(row):
                     if not self.sessions.stop(entry["id"]):
                         entry["failed"] = "Its program wouldn't stop."
                         self._save(tid, data)
@@ -142,15 +190,19 @@ class Transfer:
 
             self._save(tid, data, "switching")
             self.plans.set_current(target)
+            if self.servers is not None:
+                self.servers.start_all(target)  # a server already running under the target is kept
 
             self._save(tid, data, "resuming")
             for entry in entries:
                 if entry.get("resumed") or entry.get("stay") or entry.get("failed"):
                     continue
+                if entry.get("remote") and not entry.get("carry"):
+                    continue  # nothing from it in the last day: it stays on disk
                 row = self.db.get("sessions", entry["id"])
                 if not entry["live"]:
                     update_session(self.db, entry["id"], plan=target)  # it starts on the target when it next runs
-                elif self.sessions.running(row):
+                elif row.get("remote") != "server" and self.sessions.running(row):  # a server's chat stopped with it
                     if row.get("plan") != target:
                         entry["failed"] = "Its old program is still running."
                         self._save(tid, data)
@@ -158,7 +210,10 @@ class Transfer:
                     # The new program started just before the host died: it's the target's already.
                 else:
                     try:
-                        self.sessions.resume(entry["id"], target)
+                        if entry.get("remote"):
+                            self.sessions.resume_remote(entry["id"], target)
+                        else:
+                            self.sessions.resume(entry["id"], target)
                     except HostError as error:
                         entry["failed"] = str(error)
                         self._save(tid, data)

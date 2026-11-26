@@ -2,10 +2,11 @@
 delivery.
 
 A session starts with `claude --session-id <id> --settings <overlay>` under its plan's folder, and comes back with
-`claude --resume`. Before any program starts for a session, Relay confirms the last one is gone by its pid and
-start time, so one conversation never has two writers. A prompt is pasted only into an idle session, once, and
-counts as delivered when Claude Code's own UserPromptSubmit hook reports it; when that report doesn't come, the
-transcript is checked and you're asked rather than the prompt sent again.
+`claude --resume`. A Remote Control chat comes back with `claude --resume <id> --remote-control` in bypass, with the
+Remote Control settings, in a window of its own. Before any program starts for a session, Relay confirms the last
+one is gone by its pid and start time, so one conversation never has two writers. A prompt is pasted only into an
+idle session, once, and counts as delivered when Claude Code's own UserPromptSubmit hook reports it; when that
+report doesn't come, the transcript is checked and you're asked rather than the prompt sent again.
 """
 from __future__ import annotations
 
@@ -28,13 +29,14 @@ from Host import HostError, history
 from Host.config import HostConfig
 from Host.db import HostDB, LIVE_STATES, MID_TURN, rest_state, session_object, set_state
 from Host.ingest import close_request, normalize, open_requests, strip_wrapper
-from Host.overlay import write_overlay
+from Host.overlay import write_overlay, write_rc_settings
 from Host.plans import Plans, claude_command
 from Host.tmux import HostTmux
 
 log = logging.getLogger("relay.host")
 
-PERMISSION_MODES = ("default", "acceptEdits", "plan")  # never a mode that skips permission prompts
+PERMISSION_MODES = ("default", "acceptEdits", "plan")  # Relay's own sessions: never a mode that skips prompts
+REMOTE_PERMISSION = "bypassPermissions"  # every Remote Control chat, as Charles chose
 MODEL = re.compile(r"[A-Za-z0-9._\[\]-]{1,80}")
 SETTLE_SECONDS = 1.0     # a session that just went idle gets this long before a paste (contract C1)
 CONFIRM_SECONDS = 20.0   # how long a pasted prompt waits for UserPromptSubmit before the transcript is checked
@@ -213,16 +215,27 @@ class Sessions:
 
     def resume(self, sid: str, plan: Optional[str] = None) -> None:
         """Start a stopped or parked session's program again: `claude --resume` in its own window, under the given
-        plan or the current one. Refused while a program still runs for it."""
+        plan or the current one, with Remote Control for a Remote Control chat. Refused while a program still runs
+        for it."""
         with exclusive(self.cfg):
             row = self.require(sid)
             if row.get("archived"):
                 raise HostError("This session is archived.", 409)
             if self.running(row):
                 raise HostError("This session's program is still running.", 409)
-            self._launch(sid, plan or self.plans.current() or row.get("plan"))
+            plan_id = plan or self.plans.current() or row.get("plan")
+            if row.get("remote"):
+                self.resume_remote(sid, plan_id)
+            else:
+                self._launch(sid, plan_id)
 
-    def _launch(self, sid: str, plan_id: str) -> None:
+    def resume_remote(self, sid: str, plan_id: str) -> None:
+        """Bring a Remote Control chat back in a window of its own under the plan, so it carries on in that account's
+        Claude apps. The caller has made sure its old program is gone: Resume, or a move once the servers stop."""
+        with exclusive(self.cfg):
+            self._launch(sid, plan_id, remote=True)
+
+    def _launch(self, sid: str, plan_id: str, remote: bool = False) -> None:
         row = self.require(sid)
         if row.get("imported"):
             self._claim_imported(row)
@@ -231,19 +244,27 @@ class Sessions:
         transcript = row.get("transcript")
         claude_id = Path(transcript).stem if transcript else sid  # a /clear moves the conversation to a new ID
         resume = bool(transcript) and Path(transcript).exists()
-        args = ["--resume" if resume else "--session-id", claude_id, "--settings", str(self.cfg.overlay)]
-        if row.get("model"):
-            args += ["--model", row["model"]]
-        if row.get("permission_mode") in PERMISSION_MODES:
-            args += ["--permission-mode", row["permission_mode"]]
+        args = ["--resume" if resume else "--session-id", claude_id]
+        if remote:
+            args += ["--remote-control", "--permission-mode", REMOTE_PERMISSION,
+                     "--settings", str(self.cfg.rc_settings)]
+            if not self.cfg.rc_settings.exists():
+                write_rc_settings(self.cfg)
+        else:
+            args += ["--settings", str(self.cfg.overlay)]
+            if row.get("model"):
+                args += ["--model", row["model"]]
+            if row.get("permission_mode") in PERMISSION_MODES:
+                args += ["--permission-mode", row["permission_mode"]]
+            if not self.cfg.overlay.exists():
+                write_overlay(self.cfg)
         argv = claude_command(self.cfg, plan_dir, args, extra_env={"RELAY_SESSION": sid})
-        if not self.cfg.overlay.exists():
-            write_overlay(self.cfg)
         self.tmux.ensure_server()
         # Starting, with this moment as `updated`, before the program runs: hooks from the program it replaces are
         # older than this, so ingest can tell them from the new program's.
         set_state(self.db, sid, "starting")
-        self.db.upsert("sessions", {"id": sid, "plan": plan_id, "updated": time.time()})
+        self.db.upsert("sessions", {"id": sid, "plan": plan_id, "updated": time.time(),
+                                    **({"remote": "window"} if remote else {})})
         try:
             pid = self.tmux.open(sid, argv, Path(row["cwd"]))
         except (TmuxError, OSError) as error:
@@ -269,7 +290,10 @@ class Sessions:
             self.db.upsert("sessions", {"id": sid, "history_until": time.time()})
 
     def running(self, row: dict) -> bool:
-        """Whether a program runs for the session: its window's, or the one Relay recorded (same pid and start)."""
+        """Whether a program runs for the session: its window's, or the one Relay recorded (same pid and start). A
+        chat a Remote Control server started runs inside that server, out of Relay's sight, so its hooks say."""
+        if row.get("remote") == "server":
+            return row.get("state") in LIVE_STATES
         if self.tmux.alive(row["id"]):
             return True
         return self._recorded_alive(row)

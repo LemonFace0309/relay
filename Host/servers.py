@@ -1,5 +1,6 @@
 """One `claude remote-control` server for each served folder, under the current plan, each in a tmux window named
-`rc-<folder>`. The state of each is read off its screen and kept in memory: the daemon is the only writer."""
+`rc-<folder>`. The state of each is read off its screen and kept in memory, by the daemon. A move from the command
+line stops and starts the windows itself, and the daemon takes them over afterwards."""
 from __future__ import annotations
 
 import os
@@ -21,6 +22,7 @@ from Host.tmux import HostTmux
 RESTART_BACKOFF = (1.0, 5.0, 30.0, 120.0, 300.0)
 BLOCKED_RETRY = 300.0
 STABLE = 60.0  # a server that has served this long before it exits starts the backoff again
+PREFIX = "rc-"  # every window named so is a server
 
 ENABLE_PROMPT = "Enable Remote Control? (y/n)"
 SERVED_BY_APP = "already served by the Claude app"
@@ -41,7 +43,7 @@ class Servers:
         self.lock = threading.RLock()  # the API thread and the daemon loop both start and stop servers
 
     def window(self, name: str) -> str:
-        return "rc-" + name
+        return PREFIX + name
 
     def argv(self, folder: dict, plan_id: str) -> list:
         plan_dir = Path(self.plans.require(plan_id)["config"])
@@ -54,9 +56,11 @@ class Servers:
         return [self._state(folder) for folder in self.folders.rows()]
 
     def start_all(self, plan_id: str) -> None:
-        """Serve every folder under the plan. A server already running in its window, from before the host
-        restarted, is kept."""
+        """Serve every folder under the plan. A server already running in its window is kept: one from before the
+        host restarted, or one a move from the command line started."""
         with self.lock:
+            if self.plan_id not in (None, plan_id):
+                self._records.clear()  # the plan changed under this process: what it knew of each server is gone
             self.plan_id = plan_id
             self.tmux.ensure_server()
             now = time.time()
@@ -78,10 +82,14 @@ class Servers:
             return self._finish(name, time.monotonic() + timeout)
 
     def stop_all(self, timeout: float = 10.0) -> list:
-        """Interrupt every server and wait for each to exit. The names that wouldn't stop."""
+        """Interrupt every server, including those a host before this one or another process started, and wait for
+        each to exit. The names that wouldn't stop."""
         with self.lock:
             self.plan_id = None
             names = list(self._records)
+            for window in self.tmux.windows():
+                if window.startswith(PREFIX) and window[len(PREFIX):] not in names:
+                    names.append(window[len(PREFIX):])
             for name in names:
                 if self.tmux.alive(self.window(name)):
                     self.tmux.send_keys(self.window(name), "C-c")

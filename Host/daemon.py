@@ -2,7 +2,7 @@
 
 At start it writes the overlay, starts the tmux server, catches up on the spool, finishes any journaled transfer,
 and parks or stops the sessions whose programs are gone. Then it loops every 0.25 s: ingest, deliver, and every
-few seconds the reaper, the plans' statuses and the automatic-transfer check, and every minute the Claude home for
+few seconds the reaper, the plans' statuses and the Remote Control servers, and every minute the Claude home for
 conversations Relay didn't start (Host.imports). The API serves on its own thread.
 tmux owns the sessions and the Remote Control servers, so restarting or upgrading the daemon never stops one.
 """
@@ -30,7 +30,7 @@ from Host.ingest import Ingest
 from Host.overlay import write_overlay, write_rc_settings
 from Host.plans import Plans, expires_at, mask_email, signed_in
 from Host.servers import Servers
-from Host.sessions import Sessions
+from Host.sessions import Sessions, exclusive
 from Host.tmux import HostTmux
 from Host.transfer import Transfer
 
@@ -65,10 +65,10 @@ class HostApp:
         self.plans = Plans(self.db, cfg, self.tmux)
         self.sessions = Sessions(self.db, cfg, self.tmux, self.plans)
         self.ingest = Ingest(self.db, cfg)
-        self.transfer = Transfer(self.db, cfg, self.sessions, self.plans, sync=self.ingest.poll)
-        self.importer = Importer(self.db, cfg, self.plans)
         self.folders = Folders(self.db, cfg)
         self.servers = Servers(self.db, cfg, self.tmux, self.plans, self.folders)
+        self.transfer = Transfer(self.db, cfg, self.sessions, self.plans, servers=self.servers, sync=self.ingest.poll)
+        self.importer = Importer(self.db, cfg, self.plans)
         self.stopping = threading.Event()
         self.api = None
         now = time.monotonic()
@@ -79,7 +79,7 @@ class HostApp:
         write_rc_settings(self.cfg)
         self.tmux.ensure_server()
         self.folders.seed()
-        self.start_servers()
+        self.serve_folders()
         self.db.set_setting("claude_version", claude_version(self.cfg))
         self.ingest.poll()        # what the hooks spooled while the host was down
         self.transfer.recover()   # a transfer a dead host left half done
@@ -87,11 +87,17 @@ class HostApp:
         self.plans.refresh()
         self.importer.scan()      # conversations from the Claude home that Relay didn't start
 
-    def start_servers(self) -> None:
-        """Serve the folders once there is a current plan to serve them under."""
-        plan = self.plans.current()
-        if plan and self.servers.plan_id is None:
-            self.servers.start_all(plan)
+    def serve_folders(self) -> None:
+        """Keep the folders served under the current plan: start the servers once there is one, take over those a move
+        from the command line started, and restart one that exits. A move stops and starts the servers itself, from
+        this process or another, so none of this runs while one does."""
+        with exclusive(self.cfg, blocking=False) as held:
+            if not held or self.transfer.unfinished():
+                return
+            plan = self.plans.current()
+            if plan and self.servers.plan_id != plan:
+                self.servers.start_all(plan)
+            self.servers.check()
 
     def tick(self) -> None:
         self.ingest.poll()
@@ -103,8 +109,7 @@ class HostApp:
         if now - self._last["check"] >= CHECK_SECONDS:
             self._last["check"] = now
             self.plans.check_statuses()
-            self.start_servers()
-            self.servers.check()
+            self.serve_folders()
         if now - self._last["refresh"] >= REFRESH_SECONDS:
             self._last["refresh"] = now
             self.plans.refresh()

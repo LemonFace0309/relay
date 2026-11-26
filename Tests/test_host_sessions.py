@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
 from Contracts.claude import ENV_KEEP  # noqa: E402
 from Host import HostError, overlay  # noqa: E402
-from Host.db import HostDB  # noqa: E402
+from Host.db import HostDB, set_state  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
 from Host.plans import Plans  # noqa: E402
 from Host.sessions import Sessions  # noqa: E402
@@ -207,6 +207,35 @@ class SessionsTests(unittest.TestCase):
         notices = [e["data"] for e in self.db.events_after(0, 10000) if e["type"] == "notice" and e["session"] == sid]
         self.assertEqual(notices[-1]["level"], "warn")
         self.assertEqual(len(host_fakes.calls(self.cfg, "lost")), 1)  # asked about, never pasted again
+
+    def test_a_chat_a_server_runs_is_left_to_its_hooks(self):
+        # Its program runs inside the Remote Control server, out of Relay's sight, so its hooks say whether it runs:
+        # reaping leaves it alone, and Resume refuses it.
+        transcript = self.cfg.plan_dir("a") / "projects" / "fake-project" / "chat-1.jsonl"
+        transcript.parent.mkdir(parents=True, exist_ok=True)
+        transcript.touch()
+        now = time.time()
+        self.db.upsert("sessions", {"id": "chat-1", "plan": "a", "cwd": str(self.project), "state": "running",
+                                    "created": now, "updated": now, "transcript": str(transcript),
+                                    "remote": "server"})
+        self.assertEqual(self.sessions.reap(), [])
+        self.assertEqual(self.state("chat-1"), "running")
+        with self.assertRaises(HostError) as refused:
+            self.sessions.resume("chat-1")
+        self.assertEqual(refused.exception.status, 409)
+        # Once its hooks say it ended, it comes back in a window of its own, in Remote Control under the plan.
+        set_state(self.db, "chat-1", "stopped")
+        self.sessions.resume("chat-1")
+        (call,) = host_fakes.wait_until(lambda: host_fakes.calls(self.cfg, "session"))
+        self.assertEqual(call["argv"], ["--resume", "chat-1", "--remote-control", "--permission-mode",
+                                        "bypassPermissions", "--settings", str(self.cfg.rc_settings)])
+        self.assertEqual((call["env"]["RELAY_SESSION"], call["env"]["CLAUDE_CONFIG_DIR"]),
+                         ("chat-1", str(self.cfg.plan_dir("a"))))
+        self.assertEqual(Path(call["cwd"]).resolve(), self.project.resolve())
+        row = self.db.get("sessions", "chat-1")
+        self.assertEqual((row["remote"], row["plan"]), ("window", "a"))
+        self.wait_state("chat-1", "idle")  # its hooks come through the Remote Control settings
+        self.assertIn("/remote-control is active", self.tmux.capture("chat-1"))
 
 
 if __name__ == "__main__":
