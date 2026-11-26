@@ -187,11 +187,14 @@ class Transfer:
             if "stoppingAt" not in data:  # once: a stop mark on a chat counts only if it's older (turn_stopped)
                 data["stoppingAt"] = time.time()
                 self._save(tid, data)
-            if "stuckServers" not in data:  # once: a second run would stop the target's servers too
+            if "serverTurnsRead" not in data:  # once, before the servers stop: their stop marks and ends its chats
                 for entry in entries:  # where each server's chat stood by its hooks as its server stops
                     row = self.db.get("sessions", entry["id"]) if entry.get("remote") == "server" else None
                     if row is not None and not entry.get("stay"):
                         entry["midTurn"] = self.sessions.turn_open(row)
+                data["serverTurnsRead"] = True
+                self._save(tid, data)
+            if "stuckServers" not in data:  # once: a second run would stop the target's servers too
                 data["stuckServers"] = self.servers.stop_all() if self.servers is not None else []
                 self._save(tid, data)
                 if data["stuckServers"]:

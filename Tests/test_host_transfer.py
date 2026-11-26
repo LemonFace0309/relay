@@ -461,12 +461,10 @@ class TransferTests(unittest.TestCase):
         self.assertIn("Relay moved gleam: Fix the login screen before Claude answered its last prompt, so it didn't "
                       "send it on. Send it again if you still want it.", self.host_notices())
         # What its screen showed just before Relay stopped it is in the journal, so finishing it again decides the
-        # same way.
+        # same way (test_a_move_cut_short_after_a_windows_stop_judges_it_by_its_screen_before_the_stop).
         journal = self.db.get("transfers", result["id"])["data"]
         shown = {e["id"]: (e["underWay"], e["replied"]) for e in journal["sessions"]}
         self.assertEqual(shown, {"thinking": (True, False), "unanswered": (False, False)})
-        self.transfer.recover()
-        self.assertEqual([p["session"] for p in self.db.rows("prompts") if p["text"] == CONTINUE], ["thinking"])
 
     def test_a_servers_chat_carries_on_only_once_claude_had_begun_to_answer(self):   # Ruling 21
         folder = self.serve("gleam")
@@ -537,6 +535,38 @@ class TransferTests(unittest.TestCase):
             "Moved to Plan B",
             "Claude's reply in gleam: Fix the coupon bug was cut off by the move and didn't carry on: Claude Code "
             "ended there before Relay could continue it. Ask Claude to continue if you still want it."])
+
+    def test_a_move_cut_short_after_a_windows_stop_judges_it_by_its_screen_before_the_stop(self):   # Ruling 21
+        folder = self.serve("gleam")
+        host_fakes.set_mode(self.cfg, first_think=True)  # its screen shows the turn running; nothing is recorded
+        self.window_mid_turn("thinking", folder, "Count to three thousand")
+        host_fakes.set_mode(self.cfg)
+        with mock.patch.object(self.sessions, "settle_sent", side_effect=KeyboardInterrupt("host killed")):
+            with self.assertRaises(KeyboardInterrupt):  # just after Relay stopped its program
+                self.transfer.run("b")
+        self.tmux.kill_window("thinking")  # the host comes back with nothing of that screen left to read
+        self.transfer.recover()
+        self.wait(lambda: self.prompts()[-1:] == [("thinking", CONTINUE)], "the cut-off turn never carried on")
+        self.assertEqual(self.host_notices(), ["Moved to Plan B"])
+
+    def test_a_move_cut_short_as_its_servers_stop_still_carries_a_cut_turn_on(self):   # Ruling 21
+        folder = self.serve("gleam")
+        self.adopt("served", folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Run the migration"}))
+        stop_all = self.servers.stop_all
+
+        def stop_all_then_die():  # its chat marks its turn and ends as its server stops, and the host dies then
+            stop_all()
+            host_fakes.stop_turn(self.transcript("served"), "Run the migration")
+            spool_chat_hook(self.cfg, "served", "SessionEnd", reason="other")
+            raise KeyboardInterrupt("host killed")
+        with mock.patch.object(self.servers, "stop_all", side_effect=stop_all_then_die):
+            with self.assertRaises(KeyboardInterrupt):
+                self.transfer.run("b")
+        self.ingest.poll()  # the host starts again, reads what was spooled meanwhile, and finishes the journal
+        self.assertEqual(self.state("served"), "stopped")
+        self.transfer.recover()
+        self.wait(lambda: self.prompts() == [("served", CONTINUE)], "the cut-off turn never carried on")
+        self.assertEqual(self.host_notices(), ["Moved to Plan B"])
 
     def test_a_move_finished_again_judges_a_mark_by_its_first_stop(self):
         folder = self.serve()
