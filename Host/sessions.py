@@ -5,13 +5,13 @@ A session starts with `claude --session-id <id> --settings <overlay>` under its 
 `claude --resume`. A Remote Control chat comes back with `claude --resume <id> --remote-control` in bypass, with the
 Remote Control settings, in a window of its own. That window closes after three days without a prompt or a reply.
 When a Remote Control chat's program ends with no SessionEnd, in a crash or a restart, the chat comes back if it was
-live in the last day, and a turn it was cut off in carries on. Before any program starts for a session, Relay
-confirms the last one is gone by its pid and start time, and before a Remote Control chat's window starts, that no
-other program has the conversation open, so one conversation never has two writers. A chat window whose Remote
-Control doesn't come on is stopped with the reason, and nothing is typed into one before it does, or while Claude
-Code is asking something there. A prompt is pasted only into an idle session, once, and counts as delivered when
-Claude Code's own UserPromptSubmit hook reports it; when that report doesn't come, the transcript is checked and
-you're asked rather than the prompt sent again.
+live in the last day, and a turn it was cut off in carries on, once Claude had begun to answer it. Before any program
+starts for a session, Relay confirms the last one is gone by its pid and start time, and before a Remote Control
+chat's window starts, that no other program has the conversation open, so one conversation never has two writers. A
+chat window whose Remote Control doesn't come on is stopped with the reason, and nothing is typed into one before it
+does, or while Claude Code is asking something there. A prompt is pasted only into an idle session, once, and counts
+as delivered when Claude Code's own UserPromptSubmit hook reports it; when that report doesn't come, the transcript
+is checked and you're asked rather than the prompt sent again.
 """
 from __future__ import annotations
 
@@ -37,9 +37,9 @@ from Host.folders import Folders
 from Host.ingest import close_request, open_requests
 from Host.overlay import write_overlay, write_rc_settings
 from Host.plans import Plans, claude_command
-from Host.screen import asking, prompt_up
+from Host.screen import asking, prompt_up, turn_under_way
 from Host.tmux import HostTmux
-from Host.transcripts import REMOTE_ACTIVE, remote_said, transcript_has, turn_stopped
+from Host.transcripts import REMOTE_ACTIVE, remote_said, reply_began, transcript_has, turn_stopped
 
 log = logging.getLogger("relay.host")
 
@@ -113,6 +113,12 @@ def exclusive(cfg: HostConfig, blocking: bool = True) -> Iterator[bool]:
         yield True
     finally:
         lock.release()
+
+
+def chat_name(row: dict) -> str:
+    """How a notice names a session: its folder and title ("gleam: Fix the login screen"), or whichever it has."""
+    folder, title = os.path.basename(row.get("cwd") or ""), row.get("title")
+    return f"{folder}: {title}" if folder and title else title or folder or row["id"]
 
 
 def _folder_of(path: Optional[str], folders: list) -> Optional[Path]:
@@ -462,16 +468,21 @@ class Sessions:
             self.db.add_event(row["id"], "notice", {"text": text, "level": "warn"})
 
     def mid_turn(self, row: dict) -> bool:
-        """Whether the session is in the middle of a turn: running, waiting on you or failed partway, or with a
-        pasted prompt not yet confirmed, which may have started one."""
-        return row.get("state") in ("running", "needs_you", "error") or bool(
-            self.db.rows("prompts", "session = ? AND status = 'sent'", (row["id"],)))
+        """Whether the session is in the middle of a turn: running, waiting on you or failed partway by its hooks, or
+        with a prompt Relay pasted that Claude Code has taken (its transcript has it) but not yet reported. One that
+        never reached Claude Code started nothing: it goes in again, or a continue message fails (settle_sent)."""
+        if row.get("state") in ("running", "needs_you", "error"):
+            return True
+        return any(transcript_has(row.get("transcript"), prompt["text"])
+                   for prompt in self.db.rows("prompts", "session = ? AND status = 'sent'", (row["id"],)))
 
     def turn_open(self, row: dict) -> bool:
-        """Whether a turn cut off now should carry on: the session is mid-turn, and it isn't a Remote Control chat
-        whose turn Charles stopped in Claude's apps. Claude Code runs no hook for a stopped turn, so the chat's hooks
-        still say running; its transcript ends the turn with Claude Code's mark instead, and the chat is set idle
-        here, as its turn is over."""
+        """Whether the session is in a turn that a stop now would cut off: it's mid-turn, and it isn't a Remote Control
+        chat whose turn Charles stopped in Claude's apps. Claude Code runs no hook for a stopped turn, so the chat's
+        hooks still say running; its transcript ends the turn with Claude Code's mark instead, and the chat is set
+        idle here, as its turn is over. A turn stopped before Claude's first reply gets no mark, so whether a cut
+        turn carries on is decided once its program is gone, by what its screen showed and what Claude had written
+        (_bring_back, Transfer.finish)."""
         if not self.mid_turn(row):
             return False
         if not row.get("remote") or not turn_stopped(row.get("transcript")):
@@ -481,23 +492,70 @@ class Sessions:
         return False
 
     def turns_under_way(self) -> list:
-        """The sessions in the middle of a turn: running, or waiting on you. A Remote Control chat whose turn Charles
-        stopped in Claude's apps isn't (turn_open sets it idle)."""
-        return [row["id"] for row in self.db.rows("sessions", "archived = 0")
-                if row.get("state") in MID_TURN and self.turn_open(row)]
+        """The sessions in a turn, or about to be: running or waiting on you, with a prompt Relay pasted that Claude
+        Code hasn't reported yet, or with a continue message waiting to carry a cut-off turn on. Not a Remote Control
+        chat whose turn Charles stopped in Claude's apps (turn_open sets it idle), nor a chat window whose screen
+        shows Claude idle at its prompt, as one stopped before Claude's first reply does, whatever its hooks say."""
+        busy = []
+        for row in self.db.rows("sessions", "archived = 0"):
+            if row.get("state") not in LIVE_STATES:
+                continue
+            if self.db.rows("prompts", "session = ? AND (status = 'sent' OR (status = 'queued' AND text = ?))",
+                            (row["id"], CONTINUE)):
+                busy.append(row["id"])
+            elif row.get("state") in MID_TURN and self.turn_open(row) and not self._idle_on_screen(row):
+                busy.append(row["id"])
+        return busy
+
+    def _idle_on_screen(self, row: dict) -> bool:
+        """Whether a chat window shows Claude idle at its prompt: its prompt box up, its footer not saying a turn runs.
+        Charles stopping a turn before Claude's first reply leaves no hook and no stop mark (Claude Code 2.1.330 and
+        2.1.332 put the prompt back in the box), so only the screen says that turn is over. A window Relay can't
+        read isn't idle."""
+        if row.get("remote") != "window":
+            return False
+        try:
+            screen = self.tmux.capture(row["id"], lines=0)
+        except TmuxError:
+            return False
+        return prompt_up(screen) and not turn_under_way(screen)
+
+    def shows_turn(self, sid: str) -> bool:
+        """Whether the session's window shows a turn running: its footer says "esc to interrupt", which Escape would
+        stop (Host.screen). Relay reads it just before it stops a chat's program, as no record says so after."""
+        try:
+            return turn_under_way(self.tmux.capture(sid, lines=0))
+        except TmuxError:
+            return False
+
+    def tell_unanswered(self, row: dict, cause: str) -> None:
+        """Tell Charles that a turn under way when its program stopped didn't carry on, as Claude hadn't begun to
+        answer its prompt: he may have stopped it there, which leaves no mark, and in bypass mode sending it again
+        could do what he stopped (Ruling 21). The cause is "move", "restart", or "end" for a program that ended on
+        its own."""
+        name = chat_name(row)
+        text = {"move": f"Relay moved {name} before Claude answered its last prompt, so it didn't send it on.",
+                "restart": f"Relay restarted {name} before Claude answered its last prompt, so it didn't send it on.",
+                "end": (f"{name} ended before Claude answered its last prompt, so Relay didn't send it on when it came "
+                        "back.")}[cause]
+        self.db.add_event(None, "notice", {"level": "warn", "text": text + " Send it again if you still want it."})
 
     def _bring_back(self, row: dict, now: float) -> bool:
         """Start again, in a window of its own under the current plan, a Remote Control chat whose program ended
         without a SessionEnd, if it had a prompt or a reply in the last day. Otherwise it rests, and Resume brings it
         back by hand. True once it has started.
 
-        One cut off mid-turn gets the continue message, as after a move, unless it already came back on its own and
-        nothing has been typed in it since: a turn that keeps ending its program waits for Resume, stopped. One that
-        ends again within minutes of coming back waits too. Nothing comes back on its own while a transfer runs,
-        which carries what it moves. A turn Charles stopped himself is over, and nothing carries it on."""
+        One cut off mid-turn gets the continue message, as after a move, once Claude had begun to answer: with no
+        screen left to read, only an answer in the transcript shows the turn was running, and not stopped by Charles
+        before Claude's first reply, which leaves no mark. One that hadn't comes back without it, and Charles is
+        told (Ruling 21). Nor does one that already came back on its own with nothing typed in it since: a turn that
+        keeps ending its program waits for Resume, stopped. One that ends again within minutes of coming back waits
+        too. Nothing comes back on its own while a transfer runs, which carries what it moves. A turn Charles
+        stopped himself is over, and nothing carries it on."""
         sid, plan_id = row["id"], self.plans.current()
-        cut_off = self.turn_open(row)
+        in_turn = self.turn_open(row)
         row = self.db.get("sessions", sid) or row  # a turn found stopped has just been set idle
+        cut_off = in_turn and reply_began(row.get("transcript"))
         active, revived = row.get("last_activity") or 0, row.get("revived")
         if plan_id is None or self._transfer_unfinished() or now - active > REVIVE_SECONDS:
             self._rest(row)
@@ -530,6 +588,8 @@ class Sessions:
             return False
         if cut_off:
             self.queue_prompt(sid, str(uuid.uuid4()), CONTINUE)
+        elif in_turn:
+            self.tell_unanswered(row, "end")
         log.info("brought %s back under plan %s%s", sid, plan_id, " to carry on its turn" if cut_off else "")
         return True
 
@@ -537,7 +597,8 @@ class Sessions:
         """Close each chat window that has had no prompt or reply in Claude's apps for three days. Ending or
         archiving a chat there only disconnects it, so its program would run on. The program stops and the row
         rests, parked unless it never got going, and Resume brings the conversation back. A turn under way is left
-        alone, unless Charles stopped it in Claude's apps, and so is a chat a server runs, which ends with its
+        alone, unless Charles stopped it in Claude's apps: by its mark, or, before Claude's first reply, which
+        leaves none, by a screen showing Claude idle at its prompt. So is a chat a server runs, which ends with its
         server. Nothing closes while a transfer runs."""
         now = time.time() if now is None else now
         closed = []
@@ -549,7 +610,9 @@ class Sessions:
                 if state not in LIVE_STATES or quiet < IDLE_CLOSE_SECONDS:
                     continue
                 if state in MID_TURN and self.turn_open(row):
-                    continue
+                    if not self._idle_on_screen(row):
+                        continue
+                    set_state(self.db, row["id"], "idle")  # its turn is over, though no hook said so
                 if not self.stop(row["id"]):
                     log.warning("close_idle: the program for %s wouldn't stop", row["id"])
                     continue

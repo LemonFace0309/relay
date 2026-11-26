@@ -14,8 +14,9 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   question in the box's place that any Enter answers, {"usage_silent": true} never answers `/usage`, and
   {"usage_stale": true} keeps the numbers it knew, as one that couldn't refresh.
 - Anything else is a session: it runs the overlay's hooks the way Claude Code does (SessionStart, then
-  UserPromptSubmit and Stop for each prompt pasted and submitted), and stays up until it's killed. Each prompt's
-  reply is recorded in the transcript, and recalls every prompt the transcript held before it ("Echo: <prompt> · You
+  UserPromptSubmit and Stop for each prompt pasted and submitted), and stays up until it's killed. Each prompt and
+  its reply are recorded in the transcript with their times, and the reply recalls every prompt the transcript held
+  before it ("Echo: <prompt> · You
   said before: …"), so a resumed chat remembers what it was told only if its transcript came with it. It runs the
   settings' status line at its start and after each reply, with the weekly usage only once a reply has come, as
   2.1.330 does ({"no_statusline": true} skips it), and draws what it printed under its prompt box, above the footer,
@@ -33,8 +34,10 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   interrupted by user]", or, for a tool call, refuses the tool and marks it "[Request interrupted by user for tool
   use]" ({"stop_mark": text} marks it with text instead). Before the reply begins it marks nothing, and the prompt
   goes back in the box. fake-mode.json beside it changes that: {"hold_turn": true} keeps each turn running, its reply
-  begun, until Escape ({"mark_on_term": true} marks it so on SIGTERM too, and {"mark_on_resume": true} has a resumed
-  one note a cut tool call first); {"drop_prompts": true} saves each prompt to the transcript but sends no hook for
+  begun (the first block, a thinking one, is in the transcript), until Escape ({"mark_on_term": true} marks it so on
+  SIGTERM too, and {"mark_on_resume": true} has a resumed one note a cut tool call first); {"first_think": true}
+  keeps each turn running before its reply begins, nothing of it recorded, until Escape, as a long first think does;
+  {"drop_prompts": true} saves each prompt to the transcript but sends no hook for
   it, {"lose_prompts": true} keeps no trace of it at all, {"ignore_term": true} ignores SIGTERM,
   {"deaf_after_turn": seconds} drops what's typed for that long after each reply (its input isn't ready again yet,
   which Relay's delivery waits out), and {"session_exits": text} prints text and exits 1 at once, as a release that
@@ -462,15 +465,18 @@ def submit(raw):
     log("prompt", text=text)
     earlier = said_before()
     with open(transcript, "a") as f:
-        f.write(json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n")
+        f.write(json.dumps({"type": "user", "timestamp": now_iso(), "message": {"role": "user", "content": text}})
+                + "\n")
     if m.get("drop_prompts"):
         return
     hook("UserPromptSubmit", prompt=text, prompt_id="fake-%%d" %% turns, permission_mode="default")
     command = re.search(r"`([^`]+)`", text)
     turn = dict(text=text, earlier=earlier, began=bool(m.get("hold_turn")), at=time.time(),
-                tool=command.group(1) if command else None)
+                tool=command.group(1) if command else None, think=bool(m.get("first_think")))
+    if turn["began"]:  # the first block of its reply, recorded once it's whole
+        record("assistant", [{"type": "thinking", "thinking": "Working through it.", "signature": "fake"}])
     redraw(under_way=True)
-    if not m.get("hold_turn") and turn["tool"] is None:
+    if not m.get("hold_turn") and not turn["think"] and turn["tool"] is None:
         reply()
 
 
@@ -515,7 +521,7 @@ def interrupt():
 
 
 while True:
-    thinking = turn is not None and turn["tool"] is not None and not turn["began"]
+    thinking = turn is not None and turn["tool"] is not None and not turn["began"] and not turn["think"]
     try:
         ready = select.select([0], [], [], max(0.0, turn["at"] + THINK - time.time()) if thinking else None)[0]
     except (OSError, ValueError):
@@ -708,23 +714,46 @@ def hold_conversation(test, claude_id: str, seconds: float = 60.0) -> subprocess
     return holder
 
 
+def _write_turn(transcript: Path, lines: list, at: Optional[float] = None) -> None:
+    """The lines, each with Claude Code's timestamp for `at`, or now."""
+    at = time.time() if at is None else at
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(at)) + ".%03dZ" % int(at % 1 * 1000)
+    with open(transcript, "a") as stream:
+        for line in lines:
+            stream.write(json.dumps(dict(line, timestamp=stamp)) + "\n")
+
+
+def _asked(prompt: str) -> dict:
+    return {"type": "user", "message": {"role": "user", "content": prompt}, "promptSource": "typed"}
+
+
+def begin_turn(transcript: Path, prompt: str, replied: bool = True, at: Optional[float] = None) -> None:
+    """What Claude Code 2.1.330 has written to a chat's transcript partway through a turn: the prompt, and once the
+    reply has begun, its first block (a thinking one). Before that, the prompt alone."""
+    lines = [_asked(prompt)]
+    if replied:
+        lines.append({"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "thinking", "thinking": "Looking at it.", "signature": "fake"}]}})
+    _write_turn(transcript, lines, at)
+
+
 def stop_turn(transcript: Path, prompt: str, tool_use: bool = False) -> None:
-    """What Claude Code 2.1.330 writes to a transcript when a turn is stopped from Claude's apps: the prompt, then,
-    for a turn stopped during a tool call, the call and its refused result, then its mark. No hook runs for it."""
-    now = time.time()
-    at = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + ".%03dZ" % int(now % 1 * 1000)
-    lines = [{"type": "user", "message": {"role": "user", "content": prompt}, "promptSource": "typed"}]
+    """What Claude Code 2.1.330 writes to a transcript when a turn whose reply has begun is stopped from Claude's
+    apps: the prompt, the reply so far (for a turn stopped during a tool call, the call and its refused result), then
+    its mark. No hook runs for it. A turn stopped before its reply began leaves the prompt alone, with no mark."""
+    lines = [_asked(prompt)]
     if tool_use:
         lines += [{"type": "assistant", "message": {"role": "assistant", "content": [
                       {"type": "tool_use", "id": "toolu_stopped", "name": "Bash", "input": {"command": "rm -r old"}}]}},
                   {"type": "user", "message": {"role": "user", "content": [
                       {"type": "tool_result", "tool_use_id": "toolu_stopped", "is_error": True,
                        "content": "The user doesn't want to proceed with this tool use."}]}}]
+    else:
+        lines.append({"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "text", "text": "Looking at the old migrations"}]}})
     mark = "[Request interrupted by user for tool use]" if tool_use else "[Request interrupted by user]"
     lines.append({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": mark}]}})
-    with open(transcript, "a") as stream:
-        for line in lines:
-            stream.write(json.dumps(dict(line, timestamp=at)) + "\n")
+    _write_turn(transcript, lines)
 
 
 def wait_until(condition, timeout: float = 10.0, interval: float = 0.05, message: str = "condition never held"):

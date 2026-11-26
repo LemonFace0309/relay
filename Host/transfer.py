@@ -10,9 +10,12 @@ journal row covers the whole transfer, and each step is written to it before it 
 4. each session's program starts again with `claude --resume` in its own window, under the target. A Remote Control
    chat comes back with Remote Control, only when it had a prompt or a reply in the last day, and only once no other
    program has its conversation open: a moment is given for one finishing, then it's left where it is;
-5. each session that was mid-turn gets the continue message, but not a Remote Control chat whose turn Charles
-   stopped in Claude's apps, which its transcript says (Sessions.turn_open) with a mark older than the moment Relay
-   began stopping its program, kept in the journal: a mark from that stop, or from the program after it, isn't his;
+5. each session that was mid-turn when Relay stopped its program gets the continue message once its turn was
+   really running (Ruling 21): its window showed "esc to interrupt" just before the stop, or Claude had begun to
+   answer its last prompt, both kept in the journal. Not a Remote Control chat whose turn Charles stopped in
+   Claude's apps, which its transcript says (Sessions.turn_open) with a mark older than the moment Relay began
+   stopping its program, also kept: a mark from that stop, or from the program after it, isn't his. A turn stopped
+   before Claude's first reply leaves no mark, so one that shows neither isn't sent on, and Charles is told;
 6. session.moved for each session, then one notice.
 
 A relaunch runs the same journal with the current plan as the target, so that a new Claude Code release, or a change
@@ -37,7 +40,7 @@ from Host.overlay import write_rc_settings
 from Host.plans import Plans
 from Host.servers import Servers
 from Host.sessions import CONTINUE, Sessions, exclusive
-from Host.transcripts import turn_stopped
+from Host.transcripts import reply_began, turn_stopped
 
 log = logging.getLogger("relay.host")
 
@@ -190,6 +193,10 @@ class Transfer:
                 data["stoppingAt"] = time.time()
                 self._save(tid, data)
             if "stuckServers" not in data:  # once: a second run would stop the target's servers too
+                for entry in entries:  # where each server's chat stood by its hooks as its server stops
+                    row = self.db.get("sessions", entry["id"]) if entry.get("remote") == "server" else None
+                    if row is not None and not entry.get("stay"):
+                        entry["midTurn"] = self.sessions.turn_open(row)
                 data["stuckServers"] = self.servers.stop_all() if self.servers is not None else []
                 self._save(tid, data)
                 if data["stuckServers"]:
@@ -218,6 +225,9 @@ class Transfer:
                         set_state(self.db, entry["id"], rest_state(row.get("state")))  # as if its hooks said so
                 elif entry["live"] or self.sessions.running(row):
                     if "stoppingAt" not in entry:  # once, before its program is told to stop
+                        if self.sessions.running(row):  # where its turn stands, by its hooks and on its screen
+                            entry["midTurn"] = self.sessions.turn_open(row)
+                            entry["underWay"] = entry["midTurn"] and self.sessions.shows_turn(entry["id"])
                         entry["stoppingAt"] = time.time()
                         self._save(tid, data)
                     if not self.sessions.stop(entry["id"]):
@@ -255,6 +265,9 @@ class Transfer:
                         entry["failed"] = "Its old program is still running."  # it's never started on top of one
                         self._save(tid, data)
                         continue
+                    if entry.get("midTurn") and "replied" not in entry:  # its old program is gone: what it wrote
+                        entry["replied"] = reply_began(row.get("transcript"))
+                        self._save(tid, data)
                     try:
                         if entry.get("remote"):
                             self.sessions.resume_remote(entry["id"], target)
@@ -268,6 +281,7 @@ class Transfer:
                 self._save(tid, data)
 
             self._save(tid, data, "continuing")
+            relaunch = bool(data.get("relaunch"))
             for entry in entries:
                 if not (entry.get("resumed") and entry.get("live") and entry.get("midTurn")):
                     continue
@@ -278,7 +292,14 @@ class Transfer:
                     entry["midTurn"] = False
                     self._save(tid, data)
                     continue
-                self.sessions.queue_prompt(entry["id"], continue_id(tid, entry["id"]), CONTINUE)
+                replied = entry["replied"] if "replied" in entry else reply_began(row.get("transcript"))
+                if entry.get("underWay") or replied:
+                    self.sessions.queue_prompt(entry["id"], continue_id(tid, entry["id"]), CONTINUE)
+                elif not entry.get("told"):
+                    with self.db.transaction():  # told once, however often the journal is finished
+                        self.sessions.tell_unanswered(row, "restart" if relaunch else "move")
+                        entry["told"] = True
+                        self._save(tid, data)
 
             self._save(tid, data, "announcing")
             for entry in entries:
@@ -290,7 +311,6 @@ class Transfer:
                 entry["moved"] = True
                 self._save(tid, data)
             failed = [e["id"] for e in entries if e.get("failed")]
-            relaunch = bool(data.get("relaunch"))
             if not data.get("announced"):
                 text = self._notice(source, target, entries, relaunch, data.get("reason"))
                 self.db.add_event(None, "notice", {"text": text, "level": "warn" if failed else "info"})

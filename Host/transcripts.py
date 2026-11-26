@@ -110,6 +110,25 @@ def reply_blocks(path: Optional[str], text: str, strict: bool = False) -> list:
     return found
 
 
+def reply_began(path: Optional[str], strict: bool = False) -> bool:
+    """Whether Claude had begun to answer the transcript's last prompt: an assistant record follows the last user line
+    that asks something. Claude Code records each block of a reply once it's whole (thinking, a tool call, text). A
+    turn stopped before its first block leaves the prompt last, with no stop mark (2.1.330 and 2.1.332), so a prompt
+    with nothing after it may be a turn still thinking or one Charles stopped."""
+    for raw in reversed(_tail(path, strict)):
+        try:
+            line = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(line, dict) or not isinstance(line.get("message"), dict):
+            continue
+        if line.get("type") == "assistant":
+            return True
+        if line.get("type") == "user" and _turn_mark(line) == "asked":
+            return False
+    return False
+
+
 def _when(line: dict) -> Optional[float]:
     """When Claude Code wrote the transcript line, from its own timestamp."""
     value = line.get("timestamp")

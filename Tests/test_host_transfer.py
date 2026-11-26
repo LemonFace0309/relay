@@ -25,6 +25,7 @@ from Host.sessions import Sessions, exclusive  # noqa: E402
 from Host.tmux import HostTmux  # noqa: E402
 from Host.daemon import REFRESH_SECONDS, HostApp  # noqa: E402
 from Host.transfer import CONTINUE, Transfer, clock  # noqa: E402
+from Host.transcripts import turn_stopped  # noqa: E402
 
 FUTURE = time.time() + 3 * 3600
 
@@ -37,9 +38,10 @@ def alive(pid):
     return True
 
 
-def spool_chat(cfg, sid, folder, t, *hooks, model=None):
+def spool_chat(cfg, sid, folder, t, *hooks, model=None, replied=True):
     """The hooks of a chat the folder's server started under plan a at t, as they reach the spool: its SessionStart,
-    then each (event, data) a second later."""
+    then each (event, data) a second later. Its transcript holds what Claude Code had written by then: each prompt a
+    UserPromptSubmit reports and, with `replied`, the first block of Claude's reply to it."""
     transcript = cfg.plan_dir("a") / "projects" / "fake-project" / f"{sid}.jsonl"
     transcript.parent.mkdir(parents=True, exist_ok=True)
     transcript.touch()
@@ -49,6 +51,9 @@ def spool_chat(cfg, sid, folder, t, *hooks, model=None):
     records = [{"t": t, "event": "SessionStart", "data": start}]
     records += [{"t": t + 1, "event": event, "data": dict(session_id=sid, hook_event_name=event, **data)}
                 for event, data in hooks]
+    for event, data in hooks:
+        if event == "UserPromptSubmit":
+            host_fakes.begin_turn(transcript, data["prompt"], replied=replied, at=t + 1)
     with open(cfg.spool / f"{sid}.jsonl", "a") as stream:
         for record in records:
             stream.write(json.dumps(dict(record, relay=None, config=str(cfg.plan_dir("a")))) + "\n")
@@ -131,10 +136,10 @@ class TransferTests(unittest.TestCase):
         """The plan folder of each server start, in order."""
         return [c["env"]["CLAUDE_CONFIG_DIR"] for c in host_fakes.calls(self.cfg, "rc-start")]
 
-    def adopt(self, sid, folder, t, *hooks, model=None):
+    def adopt(self, sid, folder, t, *hooks, model=None, replied=True):
         """A chat the folder's server started at t, adopted from its SessionStart hook as ingest does, then the hook
-        events it sent after that."""
-        spool_chat(self.cfg, sid, folder, t, *hooks, model=model)
+        events it sent after that (spool_chat)."""
+        spool_chat(self.cfg, sid, folder, t, *hooks, model=model, replied=replied)
         self.ingest.poll()
         self.assertEqual(self.db.get("sessions", sid)["remote"], "server")
 
@@ -425,6 +430,74 @@ class TransferTests(unittest.TestCase):
         journal = self.db.get("transfers", result["id"])["data"]
         (windowed,) = [e for e in journal["sessions"] if e["id"] == "windowed"]
         self.assertLessEqual(journal["stoppingAt"], windowed["stoppingAt"])
+
+    def host_notices(self):
+        return [e["data"]["text"] for e in self.events("notice") if e["session"] is None]
+
+    def test_a_window_carries_on_only_a_turn_its_screen_showed_running(self):   # Ruling 21
+        folder = self.serve("gleam")
+        host_fakes.set_mode(self.cfg, first_think=True)  # Claude hasn't begun to answer: nothing is recorded yet
+        self.window_mid_turn("thinking", folder, "Count to three thousand")
+        self.window_mid_turn("unanswered", folder, "Fix the login screen")
+        # Charles stops one before Claude's first reply: Claude Code marks nothing, runs no hook, and puts the prompt
+        # back in the box, so its hooks still say running.
+        self.tmux.send_keys("unanswered", "Escape")
+        host_fakes.wait_until(lambda: "❯ Fix the login screen" in self.tmux.capture("unanswered", lines=0))
+        self.pump()
+        self.assertEqual((self.state("thinking"), self.state("unanswered")), ("running", "running"))
+        self.assertFalse(turn_stopped(self.transcript("unanswered")))
+        host_fakes.set_mode(self.cfg)
+        result = self.transfer.run("b")
+        self.assertEqual(sorted(result["moved"]), ["thinking", "unanswered"])
+        # The turn its screen showed running carries on; the other is never sent again.
+        self.wait(lambda: self.prompts()[-1:] == [("thinking", CONTINUE)], "the running turn never carried on")
+        self.wait(lambda: self.state("unanswered") == "idle", "the moved chat never started")
+        for _ in range(10):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual(sorted(self.prompts()), sorted([("thinking", "Count to three thousand"),
+                                                         ("unanswered", "Fix the login screen"),
+                                                         ("thinking", CONTINUE)]))
+        self.assertIn("Relay moved gleam: Fix the login screen before Claude answered its last prompt, so it didn't "
+                      "send it on. Send it again if you still want it.", self.host_notices())
+        # What its screen showed just before Relay stopped it is in the journal, so finishing it again decides the
+        # same way.
+        journal = self.db.get("transfers", result["id"])["data"]
+        shown = {e["id"]: (e["underWay"], e["replied"]) for e in journal["sessions"]}
+        self.assertEqual(shown, {"thinking": (True, False), "unanswered": (False, False)})
+        self.transfer.recover()
+        self.assertEqual([p["session"] for p in self.db.rows("prompts") if p["text"] == CONTINUE], ["thinking"])
+
+    def test_a_servers_chat_carries_on_only_once_claude_had_begun_to_answer(self):   # Ruling 21
+        folder = self.serve("gleam")
+        for sid, prompt, replied in (("answering", "Run the migration", True),
+                                     ("asked", "Fix the login screen", False)):
+            self.adopt(sid, folder, time.time() - 60, ("UserPromptSubmit", {"prompt": prompt}), replied=replied)
+        self.assertEqual((self.state("answering"), self.state("asked")), ("running", "running"))
+        result = self.transfer.relaunch()
+        self.assertEqual(sorted(result["moved"]), ["answering", "asked"])
+        self.wait(lambda: self.prompts() == [("answering", CONTINUE)], "the answered turn never carried on")
+        self.wait(lambda: self.state("asked") == "idle", "the chat never came back")
+        for _ in range(10):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual(self.prompts(), [("answering", CONTINUE)])
+        self.assertIn("Relay restarted gleam: Fix the login screen before Claude answered its last prompt, so it "
+                      "didn't send it on. Send it again if you still want it.", self.host_notices())
+
+    def test_a_turn_that_ended_before_relay_stopped_its_program_doesnt_carry_on(self):   # Ruling 21
+        folder = self.serve("gleam")
+        self.adopt("done", folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Run the migration"}))
+        tid = self.transfer.begin("b")["id"]  # a host that dies here finishes the journal when it starts again
+        spool_chat_hook(self.cfg, "done", "Stop", last_assistant_message="Migrated.")  # meanwhile the turn ends
+        self.ingest.poll()
+        self.assertEqual(self.transfer.finish(tid)["moved"], ["done"])
+        self.wait(lambda: self.state("done") == "idle", "the moved chat never started")
+        for _ in range(10):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual((self.prompts(), self.db.rows("prompts")), ([], []))
+        self.assertEqual(self.host_notices(), ["Moved to Plan B"])
 
     def test_a_move_finished_again_judges_a_mark_by_its_first_stop(self):
         folder = self.serve()

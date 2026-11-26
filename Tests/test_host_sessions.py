@@ -23,6 +23,7 @@ from Host.ingest import Ingest  # noqa: E402
 from Host.plans import Plans  # noqa: E402
 from Host.sessions import CONTINUE, DIALOG_HOLD, RC_WAIT, REVIVE_AGAIN_SECONDS, Sessions, turn_stopped  # noqa: E402
 from Host.tmux import HostTmux  # noqa: E402
+from Host.transcripts import reply_began  # noqa: E402
 
 # What a session's environment may hold: Contracts.claude's short list and the four Relay sets. The rest are added
 # by the fake itself, not Relay: macOS adds __CF_USER_TEXT_ENCODING, /usr/bin/python3 (Xcode's shim) adds the
@@ -79,6 +80,33 @@ class TranscriptTests(unittest.TestCase):
         self.write(self.user([{"type": "tool_result", "tool_use_id": "t1", "content": "refused", "is_error": True}]),
                    self.user([{"type": "text", "text": "[Request interrupted by user for tool use]"}]))
         self.assertTrue(turn_stopped(str(self.path)))
+
+    @staticmethod
+    def assistant(*blocks):
+        return {"type": "assistant", "message": {"role": "assistant", "content": list(blocks)}}
+
+    def test_a_reply_has_begun_once_claude_code_records_a_block_after_the_last_prompt(self):   # Ruling 21
+        self.assertFalse(reply_began(None))
+        self.assertFalse(reply_began(str(self.path)))  # no transcript yet
+        self.write(self.user("Fix the login screen"))
+        self.assertFalse(reply_began(str(self.path)))  # still thinking, or stopped before Claude answered
+        # What Claude Code records of its own after a prompt isn't an answer: its notes, a command's output, its
+        # system records.
+        self.write(self.user("Caveat: local commands", isMeta=True), self.user("<command-name>/model</command-name>"),
+                   {"type": "system", "subtype": "bridge_status", "content": "/remote-control is active"})
+        self.assertFalse(reply_began(str(self.path)))
+        self.write(self.assistant({"type": "thinking", "thinking": "The form posts twice", "signature": "s"}))
+        self.assertTrue(reply_began(str(self.path)))
+        # A tool's result and a stop mark after the reply leave it begun: whether the turn was stopped is
+        # turn_stopped's to say.
+        self.write(self.assistant({"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}),
+                   self.user([{"type": "tool_result", "tool_use_id": "t1", "content": "refused", "is_error": True}]),
+                   self.user([{"type": "text", "text": "[Request interrupted by user for tool use]"}]),
+                   {"type": "system", "subtype": "turn_duration"}, '{"type": "assistant", "mess')
+        self.assertTrue(reply_began(str(self.path)))
+        # Something asked after it starts a turn of its own, not yet answered.
+        self.write(self.user("Now the signup screen"))
+        self.assertFalse(reply_began(str(self.path)))
 
 
 @unittest.skipIf(shutil.which("tmux") is None, "tmux not installed")
@@ -328,16 +356,23 @@ class SessionsTests(unittest.TestCase):
         self.assertIn("/remote-control is active", self.tmux.capture("chat-1"))
 
     def test_close_idle_closes_only_windows_idle_three_days(self):
-        pids = {sid: self.window_chat(sid) for sid in ("quiet", "recent", "busy")}
-        set_state(self.db, "busy", "running")  # a turn under way, its reply not in yet
+        pids = {sid: self.window_chat(sid) for sid in ("quiet", "recent", "busy", "unanswered")}
+        host_fakes.set_mode(self.cfg, first_think=True)
+        for sid in ("busy", "unanswered"):  # a turn under way, its reply not begun
+            self.sessions.queue_prompt(sid, f"p-{sid}", "Count to three thousand")
+            self.wait_state(sid, "running")
+        # Charles stops one before Claude's first reply: no hook and no mark say so, but its screen shows Claude idle
+        # at its prompt (Ruling 21).
+        self.tmux.send_keys("unanswered", "Escape")
+        host_fakes.wait_until(lambda: "\u276f Count to three thousand" in self.tmux.capture("unanswered", lines=0))
         self.remote_chat("served")  # its server runs it, so it ends with the server, never on its own
         own = self.sessions.create(self.project)  # Relay's own session
         self.wait_state(own, "idle")
-        for sid, days in (("quiet", 3.1), ("recent", 2.9), ("busy", 4), ("served", 4), (own, 4)):
+        for sid, days in (("quiet", 3.1), ("recent", 2.9), ("busy", 4), ("unanswered", 4), ("served", 4), (own, 4)):
             self.last_active(sid, days * 86400)
-        self.assertEqual(self.sessions.close_idle(), ["quiet"])
-        self.assertEqual(self.state("quiet"), "parked")
-        self.assertFalse(alive(pids["quiet"]))
+        self.assertEqual(self.sessions.close_idle(), ["quiet", "unanswered"])
+        self.assertEqual((self.state("quiet"), self.state("unanswered")), ("parked", "parked"))
+        self.assertFalse(alive(pids["quiet"]) or alive(pids["unanswered"]))
         self.assertIsNone(self.tmux.window("quiet"))  # its window is closed
         self.assertEqual([self.state(sid) for sid in ("recent", "busy", "served", own)],
                          ["idle", "running", "idle", "idle"])
@@ -706,6 +741,10 @@ class SessionsTests(unittest.TestCase):
             Folders(self.db, self.cfg).add(str(folder))
         self.remote_chat("chosen", age=2 * 3600, model="claude-opus-5-5", effort="high")
         self.remote_chat("busy", state="running", age=3600, cwd=str(worktree))
+        host_fakes.begin_turn(Path(self.db.get("sessions", "busy")["transcript"]), "Fix the coupon bug")
+        self.remote_chat("asked", state="running", age=3600, title="Fix the login screen")  # not yet answered
+        host_fakes.begin_turn(Path(self.db.get("sessions", "asked")["transcript"]), "Fix the login screen",
+                              replied=False)
         self.remote_chat("old", age=30 * 3600)
         self.remote_chat("restored", age=3600)
         self.remote_chat("in-app", age=3600, cwd=str(nested))
@@ -715,7 +754,7 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(self.sessions.revive(servers={str(other): start}), [])  # another folder's server
         self.assertEqual(self.sessions.revive(servers={str(self.project): start - 31 * 3600}), [])  # ran them all
         self.assertEqual(host_fakes.calls(self.cfg, "session"), [])
-        self.assertEqual(sorted(self.sessions.revive(servers={str(self.project): start})), ["busy", "chosen"])
+        self.assertEqual(sorted(self.sessions.revive(servers={str(self.project): start})), ["asked", "busy", "chosen"])
         # The one its server brought back runs on there, and so does the one in a folder served on its own.
         for sid in ("restored", "in-app"):
             with self.subTest(sid=sid):
@@ -728,12 +767,16 @@ class SessionsTests(unittest.TestCase):
                                           "--effort", "high"])
         (busy,) = self.launches("busy", 1)
         self.assertEqual(Path(busy["cwd"]).resolve(), worktree.resolve())
-        # The one cut off mid-turn carries on, as after a move, and the other is sent nothing.
+        # The one cut off while Claude was answering carries on, as after a move, and the others are sent nothing:
+        # one whose prompt Claude hadn't begun to answer may have been stopped from the phone (Ruling 21).
         self.wait(lambda: self.prompts_to("busy") == [CONTINUE], "the continue message never arrived")
-        self.wait(lambda: self.state("chosen") == "idle" and self.state("busy") == "idle",
+        self.wait(lambda: {self.state(sid) for sid in ("chosen", "busy", "asked")} == {"idle"},
                   "the chats never came back")
-        self.assertEqual(self.prompts_to("chosen"), [])
+        self.assertEqual((self.prompts_to("chosen"), self.prompts_to("asked")), ([], []))
         self.assertEqual([p["session"] for p in self.db.rows("prompts")], ["busy"])
+        self.assertEqual(self.host_notices(), [
+            "gleam: Fix the login screen ended before Claude answered its last prompt, so Relay didn't send it on "
+            "when it came back. Send it again if you still want it."])
         # The old one ended with its server: it stays on disk, and Resume brings it back by hand.
         self.assertEqual(self.state("old"), "parked")
         self.assertEqual(self.launches("old"), [])
@@ -784,11 +827,12 @@ class SessionsTests(unittest.TestCase):
         self.sessions.queue_prompt("busy", "p-work", "Fix the coupon bug")
         self.wait_state("busy", "running")
         host_fakes.set_mode(self.cfg)
-        # A prompt pasted just before the crash, which Claude Code hadn't confirmed: it may have started a turn.
+        # A prompt pasted just before the crash, which Claude Code hadn't confirmed: had it reached the transcript, it
+        # would have started a turn. It hadn't, so it goes in again.
         self.db.upsert("prompts", {"id": "p-pasted", "session": "pasted", "text": "Rename the lesson list",
                                    "status": "sent", "created": time.time(), "sent": time.time(), "delivered": None})
-        # And a continue message pasted just before, after a move, which Claude Code hadn't confirmed either: it
-        # belonged to the program that ended, so it fails, and the turn it may have started gets one of its own.
+        # And a continue message pasted just before, after a move, which never reached Claude Code either: it
+        # belonged to the program that ended, so it fails, and no turn of its own began.
         self.db.upsert("prompts", {"id": "p-moved", "session": "continuing", "text": CONTINUE, "status": "sent",
                                    "created": time.time(), "sent": time.time(), "delivered": None})
         self.last_active("aged", 30 * 3600)
@@ -803,14 +847,19 @@ class SessionsTests(unittest.TestCase):
                 launch = self.launches(sid, 2)[-1]
                 self.assertEqual(launch["argv"][:3], ["--resume", sid, "--remote-control"])
                 self.assertEqual(launch["env"]["CLAUDE_CONFIG_DIR"], str(self.cfg.plan_dir("a")))
-        # A turn that was cut off carries on, after the prompt that never reached Claude Code.
+        # A turn that was cut off while Claude was answering carries on; the prompt that never reached Claude Code goes
+        # in again, and nothing else.
         self.wait(lambda: self.prompts_to("busy") == ["Fix the coupon bug", CONTINUE]
-                  and self.prompts_to("pasted") == ["Rename the lesson list", CONTINUE]
-                  and self.prompts_to("continuing") == [CONTINUE], "the cut-off turns never carried on")
+                  and self.prompts_to("pasted") == ["Rename the lesson list"], "the cut-off turn never carried on")
+        self.wait(lambda: {self.state(sid) for sid in ("calm", "pasted", "continuing")} == {"idle"},
+                  "the chats never came back")
+        for _ in range(10):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual((self.prompts_to("pasted"), self.prompts_to("continuing"), self.prompts_to("calm")),
+                         (["Rename the lesson list"], [], []))
         continuing = self.db.rows("prompts", "session = 'continuing'", order="created")
-        self.assertEqual([(p["id"] == "p-moved", p["status"]) for p in continuing], [(True, "failed"), (False, "delivered")])
-        self.wait(lambda: self.state("calm") == "idle", "the calm chat never came back")
-        self.assertEqual(self.prompts_to("calm"), [])
+        self.assertEqual([(p["id"], p["status"]) for p in continuing], [("p-moved", "failed")])
         # The one ended with /exit stays ended, as does the one from 30 hours ago.
         for sid in ("exited", "aged"):
             with self.subTest(sid=sid):
@@ -863,6 +912,7 @@ class SessionsTests(unittest.TestCase):
         # Once Charles types in it again, a turn cut off carries on again.
         self.sessions.resume("looping")
         self.wait_state("looping", "idle")
+        host_fakes.begin_turn(Path(self.db.get("sessions", "looping")["transcript"]), "Try the migration again")
         host_fakes.spool_hook(self.cfg, "looping", "UserPromptSubmit", prompt="Try the migration again")
         self.wait_state("looping", "running")
         self.db.upsert("sessions", {"id": "looping", "revived": time.time() - REVIVE_AGAIN_SECONDS - 1})
@@ -870,6 +920,39 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(self.sessions.reap(), [])
         self.wait(lambda: self.prompts_to("looping")[-1:] == [CONTINUE] and len(self.prompts_to("looping")) == 3,
                   "the turn never carried on again")
+
+    def test_a_window_that_ends_before_claude_answers_comes_back_without_carrying_on(self):   # Ruling 21
+        self.window_chat("thinking")
+        host_fakes.set_mode(self.cfg, first_think=True)
+        self.sessions.queue_prompt("thinking", "p1", "Count to three thousand")
+        self.wait_state("thinking", "running")
+        host_fakes.set_mode(self.cfg)
+        # Its program ends before Claude's first reply, with nothing on screen to read once it's gone. Charles may
+        # have stopped it there, which leaves no mark, so the transcript alone can't say the turn was cut.
+        self.end_program("thinking")
+        self.assertEqual(self.sessions.reap(), [])  # it comes back
+        self.wait_state("thinking", "idle")
+        for _ in range(10):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual(self.prompts_to("thinking"), ["Count to three thousand"])
+        self.assertEqual(self.host_notices(), [
+            "gleam: Count to three thousand ended before Claude answered its last prompt, so Relay didn't send it on "
+            "when it came back. Send it again if you still want it."])
+
+    def test_turns_under_way_are_those_running_or_about_to_carry_on(self):   # Ruling 21 and 22
+        for sid in ("running", "unanswered", "continuing", "calm"):
+            self.window_chat(sid)
+        host_fakes.set_mode(self.cfg, first_think=True)
+        for sid in ("running", "unanswered"):
+            self.sessions.queue_prompt(sid, f"p-{sid}", "Count to three thousand")
+            self.wait_state(sid, "running")
+        self.tmux.send_keys("unanswered", "Escape")  # stopped before Claude's first reply: idle on its screen
+        host_fakes.wait_until(lambda: "❯ Count to three thousand" in self.tmux.capture("unanswered", lines=0))
+        self.remote_chat("served", state="running")  # a server's chat, known by its hooks alone
+        # A continue message waiting to be pasted: a cut-off turn about to carry on.
+        self.sessions.queue_prompt("continuing", "p-continue", CONTINUE)
+        self.assertEqual(sorted(self.sessions.turns_under_way()), ["continuing", "running", "served"])
 
     def test_a_chat_that_cant_start_again_rests_with_a_reason(self):
         for sid in ("broken", "fine"):
