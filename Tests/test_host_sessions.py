@@ -21,7 +21,7 @@ from Host.db import HostDB, set_state  # noqa: E402
 from Host.folders import Folders  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
 from Host.plans import Plans  # noqa: E402
-from Host.sessions import CONTINUE, RC_WAIT, REVIVE_AGAIN_SECONDS, Sessions, turn_stopped  # noqa: E402
+from Host.sessions import CONTINUE, DIALOG_HOLD, RC_WAIT, REVIVE_AGAIN_SECONDS, Sessions, turn_stopped  # noqa: E402
 from Host.tmux import HostTmux  # noqa: E402
 
 # What a session's environment may hold: Contracts.claude's short list and the four Relay sets. The rest are added
@@ -489,6 +489,48 @@ class SessionsTests(unittest.TestCase):
         self.tmux.send_keys("moved", "Enter")  # Charles answers it, in python3 -m Host attach
         self.wait_prompt("p-continue", "delivered")
         self.assertEqual(self.prompts_to("moved"), [CONTINUE])
+
+    def test_a_reply_that_quotes_a_question_doesnt_hold_a_prompt(self):
+        # The chats in relay quote Claude Code's own words: only its prompt box says it's at its prompt.
+        host_fakes.set_mode(self.cfg, say='The dialog reads "Resume this conversation?" after a long break.\r\n')
+        self.remote_chat("relay-chat", state="parked")
+        self.sessions.resume("relay-chat")
+        self.sessions.queue_prompt("relay-chat", "p-continue", CONTINUE)
+        self.wait_prompt("p-continue", "delivered")
+
+    def held_continue(self, sid, **mode):
+        """A chat window that came back for a cut-off turn, its continue message queued, and its screen as `mode`
+        says. The prompts' states once it has been up longer than Relay holds a continue message."""
+        host_fakes.set_mode(self.cfg, **mode)
+        self.remote_chat(sid, state="parked")
+        self.sessions.resume(sid)
+        self.sessions.queue_prompt(sid, f"p-{sid}", CONTINUE)
+        self.wait_state(sid, "idle")
+        for _ in range(20):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual(self.db.get("prompts", f"p-{sid}")["status"], "queued")  # Enter would answer what's up
+        launched = self.db.get("sessions", sid)["launched"]
+        self.db.upsert("sessions", {"id": sid, "launched": launched - DIALOG_HOLD - 1})  # up that long
+        with self.assertLogs("relay.host", "WARNING"):
+            for _ in range(5):
+                self.pump()
+                time.sleep(0.05)
+        return self.prompt_states(f"p-{sid}")
+
+    def test_a_question_holds_a_continue_message_only_so_long(self):
+        self.assertEqual(self.held_continue("asked", resume_dialog=True), ["queued", "failed"])
+        (notice,) = self.host_notices()
+        self.assertEqual(notice, 'Relay didn\'t carry on gleam\'s cut-off turn: Claude Code is asking "Resume this '
+                                 'conversation?" in its window. See it with: python3 -m Host attach asked')
+        self.assertEqual((host_fakes.calls(self.cfg, "dialog-answered"), self.prompts_to("asked")), ([], []))
+
+    def test_a_window_not_at_claudes_prompt_holds_a_continue_message_only_so_long(self):
+        self.assertEqual(self.held_continue("lost", no_prompt_box=True), ["queued", "failed"])
+        (notice,) = self.host_notices()
+        self.assertEqual(notice, "Relay didn't carry on gleam's cut-off turn: its window isn't at Claude's prompt. "
+                                 "See it with: python3 -m Host attach lost")
+        self.assertEqual(self.prompts_to("lost"), [])
 
     def test_a_chat_window_without_remote_control_is_stopped_with_a_reason(self):
         host_fakes.set_mode(self.cfg, rc_inactive=True)

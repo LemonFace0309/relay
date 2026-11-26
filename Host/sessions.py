@@ -59,9 +59,16 @@ REVIVE_GRACE = 90.0             # how long a server started again has to bring b
 REVIVE_UNSERVED = 300.0         # how long a folder's chats wait for a server that serves before they come back
 HELD = "This conversation is open in another program on the mini. Close it there first."
 RC_WAIT = 60.0  # how long a chat window has to show Remote Control active before it's stopped as unreachable
+DIALOG_HOLD = 120.0  # how long after a chat window starts a continue message waits for Claude's prompt
 REMOTE_ACTIVE = "/remote-control is active"  # what Claude Code 2.1.330 says once a chat's Remote Control is on
-# What Claude Code can ask in a resumed window, which takes any key: Relay's Enter would answer it.
-DIALOGS = ("Resume this conversation?", "Enable Remote Control? (y/n)")
+# Claude Code 2.1.330's prompt box at idle, which a question takes the place of: a rule, its "❯" input line, a rule,
+# and the footer that names the permission mode ("⏵⏵ bypass permissions on (shift+tab to cycle)").
+RULE = re.compile(r"\u2500{8,}")
+MODE_FOOTER = ("\u23f5\u23f5", "bypass permissions on")
+# Questions Claude Code can ask in a resumed window, each known by its title and the options it draws below it. They
+# take any key: Relay's Enter would answer one.
+QUESTIONS = {"Resume this conversation?": ("Resume", "Start a new conversation")}
+ENABLE_ASK = "Enable Remote Control? (y/n)"  # asked once per account, at the bottom of the screen
 CONTINUE = ("Continue from where the previous turn stopped. Read the saved conversation and existing tool results "
             "before repeating any action.")
 STOPPED_MARK = "[Request interrupted by user"  # how Claude Code 2.1.330 marks a turn stopped by hand, in its transcript
@@ -208,6 +215,35 @@ def _when(line: dict) -> Optional[float]:
         return None
 
 
+def _prompt_up(screen: str) -> bool:
+    """Whether Claude's prompt box is at the bottom of the screen: a rule, a line starting "❯" (empty, typed, or a
+    placeholder), a rule, then the footer naming the mode, with at most two lines below it."""
+    lines = [line.strip() for line in screen.splitlines() if line.strip()]
+    for i in range(max(0, len(lines) - 6), len(lines) - 3):
+        if (RULE.fullmatch(lines[i]) and lines[i + 1].startswith("\u276f") and RULE.fullmatch(lines[i + 2])
+                and any(sign in lines[i + 3] for sign in MODE_FOOTER)):
+            return True
+    return False
+
+
+def _asking(screen: str) -> Optional[str]:
+    """The question Claude Code is asking on the screen, if it's one Relay knows: by its title with its own options
+    on lines below it, or the Enable prompt waiting on the bottom line. A reply that only quotes a title isn't one."""
+    lines = [line.strip() for line in screen.splitlines()]
+    for i, line in enumerate(lines):
+        for title, options in QUESTIONS.items():
+            below = lines[i + 1:i + 8]
+            if title in line and all(any(_option(text, label) for text in below) for label in options):
+                return title
+    shown = [line for line in lines if line]
+    return ENABLE_ASK if shown and shown[-1].endswith(ENABLE_ASK) else None
+
+
+def _option(text: str, label: str) -> bool:
+    """Whether the line is a question's option with this label: "❯ 1. Resume", "2. Start a new conversation"."""
+    return bool(re.match(r"(?:[\u276f\u203a>]\s*)?(?:\d+\.\s*)?" + re.escape(label) + r"(?:\s|$)", text))
+
+
 def remote_said(path: Optional[str], since: float) -> list:
     """What Claude Code recorded of the chat's Remote Control at or after `since`, oldest first. Claude Code 2.1.330
     writes a bridge_status line to the transcript each time a run with --remote-control connects ("/remote-control is
@@ -253,6 +289,7 @@ class Sessions:
         self.settle = SETTLE_SECONDS
         self.confirm_seconds = CONFIRM_SECONDS
         self.rc_wait = RC_WAIT
+        self.dialog_hold = DIALOG_HOLD
         # Imported conversations another Claude on the mini has open, and when Relay last found them so.
         self._held_elsewhere: dict = {}
 
@@ -761,8 +798,12 @@ class Sessions:
                     continue
                 if self.db.rows("prompts", "session = ? AND status = 'sent'", (sid,)) or not self.tmux.alive(sid):
                     continue
-                if row.get("remote") == "window" and not self._ready(row):
-                    continue
+                if row.get("remote") == "window":
+                    blocked = self._blocked(row)
+                    if blocked:
+                        if blocked != "remote":  # one whose Remote Control doesn't come on is watch_remote's
+                            self._hold(row, blocked)
+                        continue
                 prompt = self.db.rows("prompts", "session = ? AND status = 'queued'", (sid,), order="created")[0]
                 if prompt["text"] == CONTINUE and (prompt.get("created") or 0) < (row.get("launched") or 0):
                     log.warning("deliver: a continue message for %s was queued for an earlier program", sid)
@@ -782,14 +823,34 @@ class Sessions:
                 sent.append(prompt["id"])
         return sent
 
-    def _ready(self, row: dict) -> bool:
-        """Whether a chat window can take a prompt: its Remote Control is on, so Charles sees the turn in Claude's
-        apps, and its screen shows nothing Claude Code is asking, which a paste and Enter would answer."""
-        sid = row["id"]
+    def _blocked(self, row: dict) -> Optional[str]:
+        """What keeps a chat window from taking a prompt, or None when nothing does. "remote" until its Remote Control
+        is on, so that Charles sees the turn in Claude's apps; then whatever stands in place of Claude's prompt box,
+        which a paste and Enter would answer: the question Claude Code is asking, by its title, or "prompt" for
+        anything else."""
         if row.get("rc_pending") is not None and not self._remote_on(row):
-            return False
-        screen = self.tmux.capture(sid, lines=0)
-        return not any(dialog in screen for dialog in DIALOGS)
+            return "remote"
+        screen = self.tmux.capture(row["id"], lines=0)
+        return None if _prompt_up(screen) else _asking(screen) or "prompt"
+
+    def _hold(self, row: dict, why: str) -> None:
+        """A chat window that isn't at Claude's prompt holds its continue message until DIALOG_HOLD after it started.
+        Then the message fails and Charles is told: the turn carried on hours later, once someone answered, would be
+        work he didn't ask for."""
+        sid = row["id"]
+        if time.time() - (row.get("launched") or 0) < self.dialog_hold:
+            return
+        held = self.db.rows("prompts", "session = ? AND status = 'queued' AND text = ?", (sid, CONTINUE))
+        if not held:
+            return
+        for prompt in held:
+            self._mark(prompt, "failed")
+        log.warning("%s isn't at Claude's prompt (%s), so its continue message failed", sid, why)
+        where = row.get("title") or os.path.basename(row.get("cwd") or "") or sid
+        state = (f'Claude Code is asking "{why}" in its window' if why != "prompt"
+                 else "its window isn't at Claude's prompt")
+        self.db.add_event(None, "notice", {"level": "warn", "text": (
+            f"Relay didn't carry on {where}'s cut-off turn: {state}. See it with: python3 -m Host attach {sid}")})
 
     def _remote_on(self, row: dict) -> bool:
         """Whether the chat window's Remote Control has come on since Relay started it, which it then notes (clearing

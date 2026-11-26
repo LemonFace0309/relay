@@ -13,8 +13,10 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   --remote-control it draws in the alternate screen, which keeps no history, and first records Remote Control's
   active line in the transcript and prints it, as Claude Code 2.1.330 does ({"rc_active_after": seconds} later, with
   {"rc_then_lines": n} lines of output after it; {"rc_inactive": true} prints that it didn't start, and
-  {"rc_said": text} records text instead), and with {"resume_dialog": true} a resumed one first shows
-  "Resume this conversation?", which takes every key until Enter answers it. fake-mode.json
+  {"rc_said": text} records text instead, and {"say": text} prints text below it, as a reply quoting something
+  would). Below what it prints is Claude's prompt box, as 2.1.330 draws it at idle in bypass ({"no_prompt_box": true}
+  leaves it off), and with {"resume_dialog": true} a resumed one first shows "Resume this conversation?" in its
+  place, which takes every key until Enter answers it. fake-mode.json
   beside it changes that: {"hold_turn": true} keeps each turn running until Escape, which marks the transcript
   "[Request interrupted by user]" and sends no hook, as Claude Code does ({"mark_on_term": true} marks it so on
   SIGTERM too, and {"mark_on_resume": true} has a resumed one note a cut tool call first); {"drop_prompts": true} saves
@@ -220,7 +222,16 @@ import tty
 tty.setraw(0)  # before SessionStart: setraw flushes pending input, which would eat a prompt sent after it
 os.write(1, b"\x1b[?2004h")  # bracketed paste, as Claude Code asks for
 started = mode()
+dialog = resume and bool(started.get("resume_dialog"))
 ACTIVE = "/remote-control is active \u00b7 Continue here, on your phone, or at https://claude.ai/code/session_fake"
+# Claude Code 2.1.330's prompt box at idle in bypass, which a dialog takes the place of.
+BOX = ("\u2500" * 60 + "\r\n\u276f \r\n" + "\u2500" * 60
+       + "\r\n  \u23f5\u23f5 bypass permissions on (shift+tab to cycle)\r\n")
+
+
+def show(text):
+    """Text above Claude's prompt box, which stays at the bottom of the screen while no dialog is up."""
+    os.write(1, (text + ("" if dialog or started.get("no_prompt_box") else BOX)).encode())
 
 
 def bridge_status(text):
@@ -232,28 +243,28 @@ def bridge_status(text):
 
 def remote_control_on():
     bridge_status(ACTIVE)
-    os.write(1, (ACTIVE + "\r\n").encode())
-    for n in range(started.get("rc_then_lines", 0)):  # output after it, which scrolls it off the screen
-        os.write(1, ("line %%d\r\n" %% (n + 1)).encode())
+    lines = "".join("line %%d\r\n" %% (n + 1) for n in range(started.get("rc_then_lines", 0)))  # output after it
+    show(ACTIVE + "\r\n" + lines + started.get("say", ""))
 
 
 if "--remote-control" in args:
     os.write(1, b"\x1b[?1049h")  # the alternate screen, as Claude Code's own: it keeps no history
+    if dialog:
+        os.write(1, "Resume this conversation?\r\n  \u276f 1. Resume\r\n    2. Start a new conversation\r\n".encode())
     if started.get("rc_inactive"):
-        os.write(1, ("Remote Control not started here \u00b7 another Claude Code on this machine already has Remote "
-                     "Control for this conversation\r\n").encode())
+        show("Remote Control not started here \u00b7 another Claude Code on this machine already has Remote "
+             "Control for this conversation\r\n")
     elif started.get("rc_said"):
         bridge_status(started["rc_said"])
+        show("")
     elif started.get("rc_active_after"):
         import threading
+        show("")
         late = threading.Timer(started["rc_active_after"], remote_control_on)
         late.daemon = True
         late.start()
     else:
         remote_control_on()
-dialog = resume and bool(started.get("resume_dialog"))
-if dialog:
-    os.write(1, "Resume this conversation?\r\n  \u276f 1. Resume\r\n    2. Start a new conversation\r\n".encode())
 hook("SessionStart", source="resume" if resume else "startup", model="claude-fake-1")
 draft, buf, running, turns = b"", b"", False, 0
 
@@ -295,6 +306,7 @@ while True:
             log("dialog-answered")
             dialog, buf = False, buf[min(ends) + 1:]
             os.write(1, b"\x1b[2J\x1b[H")
+            show("")
             continue
         if buf.startswith(b"\x1b[200~"):
             end = buf.find(b"\x1b[201~")
