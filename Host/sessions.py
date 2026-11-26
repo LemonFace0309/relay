@@ -114,6 +114,14 @@ def exclusive(cfg: HostConfig, blocking: bool = True) -> Iterator[bool]:
         lock.release()
 
 
+def _command(pid: int) -> str:
+    try:
+        return subprocess.run(["ps", "-o", "args=", "-p", str(pid)], capture_output=True, text=True,
+                              timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 def _folder_of(path: Optional[str], folders: list) -> Optional[Path]:
     """The deepest of the folders that holds the path, or is it: the folder whose server ran a chat started there,
     in a worktree of its own or not."""
@@ -256,6 +264,19 @@ class Sessions:
             if named and "claude" in args and pid.isdigit() and int(pid) != os.getpid():
                 return int(pid)
         return None
+
+    def released(self, row: dict, until: float) -> bool:
+        """Whether no other program has the conversation open, waiting until `until` (time.monotonic) for one that's
+        still finishing to let it go."""
+        claude_id = self.claude_id(row)
+        while True:
+            pid = self.holder(claude_id)
+            if pid is None:
+                return True
+            if time.monotonic() >= until:
+                log.warning("%s is still open in pid %s: %s", row["id"], pid, _command(pid)[:300])
+                return False
+            time.sleep(0.25)
 
     def objects(self) -> list:
         return [session_object(r) for r in self.db.rows("sessions", "archived = 0", order="created")]

@@ -1,10 +1,14 @@
 """One `claude remote-control` server for each served folder, under the current plan, each in a tmux window named
 `rc-<folder>`. The state of each is read off its screen and kept in memory, by the daemon. A move from the command
-line stops and starts the windows itself, and the daemon takes them over afterwards."""
+line stops and starts the windows itself, and the daemon takes them over afterwards. A server counts as stopped
+only once it, and every chat it started, has ended: a chat is a program of its own, which a stopping server gives
+up to 30 seconds."""
 from __future__ import annotations
 
+import logging
 import os
 import re
+import signal
 import subprocess
 import threading
 import time
@@ -19,8 +23,12 @@ from Host.folders import Folders
 from Host.plans import Plans, claude_command
 from Host.tmux import HostTmux
 
+log = logging.getLogger("relay.host")
+
 RESTART_BACKOFF = (1.0, 5.0, 30.0, 120.0, 300.0)
 BLOCKED_RETRY = 300.0
+STOP_GRACE = 45.0  # a stopping server gives its chats 30 s to end, then archives them: Relay waits that and more
+END_WAIT = 5.0     # after the grace, for what's left to go on SIGTERM, then on SIGKILL
 STABLE = 60.0  # a server that has served this long before it exits starts the backoff again
 PREFIX = "rc-"  # every window named so is a server
 
@@ -29,6 +37,45 @@ SERVED_BY_APP = "already served by the Claude app"
 SERVED_BY_TERMINAL = "already served by a terminal"
 URL = re.compile(r"https://claude\.ai/code\?environment=\S+")
 DEAD = re.compile(r"Pane is dead \(status (\d+)")
+
+
+def _processes() -> list:
+    """(pid, parent pid, start time, arguments) for each process on the mini."""
+    try:
+        listing = subprocess.run(["ps", "-axo", "pid=,ppid=,lstart=,args="], capture_output=True, text=True,
+                                 timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    found = []
+    for line in listing.splitlines():
+        parts = line.split(None, 7)  # lstart is five words: Thu Nov 26 22:57:01 2026
+        if len(parts) >= 7 and parts[0].isdigit() and parts[1].isdigit():
+            found.append((int(parts[0]), int(parts[1]), " ".join(parts[2:7]), parts[7] if len(parts) > 7 else ""))
+    return found
+
+
+def _running(family: dict) -> dict:
+    """Those of the processes that still run: the same pid, started at the same time."""
+    if not family:
+        return {}
+    now = {pid: started for pid, _, started, _ in _processes()}
+    return {pid: started for pid, started in family.items() if now.get(pid) == started}
+
+
+def _end(family: dict) -> bool:
+    """End what's left of the processes: SIGTERM, then SIGKILL. False if any survives both."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for pid in _running(family):
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+        deadline = time.monotonic() + END_WAIT
+        while _running(family) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        if not _running(family):
+            return True
+    return False
 
 
 class Servers:
@@ -41,6 +88,7 @@ class Servers:
         self.plan_id: Optional[str] = None
         self._records: dict = {}
         self.lock = threading.RLock()  # the API thread and the daemon loop both start and stop servers
+        self.stop_grace = STOP_GRACE
 
     def window(self, name: str) -> str:
         return PREFIX + name
@@ -88,44 +136,78 @@ class Servers:
             if folder is not None and self.plan_id is not None:
                 self._begin(folder, time.time())
 
-    def stop(self, name: str, timeout: float = 10.0) -> bool:
-        """Interrupt the folder's server and wait for it to exit. False when it wouldn't stop."""
-        with self.lock:
-            if self.tmux.alive(self.window(name)):
-                self.tmux.send_keys(self.window(name), "C-c")
-            return self._finish(name, time.monotonic() + timeout)
+    def stop(self, name: str) -> bool:
+        """Interrupt the folder's server and wait for it and its chats to end. False when they wouldn't."""
+        return not self._stop([name])
 
-    def stop_all(self, timeout: float = 10.0) -> list:
+    def stop_all(self) -> list:
         """Interrupt every server, including those a host before this one or another process started, and wait for
-        each to exit. The names that wouldn't stop."""
+        each, and its chats, to end. The names that wouldn't stop."""
         with self.lock:
             self.plan_id = None
             names = list(self._records)
             for window in self.tmux.windows():
                 if window.startswith(PREFIX) and window[len(PREFIX):] not in names:
                     names.append(window[len(PREFIX):])
+            return self._stop(names)
+
+    def _stop(self, names: list) -> list:
+        """Ctrl-C each server, as at its terminal, and wait for it and the chats it started to end: past the grace,
+        what's left is ended. The names that still wouldn't stop."""
+        with self.lock:
+            families = {}
             for name in names:
                 if self.tmux.alive(self.window(name)):
+                    families[name] = self._family(self.window(name))  # before the server lets go of its chats
                     self.tmux.send_keys(self.window(name), "C-c")
-            deadline = time.monotonic() + timeout
-            return [name for name in names if not self._finish(name, deadline)]
+            deadline = time.monotonic() + self.stop_grace
+            return [name for name in names if not self._finish(name, deadline, families.get(name, {}))]
 
-    def _finish(self, name: str, deadline: float) -> bool:
-        """Wait for the interrupted server's program to end, close its window and forget it."""
+    def _finish(self, name: str, deadline: float, family: dict) -> bool:
+        """Wait for the interrupted server and its chats to end, close its window and forget it."""
         window = self.window(name)
         if self.tmux.window(window) is not None:
-            while not self.tmux.pane_dead(window) and time.monotonic() < deadline:
-                time.sleep(0.05)
-            if not self.tmux.pane_dead(window) and not self.tmux.stop(window, timeout=5.0):
-                return False
+            while not (self.tmux.pane_dead(window) and not _running(family)) and time.monotonic() < deadline:
+                time.sleep(0.1)
+            if not self.tmux.pane_dead(window) or _running(family):
+                log.warning("the server for %s and its chats hadn't stopped after %.0f seconds, so Relay ends them",
+                            name, self.stop_grace)
+                if not self.tmux.pane_dead(window) and not self.tmux.stop(window, timeout=END_WAIT):
+                    return False
+                if not _end(family):
+                    return False
             self.tmux.kill_window(window)
         if self._records.pop(name, None) is not None:
             self._change(name, self._stopped(name), time.time())
         return True
 
+    def _family(self, window: str) -> dict:
+        """The server running in the window and every program under it that runs Claude Code (the chats it
+        started), as {pid: start time}."""
+        root = self.tmux.pane_pid(window)
+        try:
+            binary = self.cfg.claude()
+        except Exception:  # without the binary's name, only the server itself is known
+            binary = None
+        processes = _processes()
+        children = {}
+        for pid, parent, started, args in processes:
+            children.setdefault(parent, []).append((pid, started, args))
+        family = {pid: started for pid, _, started, _ in processes if pid == root}
+        below = [root] if family else []
+        while below:
+            for pid, started, args in children.get(below.pop(), ()):
+                below.append(pid)
+                if binary and binary in args:
+                    family[pid] = started
+        return family
+
     def check(self, now: Optional[float] = None) -> list:
-        """Read each server's screen and move on whatever has changed. The folders whose state changed."""
-        with self.lock:
+        """Read each server's screen and move on whatever has changed. The folders whose state changed. Skipped while
+        another thread stops a server, which can take a while: the next check comes round in seconds."""
+        if not self.lock.acquire(blocking=False):
+            return []
+        try:
             if self.plan_id is None:
                 return []
             now = time.time() if now is None else now
@@ -137,6 +219,8 @@ class Servers:
                 else:
                     self._look(folder, record, now, changed)
             return changed
+        finally:
+            self.lock.release()
 
     # One folder
 

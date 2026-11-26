@@ -18,7 +18,7 @@ from Host.db import HostDB  # noqa: E402
 from Contracts.tmux_session import TmuxError  # noqa: E402
 from Host.folders import Folders  # noqa: E402
 from Host.plans import Plans  # noqa: E402
-from Host.servers import BLOCKED_RETRY, RESTART_BACKOFF, Servers  # noqa: E402
+from Host.servers import BLOCKED_RETRY, RESTART_BACKOFF, STOP_GRACE, Servers  # noqa: E402
 from Host.tmux import HostTmux  # noqa: E402
 
 
@@ -258,6 +258,28 @@ class ServersTests(unittest.TestCase):
         self.assertEqual({r["state"] for r in self.servers.states()}, {"stopped"})
         self.servers.check(now=time.time() + 1000)
         self.assertEqual({r["state"] for r in self.servers.states()}, {"stopped"})
+
+    def test_a_stopping_server_has_longer_than_it_gives_its_own_chats(self):
+        # Claude Code 2.1.330's server gives its chats 30 s to end when it's stopped, then archives them.
+        self.assertGreaterEqual(STOP_GRACE, 40)
+        host_fakes.set_mode(self.cfg, rc_stop_after=1.5)
+        self.servers.stop_grace = 3.0
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        self.assertTrue(self.servers.stop("pathlete"))
+        self.assertEqual(len(host_fakes.calls(self.cfg, "rc-stop")), 1)  # it ended by itself, nothing killed it
+
+    def test_a_server_has_stopped_only_once_its_chats_have(self):
+        timeline = host_fakes.serve_with_chats(self.cfg, linger=None)  # a chat that won't end
+        self.servers.stop_grace = 1.0
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        chat = next(row["pid"] for row in map(json.loads, timeline.read_text().splitlines())
+                    if row["kind"] == "chat-writes")
+        with self.assertLogs("relay.host", "WARNING") as logged:
+            self.assertTrue(self.servers.stop("pathlete"))
+        self.assertIn("so Relay ends them", logged.output[0])
+        self.assertFalse(process_exists(chat))  # it was ended before the stop counted
 
     def test_stop_all_stops_servers_a_host_before_this_one_started(self):
         self.servers.start_all("a")

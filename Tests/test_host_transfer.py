@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -365,6 +366,41 @@ class TransferTests(unittest.TestCase):
         self.assertEqual((self.prompts(), self.db.rows("prompts")), ([], []))
         self.transfer.recover()  # and finishing it again changes nothing
         self.assertEqual(self.db.rows("prompts"), [])
+
+    def test_a_move_carries_a_servers_chat_only_once_its_own_program_is_gone(self):
+        timeline = host_fakes.serve_with_chats(self.cfg, linger=2.0)
+        folder = self.serve()
+        self.adopt("carried", folder, time.time() - 300)
+        result = self.transfer.run("b")
+        self.assertEqual((result["phase"], result["moved"]), ("done", ["carried"]))
+        self.launches("carried", 1)
+        rows = [json.loads(line) for line in timeline.read_text().splitlines()]
+        (resumed,) = [r["t"] for r in rows if r["kind"] == "start" and r["argv"] == ["--resume", "carried"]]
+        writes = [r["t"] for r in rows if r["kind"] == "chat-writes" and r["plan"] == "a"]
+        self.assertLess(max(writes), resumed)  # the conversation never had two programs at once
+
+    def test_a_carried_chat_waits_a_while_for_another_program_to_let_it_go(self):
+        folder = self.serve()
+        finishing, still_open = "3f1d0c7e-finishing", "9a2b4c6d-still-open"
+        for sid in (finishing, still_open):
+            self.adopt(sid, folder, time.time() - 60)
+        # Another program has each conversation open: one is finishing, the other stays.
+        holders = [subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({seconds})", "claude",
+                                     "--resume", sid]) for sid, seconds in ((finishing, 1.0), (still_open, 60))]
+        for holder in holders:
+            self.addCleanup(lambda holder=holder: (holder.kill(), holder.wait()))
+        self.transfer.release_wait = 4.0
+        with self.assertLogs("relay.host", "WARNING") as logged:
+            result = self.transfer.run("b")
+        self.assertEqual((result["phase"], result["moved"], result["failed"]), ("failed", [finishing], [still_open]))
+        self.assertIn(f"{still_open} is still open in pid {holders[1].pid}", "\n".join(logged.output))
+        self.assertEqual(len(self.launches(finishing, 1)), 1)
+        time.sleep(0.5)  # a chat started on top of the other program would have logged its launch by now
+        self.assertEqual(self.launches(still_open), [])
+        self.assertEqual(self.state(still_open), "parked")  # for Resume once it's closed there
+        notice = [e["data"] for e in self.events("notice") if e["session"] is None][-1]
+        self.assertEqual(notice, {"text": "Moved to Plan B · 1 session couldn't move: Its old program is still running.",
+                                  "level": "warn"})
 
     def test_a_chat_whose_server_wouldnt_stop_is_left_where_it_runs(self):
         folder = self.serve()

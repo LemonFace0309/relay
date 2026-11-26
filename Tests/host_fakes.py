@@ -18,7 +18,8 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
 - `remote-control` is a Remote Control server for the folder it runs in: it logs rc-start, asks to enable Remote Control
   until <plan>/rc-enabled exists, then logs rc-server, prints the Ready screen (the Connected one with
   {"rc_connected": true}, only after a wait with {"rc_ready_after": seconds}, and scrolled away by a Reconnecting
-  line {"rc_drops_after": seconds} later) and waits for SIGTERM or SIGINT. A
+  line {"rc_drops_after": seconds} later) and waits for SIGTERM or SIGINT, then exits ({"rc_stop_after": seconds}
+  later). A
   folder named in fake-mode.json's {"rc_served_by_app": [...]} is refused with exit status 69, as is one in
   {"rc_served_by_terminal": [...]} with the terminal's message.
 """
@@ -32,6 +33,7 @@ import shutil
 import sys
 import tempfile
 import time
+from typing import Optional
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -97,6 +99,7 @@ if args[:1] == ["remote-control"]:
     folder = os.path.basename(os.getcwd())
 
     def stop(*_):
+        time.sleep(mode().get("rc_stop_after", 0))  # its chats finishing, say
         log("rc-stop")
         sys.exit(0)
 
@@ -307,6 +310,34 @@ def spool_hook(cfg: HostConfig, sid: str, event: str, plan_id: str = "a", **data
               "data": dict(session_id=sid, hook_event_name=event, **data)}
     with open(cfg.spool / f"{sid}.jsonl", "a") as stream:
         stream.write(json.dumps(record) + "\n")
+
+
+def serve_with_chats(cfg: HostConfig, linger: Optional[float]) -> Path:
+    """Put a claude in front of the fake whose Remote Control server starts a chat, as a real server does: a process
+    of its own under the server, which takes `linger` seconds to end once it's told to stop, or never ends with None.
+    The file returned notes each write the chat makes and each claude started."""
+    timeline = cfg.fake_dir / "timeline.jsonl"
+    wrapper = cfg.fake_dir / "claude-with-chats"
+    wrapper.write_text(f'''#!/usr/bin/python3
+import json, os, signal, sys, time
+def note(**fields):
+    with open({str(timeline)!r}, "a") as f:
+        f.write(json.dumps(dict(t=time.time(), pid=os.getpid(), **fields)) + "\\n")
+args = sys.argv[1:]
+if args[:1] == ["remote-control"] and os.fork() == 0:
+    linger, stopping, born = {linger!r}, [], time.time()
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda *_: stopping.append(time.time()))
+    while (linger is None or not stopping or time.time() - stopping[0] < linger) and time.time() - born < 120:
+        note(kind="chat-writes", plan=os.path.basename(os.environ.get("CLAUDE_CONFIG_DIR", "")))
+        time.sleep(0.1)
+    os._exit(0)
+note(kind="start", argv=args[:2])
+os.execv({str(cfg.claude_bin)!r}, [{str(cfg.claude_bin)!r}] + args)
+''')
+    wrapper.chmod(0o755)
+    cfg.claude_bin = str(wrapper)
+    return timeline
 
 
 def stop_turn(transcript: Path, prompt: str, tool_use: bool = False) -> None:

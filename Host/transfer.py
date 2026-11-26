@@ -7,7 +7,8 @@ transfer, and each step is written to it before it happens:
    each is confirmed gone by pid and start time;
 3. the current plan becomes the target, and the servers start under it;
 4. each session's program starts again with `claude --resume` in its own window, under the target. A Remote Control
-   chat comes back with Remote Control, only when it had a prompt or a reply in the last day;
+   chat comes back with Remote Control, only when it had a prompt or a reply in the last day, and only once no other
+   program has its conversation open: a moment is given for one finishing, then it's left where it is;
 5. each session that was mid-turn gets the continue message, but not a Remote Control chat whose turn Charles
    stopped in Claude's apps, which its transcript says (Sessions.turn_open);
 6. session.moved for each session, then one notice.
@@ -37,6 +38,7 @@ from Host.sessions import CONTINUE, Sessions, exclusive, turn_stopped
 log = logging.getLogger("relay.host")
 
 CARRY_SECONDS = 24 * 3600  # a Remote Control chat with a prompt or a reply this recent is carried to the target
+RELEASE_WAIT = 10.0  # how long a move waits for another program to let go of a chat it carries
 
 
 def continue_id(transfer_id: str, session_id: str) -> str:
@@ -60,6 +62,7 @@ class Transfer:
         self.servers = servers
         # Ingest.poll, so the journal sees every hook already spooled: a turn that began a moment ago is mid-turn.
         self.sync = sync
+        self.release_wait = RELEASE_WAIT
 
     def _label(self, plan_id: Optional[str]) -> str:
         row = self.plans.get(plan_id) if plan_id else None
@@ -217,6 +220,7 @@ class Transfer:
                 self.servers.start_all(target)  # a server already running under the target is kept
 
             self._save(tid, data, "resuming")
+            release_by = time.monotonic() + self.release_wait
             for entry in entries:
                 if entry.get("resumed") or entry.get("stay") or entry.get("failed"):
                     continue
@@ -232,6 +236,10 @@ class Transfer:
                         continue
                     # The new program started just before the host died: it's the target's already.
                 else:
+                    if entry.get("remote") and not self.sessions.released(row, release_by):
+                        entry["failed"] = "Its old program is still running."  # it's never started on top of one
+                        self._save(tid, data)
+                        continue
                     try:
                         if entry.get("remote"):
                             self.sessions.resume_remote(entry["id"], target)
