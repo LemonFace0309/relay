@@ -8,8 +8,10 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -131,6 +133,26 @@ class APITests(unittest.TestCase):
         app.tick()
         self.assertIn("rc-gleam", app.tmux.windows())
         self.assertEqual(app.servers.states()[0]["state"], "starting")
+
+    def test_a_check_during_removal_cannot_bring_the_server_back(self):
+        self.app.servers.start_all("a")
+        self.addCleanup(self.app.servers.stop_all)
+        self.request("POST", "/v1/folders", {"path": str(self.project)})
+        finish, threads = self.app.servers._finish, []
+
+        def finish_then_check(*args):
+            done = finish(*args)
+            thread = threading.Thread(target=self.app.servers.check)
+            thread.start()
+            thread.join(0.5)  # a daemon check landing between the stop and the row's removal
+            threads.append(thread)
+            return done
+
+        with mock.patch.object(self.app.servers, "_finish", finish_then_check):
+            self.assertEqual(self.request("DELETE", "/v1/folders/gleam"), (200, {}))
+        for thread in threads:
+            thread.join()
+        self.assertNotIn("rc-gleam", self.app.tmux.windows())
 
     def test_state_needs_a_token(self):
         self.assertEqual(self.server.server_address[0], "127.0.0.1")

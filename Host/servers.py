@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Optional
@@ -37,6 +38,7 @@ class Servers:
         self.folders = folders
         self.plan_id: Optional[str] = None
         self._records: dict = {}
+        self.lock = threading.RLock()  # the API thread and the daemon loop both start and stop servers
 
     def window(self, name: str) -> str:
         return "rc-" + name
@@ -54,33 +56,37 @@ class Servers:
     def start_all(self, plan_id: str) -> None:
         """Serve every folder under the plan. A server already running in its window, from before the host
         restarted, is kept."""
-        self.plan_id = plan_id
-        self.tmux.ensure_server()
-        now = time.time()
-        for folder in self.folders.rows():
-            self._begin(folder, now)
+        with self.lock:
+            self.plan_id = plan_id
+            self.tmux.ensure_server()
+            now = time.time()
+            for folder in self.folders.rows():
+                self._begin(folder, now)
 
     def start(self, name: str) -> None:
         """Serve one folder, such as one just added. Nothing starts before the servers have a plan."""
-        folder = self.folders.get(name)
-        if folder is not None and self.plan_id is not None:
-            self._begin(folder, time.time())
+        with self.lock:
+            folder = self.folders.get(name)
+            if folder is not None and self.plan_id is not None:
+                self._begin(folder, time.time())
 
     def stop(self, name: str, timeout: float = 10.0) -> bool:
         """Interrupt the folder's server and wait for it to exit. False when it wouldn't stop."""
-        if self.tmux.alive(self.window(name)):
-            self.tmux.send_keys(self.window(name), "C-c")
-        return self._finish(name, time.monotonic() + timeout)
+        with self.lock:
+            if self.tmux.alive(self.window(name)):
+                self.tmux.send_keys(self.window(name), "C-c")
+            return self._finish(name, time.monotonic() + timeout)
 
     def stop_all(self, timeout: float = 10.0) -> list:
         """Interrupt every server and wait for each to exit. The names that wouldn't stop."""
-        self.plan_id = None
-        names = list(self._records)
-        for name in names:
-            if self.tmux.alive(self.window(name)):
-                self.tmux.send_keys(self.window(name), "C-c")
-        deadline = time.monotonic() + timeout
-        return [name for name in names if not self._finish(name, deadline)]
+        with self.lock:
+            self.plan_id = None
+            names = list(self._records)
+            for name in names:
+                if self.tmux.alive(self.window(name)):
+                    self.tmux.send_keys(self.window(name), "C-c")
+            deadline = time.monotonic() + timeout
+            return [name for name in names if not self._finish(name, deadline)]
 
     def _finish(self, name: str, deadline: float) -> bool:
         """Wait for the interrupted server's program to end, close its window and forget it."""
@@ -97,17 +103,18 @@ class Servers:
 
     def check(self, now: Optional[float] = None) -> list:
         """Read each server's screen and move on whatever has changed. The folders whose state changed."""
-        if self.plan_id is None:
-            return []
-        now = time.time() if now is None else now
-        changed = []
-        for folder in self.folders.rows():
-            record = self._records.get(folder["name"])
-            if record is None:
-                self._begin(folder, now, changed)
-            else:
-                self._look(folder, record, now, changed)
-        return changed
+        with self.lock:
+            if self.plan_id is None:
+                return []
+            now = time.time() if now is None else now
+            changed = []
+            for folder in self.folders.rows():
+                record = self._records.get(folder["name"])
+                if record is None:
+                    self._begin(folder, now, changed)
+                else:
+                    self._look(folder, record, now, changed)
+            return changed
 
     # One folder
 

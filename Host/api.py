@@ -240,9 +240,10 @@ def add_folder(h, app, query, body):
 def remove_folder(h, app, name, query, body):
     if app.folders.get(name) is None:
         raise HostError("There's no such folder.", 404)
-    if not app.servers.stop(name):
-        raise HostError(f"The server for {name} wouldn't stop. Try again.", 409)
-    app.folders.remove(name)
+    with app.servers.lock:  # so the daemon's check can't start the server again between the stop and the removal
+        if not app.servers.stop(name):
+            raise HostError(f"The server for {name} wouldn't stop. Try again.", 409)
+        app.folders.remove(name)
     return 200, {}
 
 
