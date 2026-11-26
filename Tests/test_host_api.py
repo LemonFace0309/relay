@@ -115,6 +115,23 @@ class APITests(unittest.TestCase):
         self.request("DELETE", "/v1/folders/gleam")
         self.assertNotIn("rc-gleam", self.app.tmux.windows())
 
+    def test_servers_start_once_the_first_plan_appears(self):
+        cfg = host_fakes.make_host(self)
+        app = HostApp(cfg)
+        self.addCleanup(app.servers.stop_all)
+        folder = cfg.projects_root / "gleam"
+        folder.mkdir(parents=True)
+        app.folders.add(str(folder))
+        app.startup()
+        app.tick()
+        self.assertEqual(host_fakes.calls(cfg, "rc-start"), [])
+        app.plans.add("a", "Plan A")
+        host_fakes.sign_in(cfg, "a")
+        app._last["check"] = 0.0
+        app.tick()
+        self.assertIn("rc-gleam", app.tmux.windows())
+        self.assertEqual(app.servers.states()[0]["state"], "starting")
+
     def test_state_needs_a_token(self):
         self.assertEqual(self.server.server_address[0], "127.0.0.1")
         for token in (None, "wrong", ""):

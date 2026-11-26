@@ -79,15 +79,19 @@ class HostApp:
         write_rc_settings(self.cfg)
         self.tmux.ensure_server()
         self.folders.seed()
-        plan = self.plans.current()
-        if plan:
-            self.servers.start_all(plan)
+        self.start_servers()
         self.db.set_setting("claude_version", claude_version(self.cfg))
         self.ingest.poll()        # what the hooks spooled while the host was down
         self.transfer.recover()   # a transfer a dead host left half done
         self.sessions.reap()      # after a restart: idle sessions parked, mid-turn ones stopped
         self.plans.refresh()
         self.importer.scan()      # conversations from the Claude home that Relay didn't start
+
+    def start_servers(self) -> None:
+        """Serve the folders once there is a current plan to serve them under."""
+        plan = self.plans.current()
+        if plan and self.servers.plan_id is None:
+            self.servers.start_all(plan)
 
     def tick(self) -> None:
         self.ingest.poll()
@@ -99,6 +103,7 @@ class HostApp:
         if now - self._last["check"] >= CHECK_SECONDS:
             self._last["check"] = now
             self.plans.check_statuses()
+            self.start_servers()
             self.servers.check()
         if now - self._last["refresh"] >= REFRESH_SECONDS:
             self._last["refresh"] = now
