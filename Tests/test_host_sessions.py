@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
 from Contracts.claude import ENV_KEEP  # noqa: E402
 from Contracts.tmux_session import TmuxError  # noqa: E402
-from Host import HostError, overlay  # noqa: E402
+from Host import HostError, overlay, processes  # noqa: E402
 from Host.db import HostDB, set_state  # noqa: E402
 from Host.folders import Folders  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
@@ -463,6 +463,22 @@ class SessionsTests(unittest.TestCase):
                 self.sessions.resume("unlisted")
             self.assertEqual(refused.exception.status, 409)
             self.assertFalse(self.sessions.released(self.db.get("sessions", "unlisted"), time.monotonic()))
+        self.assertEqual(host_fakes.calls(self.cfg, "session"), [])
+
+    def test_a_ps_that_says_nothing_never_reads_as_a_program_gone(self):
+        # The session's window went with a tmux server that went away; the program Relay recorded runs on. A ps that
+        # exits 1 saying nothing would read as no such program, and Resume would start a second one.
+        program = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        self.addCleanup(lambda: (program.kill(), program.wait()))
+        host_fakes.wait_until(lambda: processes.started(program.pid))
+        self.db.upsert("sessions", {"id": "lost", "plan": "a", "cwd": str(self.project), "state": "parked",
+                                    "created": 1.0, "updated": 1.0, "pid": program.pid,
+                                    "pid_start": processes.started(program.pid)})
+        with mock.patch.dict(os.environ, {"PATH": host_fakes.tool(self, "ps", "exit 1") + ":" + os.environ["PATH"]}):
+            with self.assertRaises(HostError) as refused:
+                self.sessions.resume("lost")
+        self.assertEqual((str(refused.exception), refused.exception.status),
+                         ("This session's program is still running.", 409))
         self.assertEqual(host_fakes.calls(self.cfg, "session"), [])
 
     def test_a_chat_another_program_has_open_is_never_started_twice(self):

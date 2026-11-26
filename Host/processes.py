@@ -61,15 +61,31 @@ def listing() -> list:
     return found
 
 
+def _none_has(pid: int) -> None:
+    """ps printed nothing for the pid, as it does for one no process has, and as a ps that fails silently can: the
+    kernel says which. Unlisted when a process does have it, its owner's or anyone else's."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return
+    except PermissionError:
+        pass
+    raise Unlisted(f"ps printed nothing for pid {pid}, but a process has it")
+
+
 def started(pid: int) -> Optional[str]:
     """When the process started, as ps prints it, or None when no process has that pid."""
-    return " ".join(_ps("-o", "lstart=", "-p", str(int(pid))).split()) or None
+    found = " ".join(_ps("-o", "lstart=", "-p", str(int(pid))).split())
+    if not found:
+        _none_has(int(pid))
+    return found or None
 
 
 def elapsed(pid: int) -> Optional[float]:
     """How long the process has run, in seconds, or None when no process has that pid."""
     ran = _ps("-o", "etime=", "-p", str(int(pid))).strip()  # [dd-][hh:]mm:ss
     if not ran:
+        _none_has(int(pid))
         return None
     days, _, clock = ran.rpartition("-")
     parts = clock.split(":")

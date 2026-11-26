@@ -46,6 +46,22 @@ class ProcessesTests(unittest.TestCase):
         self.assertIsNone(processes.started(child.pid))
         self.assertIsNone(processes.elapsed(child.pid))
 
+    def test_a_ps_that_says_nothing_never_reads_as_no_such_process(self):
+        # ps answers a pid no process has with nothing and exit 1, and a ps that fails can do the same. The kernel
+        # tells them apart: only a pid no process has is no process.
+        child = self.program()
+        self.tool("ps", "exit 1")
+        for pid in (child.pid, 1):  # one of the test's own, and one of root's
+            with self.subTest(pid=pid):
+                with self.assertRaises(processes.Unlisted):
+                    processes.started(pid)
+                with self.assertRaises(processes.Unlisted):
+                    processes.elapsed(pid)
+        child.kill()
+        child.wait()
+        self.assertIsNone(processes.started(child.pid))
+        self.assertIsNone(processes.elapsed(child.pid))
+
     def test_a_programs_arguments_read_as_they_are_in_any_letters(self):
         binary = "/Users/charles/Library/Application Support/café/claude"
         child = self.program(binary)
