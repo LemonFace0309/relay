@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -380,6 +381,88 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(self.sessions.close_idle(), ["stopped"])
         self.assertEqual(self.state("stopped"), "parked")
         self.assertIsNone(self.tmux.window("stopped"))
+
+    def from_another_program(self, sid, event, **data):
+        """A hook for this conversation from a program other than Relay's window for it, such as one of Relay's
+        servers taking it up: Host/hook.py spools it with no RELAY_SESSION."""
+        record = {"t": time.time(), "event": event, "relay": None, "config": str(self.cfg.plan_dir("a")),
+                  "data": dict(session_id=sid, hook_event_name=event, **data)}
+        with open(self.cfg.spool / f"{sid}.jsonl", "a") as stream:
+            stream.write(json.dumps(record) + "\n")
+
+    def host_notices(self):
+        return [e["data"]["text"] for e in self.db.events_after(0, 10000) if e["type"] == "notice" and not e["session"]]
+
+    def test_a_chat_another_program_takes_up_is_left_to_it(self):
+        self.window_chat("taken")
+        self.assertTrue(self.sessions.stop("taken"))  # it ends, as after /exit or the idle close
+        self.tmux.kill_window("taken")
+        self.from_another_program("taken", "SessionStart", source="resume", cwd=str(self.project))
+        with self.assertLogs("relay.host", "WARNING") as logged:
+            self.ingest.poll()
+        self.assertIn("another program took up taken", logged.output[0])
+        self.assertEqual(self.sessions.reap(), [])
+        time.sleep(0.5)  # a program started for it would have logged its launch by now
+        self.assertEqual(len(self.launches("taken")), 1)
+        row = self.db.get("sessions", "taken")
+        self.assertEqual((row["remote"], row["state"]), ("server", "idle"))  # it follows the other program's hooks
+        with self.assertRaises(HostError) as refused:
+            self.sessions.resume("taken")
+        self.assertEqual(refused.exception.status, 409)
+
+    def test_relays_window_gives_way_to_another_program_on_its_chat(self):
+        pid = self.window_chat("taken")
+        self.sessions.queue_prompt("taken", "p-held", "Run the migration")
+        self.from_another_program("taken", "UserPromptSubmit", prompt="Fix the coupon bug")
+        with self.assertLogs("relay.host", "WARNING"):
+            self.ingest.poll()
+        self.sessions.reap()
+        host_fakes.wait_until(lambda: not alive(pid), message="Relay's window for the chat never stopped")
+        self.assertIsNone(self.tmux.window("taken"))
+        row = self.db.get("sessions", "taken")
+        self.assertEqual((row["remote"], row["state"], row["pid"]), ("server", "running", None))
+        self.assertEqual(self.db.get("prompts", "p-held")["status"], "failed")  # never pasted anywhere
+        self.assertEqual(self.prompts_to("taken"), [])
+        (notice,) = self.host_notices()
+        self.assertIn("was opened in another program on the mini", notice)
+        # The last words of Relay's own program say nothing of the chat the other one runs.
+        host_fakes.spool_hook(self.cfg, "taken", "SessionEnd", reason="other")
+        self.ingest.poll()
+        self.assertEqual(self.state("taken"), "running")
+        self.assertEqual(self.sessions.reap(), [])
+
+    def test_a_late_hook_from_the_program_before_leaves_a_chat_window_alone(self):
+        self.window_chat("moved")
+        # After a move, the program its server ran for it ends a moment late.
+        self.from_another_program("moved", "Stop", last_assistant_message="Done")
+        self.from_another_program("moved", "SessionEnd", reason="other")
+        self.ingest.poll()
+        row = self.db.get("sessions", "moved")
+        self.assertEqual((row["state"], row["remote"]), ("idle", "window"))
+        self.end_program("moved")  # when the window's own program crashes, it comes back
+        self.assertEqual(self.sessions.reap(), [])
+        self.assertEqual(len(self.launches("moved", 2)), 2)
+
+    def test_a_chat_another_program_has_open_is_never_started_twice(self):
+        sid = "5e1c9a43-held"
+        self.window_chat(sid)
+        self.end_program(sid)  # it crashes, and meanwhile Charles has the conversation open in a terminal
+        holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "claude", "--resume", sid])
+        self.addCleanup(lambda: (holder.kill(), holder.wait()))
+        with self.assertLogs("relay.host", "WARNING") as logged:
+            self.assertEqual(self.sessions.reap(), [sid])  # it rests instead of coming back
+        self.assertIn("open in another program", logged.output[0])
+        time.sleep(0.5)  # a program started for it would have logged its launch by now
+        self.assertEqual((len(self.launches(sid)), self.state(sid)), (1, "parked"))
+        self.assertIn("is open in another program on the mini", self.host_notices()[-1])
+        with self.assertRaises(HostError) as refused:
+            self.sessions.resume(sid)
+        self.assertEqual(refused.exception.status, 409)
+        self.assertEqual(len(self.launches(sid)), 1)
+        holder.kill()
+        holder.wait()
+        self.sessions.resume(sid)  # closed there: Resume brings it back
+        self.assertEqual(len(self.launches(sid, 2)), 2)
 
     def test_revive_brings_back_only_chats_from_the_last_day(self):   # Review Focus 5
         pids = {sid: self.window_chat(sid) for sid in ("fresh", "aged", "kept", "ended")}

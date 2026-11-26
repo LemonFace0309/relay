@@ -17,7 +17,7 @@ from typing import Optional
 
 from Contracts.c1_prompt_delivery import WRAPPER
 from Host.config import HostConfig
-from Host.db import HostDB, request_object, rest_state, session_object, set_state, update_session
+from Host.db import HostDB, LIVE_STATES, request_object, rest_state, session_object, set_state, update_session
 
 log = logging.getLogger("relay.host")
 
@@ -218,9 +218,41 @@ class Ingest:
             session = self._adopt(sid, data, plan, t)  # a chat one of Relay's Remote Control servers started
         if session is None:
             return  # not a session Relay started
+        if self._foreign(session, record):
+            self._from_another_program(session, event, data, t, record, plan)
+            return
+        self._handle(session, event, data, t, record, plan)
+
+    def _handle(self, session, event, data, t, record, plan):
         handler = getattr(self, "_on_" + str(event).replace(".", "_"), None)
         if handler is not None:
             handler(session, data, t, record, plan)
+
+    @staticmethod
+    def _foreign(session: dict, record: dict) -> bool:
+        """Whether the record comes from a program other than the one the row follows. A chat window's row follows
+        Relay's own program for it, which carries RELAY_SESSION; a server's chat carries none."""
+        remote, relay = session.get("remote"), record.get("relay")
+        return (remote == "window" and not relay) or (remote == "server" and bool(relay))
+
+    def _from_another_program(self, s, event, data, t, record, plan):
+        """A hook from another program with this conversation open. When one of Relay's servers takes up a chat
+        that's in a window of Relay's own (it starts, or a prompt reaches it there), the row follows that program
+        from then on: Relay's prompts for its window are dropped, and Sessions.reap stops the window, so the
+        conversation keeps one program. Anything else from another program, such as the server's program for a moved
+        chat ending late, says nothing about the program the row follows."""
+        if s.get("remote") != "window" or event not in ("SessionStart", "UserPromptSubmit") or self._stale(s, t):
+            return
+        log.warning("ingest: another program took up %s, so Relay's window for it gives way", s["id"])
+        self.db.upsert("sessions", {"id": s["id"], "remote": "server"})
+        for prompt in self.db.rows("prompts", "session = ? AND status IN ('queued', 'sent')", (s["id"],)):
+            self.db.upsert("prompts", {"id": prompt["id"], "status": "failed"})
+            self.db.add_event(s["id"], "prompt.status", {"id": prompt["id"], "status": "failed"})
+        if s.get("state") in LIVE_STATES:
+            where = s.get("title") or os.path.basename(s.get("cwd") or "") or s["id"]
+            self.db.add_event(None, "notice", {"level": "warn", "text": (
+                f"{where} was opened in another program on the mini, so Relay closed its own window for it.")})
+        self._handle(self.db.get("sessions", s["id"]), event, data, t, record, plan)
 
     def _adopt(self, sid: str, data: dict, plan: str, t: float) -> dict:
         self.db.upsert("sessions", {"id": sid, "plan": plan, "cwd": data.get("cwd"), "state": "idle", "created": t,

@@ -6,7 +6,8 @@ A session starts with `claude --session-id <id> --settings <overlay>` under its 
 Remote Control settings, in a window of its own. That window closes after three days without a prompt or a reply.
 When a Remote Control chat's program ends with no SessionEnd, in a crash or a restart, the chat comes back if it was
 live in the last day, and a turn it was cut off in carries on. Before any program starts for a session,
-Relay confirms the last one is gone by its pid and start time, so one conversation never has two writers. A prompt
+Relay confirms the last one is gone by its pid and start time, and before a Remote Control chat's window starts,
+that no other program has the conversation open, so one conversation never has two writers. A prompt
 is pasted only into an idle session, once, and counts as delivered when Claude Code's own UserPromptSubmit hook
 reports it; when that report doesn't come, the transcript is checked and you're asked rather than the prompt sent
 again.
@@ -53,6 +54,7 @@ IDLE_CLOSE_SECONDS = 3 * 86400  # a chat window with no prompt or reply for this
 REVIVE_SECONDS = 24 * 3600      # a Remote Control chat active this recently comes back when its program ends
 REVIVE_AGAIN_SECONDS = 5 * 60   # one that ends again this soon after coming back waits for Resume, so it can't loop
 REVIVE_GRACE = 90.0             # how long a server started again has to bring back its own chats before Relay does
+HELD = "This conversation is open in another program on the mini. Close it there first."
 CONTINUE = ("Continue from where the previous turn stopped. Read the saved conversation and existing tool results "
             "before repeating any action.")
 STOPPED_MARK = "[Request interrupted by user"  # how Claude Code 2.1.330 marks a turn stopped by hand, in its transcript
@@ -235,15 +237,23 @@ class Sessions:
         until = row.get("history_until")
         return [e for e in history.read(Path(path)).events if until is None or e["t"] < until]
 
+    @staticmethod
+    def claude_id(row: dict) -> str:
+        """The conversation's own ID: its transcript's name, which a /clear moves on from the session's."""
+        transcript = row.get("transcript")
+        return Path(transcript).stem if transcript else row["id"]
+
     def holder(self, claude_id: str) -> Optional[int]:
-        """The pid of another program on the mini that has this conversation open, if one does."""
+        """The pid of another program on the mini that has this conversation open, if one does: a claude whose
+        arguments name it, as `--resume <id>` or `--session-id=<id>` do."""
         try:
             listing = subprocess.run(["ps", "-axo", "pid=,args="], capture_output=True, text=True, timeout=10).stdout
         except (OSError, subprocess.SubprocessError):
             return None
         for line in listing.splitlines():
             pid, _, args = line.strip().partition(" ")
-            if claude_id in args and "claude" in args and pid.isdigit() and int(pid) != os.getpid():
+            named = any(arg == claude_id or arg.endswith("=" + claude_id) for arg in args.split())
+            if named and "claude" in args and pid.isdigit() and int(pid) != os.getpid():
                 return int(pid)
         return None
 
@@ -297,8 +307,11 @@ class Sessions:
 
     def resume_remote(self, sid: str, plan_id: str) -> None:
         """Bring a Remote Control chat back in a window of its own under the plan, so it carries on in that account's
-        Claude apps. The caller has made sure its old program is gone: Resume, or a move once the servers stop."""
+        Claude apps. The caller has made sure its old program is gone: Resume, or a move once the servers stop. Any
+        other program with the conversation open refuses it, so it never has two."""
         with exclusive(self.cfg):
+            if self.holder(self.claude_id(self.require(sid))):
+                raise HostError(HELD, 409)
             self._launch(sid, plan_id, remote=True)
 
     def _launch(self, sid: str, plan_id: str, remote: bool = False) -> None:
@@ -308,9 +321,8 @@ class Sessions:
         plan_dir = Path(self.plans.require(plan_id)["config"])
         self.plans.trust(plan_dir, row["cwd"])
         transcript = row.get("transcript")
-        claude_id = Path(transcript).stem if transcript else sid  # a /clear moves the conversation to a new ID
         resume = bool(transcript) and Path(transcript).exists()
-        args = ["--resume" if resume else "--session-id", claude_id]
+        args = ["--resume" if resume else "--session-id", self.claude_id(row)]
         if remote:
             args += ["--remote-control", "--permission-mode", REMOTE_PERMISSION,
                      "--settings", str(self.cfg.rc_settings)]
@@ -346,8 +358,7 @@ class Sessions:
         """Refuse a conversation another Claude has open, so one record never has two writers; tell its timeline
         once. The first time Relay runs it, the hooks take over its history from that moment."""
         sid = row["id"]
-        transcript = row.get("transcript")
-        holder = self.holder(Path(transcript).stem if transcript else sid)
+        holder = self.holder(self.claude_id(row))
         if holder:
             if sid not in self._held_elsewhere:
                 self.db.add_event(sid, "notice", {"level": "warn", "text": (
@@ -424,11 +435,14 @@ class Sessions:
     def reap(self) -> list:
         """Sessions whose program has ended without a hook saying so (a crash, a restart of the mini). A Remote
         Control chat window comes back, as _bring_back says. The others rest: idle ones are parked, mid-turn ones
-        stopped, and nothing is resent to them on its own. The sessions that rested."""
+        stopped, and nothing is resent to them on its own. The sessions that rested. First, Relay's window for a
+        chat another program took up gives way to it (yield_window)."""
         ended = []
         with exclusive(self.cfg, blocking=False) as held:
             if not held:
                 return ended
+            for row in self.db.rows("sessions", "archived = 0 AND remote = 'server' AND pid IS NOT NULL"):
+                self.yield_window(row)
             now = time.time()
             gone = lambda row: row.get("state") in LIVE_STATES and not self.running(row)
             for row in self._caught_up(self.db.rows("sessions", "archived = 0"), gone):
@@ -439,6 +453,25 @@ class Sessions:
                     self._rest(row)
                 ended.append(row["id"])
         return ended
+
+    def yield_window(self, row: dict) -> bool:
+        """Stop Relay's own window for a chat another program took up, which Ingest marks a server's chat, so the
+        conversation keeps one program. Its row follows the other program, so its state stays as it is. False if the
+        window's program wouldn't stop."""
+        with exclusive(self.cfg):
+            sid = row["id"]
+            if not self.tmux.stop(sid):
+                log.warning("Relay's window for %s wouldn't stop, though another program runs it", sid)
+                return False
+            if self._recorded_alive(row):
+                self._kill_recorded(row, 10.0)
+                if self._recorded_alive(row):
+                    log.warning("Relay's program for %s wouldn't stop, though another program runs it", sid)
+                    return False
+            self.tmux.kill_window(sid)
+            self.db.upsert("sessions", {"id": sid, "pid": None, "pid_start": None})
+            log.info("stopped Relay's window for %s, which another program runs now", sid)
+            return True
 
     def _caught_up(self, rows: list, gone) -> list:
         """The rows `gone` picks, as they are once the spool has been read. A chat ended normally, by /exit from the
@@ -508,6 +541,15 @@ class Sessions:
             log.warning("%s was cut off mid-turn again, with nothing typed since it came back, so it waits for "
                         "Resume", sid)
             self._rest(row, "stopped")
+            return False
+        holder = self.holder(self.claude_id(row))
+        if holder:
+            log.warning("%s is open in another program on the mini (pid %s), so it waits for Resume", sid, holder)
+            self._rest(row, error="held_elsewhere")
+            where = row.get("title") or os.path.basename(row.get("cwd") or "") or sid
+            self.db.add_event(None, "notice", {"level": "warn", "text": (
+                f"{where} is open in another program on the mini, so Relay didn't start it again. Choose Resume "
+                "once it's closed there.")})
             return False
         try:
             self.db.upsert("sessions", {"id": sid, "revived": now})  # first, so a start that fails isn't retried

@@ -189,7 +189,12 @@ class Transfer:
                     self._save(tid, data)
                     continue
                 if entry.get("remote") == "server":
-                    # It ran inside its folder's server, so it ended with the servers, unless one still runs.
+                    # It ran inside its folder's server, so it ended with the servers, unless one still runs. A
+                    # window of Relay's own that it was taken up from goes too (Sessions.yield_window).
+                    if row.get("pid") and not self.sessions.yield_window(row):
+                        entry["failed"] = "Its old program is still running."
+                        self._save(tid, data)
+                        continue
                     if data["stuckServers"]:
                         if entry.get("carry"):
                             entry["failed"] = "Its server wouldn't stop."
