@@ -1,7 +1,7 @@
 """Transfer all: every session moves to another plan at once (design section 4.3).
 
-A target that's signed out, whose sign-in has expired, or that has no room is refused before anything stops. One journal row covers the whole
-transfer, and each step is written to it before it happens:
+A target that's signed out, whose sign-in has expired, or that has no room is refused before anything stops. One
+journal row covers the whole transfer, and each step is written to it before it happens:
 1. the journal: the target, and each session's ID, state and plan, and whether it's a Remote Control chat;
 2. the Remote Control servers stop, and the chats they started with them; then every other program is stopped, and
    each is confirmed gone by pid and start time;

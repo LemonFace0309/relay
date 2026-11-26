@@ -197,8 +197,9 @@ if "--resume" not in args and "--session-id" not in args:  # a plain interactive
     if remote:
         log("remote-control-on")
     # Claude Code 2.1.330's prompt box at idle in the default mode, which a question takes the place of.
-    BOX = "─" * 60 + "\n❯ \n" + "─" * 60 + "\n  ? for shortcuts\n"
-    ACTIVE = "/remote-control is active · Continue here, on your phone, or at https://claude.ai/code/session_fake\n"
+    BOX = "\u2500" * 60 + "\n\u276f \n" + "\u2500" * 60 + "\n  ? for shortcuts\n"
+    ACTIVE = ("/remote-control is active \u00b7 Continue here, on your phone, or at "
+              "https://claude.ai/code/session_fake\n")
 
     def idle():
         draw((ACTIVE if remote else "") + BOX)
@@ -215,7 +216,7 @@ if "--resume" not in args and "--session-id" not in args:  # a plain interactive
         if m.get("usage_silent"):
             return
         log("usage")
-        draw(known("  Refreshing usage…"))
+        draw(known("  Refreshing usage\u2026"))
         time.sleep(m.get("usage_refresh_after", 0.6))
         draw(known("  Showing last-known usage from 9:30am (couldn't refresh)") if m.get("usage_stale") else PANEL)
 
@@ -223,7 +224,7 @@ if "--resume" not in args and "--session-id" not in args:  # a plain interactive
     os.write(1, b"\x1b[?1049h")  # the alternate screen, as Claude Code's own: it keeps no history
     asking = bool(mode().get("first_run_dialog"))
     if asking:
-        draw("Choose the text style that looks best with your terminal\n\n ❯ 1. Dark mode\n   2. Light mode\n")
+        draw("Choose the text style that looks best with your terminal\n\n \u276f 1. Dark mode\n   2. Light mode\n")
     elif not mode().get("no_prompt"):
         idle()
     draft = b""

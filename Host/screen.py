@@ -6,8 +6,8 @@ from typing import Optional
 
 # The prompt box at idle, which a question takes the place of: a rule, its "❯" input line, a rule, and the footer,
 # which in bypass names the mode ("⏵⏵ bypass permissions on (shift+tab to cycle)").
-RULE = re.compile(r"─{8,}")
-BYPASS_FOOTER = ("⏵⏵", "bypass permissions on")
+RULE = re.compile(r"\u2500{8,}")
+BYPASS_FOOTER = ("\u23f5\u23f5", "bypass permissions on")
 
 
 def prompt_up(screen: str, footer: Optional[tuple] = BYPASS_FOOTER) -> bool:
@@ -16,7 +16,7 @@ def prompt_up(screen: str, footer: Optional[tuple] = BYPASS_FOOTER) -> bool:
     with one of its signs; with None, the mode can be any."""
     lines = [line.strip() for line in screen.splitlines() if line.strip()]
     for i in range(max(0, len(lines) - 6), len(lines) - 2):
-        if not (RULE.fullmatch(lines[i]) and lines[i + 1].startswith("❯") and RULE.fullmatch(lines[i + 2])):
+        if not (RULE.fullmatch(lines[i]) and lines[i + 1].startswith("\u276f") and RULE.fullmatch(lines[i + 2])):
             continue
         below = lines[i + 3:]
         if len(below) <= 3 and (footer is None or (below and any(sign in below[0] for sign in footer))):

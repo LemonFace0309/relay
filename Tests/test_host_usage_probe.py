@@ -117,7 +117,8 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(len(host_fakes.calls(self.cfg, "idle")), 4)  # each plan: the first claude and the one after recycling
 
     def test_a_reading_is_the_panel_drawn_for_this_usage_not_the_numbers_it_last_knew(self):
-        # Claude Code 2.1.330 draws the numbers it last knew at once, under "Refreshing usage…", then those it fetched.
+        # Claude Code 2.1.330 draws the numbers it last knew at once, under "Refreshing usage…", then the ones it
+        # fetched.
         self.assertEqual(self.probe.tick(self.now), ["a", "b"])
         self.assertEqual(self.db.get("plans", "a")["usage"]["sevenDay"]["usedPercentage"], 42.0)
 

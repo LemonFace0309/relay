@@ -62,7 +62,8 @@ class FoldersTests(unittest.TestCase):
                 self.assertEqual(row["window"], window_name(name, row["path"]))
                 self.assertRegex(row["window"], "^" + re.escape(start) + "[0-9a-f]{6}$")
         # Two folders of one name at two paths never share a window, as one at a path reused would its old server.
-        self.assertNotEqual(window_name("app", "/Users/charles/Developer/app"), window_name("app", "/Users/charles/Work/app"))
+        self.assertNotEqual(window_name("app", "/Users/charles/Developer/app"),
+                            window_name("app", "/Users/charles/Work/app"))
 
     def test_an_older_database_gains_the_remote_column(self):
         columns = {row[1] for row in self.db.conn().execute("PRAGMA table_info(sessions)")}

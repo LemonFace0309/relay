@@ -205,7 +205,8 @@ class Servers:
                 if self.tmux.alive(window):
                     family = self._family(window)  # before the server lets go of its chats
                     if family is None:  # they couldn't be watched to their end: it serves on, stuck
-                        log.warning("couldn't list the mini's programs, so the server in %s wasn't stopped", window)
+                        log.warning("couldn't list the mini's programs, so the server for %s wasn't stopped",
+                                    name or window)
                         unwatched.append(window)
                         continue
                     families[window] = family
@@ -222,8 +223,8 @@ class Servers:
             while not gone() and time.monotonic() < deadline:
                 time.sleep(0.1)
             if not gone():
-                log.warning("the server in %s and its chats hadn't stopped after %.0f seconds, so Relay ends them",
-                            window, self.stop_grace)
+                log.warning("the server for %s and its chats hadn't stopped after %.0f seconds, so Relay ends them",
+                            name or window, self.stop_grace)
                 if not self.tmux.pane_dead(window) and not self.tmux.stop(window, timeout=END_WAIT):
                     return False
                 if not _end(family):
