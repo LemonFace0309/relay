@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import shlex
 import tempfile
+from typing import Optional
 
 from Host.config import HostConfig
 from storage import atomic_json  # Engine/storage.py
@@ -21,8 +22,9 @@ QUICK_TIMEOUT = 30
 RC_HOOK_EVENTS = ("SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "SessionEnd")  # none can hold a prompt
 
 
-def hook_command(cfg: HostConfig, mode: str) -> str:
-    parts = [cfg.python, "-I", str(cfg.hook_script), mode, "--root", str(cfg.host)]
+def hook_command(cfg: HostConfig, mode: str, root: Optional[Path] = None) -> str:
+    """Host/hook.py's command line, spooling under the host's root, or `root`."""
+    parts = [cfg.python, "-I", str(cfg.hook_script), mode, "--root", str(root or cfg.host)]
     if mode == "hook":
         parts += ["--hold", f"{cfg.hold_seconds:g}"]
     return shlex.join(parts)

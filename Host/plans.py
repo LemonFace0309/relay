@@ -64,10 +64,12 @@ def signed_in(auth) -> bool:
             and auth.get("authMethod") in (None, SUBSCRIPTION_LOGIN))
 
 
-def claude_command(cfg: HostConfig, plan_dir: Path, args: list, extra_env: Optional[dict] = None) -> list:
-    """claude under a plan's folder, with a clean environment: `env -i` keeps only what Contracts.claude allows."""
+def claude_command(cfg: HostConfig, plan_dir: Path, args: list, extra_env: Optional[dict] = None,
+                   binary: Optional[str] = None) -> list:
+    """claude under a plan's folder, with a clean environment: `env -i` keeps only what Contracts.claude allows. The
+    binary is the pinned one (cfg.claude), or `binary`: a release on trial (Host.release_check)."""
     try:
-        binary = cfg.claude()
+        binary = binary or cfg.claude()
     except RelayError as error:
         raise HostError(str(error), 500) from error
     env = plan_env(Path(plan_dir))

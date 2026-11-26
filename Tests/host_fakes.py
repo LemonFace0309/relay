@@ -14,28 +14,36 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   question in the box's place that any Enter answers, {"usage_silent": true} never answers `/usage`, and
   {"usage_stale": true} keeps the numbers it knew, as one that couldn't refresh.
 - Anything else is a session: it runs the overlay's hooks the way Claude Code does (SessionStart, then
-  UserPromptSubmit and Stop for each prompt pasted and submitted), and stays up until it's killed. With
-  --remote-control it draws in the alternate screen, which keeps no history, and first records Remote Control's
-  active line in the transcript and prints it, as Claude Code 2.1.330 does ({"rc_active_after": seconds} later, with
-  {"rc_then_lines": n} lines of output after it; {"rc_inactive": true} prints that it didn't start, and
-  {"rc_said": text} records text instead, and {"say": text} prints text below it, as a reply quoting something
-  would). Below what it prints is Claude's prompt box, as 2.1.330 draws it at idle in bypass ({"no_prompt_box": true}
-  leaves it off), and with {"resume_dialog": true} a resumed one first shows "Resume this conversation?" in its
-  place, which takes every key until Enter answers it. fake-mode.json
-  beside it changes that: {"hold_turn": true} keeps each turn running until Escape, which marks the transcript
-  "[Request interrupted by user]" and sends no hook, as Claude Code does ({"mark_on_term": true} marks it so on
-  SIGTERM too, and {"mark_on_resume": true} has a resumed one note a cut tool call first); {"drop_prompts": true} saves
-  each prompt to the transcript but sends no hook for it, {"lose_prompts": true} keeps no trace of it at all, and
-  {"ignore_term": true} ignores SIGTERM.
+  UserPromptSubmit and Stop for each prompt pasted and submitted), and stays up until it's killed. Each prompt's
+  reply is recorded in the transcript, and recalls every prompt the transcript held before it ("Echo: <prompt> · You
+  said before: …"), so a resumed chat remembers what it was told only if its transcript came with it. After the
+  reply it runs the settings' status line, as 2.1.330 does once a reply has come, with the weekly usage only
+  ({"no_statusline": true} skips it). A prompt that names a command in backticks is a tool call instead, as Claude
+  makes it: its tool_use is recorded half a second in, and it runs until Escape. With --remote-control it draws in
+  the alternate screen, which keeps no history, and first records Remote Control's active line in the transcript and
+  prints it, as Claude Code 2.1.330 does ({"rc_active_after": seconds} later, with {"rc_then_lines": n} lines of
+  output after it; {"rc_inactive": true} prints that it didn't start, {"rc_inactive_on_resume": true} does so only
+  when resumed, {"rc_said": text} records text instead, and {"say": text} prints text below it, as a reply quoting
+  something would). Below what it prints is Claude's prompt box, as 2.1.330 draws it in bypass, its footer saying
+  "esc to interrupt" while a turn runs ({"no_prompt_box": true} leaves the box off, {"quiet_footer": true} never says
+  so), and with {"resume_dialog": true} a resumed one first shows "Resume this conversation?" in its place, which
+  takes every key until Enter answers it.
+  Escape stops a turn whose reply has begun as 2.1.330 does: it sends no hook and marks the transcript "[Request
+  interrupted by user]", or, for a tool call, refuses the tool and marks it "[Request interrupted by user for tool
+  use]" ({"stop_mark": text} marks it with text instead). Before the reply begins it marks nothing, and the prompt
+  goes back in the box. fake-mode.json beside it changes that: {"hold_turn": true} keeps each turn running, its reply
+  begun, until Escape ({"mark_on_term": true} marks it so on SIGTERM too, and {"mark_on_resume": true} has a resumed
+  one note a cut tool call first); {"drop_prompts": true} saves each prompt to the transcript but sends no hook for
+  it, {"lose_prompts": true} keeps no trace of it at all, and {"ignore_term": true} ignores SIGTERM.
 - `remote-control` is a Remote Control server for the folder it runs in: it logs rc-start with the hash of its
   --settings file, asks to enable Remote Control until <plan>/rc-enabled exists, then logs rc-server, prints the Ready
-  screen (the Connected one with {"rc_connected": true}, only after a wait with {"rc_ready_after": seconds}, and
-  scrolled away by a Reconnecting line {"rc_drops_after": seconds} later) and waits for SIGTERM or SIGINT, then exits
-  ({"rc_stop_after": seconds} later). As Claude Code 2.1.330 does, it keeps the settings file's hash from its start:
-  once the content differs, the next chat asked for from Claude's apps is refused, which the fake says on its screen
-  at once ("Session failed: … has changed since Remote Control started …"). A folder named in fake-mode.json's
-  {"rc_served_by_app": [...]} is refused with exit status 69, as is one in {"rc_served_by_terminal": [...]} with the
-  terminal's message.
+  screen (the Connected one with {"rc_connected": true}, only after a wait with {"rc_ready_after": seconds}, never
+  with {"rc_never_connects": true}, and scrolled away by a Reconnecting line {"rc_drops_after": seconds} later) and
+  waits for SIGTERM or SIGINT, then exits ({"rc_stop_after": seconds} later). As Claude Code 2.1.330 does, it keeps
+  the settings file's hash from its start: once the content differs, the next chat asked for from Claude's apps is
+  refused, which the fake says on its screen at once ("Session failed: … has changed since Remote Control started
+  …"). A folder named in fake-mode.json's {"rc_served_by_app": [...]} is refused with exit status 69, as is one in
+  {"rc_served_by_terminal": [...]} with the terminal's message.
 """
 from __future__ import annotations
 
@@ -58,7 +66,7 @@ from Contracts.tmux_session import Tmux  # noqa: E402
 from Host.config import HostConfig  # noqa: E402
 
 FAKE_CLAUDE = r'''#!/usr/bin/python3
-import json, os, signal, subprocess, sys, time
+import json, os, re, select, signal, subprocess, sys, time
 HERE = %(here)r
 LOG = os.path.join(HERE, "claude-calls.jsonl")
 MODE = os.path.join(HERE, "fake-mode.json")
@@ -147,6 +155,8 @@ if args[:1] == ["remote-control"]:
             sys.exit(1)
         open(marker, "w").close()
     log("rc-server")
+    while mode().get("rc_never_connects"):  # it never gets through: nothing more is printed
+        time.sleep(0.2)
     time.sleep(mode().get("rc_ready_after", 0))  # no network yet, say
     if "--no-create-session-in-dir" in args and not mode().get("rc_connected"):
         print("\u00b7\u2714\ufe0e\u00b7 Ready \u00b7 " + folder, flush=True)
@@ -303,14 +313,27 @@ os.write(1, b"\x1b[?2004h")  # bracketed paste, as Claude Code asks for
 started = mode()
 dialog = resume and bool(started.get("resume_dialog"))
 ACTIVE = "/remote-control is active \u00b7 Continue here, on your phone, or at https://claude.ai/code/session_fake"
-# Claude Code 2.1.330's prompt box at idle in bypass, which a dialog takes the place of.
-BOX = ("\u2500" * 60 + "\r\n\u276f \r\n" + "\u2500" * 60
-       + "\r\n  \u23f5\u23f5 bypass permissions on (shift+tab to cycle)\r\n")
+FOOTER = "  \u23f5\u23f5 bypass permissions on (shift+tab to cycle)"
+UNDER_WAY = " \u00b7 esc to interrupt \u00b7 \u2190 for agents"  # what the footer adds while a turn runs
+THINK = 0.5  # how long Claude thinks over a prompt that names a command before it records its call
+REFUSED = "The user doesn't want to proceed with this tool use."
+
+
+def box(typed="", under_way=False):
+    """Claude Code 2.1.330's prompt box in bypass, which a dialog takes the place of."""
+    return ("\u2500" * 60 + "\r\n\u276f " + typed + "\r\n" + "\u2500" * 60 + "\r\n" + FOOTER
+            + (UNDER_WAY if under_way and not started.get("quiet_footer") else "") + "\r\n")
 
 
 def show(text):
     """Text above Claude's prompt box, which stays at the bottom of the screen while no dialog is up."""
-    os.write(1, (text + ("" if dialog or started.get("no_prompt_box") else BOX)).encode())
+    os.write(1, (text + ("" if dialog or started.get("no_prompt_box") else box())).encode())
+
+
+def redraw(typed="", under_way=False):
+    """The prompt box again, below what's on the screen, as a turn starts or ends in a chat window."""
+    if "--remote-control" in args and not dialog and not started.get("no_prompt_box"):
+        os.write(1, box(typed, under_way).encode())
 
 
 def bridge_status(text):
@@ -330,7 +353,7 @@ if "--remote-control" in args:
     os.write(1, b"\x1b[?1049h")  # the alternate screen, as Claude Code's own: it keeps no history
     if dialog:
         os.write(1, "Resume this conversation?\r\n  \u276f 1. Resume\r\n    2. Start a new conversation\r\n".encode())
-    if started.get("rc_inactive"):
+    if started.get("rc_inactive") or (resume and started.get("rc_inactive_on_resume")):
         show("Remote Control not started here \u00b7 another Claude Code on this machine already has Remote "
              "Control for this conversation\r\n")
     elif started.get("rc_said"):
@@ -345,11 +368,44 @@ if "--remote-control" in args:
     else:
         remote_control_on()
 hook("SessionStart", source="resume" if resume else "startup", model="claude-fake-1")
-draft, buf, running, turns = b"", b"", False, 0
+draft, buf, turns, turn = b"", b"", 0, None  # turn: the one under way
+
+
+def record(kind, content):
+    with open(transcript, "a") as f:
+        f.write(json.dumps({"type": kind, "timestamp": now_iso(), "message": {"role": kind, "content": content}})
+                + "\n")
+
+
+def said_before():
+    """What was asked earlier in the conversation, as its transcript has it."""
+    found = []
+    with open(transcript) as f:
+        for raw in f:
+            try:
+                line = json.loads(raw)
+            except ValueError:
+                continue
+            content = (line.get("message") or {}).get("content") if isinstance(line, dict) else None
+            if isinstance(content, str) and line.get("type") == "user":
+                found.append(content)
+    return found
+
+
+def statusline():
+    """The status line, after a reply: 2.1.330 reports rate_limits only once one has come, and for an account like
+    Charles's only the weekly window (Tests/fixtures/host-hooks-2.1.330.jsonl)."""
+    command = (settings.get("statusLine") or {}).get("command")
+    if not command or mode().get("no_statusline"):
+        return
+    payload = dict(session_id=session, transcript_path=transcript, cwd=os.getcwd(), version="2.1.330", rate_limits={
+        "seven_day": {"used_percentage": 42, "resets_at": int(time.time()) + 3 * 86400}})
+    subprocess.run(command, shell=True, input=json.dumps(payload), text=True, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL)
 
 
 def submit(raw):
-    global running, turns
+    global turns, turn
     text = raw.decode("utf-8", "replace").replace("\r", "\n")
     turns += 1
     m = mode()
@@ -357,18 +413,69 @@ def submit(raw):
         log("lost", text=text)
         return
     log("prompt", text=text)
+    earlier = said_before()
     with open(transcript, "a") as f:
         f.write(json.dumps({"type": "user", "message": {"role": "user", "content": text}}) + "\n")
     if m.get("drop_prompts"):
         return
     hook("UserPromptSubmit", prompt=text, prompt_id="fake-%%d" %% turns, permission_mode="default")
-    if m.get("hold_turn"):
-        running = True
+    command = re.search(r"`([^`]+)`", text)
+    turn = dict(text=text, earlier=earlier, began=bool(m.get("hold_turn")), at=time.time(),
+                tool=command.group(1) if command else None)
+    redraw(under_way=True)
+    if not m.get("hold_turn") and turn["tool"] is None:
+        reply()
+
+
+def reply():
+    """The turn's answer, which recalls what was asked before it, then the status line and Stop."""
+    global turn
+    done, turn = turn, None
+    answer = "Echo: " + done["text"] + "".join(" \u00b7 You said before: " + said for said in done["earlier"])
+    record("assistant", [{"type": "text", "text": answer}])
+    statusline()
+    hook("Stop", last_assistant_message=answer, stop_hook_active=False)
+    redraw()
+
+
+def call_tool():
+    """Claude's Bash call for the command its prompt named, which runs until Escape."""
+    turn["began"] = True
+    record("assistant", [{"type": "tool_use", "id": "toolu_fake_%%d" %% turns, "name": "Bash",
+                          "input": {"command": turn["tool"]}}])
+
+
+def interrupt():
+    """Escape, as 2.1.330 takes it: a turn whose reply has begun stops, with its mark in the transcript and no hook,
+    and a tool it was running is refused first. Before that, nothing is marked: the prompt goes back in the box."""
+    global turn, draft
+    stopped, turn = turn, None
+    if stopped is None:
         return
-    hook("Stop", last_assistant_message="Echo: " + text[:60], stop_hook_active=False)
+    if not stopped["began"]:
+        draft = stopped["text"].encode()
+        redraw(stopped["text"])
+        return
+    m = mode()
+    if stopped["tool"]:
+        record("user", [{"type": "tool_result", "tool_use_id": "toolu_fake_%%d" %% turns, "is_error": True,
+                         "content": REFUSED}])
+        mark(m.get("stop_mark", "[Request interrupted by user for tool use]"))
+    else:
+        mark(m.get("stop_mark", "[Request interrupted by user]"))
+    redraw()
 
 
 while True:
+    thinking = turn is not None and turn["tool"] is not None and not turn["began"]
+    try:
+        ready = select.select([0], [], [], max(0.0, turn["at"] + THINK - time.time()) if thinking else None)[0]
+    except (OSError, ValueError):
+        break
+    if thinking and time.time() >= turn["at"] + THINK:
+        call_tool()
+    if not ready:
+        continue
     try:
         chunk = os.read(0, 65536)
     except OSError:
@@ -396,9 +503,7 @@ while True:
         elif buf.startswith(b"\x1b"):
             buf = buf[1:]
             log("escape")
-            if running:  # an interrupt: Claude Code sends no Stop for it, and marks the transcript
-                mark("[Request interrupted by user]")
-            running = False
+            interrupt()
         elif buf[:1] in (b"\r", b"\n"):
             buf = buf[1:]
             if draft:

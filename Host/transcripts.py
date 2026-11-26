@@ -80,6 +80,30 @@ def _turn_mark(line: dict) -> Optional[str]:
     return "asked" if text.strip() and not NOT_ASKED.match(text) else None
 
 
+def reply_blocks(path: Optional[str], text: str) -> list:
+    """What Claude wrote after the prompt's last line in the transcript, until something else was asked or the turn
+    was stopped: the content blocks of its messages (thinking, tool calls, text), in order. Empty until its reply
+    has begun: Claude Code records each block once it's whole."""
+    target, found, replying = normalize(text), [], False
+    for raw in _tail(path):
+        try:
+            line = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(line, dict) or not isinstance(line.get("message"), dict):
+            continue
+        content = line["message"].get("content")
+        if line.get("type") == "user":
+            if normalize(strip_wrapper(_text_of(content))) == target:
+                found, replying = [], True
+            elif _turn_mark(line) is not None:
+                replying = False
+        elif line.get("type") == "assistant" and replying:
+            found += ([{"type": "text", "text": content}] if isinstance(content, str)
+                      else [b for b in content if isinstance(b, dict)] if isinstance(content, list) else [])
+    return found
+
+
 def _when(line: dict) -> Optional[float]:
     """When Claude Code wrote the transcript line, from its own timestamp."""
     value = line.get("timestamp")
