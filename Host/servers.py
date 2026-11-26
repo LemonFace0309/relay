@@ -15,8 +15,8 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from Contracts.tmux_session import TmuxError, process_start_time
-from Host import HostError
+from Contracts.tmux_session import TmuxError
+from Host import HostError, processes
 from Host.config import HostConfig
 from Host.db import HostDB
 from Host.folders import Folders
@@ -40,59 +40,54 @@ URL = re.compile(r"https://claude\.ai/code\?environment=\S+")
 DEAD = re.compile(r"Pane is dead \(status (\d+)")
 
 
-def _processes() -> list:
-    """(pid, parent pid, start time, arguments) for each process on the mini."""
-    try:
-        listing = subprocess.run(["ps", "-axo", "pid=,ppid=,lstart=,args="], capture_output=True, text=True,
-                                 timeout=10).stdout
-    except (OSError, subprocess.SubprocessError):
-        return []
-    found = []
-    for line in listing.splitlines():
-        parts = line.split(None, 7)  # lstart is five words: Thu Nov 26 22:57:01 2026
-        if len(parts) >= 7 and parts[0].isdigit() and parts[1].isdigit():
-            found.append((int(parts[0]), int(parts[1]), " ".join(parts[2:7]), parts[7] if len(parts) > 7 else ""))
-    return found
-
-
 def _started(pid: Optional[int]) -> Optional[float]:
-    """When the process started, to the second: now, less how long ps says it has run ([dd-][hh:]mm:ss, which
-    unlike its start time reads the same in any language)."""
+    """When the process started, to the second: now, less how long it has run. None when Relay can't tell."""
     try:
-        ran = subprocess.run(["ps", "-o", "etime=", "-p", str(pid)], capture_output=True, text=True,
-                             timeout=10).stdout.strip() if pid else ""
-    except (OSError, subprocess.SubprocessError):
+        ran = processes.elapsed(pid) if pid else None
+    except processes.Unlisted:
         return None
-    days, _, clock = ran.rpartition("-")
-    parts = clock.split(":")
-    if not ran or not all(part.isdigit() for part in parts) or (days and not days.isdigit()):
-        return None
-    seconds = 0
-    for part in parts:
-        seconds = seconds * 60 + int(part)
-    return time.time() - seconds - int(days or 0) * 86400
+    return None if ran is None else time.time() - ran
 
 
-def _running(family: dict) -> dict:
-    """Those of the processes that still run: the same pid, started at the same time."""
+def _alive(family: Optional[dict]) -> Optional[dict]:
+    """Those of the processes that still run: the same pid, started at the same time. None when Relay can't tell,
+    as their listing failed, or ps fails now: never taken for gone."""
+    if family is None:
+        return None
     if not family:
         return {}
-    now = {pid: started for pid, _, started, _ in _processes()}
-    return {pid: started for pid, started in family.items() if now.get(pid) == started}
+    try:
+        now = {found.pid: found.started for found in processes.listing()}
+    except processes.Unlisted:
+        return None
+    return {pid: started for pid, started in family.items() if processes.same_start(now.get(pid), started)}
 
 
-def _end(family: dict) -> bool:
-    """End what's left of the processes: SIGTERM, then SIGKILL. False if any survives both."""
+def _end(family: Optional[dict]) -> bool:
+    """End what's left of the processes: SIGTERM, then SIGKILL, only to those known to be the ones listed. False if
+    any survives both, or Relay can't tell."""
     for sig in (signal.SIGTERM, signal.SIGKILL):
-        for pid in _running(family):
+        alive = _alive(family)
+        if not alive:
+            return alive == {}
+        for pid in alive:
             try:
                 os.kill(pid, sig)
             except ProcessLookupError:
                 pass
         deadline = time.monotonic() + END_WAIT
-        while _running(family) and time.monotonic() < deadline:
+        while _alive(family) and time.monotonic() < deadline:
             time.sleep(0.1)
-        if not _running(family):
+    return _alive(family) == {}
+
+
+def _under(pid: int, ancestor: Optional[int], parents: dict) -> bool:
+    """Whether the process runs under the ancestor, within six generations."""
+    for _ in range(6):
+        pid = parents.get(pid, 1)
+        if pid <= 1:
+            return False
+        if pid == ancestor:
             return True
     return False
 
@@ -187,21 +182,28 @@ class Servers:
         """Ctrl-C each server, as at its terminal, and wait for it and the chats it started to end: past the grace,
         what's left is ended. The names that still wouldn't stop."""
         with self.lock:
-            families = {}
+            families, unwatched = {}, []
             for name in names:
                 if self.tmux.alive(self.window(name)):
-                    families[name] = self._family(self.window(name))  # before the server lets go of its chats
+                    family = self._family(self.window(name))  # before the server lets go of its chats
+                    if family is None:  # they couldn't be watched to their end: it serves on, stuck
+                        log.warning("couldn't list the mini's programs, so the server for %s wasn't stopped", name)
+                        unwatched.append(name)
+                        continue
+                    families[name] = family
                     self.tmux.send_keys(self.window(name), "C-c")
             deadline = time.monotonic() + self.stop_grace
-            return [name for name in names if not self._finish(name, deadline, families.get(name, {}))]
+            return unwatched + [name for name in names if name not in unwatched
+                                and not self._finish(name, deadline, families.get(name, {}))]
 
     def _finish(self, name: str, deadline: float, family: dict) -> bool:
         """Wait for the interrupted server and its chats to end, close its window and forget it."""
         window = self.window(name)
+        gone = lambda: self.tmux.pane_dead(window) and _alive(family) == {}
         if self.tmux.window(window) is not None:
-            while not (self.tmux.pane_dead(window) and not _running(family)) and time.monotonic() < deadline:
+            while not gone() and time.monotonic() < deadline:
                 time.sleep(0.1)
-            if not self.tmux.pane_dead(window) or _running(family):
+            if not gone():
                 log.warning("the server for %s and its chats hadn't stopped after %.0f seconds, so Relay ends them",
                             name, self.stop_grace)
                 if not self.tmux.pane_dead(window) and not self.tmux.stop(window, timeout=END_WAIT):
@@ -214,25 +216,33 @@ class Servers:
             self._change(name, self._stopped(name), time.time())
         return True
 
-    def _family(self, window: str) -> dict:
+    def _family(self, window: str) -> Optional[dict]:
         """The server running in the window and every program under it that runs Claude Code (the chats it
-        started), as {pid: start time}."""
+        started), as {pid: start time}. None when the mini's programs can't be listed, after a few tries."""
         root = self.tmux.pane_pid(window)
         try:
             binary = self.cfg.claude()
         except Exception:  # without the binary's name, only the server itself is known
             binary = None
-        processes = _processes()
+        for attempt in range(3):
+            try:
+                listed = processes.listing()
+                break
+            except processes.Unlisted as error:
+                if attempt == 2:
+                    log.warning("couldn't list the server for %s's chats: %s", window, error)
+                    return None
+                time.sleep(0.2)
         children = {}
-        for pid, parent, started, args in processes:
-            children.setdefault(parent, []).append((pid, started, args))
-        family = {pid: started for pid, _, started, _ in processes if pid == root}
+        for found in listed:
+            children.setdefault(found.parent, []).append(found)
+        family = {found.pid: found.started for found in listed if found.pid == root}
         below = [root] if family else []
         while below:
-            for pid, started, args in children.get(below.pop(), ()):
-                below.append(pid)
-                if binary and binary in args:
-                    family[pid] = started
+            for found in children.get(below.pop(), ()):
+                below.append(found.pid)
+                if binary and binary in found.args:
+                    family[found.pid] = found.started
         return family
 
     def check(self, now: Optional[float] = None) -> list:
@@ -307,7 +317,12 @@ class Servers:
             self._exited(folder, record, self.tmux.capture(window, join=True), now, changed)
         elif record["waiting"]:  # for an old server of Relay's to exit
             pid, started = record["waiting"]
-            if process_start_time(pid) == started:
+            try:
+                running = processes.started(pid)
+            except processes.Unlisted:
+                return  # can't tell: it waits
+            # Still running, or something with its pid whose start Relay never learned, for BLOCKED_RETRY at most.
+            if running and (processes.same_start(running, started) or (not started and now < record["next"])):
                 return
             record["waiting"] = None
             self._begin(folder, now, changed)
@@ -356,7 +371,10 @@ class Servers:
         pid, ours = found
         record["next"] = now + BLOCKED_RETRY
         if ours:
-            record["waiting"] = (pid, process_start_time(pid))
+            try:
+                record["waiting"] = (pid, processes.started(pid))
+            except processes.Unlisted:
+                record["waiting"] = (pid, None)
             self._set(folder, record, "starting", "", f"Waiting for the old server for {folder['name']} to stop.",
                       now, changed)
         else:
@@ -367,16 +385,20 @@ class Servers:
 
     def _holder(self, folder: dict) -> Optional[tuple]:
         """(pid, is Relay's own) for the `claude remote-control` whose working folder is this one. Relay's own runs
-        under its tmux server, or is one it started."""
+        under its tmux server, or is one it started. None when none is found, or the mini's programs can't be
+        listed, and the exit then counts as any other."""
         path = Path(folder["path"]).resolve()
         server = self.tmux._run("display-message", "-p", "#{pid}", check=False).stdout.strip()
-        listing = subprocess.run(["ps", "-axwwo", "pid=,command="], capture_output=True, text=True).stdout
-        for line in listing.splitlines():
-            pid, _, command = line.strip().partition(" ")
-            if " remote-control" not in command or not pid.isdigit() or int(pid) == os.getpid():
+        try:
+            listed = processes.listing()
+        except processes.Unlisted:
+            return None
+        parents = {found.pid: found.parent for found in listed}
+        for found in listed:
+            if " remote-control" not in found.args or found.pid == os.getpid():
                 continue
-            if self._cwd(int(pid)) == path:
-                return int(pid), self._under(int(pid), server)
+            if self._cwd(found.pid) == path:
+                return found.pid, _under(found.pid, int(server) if server.isdigit() else None, parents)
         return None
 
     @staticmethod
@@ -384,17 +406,6 @@ class Servers:
         out = subprocess.run(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"], capture_output=True, text=True).stdout
         names = [line[1:] for line in out.splitlines() if line.startswith("n")]
         return Path(names[0]).resolve() if names else None
-
-    @staticmethod
-    def _under(pid: int, ancestor: str) -> bool:
-        for _ in range(6):
-            out = subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
-            if not out.isdigit() or int(out) <= 1:
-                return False
-            if out == ancestor:
-                return True
-            pid = int(out)
-        return False
 
     def _down(self, name: str, record: dict, now: float) -> None:
         """The folder has no server that serves, from now if it hadn't already."""

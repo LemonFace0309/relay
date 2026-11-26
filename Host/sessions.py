@@ -31,8 +31,8 @@ import time
 from typing import Iterator, Optional
 import uuid
 
-from Contracts.tmux_session import TmuxError, process_start_time
-from Host import HostError, history
+from Contracts.tmux_session import TmuxError
+from Host import HostError, history, processes
 from Host.config import HostConfig
 from Host.db import HostDB, LIVE_STATES, MID_TURN, rest_state, session_object, set_state
 from Host.folders import Folders
@@ -58,6 +58,7 @@ REVIVE_AGAIN_SECONDS = 5 * 60   # one that ends again this soon after coming bac
 REVIVE_GRACE = 90.0             # how long a server started again has to bring back its own chats before Relay does
 REVIVE_UNSERVED = 300.0         # how long a folder's chats wait for a server that serves before they come back
 HELD = "This conversation is open in another program on the mini. Close it there first."
+UNLISTED = -1  # holder() when the mini's programs can't be listed: not a pid, but held all the same
 RC_WAIT = 60.0  # how long a chat window has to show Remote Control active before it's stopped as unreachable
 DIALOG_HOLD = 120.0  # how long after a chat window starts a continue message waits for Claude's prompt
 REMOTE_ACTIVE = "/remote-control is active"  # what Claude Code 2.1.330 says once a chat's Remote Control is on
@@ -126,14 +127,6 @@ def exclusive(cfg: HostConfig, blocking: bool = True) -> Iterator[bool]:
         yield True
     finally:
         lock.release()
-
-
-def _command(pid: int) -> str:
-    try:
-        return subprocess.run(["ps", "-o", "args=", "-p", str(pid)], capture_output=True, text=True,
-                              timeout=10).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        return ""
 
 
 def _folder_of(path: Optional[str], folders: list) -> Optional[Path]:
@@ -331,18 +324,19 @@ class Sessions:
     def holder(self, claude_id: str) -> Optional[int]:
         """The pid of another program on the mini that has this conversation open, if one does: a claude whose
         arguments name it, as `--resume <id>` or `--session-id=<id>` do. The program itself is claude, or a script of
-        that name an interpreter runs; a shell or a search that only mentions the ID doesn't count."""
+        that name an interpreter runs; a shell or a search that only mentions the ID doesn't count. When the mini's
+        programs can't be listed, Relay can't tell that nobody has it, so it counts as held: UNLISTED."""
         try:
-            listing = subprocess.run(["ps", "-axo", "pid=,args="], capture_output=True, text=True, timeout=10).stdout
-        except (OSError, subprocess.SubprocessError):
-            return None
-        for line in listing.splitlines():
-            pid, _, args = line.strip().partition(" ")
-            words = args.split()
+            listed = processes.listing()
+        except processes.Unlisted as error:
+            log.warning("couldn't list the mini's programs to see who has %s open: %s", claude_id, error)
+            return UNLISTED
+        for found in listed:
+            words = found.args.split()
             program = " ".join(words[:2]).lower()  # a path to claude can have a space in it, as Application Support
             named = any(word == claude_id or word.endswith("=" + claude_id) for word in words)
-            if named and "claude" in program and pid.isdigit() and int(pid) != os.getpid():
-                return int(pid)
+            if named and "claude" in program and found.pid != os.getpid():
+                return found.pid
         return None
 
     def released(self, row: dict, until: float) -> bool:
@@ -354,7 +348,8 @@ class Sessions:
             if pid is None:
                 return True
             if time.monotonic() >= until:
-                log.warning("%s is still open in pid %s: %s", row["id"], pid, _command(pid)[:300])
+                held = "a program Relay couldn't list" if pid == UNLISTED else f"pid {pid}: {processes.command(pid)}"
+                log.warning("%s is still open in %s", row["id"], held[:300])
                 return False
             time.sleep(0.25)
 
@@ -456,7 +451,11 @@ class Sessions:
         except (TmuxError, OSError) as error:
             set_state(self.db, sid, "stopped", error="start_failed")
             raise HostError(f"Couldn't start Claude Code for this session: {error}", 500) from error
-        self.db.upsert("sessions", {"id": sid, "pid": pid, "pid_start": process_start_time(pid) if pid else None})
+        try:
+            started = processes.started(pid) if pid else None
+        except processes.Unlisted:
+            started = None  # unknown: the program counts as running while its pid runs (_recorded_runs)
+        self.db.upsert("sessions", {"id": sid, "pid": pid, "pid_start": started})
 
     def _claim_imported(self, row: dict) -> None:
         """Refuse a conversation another Claude has open, so one record never has two writers; tell its timeline
@@ -481,24 +480,31 @@ class Sessions:
             return row.get("state") in LIVE_STATES
         if self.tmux.alive(row["id"]):
             return True
-        return self._recorded_alive(row)
+        return self._recorded_runs(row) is not False
 
     @staticmethod
-    def _recorded_alive(row: dict) -> bool:
+    def _recorded_runs(row: dict) -> Optional[bool]:
+        """Whether the program Relay recorded for the session still runs, by its pid and start time: True, False, or
+        None when Relay can't tell (ps fails, or the start was never read), which counts as running everywhere and is
+        never signalled."""
         pid, started = row.get("pid"), row.get("pid_start")
-        return bool(pid and started and process_start_time(pid) == started)
+        if not pid:
+            return False
+        try:
+            now = processes.started(pid)
+        except processes.Unlisted:
+            return None
+        if now is None:
+            return False
+        return processes.same_start(now, started) if started else None
 
     def stop(self, sid: str, timeout: float = 10.0) -> bool:
         """Stop the session's program and confirm it's gone: SIGTERM to its process group, SIGKILL after `timeout`,
         then the pid and start time Relay recorded are checked too. False if anything survived."""
         with exclusive(self.cfg):
             row = self.require(sid)
-            if not self.tmux.stop(sid, timeout=timeout):
+            if not self.tmux.stop(sid, timeout=timeout) or not self._kill_recorded(row, timeout):
                 return False
-            if self._recorded_alive(row):
-                self._kill_recorded(row, timeout)
-                if self._recorded_alive(row):
-                    return False
             self.db.upsert("sessions", {"id": sid, "pid": None, "pid_start": None})
             for request in open_requests(self.db, sid):
                 close_request(self.db, self.cfg, request)
@@ -507,18 +513,21 @@ class Sessions:
             return True
 
     @staticmethod
-    def _kill_recorded(row: dict, timeout: float) -> None:
-        """The recorded program outlived its window (a tmux server that went away): stop its group directly."""
+    def _kill_recorded(row: dict, timeout: float) -> bool:
+        """Make sure the program Relay recorded is gone, if it outlived its window (a tmux server that went away):
+        SIGTERM to its group, then SIGKILL. Only a program known to be the one recorded is signalled. True once it's
+        gone; False if it survived, or Relay can't tell."""
         for sig, wait in ((signal.SIGTERM, timeout), (signal.SIGKILL, 5.0)):
+            if Sessions._recorded_runs(row) is not True:
+                break
             try:
                 os.killpg(row["pid"], sig)
             except ProcessLookupError:
-                return
+                break
             deadline = time.monotonic() + wait
-            while time.monotonic() < deadline:
-                if not Sessions._recorded_alive(row):
-                    return
+            while time.monotonic() < deadline and Sessions._recorded_runs(row) is True:
                 time.sleep(0.05)
+        return Sessions._recorded_runs(row) is False
 
     def interrupt(self, sid: str) -> None:
         """Escape, as in the terminal: Claude Code stops the turn and waits for the next prompt."""
@@ -565,14 +574,9 @@ class Sessions:
         window's program wouldn't stop."""
         with exclusive(self.cfg):
             sid = row["id"]
-            if not self.tmux.stop(sid):
+            if not self.tmux.stop(sid) or not self._kill_recorded(row, 10.0):
                 log.warning("Relay's window for %s wouldn't stop, though another program runs it", sid)
                 return False
-            if self._recorded_alive(row):
-                self._kill_recorded(row, 10.0)
-                if self._recorded_alive(row):
-                    log.warning("Relay's program for %s wouldn't stop, though another program runs it", sid)
-                    return False
             self.tmux.kill_window(sid)
             self.db.upsert("sessions", {"id": sid, "pid": None, "pid_start": None})
             log.info("stopped Relay's window for %s, which another program runs now", sid)

@@ -454,6 +454,17 @@ class SessionsTests(unittest.TestCase):
         holder = host_fakes.hold_conversation(self, sid)
         self.assertEqual(self.sessions.holder(sid), holder.pid)
 
+    def test_a_listing_that_fails_never_reads_as_nobody_holding_a_conversation(self):
+        self.remote_chat("unlisted", state="parked")
+        with mock.patch.dict(os.environ, {"PATH": host_fakes.failing_ps(self) + ":" + os.environ["PATH"]}), \
+                self.assertLogs("relay.host", "WARNING"):
+            self.assertTrue(self.sessions.holder("unlisted"))
+            with self.assertRaises(HostError) as refused:
+                self.sessions.resume("unlisted")
+            self.assertEqual(refused.exception.status, 409)
+            self.assertFalse(self.sessions.released(self.db.get("sessions", "unlisted"), time.monotonic()))
+        self.assertEqual(host_fakes.calls(self.cfg, "session"), [])
+
     def test_a_chat_another_program_has_open_is_never_started_twice(self):
         sid = "5e1c9a43-held"
         self.window_chat(sid)
@@ -599,10 +610,10 @@ class SessionsTests(unittest.TestCase):
     def test_a_continue_message_goes_only_to_the_program_it_was_queued_for(self):
         for sid in ("moved", "aged"):
             self.window_chat(sid)
-            self.sessions.queue_prompt(sid, f"p-{sid}", CONTINUE)  # as a move does, for the program it started
         self.last_active("aged", 30 * 3600)
-        for sid in ("moved", "aged"):
-            self.end_program(sid)  # each program ends before the message is pasted
+        for sid in ("moved", "aged"):  # nothing delivers in between: each program ends before its message is pasted
+            self.sessions.queue_prompt(sid, f"p-{sid}", CONTINUE)  # as a move does, for the program it started
+            self.end_program(sid)
         self.assertEqual(self.sessions.reap(), ["aged"])  # one comes back, the other rests
         self.launches("moved", 2)
         self.wait_state("moved", "idle")
@@ -620,9 +631,11 @@ class SessionsTests(unittest.TestCase):
         # Left queued by a program before this one, as a host that died before it could fail it would.
         self.db.upsert("prompts", {"id": "p-old", "session": "restarted", "text": CONTINUE, "status": "queued",
                                    "created": launched - 10, "sent": None, "delivered": None})
-        for _ in range(20):
-            self.pump()
-            time.sleep(0.05)
+        with self.assertLogs("relay.host", "WARNING") as logged:
+            for _ in range(20):
+                self.pump()
+                time.sleep(0.05)
+        self.assertIn("queued for an earlier program", logged.output[0])
         self.assertEqual((self.db.get("prompts", "p-old")["status"], self.prompts_to("restarted")), ("failed", []))
 
     def test_revive_brings_back_only_chats_from_the_last_day(self):   # Review Focus 5

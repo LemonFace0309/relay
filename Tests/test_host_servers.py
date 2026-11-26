@@ -274,12 +274,46 @@ class ServersTests(unittest.TestCase):
         self.servers.stop_grace = 1.0
         self.servers.start_all("a")
         self.wait(lambda: self.state("pathlete") == "serving")
-        chat = next(row["pid"] for row in map(json.loads, timeline.read_text().splitlines())
-                    if row["kind"] == "chat-writes")
+        chat = host_fakes.chat_pid(timeline)
         with self.assertLogs("relay.host", "WARNING") as logged:
             self.assertTrue(self.servers.stop("pathlete"))
         self.assertIn("so Relay ends them", logged.output[0])
         self.assertFalse(process_exists(chat))  # it was ended before the stop counted
+
+    def test_a_servers_chats_are_found_whatever_the_macs_language(self):
+        timeline = host_fakes.serve_with_chats(self.cfg, linger=None)
+        self.servers.stop_grace = 1.0
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        chat = host_fakes.chat_pid(timeline)
+        with mock.patch.dict(os.environ, {"LC_ALL": "ja_JP.UTF-8", "LANG": "ja_JP.UTF-8"}):  # ps starts: 火 11/24
+            with self.assertLogs("relay.host", "WARNING"):
+                self.assertTrue(self.servers.stop("pathlete"))
+        self.assertFalse(process_exists(chat))
+
+    def test_a_server_isnt_stopped_while_the_minis_programs_cant_be_listed(self):
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        with mock.patch.dict(os.environ, {"PATH": host_fakes.failing_ps(self) + ":" + os.environ["PATH"]}):
+            with self.assertLogs("relay.host", "WARNING"):
+                self.assertFalse(self.servers.stop("pathlete"))  # its chats couldn't be watched to their end
+        self.assertTrue(self.tmux.alive("rc-pathlete"))  # so it was never told to stop, and serves on
+        self.assertEqual(host_fakes.calls(self.cfg, "rc-stop"), [])
+
+    def test_a_server_whose_chats_cant_be_listed_once_its_stopping_counts_as_stuck(self):
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        self.servers.stop_grace = 1.0
+        family, path = self.servers._family, os.environ["PATH"]
+        self.addCleanup(os.environ.__setitem__, "PATH", path)
+
+        def listed_then_failing(window):
+            found = family(window)
+            os.environ["PATH"] = host_fakes.failing_ps(self) + ":" + path  # ps fails from here on
+            return found
+        with mock.patch.object(self.servers, "_family", side_effect=listed_then_failing), \
+                self.assertLogs("relay.host", "WARNING"):
+            self.assertFalse(self.servers.stop("pathlete"))
 
     def test_stop_all_stops_servers_a_host_before_this_one_started(self):
         self.servers.start_all("a")

@@ -391,8 +391,9 @@ def spool_hook(cfg: HostConfig, sid: str, event: str, plan_id: str = "a", **data
 
 def serve_with_chats(cfg: HostConfig, linger: Optional[float]) -> Path:
     """Put a claude in front of the fake whose Remote Control server starts a chat, as a real server does: a process
-    of its own under the server, which takes `linger` seconds to end once it's told to stop, or never ends with None.
-    The file returned notes each write the chat makes and each claude started."""
+    of its own under the server, which takes `linger` seconds to end once it's told to stop. With None it ignores
+    being told and runs on, as a native claude would: the claude binary is its first argument. The file returned
+    notes the chat's pid, each write it makes, and each claude started."""
     timeline = cfg.fake_dir / "timeline.jsonl"
     wrapper = cfg.fake_dir / "claude-with-chats"
     wrapper.write_text(f'''#!/usr/bin/python3
@@ -403,9 +404,12 @@ def note(**fields):
 args = sys.argv[1:]
 if args[:1] == ["remote-control"] and os.fork() == 0:
     linger, stopping, born = {linger!r}, [], time.time()
+    note(kind="chat")
+    if linger is None:
+        os.execv("/bin/bash", ["bash", "-c", 'trap "" INT TERM HUP; exec -a "$0" /bin/sleep 120', {str(wrapper)!r}])
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *_: stopping.append(time.time()))
-    while (linger is None or not stopping or time.time() - stopping[0] < linger) and time.time() - born < 120:
+    while (not stopping or time.time() - stopping[0] < linger) and time.time() - born < 120:
         note(kind="chat-writes", plan=os.path.basename(os.environ.get("CLAUDE_CONFIG_DIR", "")))
         time.sleep(0.1)
     os._exit(0)
@@ -415,6 +419,19 @@ os.execv({str(cfg.claude_bin)!r}, [{str(cfg.claude_bin)!r}] + args)
     wrapper.chmod(0o755)
     cfg.claude_bin = str(wrapper)
     return timeline
+
+
+def chat_pid(timeline: Path) -> int:
+    return next(row["pid"] for row in map(json.loads, timeline.read_text().splitlines()) if row["kind"] == "chat")
+
+
+def failing_ps(test) -> str:
+    """A folder whose `ps` fails, as one that times out on a loaded Mac would: put it first on PATH."""
+    folder = Path(tempfile.mkdtemp())
+    test.addCleanup(shutil.rmtree, folder, True)
+    (folder / "ps").write_text("#!/bin/sh\necho 'ps: sysctl: Operation timed out' >&2\nexit 1\n")
+    (folder / "ps").chmod(0o755)
+    return str(folder)
 
 
 def hold_conversation(test, claude_id: str, seconds: float = 60.0) -> subprocess.Popen:
