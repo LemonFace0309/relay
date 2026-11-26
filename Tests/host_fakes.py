@@ -10,7 +10,9 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   {"usage_silent": true} never answers `/usage`.
 - Anything else is a session: it runs the overlay's hooks the way Claude Code does (SessionStart, then
   UserPromptSubmit and Stop for each prompt pasted and submitted), and stays up until it's killed. With
-  --remote-control it first prints Remote Control's active line, as Claude Code does. fake-mode.json
+  --remote-control it first prints Remote Control's active line, as Claude Code does ({"rc_active_after": seconds}
+  later; {"rc_inactive": true} says it didn't start), and with {"resume_dialog": true} a resumed one first shows
+  "Resume this conversation?", which takes every key until Enter answers it. fake-mode.json
   beside it changes that: {"hold_turn": true} keeps each turn running until Escape, which marks the transcript
   "[Request interrupted by user]" and sends no hook, as Claude Code does; {"drop_prompts": true} saves
   each prompt to the transcript but sends no hook for it, {"lose_prompts": true} keeps no trace of it at all, and
@@ -194,9 +196,23 @@ open(transcript, "a").close()
 import tty
 tty.setraw(0)  # before SessionStart: setraw flushes pending input, which would eat a prompt sent after it
 os.write(1, b"\x1b[?2004h")  # bracketed paste, as Claude Code asks for
+started = mode()
+ACTIVE = ("/remote-control is active \u00b7 Continue here, on your phone, or at "
+          "https://claude.ai/code/session_fake\r\n").encode()
 if "--remote-control" in args:
-    os.write(1, ("/remote-control is active \u00b7 Continue here, on your phone, or at "
-                 "https://claude.ai/code/session_fake\r\n").encode())
+    if started.get("rc_inactive"):
+        os.write(1, ("Remote Control not started here \u00b7 another Claude Code on this machine already has Remote "
+                     "Control for this conversation\r\n").encode())
+    elif started.get("rc_active_after"):
+        import threading
+        late = threading.Timer(started["rc_active_after"], os.write, (1, ACTIVE))
+        late.daemon = True
+        late.start()
+    else:
+        os.write(1, ACTIVE)
+dialog = resume and bool(started.get("resume_dialog"))
+if dialog:
+    os.write(1, "Resume this conversation?\r\n  \u276f 1. Resume\r\n    2. Start a new conversation\r\n".encode())
 hook("SessionStart", source="resume" if resume else "startup", model="claude-fake-1")
 draft, buf, running, turns = b"", b"", False, 0
 
@@ -230,6 +246,15 @@ while True:
         break
     buf += chunk
     while buf:
+        if dialog:  # it takes every key: Enter answers it, and nothing typed reaches Claude
+            ends = [i for i in (buf.find(b"\r"), buf.find(b"\n")) if i >= 0]
+            if not ends:
+                buf = b""
+                break
+            log("dialog-answered")
+            dialog, buf = False, buf[min(ends) + 1:]
+            os.write(1, b"\x1b[2J\x1b[H")
+            continue
         if buf.startswith(b"\x1b[200~"):
             end = buf.find(b"\x1b[201~")
             if end < 0:

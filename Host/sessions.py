@@ -5,12 +5,13 @@ A session starts with `claude --session-id <id> --settings <overlay>` under its 
 `claude --resume`. A Remote Control chat comes back with `claude --resume <id> --remote-control` in bypass, with the
 Remote Control settings, in a window of its own. That window closes after three days without a prompt or a reply.
 When a Remote Control chat's program ends with no SessionEnd, in a crash or a restart, the chat comes back if it was
-live in the last day, and a turn it was cut off in carries on. Before any program starts for a session,
-Relay confirms the last one is gone by its pid and start time, and before a Remote Control chat's window starts,
-that no other program has the conversation open, so one conversation never has two writers. A prompt
-is pasted only into an idle session, once, and counts as delivered when Claude Code's own UserPromptSubmit hook
-reports it; when that report doesn't come, the transcript is checked and you're asked rather than the prompt sent
-again.
+live in the last day, and a turn it was cut off in carries on. Before any program starts for a session, Relay
+confirms the last one is gone by its pid and start time, and before a Remote Control chat's window starts, that no
+other program has the conversation open, so one conversation never has two writers. A chat window whose Remote
+Control doesn't come on is stopped with the reason, and nothing is typed into one before it does, or while Claude
+Code is asking something there. A prompt is pasted only into an idle session, once, and counts as delivered when
+Claude Code's own UserPromptSubmit hook reports it; when that report doesn't come, the transcript is checked and
+you're asked rather than the prompt sent again.
 """
 from __future__ import annotations
 
@@ -56,6 +57,10 @@ REVIVE_AGAIN_SECONDS = 5 * 60   # one that ends again this soon after coming bac
 REVIVE_GRACE = 90.0             # how long a server started again has to bring back its own chats before Relay does
 REVIVE_UNSERVED = 300.0         # how long a folder's chats wait for a server that serves before they come back
 HELD = "This conversation is open in another program on the mini. Close it there first."
+RC_WAIT = 60.0  # how long a chat window has to show Remote Control active before it's stopped as unreachable
+REMOTE_ACTIVE = "/remote-control is active"  # what Claude Code 2.1.330 prints once a chat's Remote Control is on
+# What Claude Code can ask in a resumed window, which takes any key: Relay's Enter would answer it.
+DIALOGS = ("Resume this conversation?", "Enable Remote Control? (y/n)")
 CONTINUE = ("Continue from where the previous turn stopped. Read the saved conversation and existing tool results "
             "before repeating any action.")
 STOPPED_MARK = "[Request interrupted by user"  # how Claude Code 2.1.330 marks a turn stopped by hand, in its transcript
@@ -214,6 +219,7 @@ class Sessions:
         self.sync = sync
         self.settle = SETTLE_SECONDS
         self.confirm_seconds = CONFIRM_SECONDS
+        self.rc_wait = RC_WAIT
         # Imported conversations another Claude on the mini has open, and when Relay last found them so.
         self._held_elsewhere: dict = {}
 
@@ -371,7 +377,7 @@ class Sessions:
         # older than this, so ingest can tell them from the new program's.
         set_state(self.db, sid, "starting")
         self.db.upsert("sessions", {"id": sid, "plan": plan_id, "updated": time.time(),
-                                    **({"remote": "window"} if remote else {})})
+                                    **({"remote": "window", "rc_pending": time.time()} if remote else {})})
         try:
             pid = self.tmux.open(sid, argv, Path(row["cwd"]))
         except (TmuxError, OSError) as error:
@@ -718,6 +724,8 @@ class Sessions:
                     continue
                 if self.db.rows("prompts", "session = ? AND status = 'sent'", (sid,)) or not self.tmux.alive(sid):
                     continue
+                if row.get("remote") == "window" and not self._ready(row):
+                    continue
                 prompt = self.db.rows("prompts", "session = ? AND status = 'queued'", (sid,), order="created")[0]
                 try:
                     self.tmux.paste(sid, prompt["text"])
@@ -732,6 +740,54 @@ class Sessions:
                     self._mark(prompt, "delivered")
                 sent.append(prompt["id"])
         return sent
+
+    def _ready(self, row: dict) -> bool:
+        """Whether a chat window can take a prompt: its Remote Control is on, so Charles sees the turn in Claude's
+        apps, and its screen shows nothing Claude Code is asking, which a paste and Enter would answer."""
+        sid = row["id"]
+        if row.get("rc_pending") is not None:
+            if REMOTE_ACTIVE not in self.tmux.capture(sid, lines=TERMINAL_LINES):
+                return False
+            self.db.upsert("sessions", {"id": sid, "rc_pending": None})
+        screen = self.tmux.capture(sid, lines=0)
+        return not any(dialog in screen for dialog in DIALOGS)
+
+    def watch_remote(self, now: Optional[float] = None) -> list:
+        """Each chat window Relay started that hasn't yet shown Remote Control active. Once it does, it's watched no
+        more. One that doesn't within rc_wait runs where no app can reach it, or beside another program that has
+        Remote Control for its conversation: it's stopped, with what Claude Code said, for Resume to try again. The
+        chats stopped."""
+        now = time.time() if now is None else now
+        stopped = []
+        with exclusive(self.cfg, blocking=False) as held:
+            if not held:
+                return stopped
+            for row in self.db.rows("sessions", "archived = 0 AND remote = 'window' AND rc_pending IS NOT NULL"):
+                sid = row["id"]
+                if row.get("state") not in LIVE_STATES or not self.tmux.alive(sid):
+                    continue  # a program that ended is the reaper's
+                screen = self.tmux.capture(sid, lines=TERMINAL_LINES)
+                if REMOTE_ACTIVE in screen:
+                    self.db.upsert("sessions", {"id": sid, "rc_pending": None})
+                    continue
+                if now - row["rc_pending"] < self.rc_wait:
+                    continue
+                said = next((line.strip() for line in reversed(screen.splitlines()) if "Remote Control" in line), "")
+                log.warning("Remote Control didn't start for %s within %.0f seconds: %s", sid, self.rc_wait,
+                            said or "nothing said")
+                if not self.stop(sid):
+                    log.warning("watch_remote: the program for %s wouldn't stop", sid)
+                    continue
+                self.tmux.kill_window(sid)
+                self.db.upsert("sessions", {"id": sid, "rc_pending": None})
+                set_state(self.db, sid, "stopped", error="remote_control")
+                where = row.get("title") or os.path.basename(row.get("cwd") or "") or sid
+                text = f"Remote Control didn't start for {where}, so Relay stopped it there. Choose Resume to try again."
+                if said:
+                    text += f" Claude Code said: {said[:200]}"
+                self.db.add_event(None, "notice", {"level": "warn", "text": text})
+                stopped.append(sid)
+        return stopped
 
     def _mark(self, prompt: dict, status: str) -> None:
         fields = {"id": prompt["id"], "status": status}

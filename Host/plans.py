@@ -28,6 +28,10 @@ from config_file import read_object, user_config_lock  # Engine/
 from storage import RelayError, Store, atomic_json, identifier  # Engine/
 
 COOLDOWN_SECONDS = 120.0  # a plan a transfer just failed to reach is skipped this long
+# What each plan's .claude.json says, so that nothing Claude Code asks stands between Relay and a chat: onboarding is
+# done, and a resumed conversation isn't met by "Resume this conversation?" or the offers Claude Code 2.1.330 shows
+# with it, as when you choose not to be asked again. Relay's Enter would answer them, and its words be lost.
+PLAN_SETTINGS = {"hasCompletedOnboarding": True, "resumeReturnDismissed": True}
 SIGNIN_SECONDS = 30.0
 CODE_SECONDS = 20.0
 SUBSCRIPTION_LOGIN = "claude.ai"
@@ -111,6 +115,7 @@ class Plans:
             path = self.store.prepare_profile(plan_id)
         except RelayError as error:
             raise HostError(str(error), 409) from error
+        self.configure(path)
         with self.db.transaction():
             row = self.get(plan_id)
             if row is None:
@@ -244,21 +249,28 @@ class Plans:
     # Trust
 
     def trust(self, plan_dir: Path, project: Path) -> None:
-        """Mark the project trusted in the plan's .claude.json, as Contracts.sandbox.seed_trust does, under Claude
-        Code's own config lock (Engine/config_file.py) so a running claude's write is never lost."""
+        """Mark the project trusted in the plan's .claude.json, as Contracts.sandbox.seed_trust does, with the plan's
+        own settings (configure)."""
+        self.configure(plan_dir, project)
+
+    def configure(self, plan_dir: Path, project: Optional[Path] = None) -> None:
+        """Set PLAN_SETTINGS in the plan's .claude.json, and trust the project if one is given, under Claude Code's own
+        config lock (Engine/config_file.py) so a running claude's write is never lost."""
         config = Path(plan_dir) / ".claude.json"
-        key = str(Path(project).resolve())
+        key = str(Path(project).resolve()) if project is not None else None
         try:
             with user_config_lock(config) as verify:
                 data, original = read_object(config)
-                projects = data.setdefault("projects", {})
+                projects = data.get("projects", {})
                 if not isinstance(projects, dict):
                     raise HostError(f"{config} has an unexpected projects entry. It was left as it is.", 409)
-                entry = projects.setdefault(key, {})
-                if entry.get("hasTrustDialogAccepted") is True and data.get("hasCompletedOnboarding") is True:
+                trusted = key is None or (projects.get(key) or {}).get("hasTrustDialogAccepted") is True
+                if trusted and all(data.get(name) == value for name, value in PLAN_SETTINGS.items()):
                     return
-                entry["hasTrustDialogAccepted"] = True
-                data["hasCompletedOnboarding"] = True
+                if key is not None:
+                    data["projects"] = projects
+                    projects.setdefault(key, {})["hasTrustDialogAccepted"] = True
+                data.update(PLAN_SETTINGS)
 
                 def before_replace():
                     verify()

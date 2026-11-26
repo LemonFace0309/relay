@@ -32,7 +32,11 @@ class PlansTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertTrue((path / name).is_symlink())
                 self.assertEqual((path / name).resolve(), (self.cfg.shared_home / name).resolve())
-        self.assertTrue(json.loads((path / ".claude.json").read_text())["hasCompletedOnboarding"])
+        config = json.loads((path / ".claude.json").read_text())
+        self.assertTrue(config["hasCompletedOnboarding"])
+        # Claude Code 2.1.330 asks nothing at a resume once this is set, as when you choose not to be asked again:
+        # "Resume this conversation?", and the offers shown with it, would take what Relay types.
+        self.assertIs(config["resumeReturnDismissed"], True)
         row = self.db.get("plans", "a")
         self.assertEqual((row["label"], row["priority"], row["config"]), ("charles.liu0309", 0, str(path)))
         self.assertEqual(self.plans.current(), "a")  # the first plan becomes current
@@ -99,6 +103,7 @@ class PlansTests(unittest.TestCase):
         self.assertTrue(data["projects"][str(project.resolve())]["hasTrustDialogAccepted"])
         self.assertEqual((data["theme"], data["projects"]["/elsewhere"]), ("dark", {"x": 1}))
         self.assertTrue(data["hasCompletedOnboarding"])
+        self.assertIs(data["resumeReturnDismissed"], True)  # set again wherever a project is trusted
         self.assertFalse(Path(str(config) + ".lock").exists())  # Claude Code's lock, taken and given back
 
     def test_signin_reads_the_url_from_the_window(self):

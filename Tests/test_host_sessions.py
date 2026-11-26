@@ -474,6 +474,49 @@ class SessionsTests(unittest.TestCase):
         self.sessions.resume(sid)  # closed there: Resume brings it back
         self.assertEqual(len(self.launches(sid, 2)), 2)
 
+    def test_a_resumed_chat_is_sent_a_prompt_only_once_remote_control_is_on_and_no_dialog_is_up(self):
+        host_fakes.set_mode(self.cfg, rc_active_after=1.0, resume_dialog=True)
+        self.remote_chat("moved", state="parked")
+        self.sessions.resume("moved")
+        self.sessions.queue_prompt("moved", "p-continue", CONTINUE)
+        self.wait_state("moved", "idle")  # Claude Code runs SessionStart whether or not a dialog is up
+        for _ in range(30):  # 1.5 seconds: Remote Control comes on after one, but the dialog stays
+            self.pump()
+            time.sleep(0.05)
+        self.assertIn("/remote-control is active", self.tmux.capture("moved"))
+        self.assertIn("Resume this conversation?", self.tmux.capture("moved", lines=0))
+        self.assertEqual(self.db.get("prompts", "p-continue")["status"], "queued")  # Enter would answer it
+        self.tmux.send_keys("moved", "Enter")  # Charles answers it, in python3 -m Host attach
+        self.wait_prompt("p-continue", "delivered")
+        self.assertEqual(self.prompts_to("moved"), [CONTINUE])
+
+    def test_a_chat_window_without_remote_control_is_stopped_with_a_reason(self):
+        self.sessions.rc_wait = 1.0
+        host_fakes.set_mode(self.cfg, rc_inactive=True)
+        self.remote_chat("unseen", state="parked")
+        self.sessions.resume("unseen")
+        self.sessions.queue_prompt("unseen", "p-continue", CONTINUE)
+        self.wait_state("unseen", "idle")
+        self.assertEqual(self.sessions.watch_remote(), [])  # it has a moment to come on
+        for _ in range(10):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual(self.db.get("prompts", "p-continue")["status"], "queued")  # nothing goes to a chat no app sees
+        time.sleep(1.0)
+        with self.assertLogs("relay.host", "WARNING"):
+            self.assertEqual(self.sessions.watch_remote(), ["unseen"])
+        self.assertEqual((self.state("unseen"), self.tmux.window("unseen")), ("stopped", None))
+        (notice,) = self.host_notices()
+        self.assertTrue(notice.startswith("Remote Control didn't start for gleam, so Relay stopped it there."))
+        self.assertIn("Remote Control not started here", notice)  # what Claude Code said
+        self.assertEqual(self.prompts_to("unseen"), [])
+        # With Remote Control on, Resume brings it back, and the window is watched no more.
+        host_fakes.set_mode(self.cfg)
+        self.sessions.resume("unseen")
+        self.wait_prompt("p-continue", "delivered")
+        self.assertEqual(self.sessions.watch_remote(), [])
+        self.assertIsNone(self.db.get("sessions", "unseen")["rc_pending"])
+
     def test_revive_brings_back_only_chats_from_the_last_day(self):   # Review Focus 5
         pids = {sid: self.window_chat(sid) for sid in ("fresh", "aged", "kept", "ended")}
         for sid, hours in (("fresh", 2), ("aged", 30), ("kept", 2)):

@@ -2,8 +2,9 @@
 
 At start it writes the overlay, starts the tmux server, catches up on the spool, finishes any journaled transfer,
 brings back the Remote Control chat windows whose programs ended while it was down, and parks or stops the sessions
-whose programs are gone. Then it loops every 0.25 s: ingest, deliver, and every few seconds the reaper, the plans'
-statuses, the Remote Control servers and the chats of each server that ended unseen (revive_served),
+whose programs are gone. Then it loops every 0.25 s: ingest, deliver, and every few seconds the reaper, the chat
+windows whose Remote Control hasn't come on yet, the plans' statuses, the Remote Control servers and the chats of
+each server that ended unseen (revive_served),
 every minute the Claude home for conversations Relay didn't start (Host.imports), and every ten minutes the plans'
 sign-ins and the chat windows idle for three days, and on a thread of its own each plan's /usage every half hour. The API serves on its own thread.
 tmux owns the sessions and the Remote Control servers, so restarting or upgrading the daemon never stops one.
@@ -128,6 +129,7 @@ class HostApp:
         if now - self._last["reap"] >= REAP_SECONDS:
             self._last["reap"] = now
             self.sessions.reap()
+            self.sessions.watch_remote()
         if now - self._last["check"] >= CHECK_SECONDS:
             self._last["check"] = now
             self.plans.check_statuses()
