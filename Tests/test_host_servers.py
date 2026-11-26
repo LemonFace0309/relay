@@ -161,6 +161,34 @@ class ServersTests(unittest.TestCase):
         again.check()
         self.assertEqual(again.states()[0]["state"], "starting")
 
+    def refusing(self, name):
+        """Whether the server's screen says, as Claude Code 2.1.330 does, that it starts no chat: its settings file
+        changed after it started, and it keeps the file's hash from its start."""
+        return "has changed since Remote Control started" in self.tmux.capture(self.window(name), lines=0, join=True)
+
+    def test_a_server_held_to_a_settings_file_that_changed_is_named_once(self):
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        self.assertEqual(self.servers.refused(), [])
+        self.cfg.rc_settings.write_bytes(self.cfg.rc_settings.read_bytes() + b"\n")  # a chat in bypass edits it
+        host_fakes.wait_until(lambda: self.refusing("pathlete"))
+        with self.assertLogs("relay.host", "WARNING") as logged:
+            self.servers.check()
+        self.assertIn("pathlete", logged.output[0])
+        self.assertEqual(self.servers.refused(), ["pathlete"])
+        self.servers.check()
+        self.assertEqual(self.servers.refused(), [])  # once for each start of its server
+
+    def test_a_refusal_that_scrolled_away_is_never_read_again(self):
+        host_fakes.set_mode(self.cfg, rc_drops_after=3.0)  # a hundred lines follow the refusal
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        self.cfg.rc_settings.write_bytes(self.cfg.rc_settings.read_bytes() + b"\n")
+        host_fakes.wait_until(lambda: "Reconnecting" in self.tmux.capture(self.window("pathlete"), lines=0))
+        self.assertIn("has changed since Remote Control started", self.tmux.capture(self.window("pathlete")))
+        self.servers.check()
+        self.assertEqual(self.servers.refused(), [])
+
     def test_a_server_that_keeps_exiting_waits_longer_each_time(self):
         self.servers.start_all("a")
         for delay in RESTART_BACKOFF[:2]:

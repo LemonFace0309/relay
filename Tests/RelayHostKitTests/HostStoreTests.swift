@@ -173,6 +173,19 @@ private func offlineStore(outbox: URL? = nil) -> (HostStore, MockTransport) {
     #expect(store.move?.target == "b")
 }
 
+@Test @MainActor func aSettingsChangeStartingTheFoldersAgainIsNotAMove() {
+    let (store, _) = offlineStore()
+    store.load(state())
+    store.apply(event(43, "transfer", #"{"id": "t1", "target": "a", "phase": "started", "reason": "settings", "relaunch": true}"#, session: nil))
+    #expect(store.transfer?.isRelaunch == true)
+    #expect(store.transfer?.isUpdate == false)
+    #expect(store.move == nil)
+
+    store.apply(event(44, "transfer", #"{"id": "t1", "target": "a", "phase": "done", "reason": "settings", "relaunch": true}"#, session: nil))
+    store.apply(event(45, "transfer", #"{"id": "t2", "target": "b", "phase": "started", "reason": "button", "relaunch": false}"#, session: nil))
+    #expect(store.move?.target == "b")
+}
+
 @Test @MainActor func aTransferThatFailsLeavesTheHostsNoticeToSayWhatHappened() {
     let notices = [("t1", "b", "button", "Moved to Plan B · 1 session couldn't move: no transcript"),
                    ("t2", "a", "update", "Restarted Claude Code on Plan A · 1 session couldn't restart: no transcript")]

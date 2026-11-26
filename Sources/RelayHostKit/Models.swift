@@ -498,13 +498,17 @@ public struct TransferProgress: Codable, Hashable, Sendable {
     public var id: String
     public var target: String
     public var phase: TransferPhase
-    /// `button`, `limit`, or `update` for a Claude Code update starting everything again on the current plan.
+    /// `button` for a move, or why everything starts again on the current plan: `update` for a Claude Code update,
+    /// `settings` for a change to Relay's settings for Remote Control.
     public var reason: String?
-    public init(id: String, target: String, phase: TransferPhase, reason: String?) {
+    /// Everything starting again on the current plan, where nothing moves. Nil from a host that doesn't say.
+    public var relaunch: Bool?
+    public init(id: String, target: String, phase: TransferPhase, reason: String?, relaunch: Bool? = nil) {
         self.id = id
         self.target = target
         self.phase = phase
         self.reason = reason
+        self.relaunch = relaunch
     }
 }
 

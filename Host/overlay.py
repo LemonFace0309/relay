@@ -3,9 +3,11 @@ line, and no automatic continue at the usage limit, so Relay alone reacts to a l
 ~/.claude/settings.json is never touched."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import shlex
+import tempfile
 
 from Host.config import HostConfig
 from storage import atomic_json  # Engine/storage.py
@@ -53,7 +55,35 @@ def rc_settings(cfg: HostConfig) -> dict:
             "skipDangerousModePermissionPrompt": True, "autoContinueAtUsageLimit": False}
 
 
-def write_rc_settings(cfg: HostConfig) -> Path:
-    atomic_json(cfg.rc_settings, rc_settings(cfg))
-    os.chmod(cfg.rc_settings, 0o644)
-    return cfg.rc_settings
+def _rc_bytes(cfg: HostConfig) -> bytes:
+    return json.dumps(rc_settings(cfg), ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+
+
+def rc_settings_current(cfg: HostConfig) -> bool:
+    """Whether rc-settings.json holds, byte for byte, what Relay writes there."""
+    try:
+        return cfg.rc_settings.read_bytes() == _rc_bytes(cfg)
+    except OSError:
+        return False
+
+
+def write_rc_settings(cfg: HostConfig) -> bool:
+    """Write rc-settings.json, only when what it holds changes. Claude Code 2.1.330's server keeps the file's hash from
+    its start and starts no chat once the content differs, so a server runs on a file that never changes under it:
+    a change is written while no server runs (Transfer.finish, HostApp.keep_settings). True when it was written."""
+    if rc_settings_current(cfg):
+        return False
+    data, path = _rc_bytes(cfg), cfg.rc_settings
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix="." + path.name, dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    return True

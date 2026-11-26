@@ -58,18 +58,23 @@ extension Plan {
 extension TransferProgress {
     /// A Claude Code update starting everything again on the current plan: nothing moves.
     public var isUpdate: Bool { reason == "update" }
+
+    /// Everything starting again on the current plan, for a Claude Code update or a settings change: nothing moves.
+    /// A host from before `relaunch` says so only for an update.
+    public var isRelaunch: Bool { relaunch ?? isUpdate }
 }
 
 extension HostStore {
-    /// The move under way: a transfer that isn't an update's restart.
+    /// The move under way: a transfer that isn't everything starting again where it is.
     public var move: TransferProgress? {
-        transfer.flatMap { $0.isUpdate ? nil : $0 }
+        transfer.flatMap { $0.isRelaunch ? nil : $0 }
     }
 
     /// Why a move, or a change to the folders, has to wait. Nil when it can go ahead.
     public var waitReason: String? {
         if connection != .live { return "Not connected to the mini." }
         if transfer?.isUpdate == true { return "Claude Code is starting everything again for its update." }
+        if transfer?.isRelaunch == true { return "Relay is starting the folders again for a settings change." }
         if transfer != nil { return "A move is under way." }
         return nil
     }

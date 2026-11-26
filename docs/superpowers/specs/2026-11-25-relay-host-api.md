@@ -71,8 +71,8 @@ Relay Host (`Host/api.py`) serves this API and Relay for Mac (`Sources/RelayHost
 | `folder.state` | `{"folder": Folder}`, the folder as it is now, whenever its server's state, link or detail changes |
 | `plan.usage` | `{"plan": "a", "usage": {…as in Plan…}}` |
 | `plan.status` | `{"plan": Plan}` |
-| `transfer` | `{"id": "…", "target": "b", "phase": "started", "reason": "button"}`; `phase` is `started`, `done` or `failed`. `reason` is `button` for a move, or `update` when everything restarts on the current plan (the `target`) so that a new Claude Code release takes over |
-| `notice` | `{"text": "Moved to Plan B · A resets 3:40 PM", "level": "info"}`, or "Restarted Claude Code on Plan A" after a restart for an update; `level` is `info` or `warn` |
+| `transfer` | `{"id": "…", "target": "b", "phase": "started", "reason": "button", "relaunch": false}`; `phase` is `started`, `done` or `failed`. `reason` is `button` for a move. `relaunch` is `true` when nothing moves and everything restarts on the current plan (the `target`): `reason` is then `update`, so that a new Claude Code release takes over, or `settings`, so that a changed `rc-settings.json` does (each server keeps the file's hash from its start and starts no chat once it differs) |
+| `notice` | `{"text": "Moved to Plan B · A resets 3:40 PM", "level": "info"}`, or "Restarted Claude Code on Plan A" after a restart for an update ("… for a settings change" after one for `rc-settings.json`); `level` is `info` or `warn` |
 
 The `summary` in `tool.started` comes from the tool's input:
 - `Bash`: `command`, first line, at most 120 characters.

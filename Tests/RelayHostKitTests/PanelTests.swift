@@ -130,8 +130,13 @@ private func folder(_ state: String, url: String? = nil, detail: String? = nil) 
     #expect(store.waitReason == "Claude Code is starting everything again for its update.")
     store.apply(Event(seq: 3, t: 1_764_020_000, session: nil,
                       data: .transfer(TransferProgress(id: "t1", target: "a", phase: .done, reason: "update"))))
-    store.apply(Event(seq: 4, t: 1_764_020_000, session: nil,
-                      data: .transfer(TransferProgress(id: "t2", target: "b", phase: .started, reason: "button"))))
+    let settings = TransferProgress(id: "t2", target: "a", phase: .started, reason: "settings", relaunch: true)
+    store.apply(Event(seq: 4, t: 1_764_020_000, session: nil, data: .transfer(settings)))
+    #expect(store.waitReason == "Relay is starting the folders again for a settings change.")
+    store.apply(Event(seq: 5, t: 1_764_020_000, session: nil,
+                      data: .transfer(TransferProgress(id: "t2", target: "a", phase: .done, reason: "settings", relaunch: true))))
+    store.apply(Event(seq: 6, t: 1_764_020_000, session: nil,
+                      data: .transfer(TransferProgress(id: "t3", target: "b", phase: .started, reason: "button"))))
     #expect(store.waitReason == "A move is under way.")
 }
 

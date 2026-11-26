@@ -1,10 +1,11 @@
 """The Relay Host daemon: one process, run by the LaunchAgent in the mini's GUI session.
 
 At start it writes the overlay, starts the tmux server, catches up on the spool, finishes any journaled transfer,
-brings back the Remote Control chat windows whose programs ended while it was down, and parks or stops the sessions
-whose programs are gone. Then it loops every 0.25 s: ingest, deliver, and every few seconds the reaper, the chat
-windows whose Remote Control hasn't come on yet, the plans' statuses, the Remote Control servers and the chats of
-each server that ended unseen (revive_served),
+brings rc-settings.json up to date (keep_settings), brings back the Remote Control chat windows whose programs ended
+while it was down, and parks or stops the sessions whose programs are gone. Then it loops every 0.25 s: ingest,
+deliver, and every few seconds the reaper, the chat windows whose Remote Control hasn't come on yet, the plans'
+statuses, the Remote Control servers (each folder starts again if one refuses chats over a changed settings file)
+and the chats of each server that ended unseen (revive_served),
 every minute the Claude home for conversations Relay didn't start (Host.imports), and every ten minutes the plans'
 sign-ins and the chat windows idle for three days, and on a thread of its own each plan's /usage every half hour. The API serves on its own thread.
 tmux owns the sessions and the Remote Control servers, so restarting or upgrading the daemon never stops one.
@@ -30,7 +31,7 @@ from Host.db import HostDB
 from Host.folders import Folders
 from Host.imports import Importer
 from Host.ingest import Ingest
-from Host.overlay import write_overlay, write_rc_settings
+from Host.overlay import rc_settings_current, write_overlay, write_rc_settings
 from Host.plans import Plans, expires_at, mask_email, signed_in
 from Host.servers import Servers
 from Host.sessions import REVIVE_GRACE, REVIVE_UNSERVED, Sessions, exclusive
@@ -83,11 +84,11 @@ class HostApp:
 
     def startup(self) -> None:
         write_overlay(self.cfg)
-        write_rc_settings(self.cfg)
         self.tmux.ensure_server()
         self.folders.seed()
         self.db.set_setting("claude_version", claude_version(self.cfg))
         self.ingest.poll()        # what the hooks spooled while the host was down
+        self.keep_settings()      # before a server starts on rc-settings.json
         self.serve_folders()      # after finishing a transfer a dead host left half done
         self.sessions.revive()    # the chat windows whose programs ended while the host was down
         self.sessions.reap()      # after a restart: idle sessions parked, mid-turn ones stopped
@@ -107,6 +108,26 @@ class HostApp:
             if plan and self.servers.plan_id != plan:
                 self.servers.start_all(plan)
             self.servers.check()
+            refused = self.servers.refused()
+            if refused:  # its settings file changed under it, as a chat in bypass mode can do: no chat starts there
+                log.warning("the servers for %s start no chats, so Relay starts the folders again with its own "
+                            "rc-settings.json", ", ".join(refused))
+                self.transfer.relaunch(reason="settings")
+
+    def keep_settings(self) -> None:
+        """rc-settings.json as this Relay writes it. A server keeps the file's hash from its start and starts no chat
+        once the content differs, so the file changes only while no server runs: written as it is when none does,
+        else through a relaunch, which writes it once every server and chat has stopped and starts them all again,
+        their chats carried. A journal a dead host left is finished first, and finishing it writes the file."""
+        with exclusive(self.cfg):
+            self.transfer.recover()
+            if rc_settings_current(self.cfg):
+                return
+            if self.plans.current() is not None and self.servers.running():
+                log.info("rc-settings.json changed, so Relay starts the folders again with it")
+                self.transfer.relaunch(reason="settings")
+            else:
+                write_rc_settings(self.cfg)
 
     def revive_served(self) -> list:
         """The chats of each folder whose server ended with them still live, unseen: after a reboot, a crash, or a

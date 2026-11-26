@@ -22,13 +22,15 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   SIGTERM too, and {"mark_on_resume": true} has a resumed one note a cut tool call first); {"drop_prompts": true} saves
   each prompt to the transcript but sends no hook for it, {"lose_prompts": true} keeps no trace of it at all, and
   {"ignore_term": true} ignores SIGTERM.
-- `remote-control` is a Remote Control server for the folder it runs in: it logs rc-start, asks to enable Remote Control
-  until <plan>/rc-enabled exists, then logs rc-server, prints the Ready screen (the Connected one with
-  {"rc_connected": true}, only after a wait with {"rc_ready_after": seconds}, and scrolled away by a Reconnecting
-  line {"rc_drops_after": seconds} later) and waits for SIGTERM or SIGINT, then exits ({"rc_stop_after": seconds}
-  later). A
-  folder named in fake-mode.json's {"rc_served_by_app": [...]} is refused with exit status 69, as is one in
-  {"rc_served_by_terminal": [...]} with the terminal's message.
+- `remote-control` is a Remote Control server for the folder it runs in: it logs rc-start with the hash of its
+  --settings file, asks to enable Remote Control until <plan>/rc-enabled exists, then logs rc-server, prints the Ready
+  screen (the Connected one with {"rc_connected": true}, only after a wait with {"rc_ready_after": seconds}, and
+  scrolled away by a Reconnecting line {"rc_drops_after": seconds} later) and waits for SIGTERM or SIGINT, then exits
+  ({"rc_stop_after": seconds} later). As Claude Code 2.1.330 does, it keeps the settings file's hash from its start:
+  once the content differs, the next chat asked for from Claude's apps is refused, which the fake says on its screen
+  at once ("Session failed: … has changed since Remote Control started …"). A folder named in fake-mode.json's
+  {"rc_served_by_app": [...]} is refused with exit status 69, as is one in {"rc_served_by_terminal": [...]} with the
+  terminal's message.
 """
 from __future__ import annotations
 
@@ -103,7 +105,18 @@ if args[:2] == ["auth", "login"]:
     sys.exit(0)
 
 if args[:1] == ["remote-control"]:
-    log("rc-start")
+    import hashlib
+    settings_file = args[args.index("--settings") + 1] if "--settings" in args else None
+
+    def settings_hash():
+        try:
+            with open(settings_file, "rb") as f:
+                return hashlib.sha256(f.read()).hexdigest()
+        except (OSError, TypeError):
+            return None
+
+    bound = settings_hash()  # what its chats are held to
+    log("rc-start", settings=bound)
     folder = os.path.basename(os.getcwd())
 
     def stop(*_):
@@ -140,11 +153,16 @@ if args[:1] == ["remote-control"]:
         print("Capacity: 0/32", flush=True)
         print("Continue coding in the Claude mobile app or https://claude.ai/code?environment=env_fake" + folder,
               flush=True)
-    if mode().get("rc_drops_after") is not None:  # its network goes: the Ready block scrolls away
-        time.sleep(mode()["rc_drops_after"])
-        print("\n" * 100 + "Reconnecting \u00b7 retrying in 5s", flush=True)
+    drops, ready, refused = mode().get("rc_drops_after"), time.time(), False
     while True:
-        time.sleep(1)
+        time.sleep(0.2)
+        if drops is not None and time.time() - ready >= drops:  # its network goes: the Ready block scrolls away
+            print("\n" * 100 + "Reconnecting \u00b7 retrying in 5s", flush=True)
+            drops = None
+        if not refused and settings_hash() != bound:  # a chat asked for from Claude's apps doesn't start
+            print("Session failed: Error: The settings file " + str(settings_file) + " has changed since Remote "
+                  "Control started, so this session did not start.", flush=True)
+            refused = True
 
 if "--settings" not in args:  # a plain interactive claude, which answers `/usage` with the real panel
     import tty

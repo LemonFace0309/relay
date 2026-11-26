@@ -5,7 +5,8 @@ transfer, and each step is written to it before it happens:
 1. the journal: the target, and each session's ID, state and plan, and whether it's a Remote Control chat;
 2. the Remote Control servers stop, and the chats they started with them; then every other program is stopped, and
    each is confirmed gone by pid and start time;
-3. the current plan becomes the target, and the servers start under it;
+3. rc-settings.json is brought up to date, now that no server holds it, the current plan becomes the target, and the
+   servers start under it;
 4. each session's program starts again with `claude --resume` in its own window, under the target. A Remote Control
    chat comes back with Remote Control, only when it had a prompt or a reply in the last day, and only once no other
    program has its conversation open: a moment is given for one finishing, then it's left where it is;
@@ -14,8 +15,8 @@ transfer, and each step is written to it before it happens:
    began stopping its program, kept in the journal: a mark from that stop, or from the program after it, isn't his;
 6. session.moved for each session, then one notice.
 
-A relaunch runs the same journal with the current plan as the target, so that a new Claude Code release takes over:
-everything stops and starts again where it is, and nothing switches.
+A relaunch runs the same journal with the current plan as the target, so that a new Claude Code release, or a change
+to rc-settings.json, takes over: everything stops and starts again where it is, and nothing switches.
 
 A journal left unfinished, by a host that died or a command cut short, is finished by the daemon's next check of
 its servers (recover). A session is never started again while its old program might be running, so one
@@ -32,6 +33,7 @@ from Host import HostError
 from Host.config import HostConfig
 from Host.db import HostDB, LIVE_STATES, rest_state, set_state, update_session
 from Host.ingest import exhausted, number
+from Host.overlay import write_rc_settings
 from Host.plans import Plans
 from Host.servers import Servers
 from Host.sessions import CONTINUE, Sessions, exclusive, turn_stopped
@@ -147,7 +149,7 @@ class Transfer:
                                              "data": {"from": source, "relaunch": relaunch, "reason": reason,
                                                       "sessions": entries}})
                 self.db.add_event(None, "transfer", {"id": tid, "target": target, "phase": "started",
-                                                     "reason": reason})
+                                                     "reason": reason, "relaunch": relaunch})
         log.info("transfer %s: %s %s, %d sessions", tid, "relaunch on" if relaunch else "to", target, len(entries))
         return {"id": tid, "target": target, "phase": "started"}
 
@@ -156,7 +158,8 @@ class Transfer:
 
     def relaunch(self, reason: str = "update") -> dict:
         """Stop the servers and every chat, and start them again on the current plan: the journal of a move, with no
-        switch. For a new Claude Code release, which the programs only run once they start again."""
+        switch. For a new Claude Code release ("update"), or a change to rc-settings.json ("settings"), which the
+        programs only take up once they start again."""
         current = self.plans.current()
         if current is None:
             raise HostError("Add a plan first: python3 -m Host plans add <id> <label>.", 409)
@@ -222,6 +225,7 @@ class Transfer:
                 self._save(tid, data)
 
             self._save(tid, data, "switching")
+            write_rc_settings(self.cfg)  # a server keeps the file's hash from its start: it changes while none runs
             self.plans.set_current(target)
             if self.servers is not None:
                 self.servers.start_all(target)  # a server already running under the target is kept
@@ -284,15 +288,15 @@ class Transfer:
             failed = [e["id"] for e in entries if e.get("failed")]
             relaunch = bool(data.get("relaunch"))
             if not data.get("announced"):
-                self.db.add_event(None, "notice", {"text": self._notice(source, target, entries, relaunch),
-                                                   "level": "warn" if failed else "info"})
+                text = self._notice(source, target, entries, relaunch, data.get("reason"))
+                self.db.add_event(None, "notice", {"text": text, "level": "warn" if failed else "info"})
                 data["announced"] = True
             phase = "failed" if failed else "done"
             if failed and not relaunch:  # a move was cut short by the plan it went to
                 self.plans.cool(target)
             self._save(tid, data, phase, finished=True)
             self.db.add_event(None, "transfer", {"id": tid, "target": target, "phase": phase,
-                                                 "reason": data.get("reason", "button")})
+                                                 "reason": data.get("reason", "button"), "relaunch": relaunch})
             log.info("transfer %s: %s, %d failed", tid, phase, len(failed))
             return self._result(tid, target, phase, data)
 
@@ -309,9 +313,12 @@ class Transfer:
         resets = [w["resetsAt"] for w in exhausted((row or {}).get("usage"), time.time()) if number(w.get("resetsAt"))]
         return max(resets) if resets else None
 
-    def _notice(self, source: Optional[str], target: str, entries: list, relaunch: bool = False) -> str:
+    def _notice(self, source: Optional[str], target: str, entries: list, relaunch: bool = False,
+                reason: Optional[str] = None) -> str:
         if relaunch:
             text, verb = f"Restarted Claude Code on {self._label(target)}", "restart"
+            if reason == "settings":
+                text += " for a settings change"
         else:
             text, verb = f"Moved to {self._label(target)}", "move"
             reset = self._reset(source)

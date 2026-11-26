@@ -21,8 +21,23 @@ class OverlayTests(unittest.TestCase):
         self.assertEqual(data["statusLine"], overlay.overlay(self.cfg)["statusLine"])
         self.assertIs(data["skipDangerousModePermissionPrompt"], True)
         self.assertIs(data["autoContinueAtUsageLimit"], False)
-        path = overlay.write_rc_settings(self.cfg)
-        self.assertEqual((path, json.loads(path.read_text())), (self.cfg.rc_settings, data))
+        overlay.write_rc_settings(self.cfg)
+        self.assertEqual(json.loads(self.cfg.rc_settings.read_text()), data)
+        self.assertEqual(self.cfg.rc_settings.stat().st_mode & 0o777, 0o644)
+
+    def test_remote_control_settings_are_written_only_when_what_they_hold_changes(self):
+        # A server keeps the file's hash from its start: a file written again, even the same, must not change it.
+        path = self.cfg.rc_settings
+        self.assertFalse(overlay.rc_settings_current(self.cfg))
+        self.assertTrue(overlay.write_rc_settings(self.cfg))
+        written, kept = path.read_bytes(), path.stat()
+        self.assertTrue(overlay.rc_settings_current(self.cfg))
+        self.assertFalse(overlay.write_rc_settings(self.cfg))
+        self.assertEqual((path.stat().st_ino, path.stat().st_mtime_ns), (kept.st_ino, kept.st_mtime_ns))
+        path.write_bytes(written + b"\n")  # a chat in bypass mode edits it
+        self.assertFalse(overlay.rc_settings_current(self.cfg))
+        self.assertTrue(overlay.write_rc_settings(self.cfg))
+        self.assertEqual(path.read_bytes(), written)
         self.assertEqual(path.stat().st_mode & 0o777, 0o644)
 
     def test_remote_control_paths(self):

@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -683,6 +684,66 @@ class DaemonMoveTests(unittest.TestCase):
             thread.join()
         self.check()
         self.assertIn("rc-relay", self.daemon.tmux.windows())
+
+    def settings_hash(self):
+        return hashlib.sha256(self.cfg.rc_settings.read_bytes()).hexdigest()
+
+    def carried_on(self, app, sid):
+        """The chat came back in a window of its own under plan a, and its cut-off turn carried on there."""
+        prompts = lambda: [c["text"] for c in host_fakes.calls(self.cfg, "prompt") if c["env"]["RELAY_SESSION"] == sid]
+        host_fakes.wait_until(lambda: (self.check(app), prompts() == [CONTINUE])[1], timeout=20,
+                              message="the cut-off turn never carried on")
+        (launch,) = self.launches(sid, 1)
+        self.assertEqual((launch["argv"][:3], launch["env"]["CLAUDE_CONFIG_DIR"]),
+                         (["--resume", sid, "--remote-control"], str(self.cfg.plan_dir("a"))))
+
+    def relaunched_for_settings(self, app):
+        (journal,) = app.db.rows("transfers")
+        self.assertEqual((journal["phase"], journal["data"]["reason"], journal["data"]["relaunch"]),
+                         ("done", "settings", True))
+        events = [e["data"] for e in app.db.events_after(0, 100000) if e["type"] == "transfer"]
+        self.assertEqual([(e["phase"], e["reason"], e["relaunch"]) for e in events],
+                         [("started", "settings", True), ("done", "settings", True)])
+        notice = [e["data"] for e in app.db.events_after(0, 100000) if e["type"] == "notice" and not e["session"]]
+        self.assertEqual(notice[-1], {"text": "Restarted Claude Code on Plan A for a settings change", "level": "info"})
+
+    def test_a_host_whose_remote_control_settings_changed_starts_the_folders_again(self):
+        # A deploy changes what rc-settings.json holds. Each running server keeps the file's hash from its start and
+        # would start no more chats, so the folders start again with the new file, and their chats carry on.
+        spool_chat(self.cfg, "busy", self.folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Ship it"}))
+        self.daemon.ingest.poll()
+        before = self.settings_hash()
+        deploy = mock.patch.object(overlay, "QUICK_TIMEOUT", overlay.QUICK_TIMEOUT + 1)
+        with deploy:
+            restarted = HostApp(self.cfg)
+            restarted.startup()
+        after = self.settings_hash()
+        self.assertNotEqual(after, before)
+        self.assertEqual(len(host_fakes.calls(self.cfg, "rc-stop")), 1)
+        self.assertEqual([c["settings"] for c in host_fakes.calls(self.cfg, "rc-start")], [before, after])
+        with deploy:
+            self.assertTrue(overlay.rc_settings_current(self.cfg))
+        self.carried_on(restarted, "busy")
+        self.relaunched_for_settings(restarted)
+
+    def test_a_settings_file_a_chat_changed_is_put_back_and_the_folders_start_again(self):
+        spool_chat(self.cfg, "busy", self.folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Ship it"}))
+        self.daemon.ingest.poll()
+        written = self.cfg.rc_settings.read_bytes()
+        self.cfg.rc_settings.write_bytes(written + b"\n")  # a chat in bypass mode edits it
+        window = self.daemon.servers.window("relay")
+        host_fakes.wait_until(lambda: "has changed since Remote Control started"
+                              in self.daemon.tmux.capture(window, lines=0, join=True))
+        with self.assertLogs("relay.host", "WARNING"):
+            self.check()  # the next chat Charles starts in the folder would fail: the folder starts again
+            self.assertEqual(self.starts(), [str(self.cfg.plan_dir("a"))] * 2)
+        self.assertEqual(self.cfg.rc_settings.read_bytes(), written)
+        self.assertEqual(host_fakes.calls(self.cfg, "rc-start")[-1]["settings"], self.settings_hash())
+        self.carried_on(self.daemon, "busy")
+        self.relaunched_for_settings(self.daemon)
+        for _ in range(3):  # the server started again is held to the file as it is now, and refuses nothing
+            self.check()
+        self.assertEqual(len(host_fakes.calls(self.cfg, "rc-start")), 2)
 
     def test_a_mini_restart_brings_back_the_chats_from_the_last_day(self):   # Review Focus 5
         pids = self.chats()
