@@ -57,12 +57,43 @@ class ReleasesTests(unittest.TestCase):
         self.assertEqual(os.stat(path).st_mode & 0o777, 0o755)
         self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["2.1.332"])
 
-        for tampered in (b"#!/bin/sh\necho 9.9.9\n", PAYLOAD + b"x"):
+        same_length = b"#!/bin/sh\necho 9.9.999\n"
+        self.assertEqual(len(same_length), len(PAYLOAD))
+        for tampered in (same_length, b"#!/bin/sh\necho 9.9.9\n", PAYLOAD + b"x"):
             other = self.root / "other"
             with self.assertRaises(HostError) as caught:
                 releases.download("2.1.332", other, fake_fetch(served=tampered), fake_run("2.1.332\n"))
             self.assertEqual(str(caught.exception), "The download didn't match Claude's checksum.")
-            self.assertEqual(list(other.rglob("*")), [])
+            self.assertFalse(other.exists())
+
+    def test_a_mismatch_leaves_an_existing_version_folder_as_it_was(self):
+        folder = self.root / "2.1.332"
+        folder.mkdir(parents=True)
+        (folder / "claude").write_bytes(b"the good copy")
+        with self.assertRaises(HostError):
+            releases.download("2.1.332", self.root, fake_fetch(served=b"#!/bin/sh\necho 9.9.999\n"), fake_run("2.1.332\n"))
+        self.assertEqual([p.name for p in folder.iterdir()], ["claude"])
+        self.assertEqual((folder / "claude").read_bytes(), b"the good copy")
+
+    def test_a_fetch_that_fails_mid_download_leaves_nothing(self):
+        def fetch(url, *a, **k):
+            if url.endswith("/claude"):
+                raise HostError("Couldn't reach Claude's release server.")
+            return fake_fetch()(url)
+
+        with self.assertRaises(HostError) as caught:
+            releases.download("2.1.332", self.root / "claude", fetch, fake_run("2.1.332\n"))
+        self.assertEqual(str(caught.exception), "Couldn't reach Claude's release server.")
+        self.assertFalse((self.root / "claude" / "2.1.332").exists())
+
+    def test_a_binary_that_times_out_is_removed(self):
+        def run(argv, **kwargs):
+            raise subprocess.TimeoutExpired(argv, 30)
+
+        with self.assertRaises(HostError) as caught:
+            releases.download("2.1.332", self.root, fake_fetch(), run)
+        self.assertIn("2.1.332", str(caught.exception))
+        self.assertFalse(self.root.joinpath("2.1.332").exists())
 
     def test_download_checks_the_binary_reports_its_version(self):
         calls = []
@@ -75,7 +106,7 @@ class ReleasesTests(unittest.TestCase):
             releases.download("2.1.332", self.root, fake_fetch(), run)
         self.assertIn("2.1.332", str(caught.exception))
         self.assertEqual(calls, [[str(self.root / "2.1.332" / "claude"), "--version"]])
-        self.assertEqual(list(self.root.rglob("*")), [])
+        self.assertFalse((self.root / "2.1.332").exists())
 
     def test_prune_keeps_only_the_named_versions(self):
         self.assertEqual(releases.prune(self.root, set()), [])
