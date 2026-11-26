@@ -10,8 +10,10 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   {"usage_silent": true} never answers `/usage`.
 - Anything else is a session: it runs the overlay's hooks the way Claude Code does (SessionStart, then
   UserPromptSubmit and Stop for each prompt pasted and submitted), and stays up until it's killed. With
-  --remote-control it first prints Remote Control's active line, as Claude Code does ({"rc_active_after": seconds}
-  later; {"rc_inactive": true} says it didn't start), and with {"resume_dialog": true} a resumed one first shows
+  --remote-control it draws in the alternate screen, which keeps no history, and first records Remote Control's
+  active line in the transcript and prints it, as Claude Code 2.1.330 does ({"rc_active_after": seconds} later, with
+  {"rc_then_lines": n} lines of output after it; {"rc_inactive": true} prints that it didn't start, and
+  {"rc_said": text} records text instead), and with {"resume_dialog": true} a resumed one first shows
   "Resume this conversation?", which takes every key until Enter answers it. fake-mode.json
   beside it changes that: {"hold_turn": true} keeps each turn running until Escape, which marks the transcript
   "[Request interrupted by user]" and sends no hook, as Claude Code does ({"mark_on_term": true} marks it so on
@@ -218,19 +220,37 @@ import tty
 tty.setraw(0)  # before SessionStart: setraw flushes pending input, which would eat a prompt sent after it
 os.write(1, b"\x1b[?2004h")  # bracketed paste, as Claude Code asks for
 started = mode()
-ACTIVE = ("/remote-control is active \u00b7 Continue here, on your phone, or at "
-          "https://claude.ai/code/session_fake\r\n").encode()
+ACTIVE = "/remote-control is active \u00b7 Continue here, on your phone, or at https://claude.ai/code/session_fake"
+
+
+def bridge_status(text):
+    """What 2.1.330 records in the transcript each time a run's Remote Control connects, or doesn't."""
+    with open(transcript, "a") as f:
+        f.write(json.dumps({"type": "system", "subtype": "bridge_status", "content": text, "isMeta": False,
+                            "url": "https://claude.ai/code/session_fake", "timestamp": now_iso()}) + "\n")
+
+
+def remote_control_on():
+    bridge_status(ACTIVE)
+    os.write(1, (ACTIVE + "\r\n").encode())
+    for n in range(started.get("rc_then_lines", 0)):  # output after it, which scrolls it off the screen
+        os.write(1, ("line %%d\r\n" %% (n + 1)).encode())
+
+
 if "--remote-control" in args:
+    os.write(1, b"\x1b[?1049h")  # the alternate screen, as Claude Code's own: it keeps no history
     if started.get("rc_inactive"):
         os.write(1, ("Remote Control not started here \u00b7 another Claude Code on this machine already has Remote "
                      "Control for this conversation\r\n").encode())
+    elif started.get("rc_said"):
+        bridge_status(started["rc_said"])
     elif started.get("rc_active_after"):
         import threading
-        late = threading.Timer(started["rc_active_after"], os.write, (1, ACTIVE))
+        late = threading.Timer(started["rc_active_after"], remote_control_on)
         late.daemon = True
         late.start()
     else:
-        os.write(1, ACTIVE)
+        remote_control_on()
 dialog = resume and bool(started.get("resume_dialog"))
 if dialog:
     os.write(1, "Resume this conversation?\r\n  \u276f 1. Resume\r\n    2. Start a new conversation\r\n".encode())

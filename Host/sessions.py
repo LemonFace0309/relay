@@ -59,7 +59,7 @@ REVIVE_GRACE = 90.0             # how long a server started again has to bring b
 REVIVE_UNSERVED = 300.0         # how long a folder's chats wait for a server that serves before they come back
 HELD = "This conversation is open in another program on the mini. Close it there first."
 RC_WAIT = 60.0  # how long a chat window has to show Remote Control active before it's stopped as unreachable
-REMOTE_ACTIVE = "/remote-control is active"  # what Claude Code 2.1.330 prints once a chat's Remote Control is on
+REMOTE_ACTIVE = "/remote-control is active"  # what Claude Code 2.1.330 says once a chat's Remote Control is on
 # What Claude Code can ask in a resumed window, which takes any key: Relay's Enter would answer it.
 DIALOGS = ("Resume this conversation?", "Enable Remote Control? (y/n)")
 CONTINUE = ("Continue from where the previous turn stopped. Read the saved conversation and existing tool results "
@@ -206,6 +206,22 @@ def _when(line: dict) -> Optional[float]:
         return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp() if isinstance(value, str) else None
     except ValueError:
         return None
+
+
+def remote_said(path: Optional[str], since: float) -> list:
+    """What Claude Code recorded of the chat's Remote Control at or after `since`, oldest first. Claude Code 2.1.330
+    writes a bridge_status line to the transcript each time a run with --remote-control connects ("/remote-control is
+    active · …"), and a resumed transcript keeps the lines of the runs before."""
+    said = []
+    for raw in _tail(path):
+        try:
+            line = json.loads(raw)
+        except ValueError:
+            continue
+        if (isinstance(line, dict) and line.get("type") == "system" and line.get("subtype") == "bridge_status"
+                and isinstance(line.get("content"), str) and (_when(line) or 0) >= since):
+            said.append(line["content"])
+    return said
 
 
 def turn_stopped(path: Optional[str], before: Optional[float] = None) -> bool:
@@ -770,12 +786,21 @@ class Sessions:
         """Whether a chat window can take a prompt: its Remote Control is on, so Charles sees the turn in Claude's
         apps, and its screen shows nothing Claude Code is asking, which a paste and Enter would answer."""
         sid = row["id"]
-        if row.get("rc_pending") is not None:
-            if REMOTE_ACTIVE not in self.tmux.capture(sid, lines=TERMINAL_LINES):
-                return False
-            self.db.upsert("sessions", {"id": sid, "rc_pending": None})
+        if row.get("rc_pending") is not None and not self._remote_on(row):
+            return False
         screen = self.tmux.capture(sid, lines=0)
         return not any(dialog in screen for dialog in DIALOGS)
+
+    def _remote_on(self, row: dict) -> bool:
+        """Whether the chat window's Remote Control has come on since Relay started it, which it then notes (clearing
+        rc_pending). Its line on the screen says so at once, until output scrolls it away: Claude Code draws in an
+        alternate screen that keeps no history. Its transcript says so for good (remote_said)."""
+        sid = row["id"]
+        if REMOTE_ACTIVE not in self.tmux.capture(sid, lines=0) and not any(
+                said.startswith(REMOTE_ACTIVE) for said in remote_said(row.get("transcript"), row["rc_pending"])):
+            return False
+        self.db.upsert("sessions", {"id": sid, "rc_pending": None})
+        return True
 
     def watch_remote(self, now: Optional[float] = None) -> list:
         """Each chat window Relay started that hasn't yet shown Remote Control active. Once it does, it's watched no
@@ -791,14 +816,12 @@ class Sessions:
                 sid = row["id"]
                 if row.get("state") not in LIVE_STATES or not self.tmux.alive(sid):
                     continue  # a program that ended is the reaper's
-                screen = self.tmux.capture(sid, lines=TERMINAL_LINES)
-                if REMOTE_ACTIVE in screen:
-                    self.db.upsert("sessions", {"id": sid, "rc_pending": None})
+                if self._remote_on(row) or now - row["rc_pending"] < self.rc_wait:
                     continue
-                if now - row["rc_pending"] < self.rc_wait:
-                    continue
-                said = next((line.strip() for line in reversed(self.tmux.capture(sid, lines=0).splitlines())
-                             if "Remote Control" in line or "/remote-control" in line), "")  # its status, not the chat
+                # What Claude Code last said of this run's Remote Control: in its transcript, else on its screen.
+                said = (remote_said(row.get("transcript"), row["rc_pending"])[-1:] or [next(
+                    (line.strip() for line in reversed(self.tmux.capture(sid, lines=0).splitlines())
+                     if "Remote Control" in line or "/remote-control" in line), "")])[0]
                 log.warning("Remote Control didn't start for %s within %.0f seconds: %s", sid, self.rc_wait,
                             said or "nothing said")
                 continuing = self.db.rows("prompts", "session = ? AND status IN ('queued', 'sent') AND text = ?",

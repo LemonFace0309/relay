@@ -522,6 +522,34 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(self.sessions.watch_remote(), [])
         self.assertIsNone(self.db.get("sessions", "unseen")["rc_pending"])
 
+    def test_remote_control_is_known_from_the_transcript_once_its_line_has_left_the_screen(self):
+        host_fakes.set_mode(self.cfg, rc_then_lines=80)  # a turn's output, say, before Relay looks
+        self.remote_chat("busy", state="parked")
+        self.sessions.resume("busy")
+        self.wait_state("busy", "idle")
+        host_fakes.wait_until(lambda: "line 80" in self.tmux.capture("busy"))
+        self.assertNotIn("/remote-control is active", self.tmux.capture("busy"))  # a screen that keeps no history
+        launched = self.db.get("sessions", "busy")["rc_pending"]
+        self.assertEqual(self.sessions.watch_remote(now=launched + RC_WAIT + 1), [])  # never stopped while working
+        self.assertIsNone(self.db.get("sessions", "busy")["rc_pending"])
+        self.assertTrue(self.tmux.alive("busy"))
+
+    def test_remote_control_recorded_by_an_earlier_run_doesnt_count(self):
+        self.remote_chat("again", state="parked")
+        transcript = self.db.get("sessions", "again")["transcript"]
+        earlier = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - 3600))
+        with open(transcript, "a") as stream:  # a resumed transcript keeps every run's record
+            stream.write(json.dumps({"type": "system", "subtype": "bridge_status", "timestamp": earlier,
+                                     "content": "/remote-control is active · Continue here"}) + "\n")
+        host_fakes.set_mode(self.cfg, rc_said="Couldn't reconnect to your Remote Control session")
+        self.sessions.resume("again")
+        self.wait_state("again", "idle")
+        launched = self.db.get("sessions", "again")["rc_pending"]
+        with self.assertLogs("relay.host", "WARNING"):
+            self.assertEqual(self.sessions.watch_remote(now=launched + RC_WAIT + 1), ["again"])
+        (notice,) = self.host_notices()
+        self.assertTrue(notice.endswith("Claude Code said: Couldn't reconnect to your Remote Control session"), notice)
+
     def prompt_states(self, prompt_id):
         return [e["data"]["status"] for e in self.db.events_after(0, 10000)
                 if e["type"] == "prompt.status" and e["data"]["id"] == prompt_id]
