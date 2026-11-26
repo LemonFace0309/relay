@@ -5,7 +5,7 @@ brings back the Remote Control chat windows whose programs ended while it was do
 whose programs are gone. Then it loops every 0.25 s: ingest, deliver, and every few seconds the reaper, the plans'
 statuses, the Remote Control servers and the chats of each server started anew that it didn't bring back itself,
 every minute the Claude home for conversations Relay didn't start (Host.imports), and every ten minutes the plans'
-sign-ins and the chat windows idle for three days. The API serves on its own thread.
+sign-ins and the chat windows idle for three days, and on a thread of its own each plan's /usage every half hour. The API serves on its own thread.
 tmux owns the sessions and the Remote Control servers, so restarting or upgrading the daemon never stops one.
 """
 from __future__ import annotations
@@ -35,6 +35,7 @@ from Host.servers import Servers
 from Host.sessions import REVIVE_GRACE, Sessions, exclusive
 from Host.tmux import HostTmux
 from Host.transfer import Transfer
+from Host.usage_probe import UsageProbe
 
 log = logging.getLogger("relay.host")
 
@@ -71,13 +72,15 @@ class HostApp:
         self.servers = Servers(self.db, cfg, self.tmux, self.plans, self.folders)
         self.transfer = Transfer(self.db, cfg, self.sessions, self.plans, servers=self.servers, sync=self.ingest.poll)
         self.importer = Importer(self.db, cfg, self.plans)
+        self.usage = UsageProbe(self.db, cfg, self.tmux, self.plans)
+        self._probing = None
         self.stopping = threading.Event()
         self.api = None
         self.revive_grace = REVIVE_GRACE
         # Since when, and the folders whose server this host had to start anew: their chats wait (revive_restarted).
         self._awaiting = None
         now = time.monotonic()
-        self._last = {"reap": 0.0, "check": 0.0, "refresh": now, "import": now}
+        self._last = {"reap": 0.0, "check": 0.0, "refresh": now, "import": now, "usage": now}
 
     def startup(self) -> None:
         write_overlay(self.cfg)
@@ -149,6 +152,23 @@ class HostApp:
         if now - self._last["import"] >= IMPORT_SECONDS:
             self._last["import"] = now
             self.importer.scan()
+        if now - self._last["usage"] >= CHECK_SECONDS:
+            self._last["usage"] = now
+            self.probe_usage()
+
+    def probe_usage(self) -> None:
+        """Ask the plans whose time has come for /usage on a thread of its own: a panel can take ten seconds to
+        show, and ingest and delivery wait for no one."""
+        if self._probing is not None and self._probing.is_alive():
+            return
+        self._probing = threading.Thread(target=self._probe, name="usage-probe", daemon=True)
+        self._probing.start()
+
+    def _probe(self) -> None:
+        try:
+            self.usage.tick()
+        except Exception:
+            log.exception("usage: a step failed; it runs again next time")
 
     def loop(self) -> None:
         while not self.stopping.is_set():

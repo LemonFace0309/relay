@@ -4,6 +4,8 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
 - `--version` prints 2.1.330.
 - `auth status --json` prints <plan>/fake-auth.json, or signed out.
 - `auth login --claudeai` prints a sign-in link, reads a code, and signs the plan in for "good-code".
+- Without --settings it is a plain interactive claude: it draws "? for shortcuts" and answers a typed `/usage` with
+  Tests/fixtures/usage-2.1.330.txt, and clears the screen on Escape.
 - Anything else is a session: it runs the overlay's hooks the way Claude Code does (SessionStart, then
   UserPromptSubmit and Stop for each prompt pasted and submitted), and stays up until it's killed. With
   --remote-control it first prints Remote Control's active line, as Claude Code does. fake-mode.json
@@ -126,6 +128,34 @@ if args[:1] == ["remote-control"]:
     while True:
         time.sleep(1)
 
+if "--settings" not in args:  # a plain interactive claude, which answers `/usage` with the real panel
+    import tty
+    log("idle")
+    tty.setraw(0)
+    os.write(1, b"? for shortcuts\r\n")
+    draft = b""
+    while True:
+        try:
+            chunk = os.read(0, 65536)
+        except OSError:
+            break
+        if not chunk:
+            break
+        for byte in chunk:
+            if byte in (13, 10):
+                if draft == b"/usage":
+                    log("usage")
+                    text = open(%(usage)r).read().replace("\n", "\r\n")
+                    os.write(1, text.encode())
+                draft = b""
+            elif byte == 27:
+                log("escape")
+                os.write(1, b"\x1b[2J\x1b[H? for shortcuts\r\n")
+                draft = b""
+            else:
+                draft += bytes([byte])
+    sys.exit(0)
+
 # A session.
 settings = json.load(open(args[args.index("--settings") + 1]))
 resume = "--resume" in args
@@ -212,7 +242,7 @@ def write_fake_claude(directory: Path) -> Path:
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "claude"
-    path.write_text(FAKE_CLAUDE % {"here": str(directory)})
+    path.write_text(FAKE_CLAUDE % {"here": str(directory), "usage": str(ROOT / "Tests" / "fixtures" / "usage-2.1.330.txt")})
     path.chmod(0o755)
     return path
 

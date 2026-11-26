@@ -1,0 +1,157 @@
+"""Usage from `/usage`: Remote Control chats probably don't run Relay's status line, so each signed-in plan keeps one
+idle interactive `claude` in its own window (`usage-<plan>`) that is asked for `/usage` every 30 minutes. The panel
+costs no model call. Its numbers are stored the way the status line's are (Host.ingest), with `limitedUntil` kept.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+import logging
+from pathlib import Path
+import re
+import time
+from typing import Optional
+from zoneinfo import ZoneInfo
+
+from Contracts.tmux_session import TmuxError
+from Host import HostError
+from Host.config import HostConfig
+from Host.db import HostDB
+from Host.ingest import _same_usage, number
+from Host.plans import Plans, claude_command
+from Host.tmux import HostTmux
+
+log = logging.getLogger("relay.host")
+
+USAGE_SECONDS = 1800.0
+RETRY_SECONDS = 300.0   # a plan whose panel couldn't be read is asked again sooner
+PANEL_WAIT = 10.0       # the real panel takes several seconds to show its numbers after Enter
+START_WAIT = 20.0       # for a new claude to draw its first screen
+SETTLE = 1.0            # after that screen, for the input to be ready
+TITLES = {"current session": "fiveHour", "current week (all models)": "sevenDay"}
+MONTHS = {name: number_ for number_, name in enumerate(
+    ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
+USED = re.compile(r"(\d+(?:\.\d+)?)\s*%\s*used")
+RESETS = re.compile(r"^Resets\s+(?:(?P<month>[A-Za-z]{3})[a-z]*\s+(?P<day>\d{1,2})\s+at\s+)?"
+                    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<ampm>[ap]m)"
+                    r"(?:\s*\((?P<zone>[^)]+)\))?", re.IGNORECASE)
+
+
+def _reset_time(match, now: float) -> Optional[float]:
+    """When a "Resets …" line says: the next such moment after `now`, in the zone it names (the host's if none)."""
+    try:
+        zone = ZoneInfo(match["zone"].strip()) if match["zone"] else datetime.fromtimestamp(now).astimezone().tzinfo
+        hour = int(match["hour"]) % 12 + (12 if match["ampm"].lower() == "pm" else 0)
+        minute = int(match["minute"] or 0)
+        today = datetime.fromtimestamp(now, zone)
+        if match["month"]:
+            month = MONTHS[match["month"].lower()]
+            day = int(match["day"])
+            found = datetime(today.year, month, day, hour, minute, tzinfo=zone)
+            if found.timestamp() < now:
+                found = datetime(today.year + 1, month, day, hour, minute, tzinfo=zone)
+        else:
+            found = datetime(today.year, today.month, today.day, hour, minute, tzinfo=zone)
+            if found.timestamp() < now:
+                tomorrow = today.date() + timedelta(days=1)
+                found = datetime(tomorrow.year, tomorrow.month, tomorrow.day, hour, minute, tzinfo=zone)
+        return found.timestamp()
+    except (KeyError, ValueError, OSError):
+        return None
+
+
+def parse_usage(screen: str, now: float) -> Optional[dict]:
+    """The usage object from a `/usage` panel, or None when it shows neither window. Only "Current session" (the
+    five-hour window) and "Current week (all models)" count; where a panel appears twice, the last one wins."""
+    found = {}
+    current = None
+    for raw in screen.splitlines():
+        line = raw.strip()
+        if line.lower() in TITLES:
+            current = TITLES[line.lower()]
+            found[current] = {"usedPercentage": None, "resetsAt": None}
+        elif not line:
+            current = None  # a block ends at its blank line, so another block's numbers are never taken for it
+        elif current is None:
+            continue
+        elif (used := USED.search(line)) and found[current]["usedPercentage"] is None:
+            found[current]["usedPercentage"] = float(used.group(1))
+        elif (resets := RESETS.match(line)):
+            found[current]["resetsAt"] = _reset_time(resets, now)
+    windows = {name: window for name, window in found.items() if window["usedPercentage"] is not None}
+    if not windows:
+        return None
+    return {"fiveHour": windows.get("fiveHour"), "sevenDay": windows.get("sevenDay"), "observedAt": now}
+
+
+class UsageProbe:
+    def __init__(self, db: HostDB, cfg: HostConfig, tmux: HostTmux, plans: Plans):
+        self.db = db
+        self.cfg = cfg
+        self.tmux = tmux
+        self.plans = plans
+        self._due = {}  # plan -> when it is next asked
+        self.panel_wait = PANEL_WAIT
+        self.start_wait = START_WAIT
+        self.settle = SETTLE
+
+    def tick(self, now: Optional[float] = None) -> list:
+        """Ask each signed-in plan whose time has come. Returns the plans whose numbers were read."""
+        now = time.time() if now is None else now
+        read = []
+        for row in self.plans.rows():
+            plan_id = row["id"]
+            if self.plans.status(row, now) == "signed_out" or self._due.get(plan_id, 0.0) > now:
+                continue
+            try:
+                usage = self._read(row, now)
+            except (HostError, TmuxError, OSError):
+                log.exception("usage: reading plan %s failed", plan_id)
+                usage = None
+            if usage is None:
+                self._due[plan_id] = now + RETRY_SECONDS
+                continue
+            self._due[plan_id] = now + USAGE_SECONDS
+            self._store(plan_id, usage, now)
+            read.append(plan_id)
+        return read
+
+    def _read(self, row: dict, now: float) -> Optional[dict]:
+        name = f"usage-{row['id']}"
+        plan_dir = Path(row["config"])
+        if not self.tmux.alive(name):
+            self.cfg.check_root.mkdir(parents=True, exist_ok=True)
+            self.plans.trust(plan_dir, self.cfg.check_root)
+            self.tmux.open(name, claude_command(self.cfg, plan_dir, []), self.cfg.check_root)
+            if not self._wait(lambda: self.tmux.capture(name, 50).strip(), self.start_wait):
+                return None
+            time.sleep(self.settle)
+        before = self.tmux.capture(name, 100)
+        self.tmux.send_keys(name, "/usage")
+        self.tmux.send_keys(name, "Enter")
+        try:
+            screen = self._wait(lambda: self._panel(name, before), self.panel_wait)
+        finally:
+            self.tmux.send_keys(name, "Escape")
+        return parse_usage(screen, now) if screen else None
+
+    def _panel(self, name: str, before: str) -> Optional[str]:
+        screen = self.tmux.capture(name, 100)
+        return screen if "% used" in screen and screen != before else None
+
+    @staticmethod
+    def _wait(condition, seconds: float):
+        deadline = time.monotonic() + seconds
+        while True:
+            value = condition()
+            if value or time.monotonic() >= deadline:
+                return value
+            time.sleep(0.2)
+
+    def _store(self, plan_id: str, usage: dict, now: float) -> None:
+        plan = self.db.get("plans", plan_id) or {}
+        old = plan.get("usage") or {}
+        if number(old.get("limitedUntil")) and old["limitedUntil"] > now:
+            usage["limitedUntil"] = old["limitedUntil"]  # a rate_limit failure counts until its time passes
+        self.db.upsert("plans", {"id": plan_id, "usage": usage})
+        if not _same_usage(old, usage):
+            self.db.add_event(None, "plan.usage", {"plan": plan_id, "usage": usage})
