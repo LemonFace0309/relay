@@ -48,7 +48,7 @@ IMPORT_SECONDS = 60.0   # how often the Claude home is checked for conversations
 EXPIRY_WARNING_DAYS = 3.0
 DISK_FLOOR = 5 * 1024 ** 3
 SETTINGS_WAIT = 30 * 60.0  # how long a restart for a refused chat waits for the turns under way to end
-SETTINGS_RETRY = 300.0     # how soon a restart for a refused chat that failed, or left one refusing, is tried again
+SETTINGS_RETRY = 300.0     # how soon a restart for a refused chat that failed is tried again
 TAILSCALE_APP = Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale")
 
 
@@ -119,8 +119,9 @@ class HostApp:
         a chat in bypass mode can change it. Relay's own bytes go back first: a server started on them takes chats
         again. One that refuses with them back started on other bytes, and only starting again cures it: the folders
         start again (a relaunch, their chats carried) once no turn is under way, or after SETTINGS_WAIT whatever
-        runs, and until then each says it takes no new chats. A relaunch that fails, or that leaves one refusing, is
-        tried again SETTINGS_RETRY later."""
+        runs, and until then each says it takes no new chats. A relaunch that fails is tried again SETTINGS_RETRY
+        later. One whose server wouldn't stop can't cure it: that folder says so, and nothing starts every folder
+        again for it until the host next starts (Servers.stuck)."""
         refusing = self.servers.refusing()
         if not refusing:
             self._restart_due = None
@@ -147,11 +148,16 @@ class HostApp:
                         len(busy), SETTINGS_WAIT / 60)
         self._restart_next = now + SETTINGS_RETRY
         try:
-            self.transfer.relaunch(reason="settings")
+            result = self.transfer.relaunch(reason="settings")
         except HostError as error:
             log.warning("the folders couldn't start again for their settings: %s", error)
             return
         self._restart_due = None
+        journal = self.db.get("transfers", result["id"]) or {}
+        stuck = self.servers.stuck((journal.get("data") or {}).get("stuckServers") or [])
+        if stuck:  # starting every folder again can't cure them: no more of that for them until the host starts
+            log.warning("the servers for %s wouldn't stop to take Relay's settings, so Relay leaves them until it "
+                        "next starts", ", ".join(stuck))
 
     def keep_settings(self) -> None:
         """rc-settings.json as this Relay writes it. A server keeps the file's hash from its start and starts no chat

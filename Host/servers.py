@@ -40,6 +40,8 @@ SERVED_BY_TERMINAL = "already served by a terminal"
 # session did not start."
 SETTINGS_CHANGED = "has changed since Remote Control started"
 REFUSING = "Its settings changed, so new chats here fail until Relay starts it again, once no reply is under way."
+STUCK = ("Its server wouldn't stop to take Relay's settings, so new chats here fail. Relay tries again when it next "
+         "starts.")
 URL = re.compile(r"https://claude\.ai/code\?environment=\S+")
 DEAD = re.compile(r"Pane is dead \(status (\d+)")
 
@@ -190,8 +192,8 @@ class Servers:
     def refusing(self) -> list:
         """The folders whose server refused a chat because the settings file changed after it started, and that
         neither started again since nor was settled: such a server starts no chat until the file holds what it
-        started on, or it starts again (HostApp.settle_refusals)."""
-        return sorted(name for name, record in self._records.items() if record["refusing"])
+        started on, or it starts again (HostApp.settle_refusals). Not one that wouldn't stop to (stuck)."""
+        return sorted(name for name, record in self._records.items() if record["refusing"] in ("seen", "restart"))
 
     def written_back(self) -> None:
         """Relay's own bytes are back in the file. A server started on them takes chats again: a refusal on its
@@ -204,13 +206,26 @@ class Servers:
             elif record["relays_bytes"] is not False and record["refusing"] == "seen":
                 record["refusing"] = None
 
+    def stuck(self, names: list) -> list:
+        """These folders' servers wouldn't stop when the folders started again, so they can't take Relay's settings:
+        each says so, and isn't started again for them (HostApp.settle_refusals) until the host next starts. The
+        folders marked."""
+        now, marked = time.time(), []
+        for folder in self.folders.rows():
+            record = self._records.get(folder["name"])
+            if folder["name"] in names and record is not None and record["refusing"]:
+                record["refusing"] = "stuck"
+                self._set(folder, record, "error", "", STUCK, now, None)
+                marked.append(folder["name"])
+        return marked
+
     def restart_pending(self, names: list) -> None:
         """These servers refuse chats with the file as Relay writes it, so only starting again cures them: until
         then each folder says it takes no new chats."""
         now = time.time()
         for folder in self.folders.rows():
             record = self._records.get(folder["name"])
-            if folder["name"] in names and record is not None and record["refusing"]:
+            if folder["name"] in names and record is not None and record["refusing"] in ("seen", "restart"):
                 record["refusing"] = "restart"
                 self._set(folder, record, "starting", "", REFUSING, now, None)
 
@@ -376,7 +391,7 @@ class Servers:
 
     def _look(self, folder: dict, record: dict, now: float, changed: list) -> None:
         window = self.window(folder)
-        if record["state"] == "error" and record["next"] is None:  # waiting on the folder
+        if record["state"] == "error" and record["next"] is None and record["refusing"] != "stuck":  # on the folder
             if Path(folder["path"]).is_dir():
                 self._begin(folder, now, changed)
             return
@@ -414,7 +429,9 @@ class Servers:
         record["refusals"] = refusals
         url = serving(screen)
         taken_over, record["taken_over"] = record["taken_over"], False
-        if url and record["refusing"] == "restart":
+        if record["refusing"] == "stuck":
+            self._set(folder, record, "error", "", STUCK, now, changed)
+        elif url and record["refusing"] == "restart":
             self._set(folder, record, "starting", "", REFUSING, now, changed)
         elif url:
             if record["state"] != "serving":
