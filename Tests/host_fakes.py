@@ -35,9 +35,14 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   goes back in the box. fake-mode.json beside it changes that: {"hold_turn": true} keeps each turn running, its reply
   begun, until Escape ({"mark_on_term": true} marks it so on SIGTERM too, and {"mark_on_resume": true} has a resumed
   one note a cut tool call first); {"drop_prompts": true} saves each prompt to the transcript but sends no hook for
-  it, {"lose_prompts": true} keeps no trace of it at all, and {"ignore_term": true} ignores SIGTERM. A session
-  started with --name keeps the name in its transcript, as a custom-title record, and draws it in its prompt box's
-  top rule, as 2.1.332 does; resumed, it draws the name its transcript holds.
+  it, {"lose_prompts": true} keeps no trace of it at all, {"ignore_term": true} ignores SIGTERM,
+  {"deaf_after_turn": seconds} drops what's typed for that long after each reply (its input isn't ready again yet,
+  which Relay's delivery waits out), and {"session_exits": text} prints text and exits 1 at once, as a release that
+  refuses a flag would. With {"chat_asks_enable": true}, a --remote-control chat under an account whose Remote
+  Control isn't enabled yet (<plan>/rc-enabled, as the server keeps it) first asks "Enable Remote Control? (y/n)" in
+  its box's place, as the server does, and y enables it. A session started with --name keeps the name in its
+  transcript, as a custom-title record, and draws it in its prompt box's top rule, as 2.1.332 does; resumed, it draws
+  the name its transcript holds.
 - `remote-control` is a Remote Control server for the folder it runs in: it logs rc-start with the hash of its
   --settings file, asks to enable Remote Control until <plan>/rc-enabled exists, then logs rc-server, prints the Ready
   screen (the Connected one with {"rc_connected": true}, only after a wait with {"rc_ready_after": seconds}, never
@@ -312,6 +317,9 @@ def hook(name, **extra):
 
 
 log("session", session=session)
+if mode().get("session_exits"):  # a release that refuses what it's asked to run says why and ends
+    print(mode()["session_exits"], flush=True)
+    sys.exit(1)
 open(transcript, "a").close()
 # 2.1.332 keeps a session's name in its transcript, and a resumed one keeps the name it had.
 title = args[args.index("--name") + 1] if "--name" in args else None
@@ -392,12 +400,16 @@ def remote_control_on():
     show(ACTIVE + "\r\n" + lines + started.get("say", ""))
 
 
+ENABLED = os.path.join(config, "rc-enabled")  # as the server marks an account whose Remote Control is enabled
+enabling = "--remote-control" in args and bool(started.get("chat_asks_enable")) and not os.path.exists(ENABLED)
 statusline(replied=False)
 if "--remote-control" in args:
     os.write(1, b"\x1b[?1049h")  # the alternate screen, as Claude Code's own: it keeps no history
     if dialog:
         os.write(1, "Resume this conversation?\r\n  \u276f 1. Resume\r\n    2. Start a new conversation\r\n".encode())
-    if started.get("rc_inactive") or (resume and started.get("rc_inactive_on_resume")):
+    if enabling:  # in the box's place, until it's answered
+        os.write(1, b"Enable Remote Control? (y/n) ")
+    elif started.get("rc_inactive") or (resume and started.get("rc_inactive_on_resume")):
         show("Remote Control not started here \u00b7 another Claude Code on this machine already has Remote "
              "Control for this conversation\r\n")
     elif started.get("rc_said"):
@@ -413,6 +425,7 @@ if "--remote-control" in args:
         remote_control_on()
 hook("SessionStart", source="resume" if resume else "startup", model="claude-fake-1")
 draft, buf, turns, turn = b"", b"", 0, None  # turn: the one under way
+answer, replied_at = b"", 0.0  # what's typed to the Enable question; when the last reply came
 
 
 def record(kind, content):
@@ -461,13 +474,14 @@ def submit(raw):
 
 def reply():
     """The turn's answer, which recalls what was asked before it, then the status line and Stop."""
-    global turn
+    global turn, replied_at
     done, turn = turn, None
-    answer = "Echo: " + done["text"] + "".join(" \u00b7 You said before: " + said for said in done["earlier"])
-    record("assistant", [{"type": "text", "text": answer}])
+    text = "Echo: " + done["text"] + "".join(" \u00b7 You said before: " + said for said in done["earlier"])
+    record("assistant", [{"type": "text", "text": text}])
     statusline()
-    hook("Stop", last_assistant_message=answer, stop_hook_active=False)
+    hook("Stop", last_assistant_message=text, stop_hook_active=False)
     redraw()
+    replied_at = time.time()
 
 
 def call_tool():
@@ -514,8 +528,24 @@ while True:
         break
     if not chunk:
         break
+    if time.time() - replied_at < started.get("deaf_after_turn", 0):  # its input isn't ready again yet
+        log("input-lost")
+        continue
     buf += chunk
     while buf:
+        if enabling:  # it takes every key until Enter: y turns Remote Control on, as the server's own question does
+            ends = [i for i in (buf.find(b"\r"), buf.find(b"\n")) if i >= 0]
+            if not ends:
+                answer, buf = answer + buf, b""
+                break
+            answer, buf, enabling = answer + buf[:min(ends)], buf[min(ends) + 1:], False
+            log("enable-answered", answer=answer.decode("utf-8", "replace"))
+            if answer.strip() == b"y":
+                open(ENABLED, "w").close()
+                remote_control_on()
+            else:
+                show("")
+            continue
         if dialog:  # it takes every key: Enter answers it, and nothing typed reaches Claude
             ends = [i for i in (buf.find(b"\r"), buf.find(b"\n")) if i >= 0]
             if not ends:

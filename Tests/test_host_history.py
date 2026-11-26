@@ -261,6 +261,13 @@ class ImportTests(unittest.TestCase):
         self.sessions.reap()
         self.assertEqual(self.db.get("sessions", SID)["state"], "parked")
 
+    def test_the_release_checks_chats_are_never_listed(self):
+        # A chat of the release check's in its folder, which a restart cut short before the check deleted it.
+        self.add_record(OTHER, text=FIXTURE.read_text().replace(CWD, str(self.cfg.check_root)))
+        self.assertEqual(self.importer.scan(), [SID])
+        self.assertIsNone(self.db.get("sessions", OTHER))
+        self.assertEqual(self.importer.scan(), [])
+
     def test_a_listed_conversation_keeps_up_with_its_record(self):
         self.importer.scan()
         # It goes on in another Claude on the mini: a new title, a later turn.

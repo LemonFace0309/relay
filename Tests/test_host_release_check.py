@@ -1,22 +1,30 @@
 """The release test (Host.release_check), run against the fake claude in real tmux: a release that does everything
 Relay relies on passes, and one that fails at a step is reported at that step, with what didn't happen there."""
+import fcntl
 import glob
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
+import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
+from Contracts.tmux_session import TmuxError  # noqa: E402
+from Host import release_check  # noqa: E402
 from Host.db import HostDB  # noqa: E402
+from Host.overlay import hook_command, rc_settings  # noqa: E402
 from Host.plans import Plans  # noqa: E402
-from Host.release_check import NAME, RECALL, STOP, CheckResult, ReleaseCheck, unread  # noqa: E402
+from Host.release_check import NAME, RECALL, REMEMBER, STOP, CheckResult, ReleaseCheck, unread  # noqa: E402
+from Host.sessions import Sessions  # noqa: E402
 from Host.tmux import HostTmux  # noqa: E402
 from Host.transcripts import reply_blocks  # noqa: E402
 from Host.usage_probe import SETTINGS as IDLE_SETTINGS  # noqa: E402
@@ -51,7 +59,7 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual([b["type"] for b in reply_blocks(str(path), "What was the word?")], ["tool_use"])
         self.assertEqual(reply_blocks(str(path), "Never asked"), [])
 
-    def test_usage_reads_every_window_the_status_line_reported(self):
+    def test_usage_needs_a_reset_time_for_every_window_either_reading_shows(self):
         weekly = {"usedPercentage": 42.0, "resetsAt": 1795773600.0}
         reported = {"fiveHour": None, "sevenDay": {"usedPercentage": 0.0, "resetsAt": None}}
         self.assertEqual(unread(reported, {"fiveHour": None, "sevenDay": weekly}), [])
@@ -59,6 +67,9 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual(unread(reported, None), ["sevenDay"])
         both = dict(reported, fiveHour={"usedPercentage": 3.0, "resetsAt": None})
         self.assertEqual(unread(both, {"fiveHour": None, "sevenDay": weekly}), ["fiveHour"])
+        # A window only /usage shows needs its reset time all the same (Ruling 23).
+        session = {"usedPercentage": 3.0, "resetsAt": None}
+        self.assertEqual(unread(reported, {"fiveHour": session, "sevenDay": weekly}), ["fiveHour"])
 
 
 @unittest.skipIf(shutil.which("tmux") is None, "tmux not installed")
@@ -89,9 +100,9 @@ class ReleaseCheckTests(unittest.TestCase):
         finally:
             self.cfg.claude_bin = pinned
 
-    def run_check(self, timeout: float = 10.0) -> CheckResult:
+    def run_check(self, timeout: float = 10.0, settle: float = 0.2) -> CheckResult:
         check = ReleaseCheck(self.cfg, self.tmux, self.plans, timeout=timeout)
-        check.settle = 0.2
+        check.settle = settle
         return check.run(self.release, "a")
 
     def check_windows(self) -> list:
@@ -114,22 +125,28 @@ class ReleaseCheckTests(unittest.TestCase):
         sid = chat["session"]
         self.assertEqual(chat["argv"], ["--session-id", sid, "--remote-control", "--name", NAME, "--model", "haiku",
                                         "--permission-mode", "bypassPermissions", "--settings", settings])
-        self.assertEqual(moved["argv"], ["--resume", sid] + chat["argv"][2:])
+        # Resumed as Relay moves a chat: its name comes from its transcript, which its prompt box's top rule shows.
+        self.assertEqual(moved["argv"], ["--resume", sid, "--remote-control", "--model", "haiku",
+                                         "--permission-mode", "bypassPermissions", "--settings", settings])
         self.assertEqual([(c["cwd"], c["env"]["CLAUDE_CONFIG_DIR"]) for c in (chat, moved)],
                          [(check_root, plan_a), (check_root, plan_b)])
         (idle,) = host_fakes.calls(self.cfg, "idle")
         self.assertEqual((idle["argv"], idle["cwd"], idle["env"]["CLAUDE_CONFIG_DIR"]),
                          (["--settings", IDLE_SETTINGS], check_root, plan_a))
-        # A word to remember, a turn stopped once its reply had begun, then the word asked for after the move.
+        # The conversation's code word, a turn stopped once its reply had begun, then the word asked for after the
+        # move. Nothing invites Claude to keep the word anywhere but in this conversation.
         remember, stop, recall = (c["text"] for c in host_fakes.calls(self.cfg, "prompt"))
-        word = remember.split(": ")[1].split(".")[0]
-        self.assertEqual((stop, recall), (STOP, RECALL))
+        word = re.fullmatch(r"This conversation's code word is ([0-9a-f]{8})\. Reply with just OK\.", remember).group(1)
+        self.assertEqual((remember, stop, recall), (REMEMBER.format(word=word), STOP, RECALL))
         self.assertNotIn(word, recall)
         self.assertEqual([c["pid"] for c in host_fakes.calls(self.cfg, "escape")].count(chat["pid"]), 1)
         self.assertEqual(len(host_fakes.calls(self.cfg, "usage")), 1)
-        # Never Relay's: the check's settings have no hooks, and nothing reached Relay's spool.
-        written = json.loads(Path(settings).read_text())
-        self.assertEqual(set(written), {"statusLine", "skipDangerousModePermissionPrompt"})
+        # Never Relay's: the check's settings are Relay's Remote Control ones without their hooks, and its status
+        # line spools in its own folder. Nothing reached Relay's spool.
+        expected = {key: value for key, value in rc_settings(self.cfg).items() if key != "hooks"}
+        expected["statusLine"] = dict(expected["statusLine"], command=hook_command(
+            self.cfg, "statusline", root=self.cfg.check_root / "release-check" / "statusline"))
+        self.assertEqual(json.loads(Path(settings).read_text()), expected)
         self.assertEqual(list(self.cfg.spool.iterdir()), [])
         # No chat of the check's stays in the resume lists, and no window of its stays open.
         self.assertEqual(self.transcripts(), [])
@@ -160,6 +177,16 @@ class ReleaseCheckTests(unittest.TestCase):
             "The server, chat and usage steps passed. The move wasn't tried: no other plan is signed in with room.")))
         self.assertEqual([c for c in host_fakes.calls(self.cfg, "session") if "--resume" in c["argv"]], [])
 
+    def test_the_checks_settings_follow_relays_remote_control_settings_without_their_hooks(self):
+        check = ReleaseCheck(self.cfg, self.tmux, self.plans)
+        later = lambda cfg: dict(rc_settings(cfg), spinnerTipsEnabled=False)  # a setting Relay's chats get one day
+        with mock.patch.object(release_check, "rc_settings", later):
+            settings = check._settings()
+        self.assertEqual(settings["spinnerTipsEnabled"], False)
+        self.assertNotIn("hooks", settings)
+        self.assertEqual(settings["statusLine"], dict(later(self.cfg)["statusLine"], command=hook_command(
+            self.cfg, "statusline", root=check.folder / "statusline")))
+
     def test_the_move_goes_only_to_a_plan_a_move_would_take(self):
         check = ReleaseCheck(self.cfg, self.tmux, self.plans)
         self.second_plan()
@@ -177,6 +204,85 @@ class ReleaseCheckTests(unittest.TestCase):
                 self.refresh("b")
                 self.assertEqual(self.plans.get("b")["auth"]["loggedIn"], case != "signed out")
                 self.assertIsNone(check._other_plan("a"))
+
+    def test_the_first_chat_has_ended_before_the_move_resumes_it(self):
+        # One conversation never has two programs (the spec's anti-goal): when the move's window opens, no other
+        # claude on the mini has the chat open.
+        self.second_plan()
+        sessions, opened, held = Sessions(self.db, self.cfg, self.tmux, self.plans), ReleaseCheck._open, []
+
+        def watched(check, run, window, plan, args):
+            if window == "check-move":
+                held.append(sessions.holder(run.chat))
+            return opened(check, run, window, plan, args)
+        with mock.patch.object(ReleaseCheck, "_open", watched):
+            self.assertTrue(self.run_check().passed)
+        self.assertEqual(held, [None])
+
+    def test_the_moved_chat_answers_its_plans_first_enable_question(self):
+        # Plan b has never had a server of Relay's: its first Remote Control chat asks, as the server does.
+        self.second_plan()
+        host_fakes.set_mode(self.cfg, chat_asks_enable=True)
+        self.assertEqual(self.run_check(), CheckResult(True, None, "The server, chat, move and usage steps passed."))
+        self.assertTrue((self.cfg.plan_dir("b") / "rc-enabled").exists())
+
+    def test_the_second_prompt_waits_for_the_box_to_settle(self):
+        # Claude's input takes a moment after a turn ends, as Relay's own delivery allows (contract C1).
+        host_fakes.set_mode(self.cfg, deaf_after_turn=0.2)
+        self.assertEqual(self.run_check(timeout=SHORT, settle=0.3),
+                         CheckResult(True, None, "The server, chat and usage steps passed. The move wasn't tried: no "
+                                                 "other plan is signed in with room."))
+        self.assertEqual(host_fakes.calls(self.cfg, "input-lost"), [])
+
+    def test_relay_failing_partway_is_no_verdict_on_the_release(self):
+        # tmux or the disk failing says nothing of the release: no step is named, so it's tried again later.
+        opened = self.tmux.open
+
+        def failing(name, argv, cwd):
+            if name == "check-chat":
+                raise TmuxError("tmux new-window failed (exit 1): no space left on device")
+            return opened(name, argv, cwd)
+        with mock.patch.object(self.tmux, "open", side_effect=failing):
+            self.assertEqual(self.run_check(), CheckResult(False, None, (
+                "Relay couldn't run the check: tmux new-window failed (exit 1): no space left on device")))
+        self.assertEqual(self.check_windows(), [])
+
+    def test_clear_ends_what_a_check_that_died_left_unless_a_check_runs(self):
+        check = ReleaseCheck(self.cfg, self.tmux, self.plans)
+        # What a check a restart cut short leaves: its chat still running in its window, and its transcript.
+        check.folder.mkdir(parents=True)
+        chat = str(uuid.uuid4())
+        (check.folder / "chats").write_text(chat + "\n")
+        transcript = self.cfg.plan_dir("a") / "projects" / "fake-project" / f"{chat}.jsonl"
+        transcript.parent.mkdir(parents=True)
+        transcript.write_text("{}\n")
+        self.tmux.open("check-chat", ["/bin/sleep", "600"], self.cfg.check_root)
+        left = self.tmux.pane_pid("check-chat")
+        lock = os.open(str(check.folder / "lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(lock, fcntl.LOCK_EX)  # a check runs: what's there is its own
+        try:
+            self.assertFalse(check.clear())
+        finally:
+            os.close(lock)
+        self.assertEqual((self.check_windows(), transcript.exists()), (["check-chat"], True))
+        self.assertTrue(check.clear())
+        self.assertEqual((self.check_windows(), transcript.exists(), gone(left)), ([], False, True))
+
+    def test_the_code_word_doesnt_stay_in_the_check_projects_memory(self):
+        # What auto-memory would keep of the word, in the check folder's project, and another project's own memory.
+        projects = self.cfg.plan_dir("a") / "projects"
+        for project in ("fake-project", "-Users-charles-Developer-gleam"):
+            (projects / project / "memory").mkdir(parents=True)
+            (projects / project / "memory" / "MEMORY.md").write_text("- code word: 3f9a1b2c\n")
+        self.assertTrue(self.run_check().passed)
+        self.assertFalse((projects / "fake-project" / "memory").exists())
+        self.assertTrue((projects / "-Users-charles-Developer-gleam" / "memory" / "MEMORY.md").exists())
+
+    def test_a_chat_that_exits_at_once_is_said_to_have_stopped(self):
+        host_fakes.set_mode(self.cfg, session_exits="error: unknown option '--name'")
+        self.assertEqual(self.run_check(timeout=SHORT), CheckResult(False, "chat", (
+            "The chat stopped before it showed Claude's prompt box. Its screen ended: error: unknown option "
+            "'--name'")))
 
     def test_the_check_leaves_no_windows_behind(self):
         # A window a check that died left, its program still running.
@@ -237,7 +343,8 @@ class ReleaseCheckTests(unittest.TestCase):
         projects.mkdir()  # plan b keeps conversations of its own, so the resumed chat has nothing to go on
         result = self.run_check(timeout=SHORT)
         self.assertEqual((result.passed, result.step), (False, "move"))
-        self.assertTrue(result.detail.startswith("The chat resumed under B didn't remember the word it was told."))
+        self.assertTrue(result.detail.startswith("The chat resumed under B didn't remember this conversation's code "
+                                                 "word."))
         self.assertEqual(glob.glob(str(projects / "*" / "*.jsonl")), [])  # its transcript there goes too
 
     def test_a_usage_panel_that_cant_refresh_fails_at_usage(self):

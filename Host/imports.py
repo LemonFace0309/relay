@@ -6,7 +6,8 @@ session: listed with its folder and Claude Code's own title, with nothing runnin
 record (Host.history), and your first message resumes it under the current plan.
 
 A record still being written is left for a later scan, so a conversation that's just started elsewhere settles
-first; a record with nothing you typed in it isn't a conversation to list.
+first; a record with nothing you typed in it isn't a conversation to list, and nor is one of the release test's
+(Host.release_check), in the check folder, which a restart can cut short before the check deletes it.
 
 Where the Claude app keeps a record of its own for a conversation (Host.claude_app), what it says wins: Relay shows
 the app's name for it, knows the scheduled task it ran for and the project a worktree came from, and leaves out
@@ -39,7 +40,8 @@ class Importer:
         self.cfg = cfg
         self.plans = plans
         self.app = app if app is not None else AppSessions(cfg.claude_app)
-        self._empty: dict = {}   # records with nothing typed, by path, at the size and age they had
+        # Records not to list, nothing typed in them or the release test's, by path, at the size and age they had.
+        self._empty: dict = {}
         self._seen: dict = {}    # listed records, by path, at the size and age last read
 
     def scan(self) -> list:
@@ -74,7 +76,7 @@ class Importer:
             except OSError as error:
                 log.warning("import: couldn't read %s: %s", path, error)
                 continue
-            if not found.prompts:
+            if not found.prompts or self._checking(found):
                 self._empty[path] = (stat.st_mtime_ns, stat.st_size)
                 continue
             if self._add(sid, path, found, stat.st_mtime, apps.get(sid)):
@@ -83,6 +85,10 @@ class Importer:
         if added:
             log.info("import: listed %d conversation%s from the Claude home", len(added), "" if len(added) == 1 else "s")
         return added
+
+    def _checking(self, found: history.Conversation) -> bool:
+        """Whether the conversation is one of the release test's, run in the check folder: never Relay's to list."""
+        return bool(found.cwd) and Path(found.cwd).resolve() == self.cfg.check_root.resolve()
 
     def _follow(self, row: dict, now: float) -> dict:
         """A listed conversation Relay hasn't run yet may go on elsewhere: its title and last activity, once its
