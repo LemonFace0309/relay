@@ -49,6 +49,15 @@ class HostDBTests(unittest.TestCase):
                          {"remote": None, "effort": None, "revived": None, "last_start": None})
         self.assertEqual(row["last_activity"], 5.0)  # its last change is the best guess at its last prompt or reply
 
+    def test_a_folder_an_older_host_added_gets_the_window_its_server_runs_in(self):
+        # Rolled back, an older host adds a folder with no window of its own, and runs its server in rc-<name>.
+        # Rolled forward, the store fills it in each time it opens, not only when the column is added.
+        self.db.conn().execute("INSERT INTO folders(name, path, spawn, added) VALUES ('relay', '/r', 'same-dir', 1.0)")
+        self.db.close()
+        reopened = hostdb.HostDB(self.tmp / "host" / "host.db")
+        (window,) = reopened.conn().execute("SELECT window FROM folders WHERE name = 'relay'").fetchone()
+        self.assertEqual(window, "rc-relay")
+
     def test_settings_round_trip(self):
         self.assertTrue(self.db.setting("example", True))
         self.db.set_setting("example", False)

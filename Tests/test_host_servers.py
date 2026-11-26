@@ -328,6 +328,19 @@ class ServersTests(unittest.TestCase):
         self.servers.check(now=time.time() + RESTART_BACKOFF[0] + 0.1)  # tried again: it isn't there
         self.assertEqual(self.detail("gone"), f"Folder not found: {gone}")
 
+    def test_a_folder_with_no_window_of_its_own_never_stops_the_others(self):
+        # A folder an older host added after a rollback, while this one runs: its row names no window. Its server
+        # runs where that host would run it, rc-<name>, and every folder after it is still looked after.
+        other = self.cfg.test_tmp / "projects" / "gleam"  # before pathlete, as folders are looked at by name
+        other.mkdir()
+        self.db.conn().execute("INSERT INTO folders(name, path, spawn, added) VALUES ('gleam', ?, 'same-dir', 1.0)",
+                               (str(other),))
+        self.servers.start_all("a")
+        self.wait(lambda: (self.state("gleam"), self.state("pathlete")) == ("serving", "serving"))
+        self.assertIn("rc-gleam", self.tmux.windows())
+        self.assertEqual(self.servers.stop_all(), [])
+        self.assertEqual([w for w in self.tmux.windows() if w.startswith("rc-")], [])
+
     def test_a_server_a_host_before_this_one_named_after_its_folder_is_kept(self):
         # A host from before folders' windows had names of their own ran each folder's server in rc-<name>.
         cfg = host_fakes.make_host(self)

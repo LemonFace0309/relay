@@ -171,8 +171,9 @@ class Servers:
 
     @staticmethod
     def window(folder: dict) -> str:
-        """The window of the folder's server, as the folders table keeps it."""
-        return folder["window"]
+        """The window of the folder's server, as the folders table keeps it. A row an older host added while this one
+        runs names none: its server runs in rc-<name>, as the store fills it in when it next opens (HostDB FILLED)."""
+        return folder.get("window") or PREFIX + folder["name"]
 
     def argv(self, folder: dict, plan_id: str) -> list:
         plan_dir = Path(self.plans.require(plan_id)["config"])

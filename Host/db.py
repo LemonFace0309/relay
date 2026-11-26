@@ -40,14 +40,16 @@ CREATE TABLE IF NOT EXISTS folders(name TEXT PRIMARY KEY, path TEXT NOT NULL UNI
 """
 
 TABLES = ("sessions", "plans", "requests", "prompts", "devices", "transfers")
-# Columns added since a table was first made, and what a database from an older host fills one with, if anything: an
-# expression of its other columns. A folder added before folders' windows had names of their own keeps the window its
-# server runs in (Host.folders.window_name).
+# Columns added since a table was first made, and the column a database from an older host fills one from, if any.
 ADDED_COLUMNS = {"sessions": (("imported", "REAL"), ("history_until", "REAL"), ("task", "TEXT"),
                             ("origin", "TEXT"), ("remote", "TEXT"), ("effort", "TEXT"), ("revived", "REAL"),
                             ("last_start", "REAL"), ("last_activity", "REAL", "updated"), ("rc_pending", "REAL"),
                             ("launched", "REAL")),
-                 "folders": (("window", "TEXT", "'rc-' || name"),)}
+                 "folders": (("window", "TEXT"),)}
+# Columns an older host leaves empty in the rows it adds, filled from the row each time the store opens, so that a host
+# rolled back and then forward finds them: a folder that host added runs its server in rc-<name>, where it ran before
+# folders' windows had names of their own (Host.folders.window_name).
+FILLED = {"folders": (("window", "'rc-' || name"),)}
 # Columns stored as JSON text and decoded on the way out.
 JSON_COLUMNS = {"plans": ("usage", "auth"), "requests": ("data", "answer"), "transfers": ("data",)}
 
@@ -77,7 +79,7 @@ class HostDB:
 
     def _add_columns(self) -> None:
         """Columns added since a table was first made: a database from an older host gains them, empty or filled
-        from the column named."""
+        from the column named. Then what an older host left empty is filled in (FILLED)."""
         conn = self.conn()
         for table, columns in ADDED_COLUMNS.items():
             have = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
@@ -86,6 +88,9 @@ class HostDB:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
                     if seed:
                         conn.execute(f"UPDATE {table} SET {name} = {seed[0]}")
+        for table, columns in FILLED.items():
+            for name, value in columns:
+                conn.execute(f"UPDATE {table} SET {name} = {value} WHERE {name} IS NULL")
         conn.commit()
 
     def conn(self) -> sqlite3.Connection:
