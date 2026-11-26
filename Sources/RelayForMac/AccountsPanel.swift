@@ -12,6 +12,8 @@ enum PanelWindow {
 
 /// Where the panel's text starts and its trailing controls end.
 private let edge: CGFloat = 16
+/// The room the panel leaves below itself, so it never runs to the screen's foot.
+private let screenMargin: CGFloat = 40
 
 /// Relay for Mac's menu bar panel: the accounts and their usage, the folders the mini serves, the Claude Code it runs,
 /// and the connection.
@@ -20,12 +22,16 @@ struct AccountsPanel: View {
     @Environment(\.openWindow) private var openWindow
     /// Counts the panel's openings, so the folder list is read afresh each time.
     @State private var openings = 0
+    /// The room below the menu bar on the panel's screen, as of its last opening.
+    @State private var screenHeight = NSScreen.main?.visibleFrame.height ?? 760
+    /// Whether the sections are taller than their room, so a scroll bar that takes room shows beside them.
+    @State private var overflows = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let store = model.store {
                 if store.isLoaded {
-                    PanelSections(store: store, openings: openings, open: open)
+                    PanelSections(store: store, openings: openings, overflows: $overflows, open: open)
                 } else {
                     Connecting(store: store) { open(PanelWindow.pairing) }
                 }
@@ -33,9 +39,17 @@ struct AccountsPanel: View {
                 Unpaired { open(PanelWindow.pairing) }
             }
             Foot(store: model.store, open: open)
+                .padding(.trailing, overflows && model.store?.isLoaded == true ? Scrollers.shared.width : 0)
         }
         .frame(width: 360)
-        .background(PanelOpenings { openings += 1 })
+        // As tall as what it shows, up to what the screen has room for. Past that the sections scroll, and the
+        // message and the foot, with its menu and Quit, stay in view.
+        .frame(maxHeight: screenHeight - screenMargin)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(PanelOpenings { screen in
+            openings += 1
+            if let screen { screenHeight = screen.visibleFrame.height }
+        })
     }
 
     private func open(_ window: String) {
@@ -49,18 +63,45 @@ struct AccountsPanel: View {
 private struct PanelSections: View {
     let store: HostStore
     let openings: Int
+    /// Whether the sections are taller than their room, so a scroll bar that takes room shows beside them.
+    @Binding var overflows: Bool
     let open: (String) -> Void
+    @State private var contentHeight: CGFloat = 0
+    @State private var visibleHeight: CGFloat = 0
 
     var body: some View {
         Message(store: store)
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-            AccountsSection(store: store, now: context.date) { open(PanelWindow.addPlan) }
+            .padding(.trailing, scrollBar)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    AccountsSection(store: store, now: context.date) { open(PanelWindow.addPlan) }
+                }
+                Hairline()
+                FoldersSection(store: store, openings: openings)
+                Hairline()
+                ClaudeCodeRow(version: store.host?.claudeVersion)
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                contentHeight = $0
+                measure()
+            }
         }
+        .scrollBounceBehavior(.basedOnSize)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+            visibleHeight = $0
+            measure()
+        }
+        // A scroll bar that takes room shows beside overflowing sections; the message and the foot leave the same
+        // room, so every row still ends on their edge.
         Hairline()
-        FoldersSection(store: store, openings: openings)
-        Hairline()
-        ClaudeCodeRow(version: store.host?.claudeVersion)
-        Hairline()
+            .padding(.trailing, scrollBar)
+    }
+
+    private var scrollBar: CGFloat { overflows ? Scrollers.shared.width : 0 }
+
+    private func measure() {
+        overflows = contentHeight > visibleHeight + 0.5
     }
 }
 
@@ -218,8 +259,8 @@ private struct FoldersSection: View {
     }
 }
 
-/// One served folder: its name, how its server is doing and why, and Remove. While it serves, the whole row opens
-/// it in Claude, as a menu's items act.
+/// One served folder: its name, how its server is doing and why, and Remove. While it serves, the row is a button that
+/// opens it in Claude, as a menu's items act.
 private struct FolderRow: View {
     let folder: ServedFolder
     /// On its way to the host, which hasn't answered yet.
@@ -228,19 +269,28 @@ private struct FolderRow: View {
     let waitReason: String?
     let remove: () -> Void
     @Environment(\.openURL) private var openURL
+    /// The pointer is on the button, not on ⋯ beside it.
     @State private var hovering = false
+    @State private var hoveringMenu = false
 
     var body: some View {
-        HStack(alignment: .center, spacing: 8) {
+        HStack(alignment: .center, spacing: 4) {
             // The environment changes each time the folder's server starts, so this is always the latest one.
             if let url = folder.environmentURL {
-                Button { openURL(url) } label: { summary(opens: true) }
-                    .buttonStyle(.plain)
-                    .help("Start a chat in \(folder.name) from Claude")
-                    .accessibilityLabel("Open \(folder.name) in Claude")
-                    .accessibilityValue(folder.stateLabel)
+                Button { openURL(url) } label: {
+                    row(opens: true)
+                        .background(RoundedRectangle(cornerRadius: Theme.radiusRow, style: .continuous)
+                            .fill(Theme.primary.opacity(hovering ? 0.05 : 0)))
+                        // Every point of the fill opens the folder, and nothing outside it does.
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering = $0 }
+                .help("Start a chat in \(folder.name) from Claude")
+                .accessibilityLabel("Open \(folder.name) in Claude")
+                .accessibilityValue(folder.stateLabel)
             } else {
-                summary(opens: false)
+                row(opens: false)
                     .accessibilityElement(children: .combine)
             }
             if !pending {
@@ -250,7 +300,7 @@ private struct FolderRow: View {
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Theme.muted)
+                        .foregroundStyle(hoveringMenu && waitReason == nil ? Theme.secondary : Theme.muted)
                         .frame(width: 24, height: 24)
                         .contentShape(Rectangle())
                 }
@@ -258,6 +308,7 @@ private struct FolderRow: View {
                 .buttonStyle(.plain)
                 .menuIndicator(.hidden)
                 .fixedSize()
+                .onHover { hoveringMenu = $0 }
                 // The glyph, not its hit area, ends on the panel's edge.
                 .padding(.trailing, -6)
                 .disabled(waitReason != nil)
@@ -266,18 +317,15 @@ private struct FolderRow: View {
                 .accessibilityLabel("\(folder.name) options")
             }
         }
-        .padding(.vertical, 7)
-        .background {
-            RoundedRectangle(cornerRadius: Theme.radiusRow, style: .continuous)
-                .fill(Theme.primary.opacity(hovering && folder.environmentURL != nil ? 0.05 : 0))
-                .padding(.horizontal, -8)
-        }
-        .onHover { hovering = $0 }
+        // The row's fill reaches past the text edge, as a menu's highlight does.
+        .padding(.leading, -8)
         .animation(.easeOut(duration: 0.15), value: hovering)
+        .animation(.easeOut(duration: 0.15), value: hoveringMenu)
         .animation(Theme.quick, value: folder.state)
     }
 
-    private func summary(opens: Bool) -> some View {
+    /// The name, how it's doing, and while it serves the sign that it opens, padded out to the edges of its fill.
+    private func row(opens: Bool) -> some View {
         HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(folder.name)
@@ -302,7 +350,8 @@ private struct FolderRow: View {
                 .foregroundStyle(hovering ? Theme.primary : Theme.muted)
             }
         }
-        .contentShape(Rectangle())
+        .padding(.horizontal, 8)
+        .padding(.vertical, 7)
     }
 
     /// "Blocked · Turn Remote Control off for gleam in the Claude app. Relay will try again."
@@ -642,19 +691,19 @@ private struct StatusMark: View {
 
 // MARK: Openings
 
-/// Calls `opened` each time the panel opens. The panel's window lives on between openings, so `onAppear` would run
-/// only the first time.
+/// Calls `opened` with the panel's screen each time the panel opens. The panel's window lives on between openings,
+/// so `onAppear` would run only the first time.
 private struct PanelOpenings: NSViewRepresentable {
-    let opened: () -> Void
+    let opened: (NSScreen?) -> Void
 
     func makeNSView(context: Context) -> Watcher { Watcher(opened: opened) }
 
     func updateNSView(_ watcher: Watcher, context: Context) { watcher.opened = opened }
 
     final class Watcher: NSView {
-        var opened: () -> Void
+        var opened: (NSScreen?) -> Void
 
-        init(opened: @escaping () -> Void) {
+        init(opened: @escaping (NSScreen?) -> Void) {
             self.opened = opened
             super.init(frame: .zero)
         }
@@ -673,7 +722,7 @@ private struct PanelOpenings: NSViewRepresentable {
 
         @objc private func windowBecameKey(_ notification: Notification) {
             clearFocus()
-            opened()
+            opened(window?.screen)
         }
 
         /// AppKit hands the first control keyboard focus as the panel opens, and its ring reads as a stray box.

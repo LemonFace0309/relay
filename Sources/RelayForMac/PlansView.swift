@@ -155,7 +155,7 @@ struct PlanRow: View {
                 Spinner(size: 9)
                 Text("Moving here…").font(Theme.small).foregroundStyle(Theme.secondary)
             }
-        } else if plan.takesMoves {
+        } else if plan.takesMoves(at: now) {
             Button("Move everything here") { Task { await store.transferAll(to: plan.id) } }
                 .buttonStyle(PillButtonStyle(compact: true))
                 .disabled(store.waitReason != nil)

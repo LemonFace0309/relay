@@ -25,17 +25,17 @@ private func folder(_ state: String, url: String? = nil, detail: String? = nil) 
     #expect(plan(email: nil, subscription: nil).account == nil)
 }
 
-@Test func onlySigningOutOrALimitKeepsAMoveAway() {
+@Test func signingOutOrALimitKeepsAMoveAway() {
     #expect(plan().standing(at: now) == nil)
-    #expect(plan().takesMoves)
+    #expect(plan().takesMoves(at: now))
     // A hand move may go to a plan cooling off after a failed one.
     #expect(plan(status: .cooling).standing(at: now) == nil)
-    #expect(plan(status: .cooling).takesMoves)
+    #expect(plan(status: .cooling).takesMoves(at: now))
     #expect(plan(status: .limited).standing(at: now) == .limited)
-    #expect(!plan(status: .limited).takesMoves)
+    #expect(!plan(status: .limited).takesMoves(at: now))
     #expect(plan(signedIn: false, status: .signedOut).standing(at: now) == .signedOut)
-    #expect(!plan(signedIn: false, status: .signedOut).takesMoves)
-    #expect(!plan(signedIn: false).takesMoves)
+    #expect(!plan(signedIn: false, status: .signedOut).takesMoves(at: now))
+    #expect(!plan(signedIn: false).takesMoves(at: now))
     #expect(plan(signedIn: false, status: .limited, expiresIn: 3600).standing(at: now) == .signedOut)
     #expect(PlanStanding.signedOut.label == "Signed out")
     #expect(PlanStanding.limited.label == "Limited")
@@ -49,8 +49,18 @@ private func folder(_ state: String, url: String? = nil, detail: String? = nil) 
     #expect(plan(expiresIn: 20 * 60).standing(at: now)?.label == "Sign-in expires in 1h")
     #expect(plan(expiresIn: -60).standing(at: now)?.label == "Sign-in expired")
     // It can still take a move, and a limit is the more pressing news.
-    #expect(plan(expiresIn: 3600).takesMoves)
+    #expect(plan(expiresIn: 3600).takesMoves(at: now))
     #expect(plan(status: .limited, expiresIn: 3600).standing(at: now) == .limited)
+}
+
+@Test func anExpiredSignInTakesNoMove() {
+    // Claude Code can still call it signed in, but nothing could carry on under it.
+    #expect(!plan(expiresIn: -60).takesMoves(at: now))
+    #expect(!plan(expiresIn: 0).takesMoves(at: now))
+    #expect(plan(expiresIn: 60).takesMoves(at: now))
+    #expect(plan(expiresIn: nil).takesMoves(at: now))
+    // A move into it waits until it's signed in again, as the panel's line says.
+    #expect(plan(expiresIn: -60).standing(at: now)?.label == "Sign-in expired")
 }
 
 // MARK: Folders

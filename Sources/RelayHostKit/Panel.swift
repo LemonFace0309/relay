@@ -47,9 +47,11 @@ extension Plan {
         return nil
     }
 
-    /// Move everything here can go to it: the host refuses a plan that is signed out or limited.
-    public var takesMoves: Bool {
-        signedIn && status != .signedOut && status != .limited
+    /// Move everything here can go to it: it's signed in, its sign-in hasn't run out, and it isn't limited.
+    public func takesMoves(at date: Date) -> Bool {
+        guard signedIn, status != .signedOut, status != .limited else { return false }
+        if let loginExpiresAt, loginExpiresAt <= date.timeIntervalSince1970 { return false }
+        return true
     }
 }
 
