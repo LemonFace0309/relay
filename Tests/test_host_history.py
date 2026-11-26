@@ -176,6 +176,17 @@ class TranscriptTests(unittest.TestCase):
         self.assertLess(summary.started, summary.updated)
         self.assertEqual(summary.updated, history.read(path).updated)
 
+    def test_a_first_prompt_with_photos_is_found_however_long_its_line(self):
+        # Photos travel inside the prompt's own line, so one line can run past the head the summary reads.
+        photo = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "A" * 400_000}}
+        asked = user([photo, photo, {"type": "text", "text": "Make these changes to the onboarding screen"}])
+        filler = json.dumps({"type": "api-request-blob", "blob": "x" * 4000})
+        path = self.tmp / f"{OTHER}.jsonl"
+        path.write_text("\n".join([json.dumps(asked)] + [filler] * 300
+                                  + [json.dumps(assistant({"type": "text", "text": "Done."}))]) + "\n")
+        summary = history.summary(path)
+        self.assertEqual((summary.prompts, summary.title), (1, "Make these changes to the onboarding screen"))
+
     def test_a_page_takes_the_newest_events_before_a_point(self):
         events = history.read(self.path).events
         page, more = history.page(events, None, 3)

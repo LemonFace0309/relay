@@ -78,11 +78,11 @@ def summary(path: Path) -> Conversation:
         if size <= HEAD + TAIL:
             found = _parse(path.stem, enumerate(f), events=False)
         else:
-            head = f.read(HEAD)
+            head = _head(f, HEAD)
             f.seek(size - TAIL)
             tail = f.read()
-            found = _parse(path.stem, enumerate(_whole_lines(head, start=True)), events=False)
-            later = _parse(path.stem, enumerate(_whole_lines(tail, start=False)), events=False)
+            found = _parse(path.stem, enumerate(head), events=False)
+            later = _parse(path.stem, enumerate(_whole_lines(tail)), events=False)
             found.updated = later.updated or found.updated
             # Only the head knows the first prompt; the tail's latest title is the newest one.
             found.named = later.named or found.named
@@ -102,11 +102,22 @@ _lock = threading.Lock()
 _cache: "OrderedDict[Path, tuple]" = OrderedDict()
 
 
-def _whole_lines(chunk: bytes, start: bool) -> list:
-    """The complete lines of a chunk cut from the middle of a file."""
-    lines = chunk.split(b"\n")
-    if not start:
-        lines = lines[1:]   # the first may be the end of a line cut in two
+def _head(f, limit: int) -> list:
+    """The record's first lines, until `limit` bytes are read. The line under way at the limit is read to its end:
+    a prompt with photos carries them in its own line, which can be longer than the limit."""
+    lines, read = [], 0
+    while read < limit:
+        line = f.readline()
+        if not line:
+            break
+        lines.append(line)
+        read += len(line)
+    return lines
+
+
+def _whole_lines(chunk: bytes) -> list:
+    """The complete lines of a chunk cut from the end of a file. The first may be the end of a line cut in two."""
+    lines = chunk.split(b"\n")[1:]
     return lines[:-1] if chunk and not chunk.endswith(b"\n") else lines
 
 
