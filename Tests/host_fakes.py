@@ -4,11 +4,15 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
 - `--version` prints 2.1.330.
 - `auth status --json` prints <plan>/fake-auth.json, or signed out.
 - `auth login --claudeai` prints a sign-in link, reads a code, and signs the plan in for "good-code".
-- Without --session-id or --resume it is a plain interactive claude: it draws "? for shortcuts" and answers a typed
-  `/usage` with Tests/fixtures/usage-2.1.330.txt, and clears the screen on Escape. It logs each Enter with the input it
-  held. It turns Remote Control on, logging remote-control-on, when remoteControlAtStartup is true in its settings:
-  --settings, a file or a JSON string, outranks the user's settings.json. fake-mode.json's {"no_prompt": true} draws
-  nothing at start, as a claude held on a dialog would, and {"usage_silent": true} never answers `/usage`.
+- Without --session-id or --resume it is a plain interactive claude. It draws in the alternate screen, as Claude
+  Code's own does, Claude's prompt box as 2.1.330 draws it at idle in the default mode, and answers a typed `/usage`
+  as 2.1.330 does: at once with the numbers it last knew (17% where Tests/fixtures/usage-2.1.330.txt has 42%) under
+  "Refreshing usage…", then, {"usage_refresh_after": seconds} later (0.6), with the fixture. Escape takes it back to
+  the prompt. It logs each Enter with the input it held. It turns Remote Control on, logging remote-control-on, when
+  remoteControlAtStartup is true in its settings: --settings, a file or a JSON string, outranks the user's
+  settings.json. fake-mode.json's {"no_prompt": true} draws nothing at start, {"first_run_dialog": true} draws a
+  question in the box's place that any Enter answers, {"usage_silent": true} never answers `/usage`, and
+  {"usage_stale": true} keeps the numbers it knew, as one that couldn't refresh.
 - Anything else is a session: it runs the overlay's hooks the way Claude Code does (SessionStart, then
   UserPromptSubmit and Stop for each prompt pasted and submitted), and stays up until it's killed. With
   --remote-control it draws in the alternate screen, which keeps no history, and first records Remote Control's
@@ -186,13 +190,42 @@ if "--resume" not in args and "--session-id" not in args:  # a plain interactive
                 pass
         return found
 
-    tty.setraw(0)
-    if setting("remoteControlAtStartup") is True:
+    def draw(text):
+        os.write(1, ("\x1b[2J\x1b[H" + text.replace("\n", "\r\n")).encode())
+
+    remote = setting("remoteControlAtStartup") is True
+    if remote:
         log("remote-control-on")
-        os.write(1, "/remote-control is active \u00b7 Continue here, on your phone, or at "
-                    "https://claude.ai/code/session_fake\r\n".encode())
-    if not mode().get("no_prompt"):
-        os.write(1, b"? for shortcuts\r\n")
+    # Claude Code 2.1.330's prompt box at idle in the default mode, which a question takes the place of.
+    BOX = "─" * 60 + "\n❯ \n" + "─" * 60 + "\n  ? for shortcuts\n"
+    ACTIVE = "/remote-control is active · Continue here, on your phone, or at https://claude.ai/code/session_fake\n"
+
+    def idle():
+        draw((ACTIVE if remote else "") + BOX)
+
+    PANEL = open(%(usage)r).read()
+
+    def known(note):
+        """The panel with the numbers it last knew, and a note under its tabs."""
+        lines = PANEL.split("\n")
+        return "\n".join(lines[:1] + ["", note] + lines[1:]).replace("42%% used", "17%% used")
+
+    def usage():
+        m = mode()
+        if m.get("usage_silent"):
+            return
+        log("usage")
+        draw(known("  Refreshing usage…"))
+        time.sleep(m.get("usage_refresh_after", 0.6))
+        draw(known("  Showing last-known usage from 9:30am (couldn't refresh)") if m.get("usage_stale") else PANEL)
+
+    tty.setraw(0)
+    os.write(1, b"\x1b[?1049h")  # the alternate screen, as Claude Code's own: it keeps no history
+    asking = bool(mode().get("first_run_dialog"))
+    if asking:
+        draw("Choose the text style that looks best with your terminal\n\n ❯ 1. Dark mode\n   2. Light mode\n")
+    elif not mode().get("no_prompt"):
+        idle()
     draft = b""
     while True:
         try:
@@ -202,18 +235,22 @@ if "--resume" not in args and "--session-id" not in args:  # a plain interactive
         if not chunk:
             break
         for byte in chunk:
+            if asking:  # it takes every key: Enter answers it, and nothing typed reaches Claude
+                if byte in (13, 10):
+                    log("dialog-answered")
+                    asking = False
+                    idle()
+                continue
             if byte in (13, 10):
                 log("enter", draft=draft.decode("utf-8", "replace"))
-                if draft == b"/usage" and not mode().get("usage_silent"):
-                    log("usage")
-                    text = open(%(usage)r).read().replace("\n", "\r\n")
-                    os.write(1, text.encode())
+                if draft == b"/usage":
+                    usage()
                 draft = b""
             elif byte == 21:  # Ctrl-U clears the input
                 draft = b""
             elif byte == 27:
                 log("escape")
-                os.write(1, b"\x1b[2J\x1b[H? for shortcuts\r\n")
+                idle()
                 draft = b""
             else:
                 draft += bytes([byte])

@@ -39,6 +39,7 @@ from Host.folders import Folders
 from Host.ingest import close_request, normalize, open_requests, strip_wrapper
 from Host.overlay import write_overlay, write_rc_settings
 from Host.plans import Plans, claude_command
+from Host.screen import prompt_up
 from Host.tmux import HostTmux
 
 log = logging.getLogger("relay.host")
@@ -62,10 +63,6 @@ UNLISTED = -1  # holder() when the mini's programs can't be listed: not a pid, b
 RC_WAIT = 60.0  # how long a chat window has to show Remote Control active before it's stopped as unreachable
 DIALOG_HOLD = 120.0  # how long after a chat window starts a continue message waits for Claude's prompt
 REMOTE_ACTIVE = "/remote-control is active"  # what Claude Code 2.1.330 says once a chat's Remote Control is on
-# Claude Code 2.1.330's prompt box at idle, which a question takes the place of: a rule, its "❯" input line, a rule,
-# and the footer that names the permission mode ("⏵⏵ bypass permissions on (shift+tab to cycle)").
-RULE = re.compile(r"\u2500{8,}")
-MODE_FOOTER = ("\u23f5\u23f5", "bypass permissions on")
 # Questions Claude Code can ask in a resumed window, each known by its title and the options it draws below it. They
 # take any key: Relay's Enter would answer one.
 QUESTIONS = {"Resume this conversation?": ("Resume", "Start a new conversation")}
@@ -206,17 +203,6 @@ def _when(line: dict) -> Optional[float]:
         return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp() if isinstance(value, str) else None
     except ValueError:
         return None
-
-
-def _prompt_up(screen: str) -> bool:
-    """Whether Claude's prompt box is at the bottom of the screen: a rule, a line starting "❯" (empty, typed, or a
-    placeholder), a rule, then the footer naming the mode, with at most two lines below it."""
-    lines = [line.strip() for line in screen.splitlines() if line.strip()]
-    for i in range(max(0, len(lines) - 6), len(lines) - 3):
-        if (RULE.fullmatch(lines[i]) and lines[i + 1].startswith("\u276f") and RULE.fullmatch(lines[i + 2])
-                and any(sign in lines[i + 3] for sign in MODE_FOOTER)):
-            return True
-    return False
 
 
 def _asking(screen: str) -> Optional[str]:
@@ -834,7 +820,7 @@ class Sessions:
         if row.get("rc_pending") is not None and not self._remote_on(row):
             return "remote"
         screen = self.tmux.capture(row["id"], lines=0)
-        return None if _prompt_up(screen) else _asking(screen) or "prompt"
+        return None if prompt_up(screen) else _asking(screen) or "prompt"
 
     def _hold(self, row: dict, why: str) -> None:
         """A chat window that isn't at Claude's prompt holds its continue message until DIALOG_HOLD after it started.

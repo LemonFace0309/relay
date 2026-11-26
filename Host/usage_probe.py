@@ -1,7 +1,8 @@
 """Usage from `/usage`: Remote Control chats probably don't run Relay's status line, so each signed-in plan keeps one
 idle interactive `claude` in its own window (`usage-<plan>`) that is asked for `/usage` every 30 minutes. The panel
 costs no model call. Its numbers are stored the way the status line's are (Host.ingest), with `limitedUntil` kept.
-The idle claude never turns Remote Control on, whatever the shared settings say.
+Nothing is typed into a window that isn't at Claude's own prompt, and only the panel drawn for this `/usage`, with the
+numbers it fetched, is a reading. The idle claude never turns Remote Control on, whatever the shared settings say.
 """
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ from Host.config import HostConfig
 from Host.db import HostDB
 from Host.ingest import _same_usage, number
 from Host.plans import Plans, claude_command
+from Host.screen import prompt_up
 from Host.tmux import HostTmux
 
 log = logging.getLogger("relay.host")
@@ -27,12 +29,16 @@ log = logging.getLogger("relay.host")
 USAGE_SECONDS = 1800.0
 RETRY_SECONDS = 300.0   # a plan whose panel couldn't be read is asked again sooner
 PANEL_WAIT = 10.0       # the real panel takes several seconds to show its numbers after Enter
-START_WAIT = 20.0       # for a new claude to draw its first screen
+START_WAIT = 20.0       # for a new claude to show its prompt
 FAILURE_LIMIT = 2       # failed readings in a row before the plan's window is closed and started anew
-SETTLE = 1.0            # after that screen, for the input to be ready
+SETTLE = 1.0            # after the prompt first shows, for the input to be ready
 # --settings outranks the shared settings, whose remoteControlAtStartup would make the idle claude a session in the
 # account's Claude apps, where a turn typed into it would run in Relay's window.
 SETTINGS = json.dumps({"remoteControlAtStartup": False}, separators=(",", ":"))
+# Claude Code 2.1.330 draws the numbers it last knew at once and the fetched ones when they come; when the fetch fails
+# it keeps the ones it knew. Only fetched numbers are a reading.
+PENDING = ("Refreshing usage", "Loading usage data")
+STALE = ("Showing last-known usage", "Couldn't refresh usage data", "temporarily limiting requests to the usage page")
 TITLES = {"current session": "fiveHour", "current week (all models)": "sevenDay"}
 MONTHS = {name: number_ for number_, name in enumerate(
     ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
@@ -128,28 +134,43 @@ class UsageProbe:
         return read
 
     def _read(self, row: dict, now: float) -> Optional[dict]:
+        """The plan's usage from its window's panel, or None. A window that isn't at Claude's prompt, as one held on
+        a question or one that drew nothing, gets no key: the reading fails, and FAILURE_LIMIT of them start it
+        anew."""
         name = f"usage-{row['id']}"
         plan_dir = Path(row["config"])
         if not self.tmux.alive(name):
             self.cfg.check_root.mkdir(parents=True, exist_ok=True)
             self.plans.trust(plan_dir, self.cfg.check_root)
             self.tmux.open(name, claude_command(self.cfg, plan_dir, ["--settings", SETTINGS]), self.cfg.check_root)
-            if not self._wait(lambda: self.tmux.capture(name, 50).strip(), self.start_wait):
-                self.tmux.kill_window(name)  # nothing drawn: no key is sent to whatever it is stuck on
-                return None
-            time.sleep(self.settle)
-        before = self.tmux.capture(name, 100)
+            if self._wait(lambda: self._prompt(name), self.start_wait):
+                time.sleep(self.settle)
+        before = self._prompt(name)
+        if before is None:
+            log.info("usage: plan %s's window isn't at Claude's prompt, so nothing was typed in it", row["id"])
+            return None
         self.tmux.send_keys(name, "C-u", "/usage")  # C-u first: a draft left behind would make it /usage/usage
         self.tmux.send_keys(name, "Enter")
         try:
             screen = self._wait(lambda: self._panel(name, before), self.panel_wait)
         finally:
             self.tmux.send_keys(name, "Escape")
-        return parse_usage(screen, now) if screen else None
+        if not screen or any(text in screen for text in STALE):
+            return None
+        return parse_usage(screen, now)
+
+    def _prompt(self, name: str) -> Optional[str]:
+        """The window's screen while Claude's prompt box is up, in whichever permission mode, else None."""
+        screen = self.tmux.capture(name, lines=0)
+        return screen if prompt_up(screen, footer=None) else None
 
     def _panel(self, name: str, before: str) -> Optional[str]:
-        screen = self.tmux.capture(name, 100)
-        return screen if "% used" in screen and screen != before else None
+        """The panel on the screen now, once it shows the numbers it fetched or the ones it couldn't refresh. Claude
+        Code draws in an alternate screen, so nothing of an earlier panel is left above it."""
+        screen = self.tmux.capture(name, lines=0)
+        if "% used" not in screen or screen == before or any(text in screen for text in PENDING):
+            return None
+        return screen
 
     @staticmethod
     def _wait(condition, seconds: float):

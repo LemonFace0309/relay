@@ -116,6 +116,18 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(self.probe.tick(later + usage_probe.RETRY_SECONDS + 1), ["a", "b"])
         self.assertEqual(len(host_fakes.calls(self.cfg, "idle")), 4)  # each plan: the first claude and the one after recycling
 
+    def test_a_reading_is_the_panel_drawn_for_this_usage_not_the_numbers_it_last_knew(self):
+        # Claude Code 2.1.330 draws the numbers it last knew at once, under "Refreshing usage…", then those it fetched.
+        self.assertEqual(self.probe.tick(self.now), ["a", "b"])
+        self.assertEqual(self.db.get("plans", "a")["usage"]["sevenDay"]["usedPercentage"], 42.0)
+
+    def test_a_panel_that_couldnt_refresh_is_no_reading(self):
+        old = {"fiveHour": None, "sevenDay": {"usedPercentage": 5.0, "resetsAt": None}, "observedAt": 1.0}
+        self.db.upsert("plans", {"id": "a", "usage": old})
+        host_fakes.set_mode(self.cfg, usage_stale=True)
+        self.assertEqual(self.probe.tick(self.now), [])
+        self.assertEqual(self.db.get("plans", "a")["usage"], old)
+
     def test_the_probes_claude_never_turns_remote_control_on(self):
         # The shared settings can turn Remote Control on for every interactive claude: each usage window would be a
         # session in that account's Claude apps.
@@ -123,12 +135,22 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(self.probe.tick(self.now), ["a", "b"])
         self.assertEqual(host_fakes.calls(self.cfg, "remote-control-on"), [])
 
-    def test_nothing_is_typed_into_a_window_that_never_showed_a_prompt(self):
-        host_fakes.set_mode(self.cfg, no_prompt=True)
+    def test_nothing_is_typed_into_a_window_that_isnt_at_claudes_prompt(self):
         self.probe.start_wait = 0.5
-        self.assertEqual(self.probe.tick(self.now), [])
-        self.assertFalse(self.tmux.alive("usage-a"))
-        self.assertEqual(host_fakes.calls(self.cfg, "enter"), [])
+        later = self.now
+        for shown in ({"no_prompt": True}, {"first_run_dialog": True}):  # nothing drawn, or a question asked
+            with self.subTest(shown=shown):
+                host_fakes.set_mode(self.cfg, **shown)
+                for _ in range(usage_probe.FAILURE_LIMIT - 1):
+                    later += usage_probe.RETRY_SECONDS + 1
+                    self.assertEqual(self.probe.tick(later), [])
+                    self.assertTrue(self.tmux.alive("usage-a"))
+                later += usage_probe.RETRY_SECONDS + 1
+                self.assertEqual(self.probe.tick(later), [])
+                self.assertFalse(self.tmux.alive("usage-a"))  # a failed start, again and again: started anew
+        self.assertEqual((host_fakes.calls(self.cfg, "enter"), host_fakes.calls(self.cfg, "dialog-answered")), ([], []))
+        host_fakes.set_mode(self.cfg)
+        self.assertEqual(self.probe.tick(later + usage_probe.RETRY_SECONDS + 1), ["a", "b"])
 
 
 if __name__ == "__main__":
