@@ -508,8 +508,9 @@ private struct ClaudeCodeRow: View {
 
 // MARK: Messages
 
-/// What this Mac asked for that failed, then the host's notices, oldest first. A problem or a warning waits to be
-/// dismissed, however many come after it; any other notice leaves on its own.
+/// What this Mac asked for that failed, then the host's notices, newest first, the chats that wait for Charles among
+/// them: one place for what needs him. A problem or a warning waits to be dismissed, however many come after it; any
+/// other notice leaves on its own.
 private struct Messages: View {
     let store: HostStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

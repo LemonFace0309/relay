@@ -170,12 +170,13 @@ private func offlineStore(outbox: URL? = nil) -> (HostStore, MockTransport) {
         event(44, "notice", #"{"text": "Claude's reply in relay: Panel was cut off by the restart and didn't carry on: Relay restarted it before it could continue. Ask Claude to continue if you still want it.", "level": "warn"}"#, session: nil),
         event(45, "notice", #"{"text": "Restarted Claude Code on Plan A", "level": "info"}"#, session: nil)
     ])
-    #expect(store.notices.map(\.id) == [43, 44, 45])
-    #expect(store.notices.map(\.level) == [.warn, .warn, .info])
+    // Newest first, so what just happened leads.
+    #expect(store.notices.map(\.id) == [45, 44, 43])
+    #expect(store.notices.map(\.level) == [.info, .warn, .warn])
 
     // A newer notice that isn't a warning takes the older one's place; the warnings stay.
     store.apply(event(46, "notice", #"{"text": "Moved to Plan B · A resets 3:40 PM", "level": "info"}"#, session: nil))
-    #expect(store.notices.map(\.id) == [43, 44, 46])
+    #expect(store.notices.map(\.id) == [46, 44, 43])
 
     store.dismissNotice(43)
     store.dismissNotice(46)
@@ -197,8 +198,8 @@ private func waitingNotice(_ seq: Int, chat: String) -> Event {
     var loaded = state(lastSeq: 42, sessions: [session("s1", state: .stopped), session("s2", state: .stopped)])
     loaded.notices = [waitingNotice(40, chat: "s1"), waitingNotice(41, chat: "s2")]
     store.load(loaded)
-    #expect(store.notices.map(\.id) == [40, 41])
-    #expect(store.notices.map(\.chat) == ["s1", "s2"])
+    #expect(store.notices.map(\.id) == [41, 40])
+    #expect(store.notices.map(\.chat) == ["s2", "s1"])
     #expect(store.notices.map(\.level) == [.warn, .warn])
 
     // One is brought back, whatever starts it; the other is archived in the Claude app. Neither waits any more.
@@ -225,7 +226,7 @@ private func waitingNotice(_ seq: Int, chat: String) -> Event {
     store.load(restarted)
     #expect(store.notices.map(\.id) == [2])
     store.apply(event(4, "notice", #"{"text": "Restarted Claude Code on Plan A", "level": "info"}"#, session: nil))
-    #expect(store.notices.map(\.id) == [2, 4])
+    #expect(store.notices.map(\.id) == [4, 2])
 }
 
 @Test @MainActor func dismissingAChatsNoticeTellsTheHostSoNoScreenShowsItAgain() async throws {

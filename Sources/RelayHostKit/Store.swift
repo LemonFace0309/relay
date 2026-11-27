@@ -41,8 +41,9 @@ public final class HostStore {
     public private(set) var lastSeq = 0
     /// A transfer that has started and not yet finished.
     public private(set) var transfer: TransferProgress?
-    /// The host-wide notices to show, oldest first: each warning until it's dismissed, however many come after it, and
-    /// the latest other notice until it's dismissed or a newer one takes its place.
+    /// The host-wide notices to show, newest first: each warning until it's dismissed, however many come after it, the
+    /// chats that wait for Charles among them, and the latest other notice until it's dismissed or a newer one takes
+    /// its place.
     public private(set) var notices: [HostNotice] = []
     public private(set) var outbox: [OutboxPrompt] = []
     /// The last thing this Mac asked for that failed, in a sentence.
@@ -208,7 +209,7 @@ public final class HostStore {
         for event in state.notices where !notices.contains(where: { $0.id == event.seq }) {
             if case .notice(let notice) = event.data { notices.append(HostNotice(event.seq, notice)) }
         }
-        notices.sort { $0.id < $1.id }
+        notices.sort { $0.id > $1.id }
         isLoaded = true
     }
 
@@ -278,7 +279,7 @@ public final class HostStore {
             // A session's own notice belongs to its timeline.
             guard event.session == nil else { break }
             if notice.level != .warn { notices.removeAll { $0.level != .warn } }
-            notices.append(HostNotice(event.seq, notice))
+            notices.insert(HostNotice(event.seq, notice), at: 0)
         case .folderState(let change):
             upsert(change.folder)
         case .claudeStatus(let change):
