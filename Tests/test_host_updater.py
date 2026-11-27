@@ -508,6 +508,26 @@ class DaemonTests(unittest.TestCase):
             self.app.settle_restarts(now + daemon.RESTART_RETRY)  # the restarts' spacing, from the first
         relaunch.assert_called_once_with(reason="update")
 
+    def command(self):
+        """A command's app, as cli._app builds it, with a config of its own, Claude's release server and a fake test."""
+        cfg = HostConfig(self.cfg.root, socket=self.cfg.socket, claude_bin=self.cfg.claude_bin,
+                         projects_root=self.cfg.projects_root, launch_agents=self.cfg.launch_agents)
+        command = HostApp(cfg, command=True)
+        command.updater.fetch = self.server
+        command.updater.check = host_fakes.FakeCheck()
+        return command
+
+    def test_a_pin_a_command_made_and_a_commands_move_rolled_out_reaches_the_daemon(self):
+        # `claude check`, then `transfer b`, both from a terminal, before the daemon's next look at its restarts.
+        self.plan_b()
+        command = self.command()
+        self.assertEqual(command.updater.check_now()["version"], "2.1.340")
+        self.assertEqual(command.transfer.run("b")["phase"], "done")
+        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch:
+            self.app.settle_restarts()
+        relaunch.assert_not_called()  # the move started everything on it
+        self.assertEqual(self.cfg.claude(), self.pinned)  # and the daemon launches it from now on
+
     def test_a_pin_from_the_command_line_reaches_the_daemon_before_its_relaunch(self):
         # `python3 -m Host claude check` runs in a process of its own, with a config of its own.
         cfg = HostConfig(self.cfg.root, socket=self.cfg.socket, claude_bin=self.cfg.claude_bin,

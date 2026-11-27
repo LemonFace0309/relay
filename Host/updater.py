@@ -366,11 +366,11 @@ class Updater:
         pending = self.db.setting(ROLLOUT)
         if not pending:
             return False
+        self.apply()  # whoever pinned it, and whatever has rolled it out since
         if any((journal.get("data") or {}).get("binary") == pending["binary"]
                for journal in self.db.rows("transfers", "finished IS NOT NULL AND started >= ?", (pending["since"],))):
             self._rolled_out(pending["binary"])
             return False
-        self.apply()
         return True
 
     def roll_out(self) -> Optional[dict]:
