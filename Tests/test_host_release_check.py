@@ -188,7 +188,7 @@ class ReleaseCheckTests(unittest.TestCase):
         # Never Relay's: the check's settings are Relay's Remote Control ones, hooks and all, spooling in the check's
         # own folder. Nothing reached Relay's spool.
         self.assertEqual(json.loads(Path(settings).read_text()),
-                         rc_settings(self.cfg, root=self.cfg.check_root / "release-check" / "hooks"))
+                         rc_settings(self.cfg, root=self.cfg.host / "check-hooks"))
         self.assertEqual(list(self.cfg.spool.iterdir()), [])
         # No chat of the check's stays in the resume lists, and no window of its stays open.
         self.assertEqual(self.transcripts(), [])
@@ -226,11 +226,12 @@ class ReleaseCheckTests(unittest.TestCase):
         later = lambda cfg, root=None: dict(rc_settings(cfg, root), spinnerTipsEnabled=False)  # one day's setting
         with mock.patch.object(release_check, "rc_settings", later):
             settings = check._settings()
-        self.assertEqual(settings, later(self.cfg, check.folder / "hooks"))
+        self.assertEqual(settings, later(self.cfg, self.cfg.host / "check-hooks"))
         self.assertEqual(set(settings["hooks"]), {"SessionStart", "UserPromptSubmit", "Stop", "StopFailure",
                                                   "SessionEnd"})
-        self.assertTrue(all(hook_command(self.cfg, "hook", root=check.folder / "hooks") == group["hooks"][0]["command"]
+        self.assertTrue(all(hook_command(self.cfg, "hook", root=check.records) == group["hooks"][0]["command"]
                             for groups in settings["hooks"].values() for group in groups))
+        self.assertNotIn(self.cfg.check_root, check.records.parents)  # never where the check's chats run
 
     # What Relay reads of a chat's hooks, which a release could change (final review I1)
 
@@ -353,6 +354,23 @@ class ReleaseCheckTests(unittest.TestCase):
         with mock.patch.object(ReleaseCheck, "_open", watched):
             self.assertTrue(self.run_check().passed)
         self.assertEqual(there, [False])
+
+    def test_the_code_word_is_in_no_file_under_the_folder_the_checks_chats_run_in(self):   # re-review, Minor 1
+        # A chat resumed with nothing of its history, in bypass, could search the folder it runs in for the word and
+        # pass the move step. Its hooks spool what it was asked, the word among it, so they spool elsewhere.
+        self.second_plan()
+        opened, found = ReleaseCheck._open, []
+
+        def watched(check, run, window, plan, args):
+            if window == "check-move":  # the moment a chat that forgot could look
+                found.extend(str(path) for path in self.cfg.check_root.rglob("*")
+                             if path.is_file() and run.word in path.read_text(errors="replace"))
+                spooled = check.records.rglob("*.jsonl") if check.records.exists() else []
+                self.assertTrue(any(run.word in path.read_text() for path in spooled))  # what its hooks reported
+            return opened(check, run, window, plan, args)
+        with mock.patch.object(ReleaseCheck, "_open", watched):
+            self.assertTrue(self.run_check().passed)
+        self.assertEqual(found, [])
 
     def test_the_second_prompt_waits_for_the_box_to_settle(self):
         # Claude's input takes a moment after a turn ends, as Relay's own delivery allows (contract C1).

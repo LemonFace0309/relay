@@ -27,8 +27,10 @@ database or a read failed, a window wouldn't stop, or the plan is gone, which it
 says nothing of the release, so the check can be tried again. Only a file that isn't there yet reads as nothing
 written; any other read error is Relay's.
 
-The check's programs run with Relay's Remote Control settings, their hooks and status line spooling under the check's
-own folder, where ingest never reads, so Relay never adopts its chats. Each runs in a window named check-*,
+The check's programs run with Relay's Remote Control settings, their hooks and status line spooling in a folder of the
+check's own beside the one its chats run in (check-hooks): ingest never reads there, so Relay never adopts its chats,
+and what the hooks report, the code word among it, is nowhere under the folder a chat could search for it. Each runs in
+a window named check-*,
 stopped and closed, its programs gone, as soon as its step is over, and in any case before run returns. The chat's
 transcript is then deleted, and the check project's memory with it, so no "Relay release check" chat stays in the
 resume lists and the code word stays in no memory. One check runs at a time, and each starts by ending whatever a
@@ -149,9 +151,11 @@ class ReleaseCheck:
         self.plans = plans
         self.timeout = float(timeout)  # for each step
         self.settle = SETTLE
-        self.folder = cfg.check_root / "release-check"  # its settings, its hooks' spool, its lock
+        self.folder = cfg.check_root / "release-check"  # its settings, its lock
         self.settings = self.folder / "settings.json"
-        self.records = self.folder / "hooks"  # where its chats' hooks and status lines spool, as Relay's do in its host
+        # Where its chats' hooks and status lines spool, as Relay's do in its host: outside check_root, where its chats
+        # run, as UserPromptSubmit's payload holds the code word.
+        self.records = cfg.host / "check-hooks"
         self.chats = self.folder / "chats"  # the session ID of each chat it starts, so its transcript can go
 
     def run(self, binary: str, plan_id: str) -> CheckResult:
@@ -207,8 +211,8 @@ class ReleaseCheck:
             return False
 
     def _settings(self) -> dict:
-        """The settings Relay's Remote Control chats get (rc_settings), their hooks and status line spooling under the
-        check's own folder (records), where ingest never reads, so Relay never adopts the check's chats."""
+        """The settings Relay's Remote Control chats get (rc_settings), their hooks and status line spooling in the
+        check's own folder for them (records), where ingest never reads, so Relay never adopts the check's chats."""
         return rc_settings(self.cfg, root=self.records)
 
     def _other_plan(self, plan_id: str) -> Optional[dict]:
@@ -555,9 +559,9 @@ class ReleaseCheck:
         return f" Claude Code recorded: {said[-1][:200]}" if said else ""
 
     def _spooled(self) -> list:
-        """What the check's chats' hooks and status lines spooled under its folder (records), as hook.py appends it,
-        oldest first in each chat's file. A file that went is nothing yet; any other read error is Relay's. Lines end
-        at a newline alone: hook.py writes a U+2028 in a prompt as it is."""
+        """What the check's chats' hooks and status lines spooled in its folder for them (records), as hook.py
+        appends it, oldest first in each chat's file. A file that went is nothing yet; any other read error is Relay's.
+        Lines end at a newline alone: hook.py writes a U+2028 in a prompt as it is."""
         found = []
         for path in sorted((self.records / "spool").glob("*.jsonl")):
             try:
