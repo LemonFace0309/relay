@@ -215,6 +215,14 @@ private func claude(_ result: ReleaseResult?, candidate: String? = "2.1.340", st
     #expect(HostText("Run python3 -m Host doctor on the mini. Then try again.").command == nil)
 }
 
+@Test func aParagraphNeverEndsOnAWordAlone() {
+    #expect("Bring it back on the mini with:".joiningItsLastTwoWords() == "Bring it back on the mini\u{00A0}with:")
+    #expect("Relay serves it again within 5 minutes.".joiningItsLastTwoWords()
+            == "Relay serves it again within 5\u{00A0}minutes.")
+    #expect("Serving".joiningItsLastTwoWords() == "Serving")
+    #expect("".joiningItsLastTwoWords() == "")
+}
+
 // MARK: The connection
 
 @Test func theHostGoesByItsOwnName() {

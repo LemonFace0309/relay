@@ -215,6 +215,19 @@ private func waitingNotice(_ seq: Int, chat: String) -> Event {
     #expect(store.notices.isEmpty)
 }
 
+@Test @MainActor func aHostWhoseEventLogStartedOverLeavesNoNoticeOfTheOldOne() {
+    let (store, _) = offlineStore()
+    store.load(state(lastSeq: 50))
+    store.apply(event(51, "notice", #"{"text": "Relay restarted gleam before Claude answered its last prompt, so it didn't send it on.", "level": "warn"}"#, session: nil))
+    // The host's store was replaced: its log starts over, and its numbers mean other events now.
+    var restarted = state(lastSeq: 3)
+    restarted.notices = [waitingNotice(2, chat: "s1")]
+    store.load(restarted)
+    #expect(store.notices.map(\.id) == [2])
+    store.apply(event(4, "notice", #"{"text": "Restarted Claude Code on Plan A", "level": "info"}"#, session: nil))
+    #expect(store.notices.map(\.id) == [2, 4])
+}
+
 @Test @MainActor func dismissingAChatsNoticeTellsTheHostSoNoScreenShowsItAgain() async throws {
     let (store, transport) = offlineStore()
     await transport.on("DELETE /v1/notices/40") { _, _ in (200, "{}") }

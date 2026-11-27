@@ -201,6 +201,7 @@ public final class HostStore {
             events = [:]
             answers = [:]
             histories = [:]
+            notices = []
         }
         lastSeq = state.lastSeq
         // The chats that wait for Charles since before this snapshot, as if this Mac had been connected then.

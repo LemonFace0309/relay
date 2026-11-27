@@ -306,11 +306,6 @@ private struct FolderRow: View {
                 .accessibilityValue(folder.stateLabel)
             } else {
                 row(opens: false)
-                    // A folder the mini's Claude app took stands out from those that move with the plan, and two in
-                    // a row stay two.
-                    .background(RoundedRectangle(cornerRadius: Theme.radiusRow, style: .continuous)
-                        .fill(Theme.signal.opacity(folder.tone == .blocked ? 0.1 : 0))
-                        .padding(.vertical, 1))
                     .accessibilityElement(children: .combine)
             }
             if !pending {
@@ -335,6 +330,16 @@ private struct FolderRow: View {
                 .opacity(waitReason == nil ? 1 : 0.4)
                 .help(waitReason ?? "Remove \(folder.name) from Relay")
                 .accessibilityLabel("\(folder.name) options")
+            }
+        }
+        // A folder the mini's Claude app took stands out from those that move with the plan, ⋯ and all, reaching as
+        // far past the edge on the right as on the left. Two in a row stay two.
+        .background {
+            if folder.tone == .blocked {
+                RoundedRectangle(cornerRadius: Theme.radiusRow, style: .continuous)
+                    .fill(Theme.signalEdge.opacity(0.2))
+                    .padding(.vertical, 1)
+                    .padding(.trailing, -8)
             }
         }
         // The row's fill reaches past the text edge, as a menu's highlight does.
@@ -589,8 +594,9 @@ private struct HostWords: View {
         }
     }
 
+    /// The first line, its last two words kept together, so it never ends on a lone "with:" or "minutes.".
     private var line: Text {
-        let prose = text.map(\.prose).flatMap { $0.isEmpty ? nil : $0 }
+        let prose = text.map(\.prose).flatMap { $0.isEmpty ? nil : $0.joiningItsLastTwoWords() }
         switch (lead, prose) {
         case let (lead?, prose?): return Text("\(lead) · \(prose)")
         case let (lead?, nil): return lead

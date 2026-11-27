@@ -225,6 +225,15 @@ public struct HostText: Hashable, Sendable {
     }
 }
 
+extension String {
+    /// The text with its last two words joined by a no-break space, so a wrapped paragraph never ends on one word
+    /// alone: "…on the mini with:" keeps "mini with:" together.
+    public func joiningItsLastTwoWords() -> String {
+        guard let space = lastIndex(of: " ") else { return self }
+        return replacingCharacters(in: space...space, with: "\u{00A0}")
+    }
+}
+
 /// "claude_team" as "Claude team".
 private func sentenceCase(_ raw: String) -> String {
     let words = raw.replacingOccurrences(of: "_", with: " ")
