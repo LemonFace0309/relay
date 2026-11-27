@@ -79,6 +79,7 @@ import sys
 import tempfile
 import time
 from typing import Optional
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -612,7 +613,14 @@ def write_fake_claude(directory: Path) -> Path:
 
 
 def make_host(test, **overrides) -> HostConfig:
-    """A host layout in a temp folder with the fake claude, and a tmux socket of its own that's killed afterwards."""
+    """A host layout in a temp folder with the fake claude, and a tmux socket of its own that's killed afterwards. The
+    test runs as Relay Host does from its LaunchAgent, in the login session, whatever terminal runs the suite: with no
+    SSH variables, which would keep Relay Host from recording sign-ins. A test over SSH sets them itself."""
+    login = mock.patch.dict(os.environ)
+    login.start()
+    test.addCleanup(login.stop)
+    for name in ("SSH_CONNECTION", "SSH_TTY"):
+        os.environ.pop(name, None)
     tmp = Path(tempfile.mkdtemp()).resolve()
     test.addCleanup(shutil.rmtree, tmp, True)
     fake = write_fake_claude(tmp / "bin")

@@ -19,21 +19,16 @@ from Host import HostError, cli, launchagent  # noqa: E402
 from Host.db import HostDB  # noqa: E402
 
 
-def session(over_ssh: bool):
-    """The terminal a command runs in: a plain SSH session, or Terminal on the mini, as its environment says."""
-    environ = {key: value for key, value in os.environ.items() if key not in ("SSH_CONNECTION", "SSH_TTY")}
-    if over_ssh:
-        environ.update(SSH_CONNECTION="100.101.102.103 52344 100.64.0.7 22", SSH_TTY="/dev/ttys004")
-    return mock.patch.dict(os.environ, environ, clear=True)
+def over_ssh():
+    """A plain SSH session, as its environment says, for the commands run from here on. host_fakes.make_host leaves
+    the environment as Terminal on the mini has it."""
+    return mock.patch.dict(os.environ, SSH_CONNECTION="100.101.102.103 52344 100.64.0.7 22", SSH_TTY="/dev/ttys004")
 
 
 class CLITests(unittest.TestCase):
     def setUp(self):
         self.cfg = host_fakes.make_host(self)
         self.db = HostDB(self.cfg.db_path)
-        terminal = session(over_ssh=False)
-        terminal.start()
-        self.addCleanup(terminal.stop)
 
     def run_cli(self, *argv, stdin=""):
         out = io.StringIO()
@@ -281,7 +276,7 @@ class OverSSHTests(unittest.TestCase):
         host.plans.refresh()
         self.recorded = self.record()
         host_fakes.set_mode(self.cfg, over_ssh=True)
-        ssh = session(over_ssh=True)
+        ssh = over_ssh()
         ssh.start()
         self.addCleanup(ssh.stop)
         self.read = len(host_fakes.calls(self.cfg, "auth-status"))
@@ -333,6 +328,13 @@ class OverSSHTests(unittest.TestCase):
                       "keychain from it there, and Relay Host hasn't checked it yet. Run doctor in Terminal on the "
                       "mini, or look at the panel once Relay Host runs.", out)
         self.assertNotIn("Run Add plan again", out)
+        self.assertNothingRead()
+
+    def test_a_host_started_over_ssh_records_no_sign_in_either(self):
+        # `python3 -m Host serve` typed over SSH, with the LaunchAgent booted out: Relay Host's own process, but in a
+        # session that can't read the login keychain.
+        from Host import daemon
+        daemon.HostApp(self.cfg).plans.refresh()  # as serve builds it, and as its start and every ten minutes refresh
         self.assertNothingRead()
 
     def test_signing_in_over_ssh_says_it_cant_confirm_and_records_nothing(self):

@@ -4,7 +4,8 @@ Commands work on the host's store and tmux server directly, so they work with th
 the mini's GUI session (Terminal, or Screen Sharing): a command that has to start the tmux server would otherwise
 start it in an SSH login, where Claude Code can't reliably reach the Keychain. Once the LaunchAgent runs, tmux is
 already up, and every command is fine over SSH: none records a plan's sign-in, which an SSH session reads as signed
-out. They show Relay Host's record, with when it last checked (Plans.refresh, Ruling 30).
+out, and nor does `serve` started over SSH. They show Relay Host's record, with when it last checked (Plans.refresh,
+Ruling 30).
 """
 from __future__ import annotations
 

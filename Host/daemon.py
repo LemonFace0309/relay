@@ -62,14 +62,16 @@ CANT_CONFIRM = ("Relay can't confirm it from an SSH session, as macOS keeps the 
 
 class HostApp:
     """Every part of Relay Host, wired together once: the store, tmux, plans, sessions, ingest, transfer and updates.
-    Every launch uses the Claude Code Relay pinned from here on, a command's as much as the daemon's. A `command`, run
-    from a terminal that may be an SSH session, records no plan's sign-in (Plans.refresh)."""
+    Every launch uses the Claude Code Relay pinned from here on, a command's as much as the daemon's. Only Relay Host
+    itself, in Charles's login session as its LaunchAgent runs it, records a plan's sign-in (Plans.refresh): not a
+    `command`, which may run over SSH, nor a host started by hand over SSH, where macOS keeps the login keychain from
+    Claude Code."""
 
     def __init__(self, cfg: HostConfig, command: bool = False):
         self.cfg = cfg.ensure()
         self.db = HostDB(cfg.db_path)
         self.tmux = HostTmux(cfg)
-        self.plans = Plans(self.db, cfg, self.tmux, records_auth=not command)
+        self.plans = Plans(self.db, cfg, self.tmux, records_auth=not command and not over_ssh())
         self.ingest = Ingest(self.db, cfg)
         self.sessions = Sessions(self.db, cfg, self.tmux, self.plans, sync=self.ingest.poll)
         self.folders = Folders(self.db, cfg)
