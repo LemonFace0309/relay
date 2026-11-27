@@ -205,6 +205,23 @@ class TransferTests(unittest.TestCase):
         self.assertEqual([e["data"]["phase"] for e in self.events("transfer")], ["started", "done"])
         self.assertEqual((self.host_notices(), self.transfer.unfinished()), (["Moved to Plan B"], []))
 
+    def test_a_move_looks_for_a_program_only_where_one_can_run(self):   # E15 (Task 14 review M5)
+        # Hundreds of conversations rest on the mini, listed by an earlier Relay: none has a window or a pid.
+        now = time.time()
+        for n in range(40):
+            self.db.upsert("sessions", {"id": f"rest-{n}", "plan": "a", "cwd": str(self.project), "state": "parked",
+                                        "created": now - 86400, "updated": now - 86400, "remote": "window"})
+        # One rests by its row while its program still runs in its window.
+        live = host_fakes.chat_window(self.sessions, self.project)
+        self.wait(lambda: self.state(live) == "idle", "the chat window never started")
+        set_state(self.db, live, "parked")
+        running = self.sessions.running
+        with mock.patch.object(self.sessions, "running", side_effect=running) as checked:
+            started = self.transfer.begin("b")
+        self.assertEqual([call.args[0]["id"] for call in checked.call_args_list], [live])
+        self.assertEqual([e["id"] for e in self.db.get("transfers", started["id"])["data"]["sessions"]], [live])
+        self.transfer.finish(started["id"])
+
     def test_no_two_processes_run_one_session(self):
         idle, busy = self.two_sessions()
         old = {sid: self.db.get("sessions", sid)["pid"] for sid in (idle, busy)}

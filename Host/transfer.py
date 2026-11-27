@@ -142,8 +142,11 @@ class Transfer:
                 raise HostError(f"{self._label(target)} is already the current plan.", 409)
             now = time.time()
             entries = []
+            windows = self.sessions.tmux.windows()  # listed once: hundreds of chats rest, each with nothing running
             for row in self.db.rows("sessions", "archived = 0", order="created"):
-                if row.get("state") not in LIVE_STATES and not self.sessions.running(row):
+                # A chat at rest has a program only in a window of its own or under the pid Relay recorded for it.
+                at_rest = row.get("state") not in LIVE_STATES
+                if at_rest and not ((row.get("pid") or row["id"] in windows) and self.sessions.running(row)):
                     continue   # a chat that has ended stays on disk, under the plan it ran on
                 entry = {"id": row["id"], "state": row.get("state"), "plan": row.get("plan"),
                          "mode": row.get("permission_mode"), "midTurn": self.sessions.turn_open(row),
