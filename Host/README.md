@@ -135,7 +135,7 @@ Checks Claude Code, tmux, each plan's sign-in, expiry and shared-home links, Rel
 
 Everything is in the contract (`docs/superpowers/specs/2026-11-25-relay-host-api.md`). A screen loads `GET /v1/state`, then follows `GET /v1/events` from its `lastSeq` with `Last-Event-ID` or `?after=`. Events are stored before they're sent, numbered, and each goes out once per connection; `: ping` comes every 15 seconds. A stream opened with no cursor starts with what happens next.
 
-The stream also carries Relay Host's own record of each chat (`session.moved`, `message.*` and `prompt.status`), which no screen reads: Claude's own apps show what a chat did.
+The stream also carries Relay Host's own record of each chat (`session.moved`, `message.user` and `prompt.status`), which no screen reads: Claude's own apps show what a chat did, so none of them holds what was asked or answered. The spool file of a chat at rest is emptied once read.
 
 ## Tests
 

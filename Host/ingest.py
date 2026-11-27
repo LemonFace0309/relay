@@ -1,12 +1,15 @@
 """Ingest: the hooks' spool becomes numbered events and session states.
 
 Each poll reads the spool lines written since the last one (byte offsets live in settings, in the same transaction
-as the events they produce, so no line is read twice even across a crash). Content comes from the hooks and the
-status line only: the prompt, the plan's usage, and Claude's final reply. A record that can't be handled is logged
-and skipped, so one bad line never stalls ingest.
+as the events they produce, so no line is read twice even across a crash). What comes in is the hooks' and the
+status line's: a chat's state, its title, model and effort, and the plan's usage. What a chat said stays out of the
+events, which no screen reads (Claude's apps show it) and every stream carries: a prompt keeps only whether it was
+Relay's own. A spool file whose every line has been read, once its chat is at rest, is emptied, so it never grows for
+ever. A record that can't be handled is logged and skipped, so one bad line never stalls ingest.
 """
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
 import os
@@ -17,7 +20,7 @@ from typing import Optional
 
 from Contracts.c1_prompt_delivery import WRAPPER
 from Host.config import HostConfig
-from Host.db import HostDB, rest_state, session_object, set_state, update_session
+from Host.db import HostDB, LIVE_STATES, rest_state, session_object, set_state, update_session
 from Host.folders import Folders, folder_of, server_window
 from Host.tmux import HostTmux
 
@@ -112,8 +115,10 @@ class Ingest:
             except FileNotFoundError:
                 continue
             if size < offset:
-                offset = 0  # the file was replaced, so everything in it is new
+                offset = 0  # the file was replaced or emptied, so everything in it is new
             if size == offset:
+                if offset and self._at_rest(path.stem):  # every line read, in a poll before this one
+                    self._empty(path, key, offset)
                 continue
             with open(path, "rb") as stream:
                 stream.seek(offset)
@@ -142,6 +147,34 @@ class Ingest:
                     conn.execute("RELEASE record")
             self.db.set_setting(key, offset + end)
         return count
+
+    def _at_rest(self, stem: str) -> bool:
+        """Whether the chat a spool file is named after is at rest, its program gone: or not one Relay knows."""
+        row = self.db.get("sessions", stem)
+        return row is None or row.get("state") not in LIVE_STATES
+
+    def _empty(self, path: Path, key: str, offset: int) -> None:
+        """Empty a spool file every line of which a poll before this one has read and stored. Under the lock each hook
+        takes to write its line (Host/hook.py), and only while nothing has come since: a line on its way holds the
+        file until the next poll, and one written after lands in the emptied file, to be read from its start. Never
+        removed: a hook that has the file open would write into one that's gone."""
+        try:
+            fd = os.open(str(path), os.O_RDWR)
+        except OSError:  # gone, or not Relay's to write: it stays as it is, and is read on as ever
+            return
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if os.fstat(fd).st_size != offset:
+                return
+            os.ftruncate(fd, 0)
+        except BlockingIOError:
+            return  # a hook is writing to it
+        except OSError as error:
+            log.warning("ingest: couldn't empty %s: %s", path.name, error)
+            return
+        finally:
+            os.close(fd)  # closing releases the lock
+        self.db.set_setting(key, 0)
 
     def _record(self, stem: str, record: dict, plans: dict) -> None:
         event = record.get("event")
@@ -225,7 +258,8 @@ class Ingest:
         if prompt is not None:
             self.db.upsert("prompts", {"id": prompt["id"], "status": "delivered", "delivered": t})
             self.db.add_event(s["id"], "prompt.status", {"id": prompt["id"], "status": "delivered"})
-        self.db.add_event(s["id"], "message.user", {"text": text, "promptId": prompt["id"] if prompt else None})
+        # What was asked stays out: only whether Relay pasted it, which _relays_turn reads.
+        self.db.add_event(s["id"], "message.user", {"promptId": prompt["id"] if prompt else None})
         fields = self._mode(data)
         if prompt is None:
             fields["last_activity"] = t  # typed in Claude's apps, not pasted by Relay
@@ -251,7 +285,6 @@ class Ingest:
             log.info("ingest: %s got a prompt of Charles's own, so its continue message failed", s["id"])
 
     def _on_Stop(self, s, data, t, record, plan):
-        self.db.add_event(s["id"], "message.assistant", {"text": str(data.get("last_assistant_message") or "")})
         fields = self._effort(data)
         if not self._relays_turn(s["id"]):
             fields["last_activity"] = t  # the reply to a prompt typed in Claude's apps

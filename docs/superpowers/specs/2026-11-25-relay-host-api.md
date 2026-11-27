@@ -57,7 +57,7 @@ What the panel reads:
 | `session.state` | `{"state": "running", "error": null}`, whenever a chat's state changes; `error` is StopFailure's type, e.g. `"rate_limit"`. A chat that waits for Charles stops waiting once its state is one in which a program runs |
 | `session.created`, `session.updated` | `{"session": Session}`, the chat as it is now, once Relay first knows it and after its title, folder, plan, model or permission mode changed. An archived chat stops waiting for Charles |
 
-The rest of Relay Host's record of each chat goes out too, with the chat's ID in `session`: `session.moved`, `message.user`, `message.assistant` and `prompt.status`. They say what a chat did, which Claude's own apps show. No client reads them, they may change, and a client skips them like any type it doesn't know.
+The rest of Relay Host's record of each chat goes out too, with the chat's ID in `session`: `session.moved`, `message.user` and `prompt.status`. `message.user` says a prompt reached the chat, with nothing of what was asked: only `promptId`, the prompt Relay pasted, or `null` for one typed in Claude's apps. Claude's own apps show what a chat did. No client reads them, they may change, and a client skips them like any type it doesn't know.
 
 ## Chats that wait for Charles
 

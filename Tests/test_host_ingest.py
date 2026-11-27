@@ -1,4 +1,6 @@
+import fcntl
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -63,21 +65,21 @@ class IngestTests(unittest.TestCase):
     def record(self, event, t, session=C2, **data):
         return {"t": t, "event": event, "data": dict(session_id=session, hook_event_name=event, **data)}
 
-    def test_a_real_turn_becomes_its_prompt_and_reply(self):
+    def test_a_real_turn_keeps_neither_its_prompt_nor_its_reply(self):   # final review, Minor 1
+        # No screen reads what a chat said, which Claude's apps show, and every stream carries each event: a prompt
+        # keeps only what tells Relay's own turns from Charles's (_relays_turn), and a reply keeps nothing.
         records = fixture(C2)
         first_stop = next(i for i, r in enumerate(records) if r["event"] == "Stop")
         self.spool(records[:first_stop + 1])
         self.ingest.poll()
-        self.assertEqual([(e["type"], e["data"]) for e in self.events(C2, CONTENT)], [
-            ("message.user", {"text": "Use the Bash tool to run exactly this command: touch relay-c2-allow.txt. "
-                                      "Then reply with the single word DONE.", "promptId": None}),
-            ("message.assistant", {"text": "DONE"})])
+        self.assertEqual([(e["type"], e["data"]) for e in self.events(C2, CONTENT)],
+                         [("message.user", {"promptId": None})])
         # A tool step, a permission or a question, from a program an earlier Relay started with hooks for them, is
         # Claude's apps' to show: it makes no event, and no request waits on a screen.
         self.assertEqual(self.events(C2, ("notice", "tool.started", "tool.finished", "request.opened")), [])
         self.spool(records[first_stop + 1:])
         self.ingest.poll()
-        self.assertEqual(self.events(C2, ("message.assistant",))[-1]["data"], {"text": "BLUE"})
+        self.assertEqual([e["data"] for e in self.events(C2, CONTENT)], [{"promptId": None}] * 3)
         self.assertNotIn("needs_you", self.states(C2))
 
     def test_states_follow_the_hooks(self):
@@ -120,7 +122,7 @@ class IngestTests(unittest.TestCase):
         self.assertEqual([e["data"] for e in self.events(C1, ("prompt.status",))],
                          [{"id": "p-long", "status": "delivered"}])
         (user,) = self.events(C1, ("message.user",))
-        self.assertEqual(user["data"], {"text": LONG_PROMPT, "promptId": "p-long"})  # the wrapper is gone
+        self.assertEqual(user["data"], {"promptId": "p-long"})  # matched, the wrapper gone
         # Titled with the start of what was asked, cut off where it shows it was cut.
         title = self.db.get("sessions", C1)["title"]
         self.assertEqual((len(title), title[-1]), (60, "…"))
@@ -131,7 +133,7 @@ class IngestTests(unittest.TestCase):
                                    "created": 3.0, "sent": 4.0})
         self.spool([self.record("UserPromptSubmit", 1795571100.0, session=C1, prompt="typed by hand")])
         self.ingest.poll()
-        self.assertEqual(self.events(C1, ("message.user",))[-1]["data"], {"text": "typed by hand", "promptId": None})
+        self.assertEqual(self.events(C1, ("message.user",))[-1]["data"], {"promptId": None})
         self.assertEqual(self.db.get("prompts", "p-other")["status"], "sent")
 
     def test_statusline_updates_the_plans_usage(self):
@@ -212,7 +214,56 @@ class IngestTests(unittest.TestCase):
         self.ingest.poll()
         once = self.events()
         self.assertEqual(len([e for e in once if e["type"] == "message.user"]), 3)
-        self.assertEqual(len([e for e in once if e["type"] == "message.assistant"]), 3)
+        self.assertEqual(len([e for e in once if e["type"] == "session.state"]), len(self.states(C2)))
+
+    def test_a_spool_file_is_emptied_once_read_and_its_chat_at_rest(self):   # final review, Minor 1
+        # The spool would hold every hook's payload, every prompt and reply among them, for ever.
+        path = self.cfg.spool / f"{C2}.jsonl"
+        self.spool(fixture(C2))  # three turns, then its program ended: at rest
+        self.ingest.poll()
+        self.assertGreater(path.stat().st_size, 0)  # read, and what it led to stored, before any of it goes
+        self.ingest.poll()
+        self.assertEqual((path.stat().st_size, self.db.setting("spool:" + path.name)), (0, 0))
+        seen = len(self.events())
+        # What comes after is read once, from the start of the emptied file.
+        self.spool([self.record("SessionStart", 1795269000.0, source="resume", model="claude-haiku-5-5")])
+        self.ingest.poll()
+        self.ingest.poll()
+        self.assertEqual((self.state_of(C2), len(self.events()) - seen), ("idle", 1))
+        self.assertGreater(path.stat().st_size, 0)  # its chat runs: nothing goes
+        # A file of a chat Relay doesn't know is emptied too, once read.
+        stray = self.cfg.spool / "unknown.jsonl"
+        self.spool_raw("unknown", [{"t": 1.0, "event": "statusline", "relay": None, "config": None, "data": {}}])
+        self.ingest.poll()
+        self.ingest.poll()
+        self.assertEqual(stray.stat().st_size, 0)
+
+    def test_a_spool_file_isnt_emptied_while_a_hook_writes_to_it(self):   # final review, Minor 1
+        # Each hook writes its line whole under a lock on the file (Host/hook.py): one on its way holds the file.
+        path = self.cfg.spool / f"{C2}.jsonl"
+        self.spool(fixture(C2))
+        self.ingest.poll()
+        writing = os.open(str(path), os.O_WRONLY | os.O_APPEND)
+        try:
+            fcntl.flock(writing, fcntl.LOCK_EX)
+            self.ingest.poll()
+            self.assertGreater(path.stat().st_size, 0)
+            os.write(writing, (json.dumps({"t": 1795269000.0, "event": "SessionStart", "relay": None,
+                                           "config": self.plan_a, "data": {"session_id": C2, "source": "resume",
+                                                                           "hook_event_name": "SessionStart"}})
+                               + "\n").encode())
+        finally:
+            os.close(writing)  # the lock goes with it
+        self.ingest.poll()
+        self.assertEqual(self.state_of(C2), "idle")  # the line written under the lock was read, not lost
+        # One Relay can't write to is left as it is, and every poll still reads what comes.
+        self.assertTrue(hostdb.set_state(self.db, C2, "parked"))  # at rest again
+        os.chmod(path, 0o400)
+        try:
+            self.ingest.poll()
+            self.assertGreater(path.stat().st_size, 0)
+        finally:
+            os.chmod(path, 0o600)
 
 
     def test_a_chat_a_server_started_is_adopted(self):
