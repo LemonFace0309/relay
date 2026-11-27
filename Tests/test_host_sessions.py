@@ -109,6 +109,39 @@ class TranscriptTests(unittest.TestCase):
         self.write(self.user("Now the signup screen"))
         self.assertFalse(reply_began(str(self.path)))
 
+    # Claude Code's own records, in the shapes 4,495 of its transcripts hold.
+    NO_RESPONSE = {"type": "assistant", "message": {"model": "<synthetic>", "content": [
+        {"type": "text", "text": "No response requested."}]}}
+    NOTIFICATION = "<task-notification>\n<task-id>b1</task-id>\n<summary>Done</summary>\n</task-notification>"
+    REMINDER = "<system-reminder>\nThe user's todo list is empty.\n</system-reminder>"
+
+    @staticmethod
+    def api_error(kind, text):
+        return {"type": "assistant", "isApiErrorMessage": True, "error": kind,
+                "message": {"model": "<synthetic>", "content": [{"type": "text", "text": text}]}}
+
+    def test_no_response_requested_isnt_claude_answering(self):   # Ruling 21
+        # Claude Code writes "No response requested." where a prompt got no answer, just before the next message:
+        # one stopped before its first block, then a notification or a reminder, is still unanswered.
+        for after in (self.user(self.NOTIFICATION), self.user(self.REMINDER), self.user(self.REMINDER, isMeta=True)):
+            with self.subTest(after=after["message"]["content"][:20]):
+                self.path.unlink(missing_ok=True)
+                self.write(self.user("Fix the login screen"), self.NO_RESPONSE, after)
+                self.assertFalse(reply_began(str(self.path)))
+                self.assertFalse(turn_stopped(str(self.path)))
+        # Read past it, a reply Claude had begun is still begun.
+        self.path.unlink()
+        self.write(self.user("Fix the login screen"),
+                   self.assistant({"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}),
+                   self.user([{"type": "tool_result", "tool_use_id": "t1", "content": "app.py"}]),
+                   self.NO_RESPONSE, self.user(self.NOTIFICATION))
+        self.assertTrue(reply_began(str(self.path)))
+        # A usage limit's record is kept: the turn it stopped carries on once a move finds room (Ruling 28).
+        self.path.unlink()
+        self.write(self.user("Fix the login screen"),
+                   self.api_error("rate_limit", "You've hit your weekly limit · resets Nov 6 at 5am"))
+        self.assertTrue(reply_began(str(self.path)))
+
     @staticmethod
     def at(t):
         return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + ".%03dZ" % int(t % 1 * 1000)

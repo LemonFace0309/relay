@@ -16,6 +16,7 @@ from Host.ingest import normalize, strip_wrapper
 TRANSCRIPT_TAIL = 4 * 1024 * 1024
 REMOTE_ACTIVE = "/remote-control is active"  # what Claude Code 2.1.330 says once a chat's Remote Control is on
 STOPPED_MARK = "[Request interrupted by user"  # how Claude Code 2.1.330 marks a turn stopped by hand, in its transcript
+SYNTHETIC = "<synthetic>"  # the model Claude Code names on an assistant record of its own, not Claude's
 # A user line that doesn't start a turn: one Claude Code wraps in a tag of its own (it skips the same ones), or a note
 # of its own in brackets, such as "[This turn ended before it finished.]".
 NOT_ASKED = re.compile(r"\s*(?:<[a-z][\w-]*[\s>]|\[[^\]\n]*\]\s*\Z)")
@@ -110,11 +111,24 @@ def reply_blocks(path: Optional[str], text: str, strict: bool = False) -> list:
     return found
 
 
+def _synthetic(line: dict) -> bool:
+    """Whether an assistant record is Claude Code's own, not Claude's: "No response requested.", which it writes where a
+    prompt got no answer, just before the next message, or an API error's."""
+    return line["message"].get("model") == SYNTHETIC
+
+
+def _usage_limit(line: dict) -> bool:
+    """Whether an assistant record is Claude Code's for a usage limit ("You've hit your weekly limit · resets …")."""
+    return bool(line.get("isApiErrorMessage")) and line.get("error") == "rate_limit"
+
+
 def reply_began(path: Optional[str], strict: bool = False) -> bool:
-    """Whether Claude had begun to answer the transcript's last prompt: an assistant record follows the last user line
-    that asks something. Claude Code records each block of a reply once it's whole (thinking, a tool call, text). A
-    turn stopped before its first block leaves the prompt last, with no stop mark (2.1.330 and 2.1.332), so a prompt
-    with nothing after it may be a turn still thinking or one Charles stopped."""
+    """Whether Claude had begun to answer the transcript's last prompt: an assistant record of Claude's follows the
+    last user line that asks something. Claude Code records each block of a reply once it's whole (thinking, a tool
+    call, text). A turn stopped before its first block leaves the prompt last, with no stop mark (2.1.330 and 2.1.332),
+    so a prompt with nothing after it may be a turn still thinking or one Charles stopped. Claude Code's own records
+    are read past, as they aren't Claude answering, except a usage limit's: the turn it stopped carries on once a move
+    finds room."""
     for raw in reversed(_tail(path, strict)):
         try:
             line = json.loads(raw)
@@ -122,7 +136,7 @@ def reply_began(path: Optional[str], strict: bool = False) -> bool:
             continue
         if not isinstance(line, dict) or not isinstance(line.get("message"), dict):
             continue
-        if line.get("type") == "assistant":
+        if line.get("type") == "assistant" and (not _synthetic(line) or _usage_limit(line)):
             return True
         if line.get("type") == "user" and _turn_mark(line) == "asked":
             return False
