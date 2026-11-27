@@ -33,6 +33,8 @@ USAGE = """usage: python3 -m Host <command>
   attach <id>                    open a session's terminal (tmux: detach with Ctrl-b d)
   resume <id>                    start a stopped session again
   transfer <plan>                move every session to another plan
+  claude check                   try Claude Code's latest release now, and use it if it passes
+  claude use <version>           use a Claude Code version Relay keeps, such as the one before
   pair <device>                  pair a screen and print its token
   doctor                         check the host's health
   install                        install and start the LaunchAgent (on the mini)
@@ -175,6 +177,43 @@ def transfer(cfg, args, out, stdin) -> int:
     return 0 if result["phase"] == "done" else 1
 
 
+def claude(cfg, args, out, stdin) -> int:
+    if args == ["check"]:
+        app = _app(cfg)
+        out.write("Checking Claude Code's latest release. This can take a few minutes.\n")
+        out.flush()
+        before = app.updater.status()["version"]
+        status = app.updater.check_now()
+        out.write(_checked(status, before) + "\n")
+        return 0 if status["result"] in ("passed", "current") else 1
+    if len(args) == 2 and args[0] == "use":
+        app = _app(cfg)
+        if app.updater.status()["version"] == args[1]:
+            out.write(f"Relay uses Claude Code {args[1]} already.\n")
+            return 0
+        app.updater.use(args[1])
+        out.write(f"Relay uses Claude Code {args[1]} now. The folders start again on it once no reply is under "
+                  "way.\n")
+        return 0
+    out.write("usage: python3 -m Host claude check\n       python3 -m Host claude use <version>\n")
+    return 2
+
+
+def _checked(status: dict, before: str) -> str:
+    """How `claude check` went, for the terminal."""
+    version, candidate, detail = status["version"], status["candidate"], status["detail"]
+    if status["result"] == "current":
+        return f"Relay uses Claude Code {version}, and no newer release is out."
+    if status["result"] == "passed":
+        use = ("Relay uses it already." if before == version else
+               "Relay uses it now, and the folders start again on it once no reply is under way.")
+        return f"Claude Code {candidate} passed Relay's checks. {detail} {use}"
+    if status["result"] == "failed":
+        return (f"Claude Code {candidate} didn't pass Relay's checks at the {status['step']} step: {detail} "
+                f"Relay stays on {version}.")
+    return detail
+
+
 def pair(cfg, args, out, stdin) -> int:
     name = " ".join(args).strip()
     if not name or len(name) > 60:
@@ -206,7 +245,7 @@ def install(cfg, args, out, stdin) -> int:
 
 
 COMMANDS = {"serve": serve, "plans": plans, "new": new, "ls": ls, "attach": attach, "resume": resume,
-            "transfer": transfer, "pair": pair, "doctor": doctor, "install": install}
+            "transfer": transfer, "claude": claude, "pair": pair, "doctor": doctor, "install": install}
 
 
 def main(argv: list, cfg: Optional[HostConfig] = None, out=None, stdin=None) -> int:

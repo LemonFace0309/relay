@@ -99,10 +99,10 @@ def state(h, app, query, body):
         plans = app.plans.objects()
         sessions = [session_object(r) for r in app.db.rows("sessions", "archived = 0", order="created")]
         requests = [request_object(r) for r in app.db.rows("requests", "status = 'open'", order="opened")]
-        claude = app.db.setting("claude_version")
+        claude = app.updater.status()
         folders = app.servers.states()
     return 200, {"plans": plans, "sessions": sessions, "requests": requests, "folders": folders, "lastSeq": last,
-                 "host": {"version": VERSION, "claudeVersion": claude}}
+                 "host": {"version": VERSION, "claudeVersion": claude["version"]}, "claude": claude}
 
 
 def events(h, app, query, body):

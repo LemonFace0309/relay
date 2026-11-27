@@ -59,13 +59,18 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   changed since Remote Control started …"), while it isn't. A folder named in fake-mode.json's
   {"rc_served_by_app": [...]} is refused with exit status 69, as is one in {"rc_served_by_terminal": [...]} with the
   terminal's message.
+
+For the updater, Claude's release server (ReleaseServer) and the release test (FakeCheck) are fakes too, and a release's
+binary (release_build) is the fake claude, reporting its own version.
 """
 from __future__ import annotations
 
+import hashlib
 import itertools
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -766,6 +771,71 @@ def stop_turn(transcript: Path, prompt: str, tool_use: bool = False) -> None:
     mark = "[Request interrupted by user for tool use]" if tool_use else "[Request interrupted by user]"
     lines.append({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": mark}]}})
     _write_turn(transcript, lines)
+
+
+def release_build(cfg: HostConfig, version: str) -> bytes:
+    """A Claude Code release's binary: it answers --version as that release does, and is the host's fake claude for
+    everything else."""
+    return (f'#!/bin/sh\nif [ "$1" = --version ]; then echo "{version} (Claude Code)"; exit 0; fi\n'
+            f'exec {shlex.quote(str(cfg.fake_dir / "claude"))} "$@"\n').encode()
+
+
+def install_claude(cfg: HostConfig, version: str) -> Path:
+    """Claude Code `version` where its own installer keeps it, outside Relay's folders (~/.local/share/claude/versions
+    on the mini)."""
+    path = cfg.test_tmp / "installed" / "versions" / version
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(release_build(cfg, version))
+    path.chmod(0o755)
+    return path
+
+
+class ReleaseServer:
+    """Claude's release server as Host.releases fetches from it: `latest`, then each release's manifest and binary
+    (release_build). Each URL fetched is noted. One whose end is a key of `fails` raises that error instead."""
+
+    def __init__(self, cfg: HostConfig, latest: str):
+        self.cfg = cfg
+        self.latest = latest
+        self.fetched = []
+        self.fails = {}
+
+    def __call__(self, url: str, *args, **kwargs) -> bytes:
+        from Host import HostError, releases
+        self.fetched.append(url)
+        for end, error in self.fails.items():
+            if url.endswith(end):
+                raise error
+        if url == f"{releases.BASE}/latest":
+            return f"{self.latest}\n".encode()
+        version, _, rest = url[len(releases.BASE) + 1:].partition("/")
+        payload = release_build(self.cfg, version)
+        if rest == "manifest.json":
+            return json.dumps({"platforms": {releases.PLATFORM: {
+                "checksum": hashlib.sha256(payload).hexdigest(), "size": len(payload)}}}).encode()
+        if rest == f"{releases.PLATFORM}/claude":
+            return payload
+        raise HostError("Couldn't reach Claude's release server.")
+
+
+class FakeCheck:
+    """The release test (Host.release_check.ReleaseCheck): each run is answered with the next of `results`, and with
+    a pass once they run out, and its binary and plan are noted."""
+
+    def __init__(self, *results):
+        self.results = list(results)
+        self.runs = []
+
+    def run(self, binary: str, plan_id: str):
+        from Host.release_check import CheckResult
+        self.runs.append((binary, plan_id))
+        return self.results.pop(0) if self.results else CheckResult(True, None, PASSED)
+
+    def clear(self) -> bool:
+        return True
+
+
+PASSED = "The server, chat, move and usage steps passed."  # a passing check's detail
 
 
 def wait_until(condition, timeout: float = 10.0, interval: float = 0.05, message: str = "condition never held"):

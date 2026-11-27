@@ -20,6 +20,7 @@ import host_fakes  # noqa: E402
 from Contracts.recorder import permission_output  # noqa: E402
 from Host.api import APIServer  # noqa: E402
 from Host.daemon import HostApp  # noqa: E402
+from Host.release_check import CheckResult  # noqa: E402
 
 PLAN_FIELDS = {"id", "label", "priority", "current", "signedIn", "emailMasked", "subscription", "status",
                "loginExpiresAt", "usage"}
@@ -201,8 +202,11 @@ class APITests(unittest.TestCase):
         self.add_session()
         status, state = self.request("GET", "/v1/state")
         self.assertEqual(status, 200)
-        self.assertEqual(set(state), {"plans", "sessions", "requests", "folders", "lastSeq", "host"})
+        self.assertEqual(set(state), {"plans", "sessions", "requests", "folders", "lastSeq", "host", "claude"})
         self.assertEqual(state["folders"], [])
+        # Nothing pinned or looked for yet: the host hasn't started.
+        self.assertEqual(state["claude"], {"version": None, "candidate": None, "checkedAt": None, "result": None,
+                                           "step": None, "detail": None})
         self.assertEqual([set(p) for p in state["plans"]], [PLAN_FIELDS, PLAN_FIELDS])
         a = state["plans"][0]
         self.assertEqual((a["id"], a["current"], a["signedIn"], a["emailMasked"], a["status"], a["usage"]),
@@ -215,6 +219,20 @@ class APITests(unittest.TestCase):
         self.assertIn("claudeVersion", state["host"])
         self.assertEqual(self.request("GET", "/v1/nope")[0], 404)
         self.assertIsNotNone(self.db.get("devices", "macbook")["last_seen"])
+
+    def test_state_says_which_claude_code_relay_uses_and_how_its_last_look_went(self):
+        self.app.updater.fetch = host_fakes.ReleaseServer(self.cfg, "2.1.340")
+        self.app.updater.check = host_fakes.FakeCheck(CheckResult(False, "chat", "The chat didn't reply within 60 "
+                                                                                   "seconds."))
+        self.cfg.claude_bin = str(host_fakes.install_claude(self.cfg, "2.1.332"))
+        self.app.updater.adopt()
+        response = self.stream(f"/v1/events?after={self.db.last_seq()}")
+        self.app.updater.tick(1764020000.0)
+        claude = {"version": "2.1.332", "candidate": "2.1.340", "checkedAt": 1764020000.0, "result": "failed",
+                  "step": "chat", "detail": "The chat didn't reply within 60 seconds."}
+        self.assertEqual(self.request("GET", "/v1/state")[1]["claude"], claude)
+        _, kind, event = self.next_event(response)
+        self.assertEqual((kind, event["session"], event["data"]), ("claude.status", None, {"claude": claude}))
 
     def test_events_resume_after_last_event_id(self):
         seqs = [self.db.add_event("s1", "notice", {"text": f"n{i}", "level": "info"}) for i in range(5)]

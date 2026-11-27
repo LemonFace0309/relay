@@ -34,6 +34,11 @@ def _key(version: str):
     return tuple(int(part) for part in version.split("."))
 
 
+def is_version(text: str) -> bool:
+    """Whether the text is a Claude Code version, such as 2.1.332, and nothing else."""
+    return bool(_VERSION.fullmatch(text))
+
+
 def newer(a: str, b: str) -> bool:
     return _key(a) > _key(b)
 
@@ -86,11 +91,16 @@ def download(version: str, root: Path, fetch=fetch_bytes, run=subprocess.run) ->
         raise
 
 
-def prune(root: Path, keep: set[str]) -> list[str]:
+def kept(root: Path) -> list[str]:
+    """The versions with a folder of their own under root, oldest first."""
     if not root.is_dir():
         return []
-    removed = sorted(p.name for p in root.iterdir()
-                     if p.is_dir() and not p.is_symlink() and _VERSION.match(p.name) and p.name not in keep)
+    return sorted((p.name for p in root.iterdir() if p.is_dir() and not p.is_symlink() and _VERSION.match(p.name)),
+                  key=_key)
+
+
+def prune(root: Path, keep: set[str]) -> list[str]:
+    removed = sorted(name for name in kept(root) if name not in keep)
     for name in removed:
         shutil.rmtree(root / name)
     return removed

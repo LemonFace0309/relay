@@ -189,7 +189,7 @@ class Servers:
         """The windows of Relay's tmux where a server runs, whichever host or command started it."""
         return [window for window in self.tmux.windows() if window.startswith(PREFIX) and self.tmux.alive(window)]
 
-    # Refusals (HostApp.settle_refusals). Each reads and changes the servers under the lock, and only for folders
+    # Refusals (HostApp.settle_restarts). Each reads and changes the servers under the lock, and only for folders
     # still served: a folder removed meanwhile is never named again, nor its state posted.
 
     def _served(self) -> list:
@@ -392,7 +392,7 @@ class Servers:
             try:
                 self.plans.trust(Path(self.plans.require(self.plan_id)["config"]), folder["path"])
                 record["started"] = time.time()  # the server's chats can only start after this
-                # What its chats are held to: Relay's own bytes, or a file someone changed (HostApp.settle_refusals).
+                # What its chats are held to: Relay's own bytes, or a file someone changed (HostApp.settle_restarts).
                 # Unknown for one taken over.
                 record["relays_bytes"] = rc_settings_current(self.cfg)
                 self.tmux.open(window, self.argv(folder, self.plan_id), Path(folder["path"]))

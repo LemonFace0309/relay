@@ -1102,7 +1102,7 @@ class DaemonMoveTests(unittest.TestCase):
     def test_a_server_a_restart_cant_stop_is_left_for_the_next_host_start(self):   # Ruling 25
         self.held_to_other_bytes()
         with mock.patch.object(self.daemon.servers, "_family", return_value=None), \
-                mock.patch.object(daemon, "SETTINGS_RETRY", 0.5), self.assertLogs("relay.host", "WARNING"):
+                mock.patch.object(daemon, "RESTART_RETRY", 0.5), self.assertLogs("relay.host", "WARNING"):
             self.check()  # the folders start again, but this one's server won't stop
             for _ in range(3):  # each past the retry: the whole mini isn't started again for it
                 time.sleep(0.6)
@@ -1143,20 +1143,20 @@ class DaemonMoveTests(unittest.TestCase):
         try:
             holding.wait(5)
             began = time.monotonic()
-            self.daemon.settle_refusals()
+            self.daemon.settle_restarts()
             self.assertLess(time.monotonic() - began, 1.0)
             self.assertFalse(overlay.rc_settings_current(self.cfg))  # nothing done in this round
         finally:
             done.set()
             thread.join()
         with self.assertLogs("relay.host", "WARNING"):
-            self.daemon.settle_refusals()
+            self.daemon.settle_restarts()
         self.assertEqual((overlay.rc_settings_current(self.cfg), self.daemon.servers.refusing()), (True, []))
 
     def test_a_restart_for_a_refused_chat_waits_so_long_and_no_longer(self):
         self.busy_chat()
         self.held_to_other_bytes()
-        with mock.patch.object(daemon, "SETTINGS_WAIT", 1.0), self.assertLogs("relay.host", "WARNING") as logged:
+        with mock.patch.object(daemon, "RESTART_WAIT", 1.0), self.assertLogs("relay.host", "WARNING") as logged:
             self.check()
             self.assertEqual(len(self.starts()), 2)
             time.sleep(1.1)
@@ -1175,7 +1175,7 @@ class DaemonMoveTests(unittest.TestCase):
                 raise refused.pop()
             return relaunch(**kwargs)
         with mock.patch.object(self.daemon.transfer, "relaunch", side_effect=failing_once), \
-                mock.patch.object(daemon, "SETTINGS_RETRY", 0.5), self.assertLogs("relay.host", "WARNING"):
+                mock.patch.object(daemon, "RESTART_RETRY", 0.5), self.assertLogs("relay.host", "WARNING"):
             self.check()
             self.assertEqual((len(self.starts()), self.daemon.servers.refusing()), (2, ["relay"]))
             self.assertEqual(self.daemon.servers.states()[0]["state"], "starting")  # never shown as serving

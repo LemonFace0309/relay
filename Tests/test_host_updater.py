@@ -1,0 +1,451 @@
+"""Claude Code updates (Host.updater): Relay pins its own copy of Claude Code, tries each newer release with the release
+test, pins one that passes and starts everything again on it once no turn is under way, keeps only what it may need on
+disk, and says how each look went. Claude's release server and the release test are fakes here (Tests/host_fakes.py):
+the test itself has its own suite, Tests/test_host_release_check.py."""
+import http.client
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "Tests"))
+import host_fakes  # noqa: E402
+from Host import HostError, daemon, releases  # noqa: E402
+from Host.config import HostConfig  # noqa: E402
+from Host.daemon import HostApp  # noqa: E402
+from Host.db import HostDB, set_state  # noqa: E402
+from Host.plans import Plans  # noqa: E402
+from Host.release_check import CheckResult  # noqa: E402
+from Host.updater import CHECK_SECONDS, RETRIES, RETRY_SECONDS, Updater  # noqa: E402
+
+FAILED = CheckResult(False, "chat", "The chat didn't reply within 60 seconds.")
+COULDNT = CheckResult(False, None, "Relay couldn't run the check: tmux new-window failed (exit 1): no server running")
+RELAUNCHED = {"id": "tr_test", "target": "a", "phase": "done", "moved": [], "failed": []}
+
+
+def look(version, at, result, candidate=None, step=None, detail=None):
+    """The claude object of GET /v1/state."""
+    return {"version": version, "candidate": candidate, "checkedAt": at, "result": result, "step": step,
+            "detail": detail}
+
+
+class UpdaterTests(unittest.TestCase):
+    """The updater alone, with plan a current and Claude Code 2.1.332 pinned at the host's first start."""
+
+    def setUp(self):
+        self.cfg = host_fakes.make_host(self)
+        self.db = HostDB(self.cfg.db_path)
+        self.plans = Plans(self.db, self.cfg)
+        self.plans.add("a", "Plan A")
+        host_fakes.sign_in(self.cfg, "a")
+        self.plans.refresh()
+        self.server = host_fakes.ReleaseServer(self.cfg, "2.1.340")
+        self.check = host_fakes.FakeCheck()
+        self.transfer = mock.Mock()
+        self.transfer.relaunch.return_value = RELAUNCHED
+        self.updater = Updater(self.db, self.cfg, self.plans, self.transfer, self.check, fetch=self.server)
+        self.installed = host_fakes.install_claude(self.cfg, "2.1.332")  # what the mini's installer runs today
+        self.cfg.claude_bin = str(self.installed)
+        self.updater.adopt()
+
+    def binary(self, version):
+        return str(self.cfg.releases / version / "claude")
+
+    def pinned(self):
+        """The pinned binary, its version, and what every launch runs."""
+        return self.db.setting("claude_bin"), self.db.setting("claude_version"), self.cfg.claude()
+
+    def kept(self):
+        return releases.kept(self.cfg.releases)
+
+    def statuses(self):
+        return [e["data"]["claude"] for e in self.db.events_after(0, 100000) if e["type"] == "claude.status"]
+
+    def limit(self, plan_id):
+        self.db.upsert("plans", {"id": plan_id, "usage": {
+            "fiveHour": {"usedPercentage": 100.0, "resetsAt": time.time() + 3600}, "sevenDay": None,
+            "observedAt": time.time()}})
+
+    def test_the_first_start_pins_the_claude_in_use_in_relays_own_folder(self):
+        # Copied out of the installer's folder, which deletes old versions, and checked by --version.
+        self.assertEqual(self.pinned(), (self.binary("2.1.332"), "2.1.332", self.binary("2.1.332")))
+        self.assertEqual(Path(self.binary("2.1.332")).read_bytes(), self.installed.read_bytes())
+        self.assertEqual(self.installed.read_bytes(), host_fakes.release_build(self.cfg, "2.1.332"))  # left as it was
+        self.assertFalse(self.updater.rollout_pending())  # what runs already is the same Claude Code
+        self.assertEqual(self.statuses(), [look("2.1.332", None, None)])
+        # The installer moving on changes nothing for Relay: the pin holds at the next start.
+        self.cfg.claude_bin = str(host_fakes.install_claude(self.cfg, "2.1.336"))
+        Updater(self.db, self.cfg, self.plans, self.transfer, self.check, fetch=self.server).adopt()
+        self.assertEqual(self.pinned()[1:], ("2.1.332", self.binary("2.1.332")))
+        self.assertEqual(len(self.statuses()), 1)
+        # A pin whose file has gone is replaced by the Claude Code found then.
+        shutil.rmtree(self.cfg.releases / "2.1.332")
+        self.cfg.claude_bin = str(self.cfg.test_tmp / "installed" / "versions" / "2.1.336")
+        with self.assertLogs("relay.host", "WARNING"):
+            Updater(self.db, self.cfg, self.plans, self.transfer, self.check, fetch=self.server).adopt()
+        self.assertEqual(self.pinned(), (self.binary("2.1.336"), "2.1.336", self.binary("2.1.336")))
+
+    def test_a_failed_release_is_reported_and_not_pinned(self):
+        self.check.results = [FAILED]
+        now = time.time()
+        status = self.updater.tick(now)
+        self.assertEqual(status, look("2.1.332", now, "failed", "2.1.340", "chat",
+                                      "The chat didn't reply within 60 seconds."))
+        self.assertEqual(self.check.runs, [(self.binary("2.1.340"), "a")])  # under the current plan
+        self.assertEqual(self.pinned(), (self.binary("2.1.332"), "2.1.332", self.binary("2.1.332")))
+        self.assertFalse(self.updater.rollout_pending())
+        self.assertEqual(self.kept(), ["2.1.332"])  # the release that failed doesn't stay on disk
+        self.assertEqual(self.statuses()[-1], status)
+        self.assertEqual(self.updater.status(), status)
+        # It's tried again only once a newer release is out: its report stands meanwhile.
+        self.assertIsNone(self.updater.tick(now + CHECK_SECONDS - 1))
+        later = self.updater.tick(now + CHECK_SECONDS)
+        self.assertEqual(later, dict(status, checkedAt=now + CHECK_SECONDS))
+        self.assertEqual(len(self.check.runs), 1)
+        self.server.latest = "2.1.341"
+        self.assertEqual(self.updater.tick(now + 2 * CHECK_SECONDS)["result"], "passed")
+        self.assertEqual(self.check.runs[-1], (self.binary("2.1.341"), "a"))
+
+    def test_a_newer_release_that_passes_is_pinned(self):
+        now = time.time()
+        status = self.updater.tick(now)
+        self.assertEqual(status, look("2.1.340", now, "passed", "2.1.340", detail=host_fakes.PASSED))
+        self.assertEqual(self.pinned(), (self.binary("2.1.340"), "2.1.340", self.binary("2.1.340")))
+        self.assertTrue(self.updater.rollout_pending())
+        self.assertEqual(self.statuses()[-1], status)
+        self.assertEqual(len(self.statuses()), 2)  # the pin and how the look went, in one event
+        # The next look finds nothing newer.
+        self.assertEqual(self.updater.tick(now + CHECK_SECONDS), look("2.1.340", now + CHECK_SECONDS, "current"))
+        self.assertEqual(len(self.check.runs), 1)
+
+    def test_no_check_while_the_current_plan_is_limited(self):
+        self.limit("a")
+        self.assertIsNone(self.updater.tick())
+        with self.assertRaises(HostError) as refused:
+            self.updater.check_now()
+        self.assertEqual(str(refused.exception), "Plan A has no room for Relay's checks right now. Try again once it "
+                                                 "has.")
+        self.db.upsert("plans", {"id": "a", "usage": None})
+        host_fakes.sign_in(self.cfg, "a", loggedIn=False)  # nor while it's signed out
+        self.plans.refresh()
+        self.assertIsNone(self.updater.tick())
+        self.assertEqual((self.server.fetched, self.check.runs, self.updater.status()["checkedAt"]), ([], [], None))
+        # Once it has room the check comes at the next look, without waiting six hours for it.
+        host_fakes.sign_in(self.cfg, "a")
+        self.plans.refresh()
+        self.assertEqual(self.updater.tick()["result"], "passed")
+        self.assertEqual(self.check.runs, [(self.binary("2.1.340"), "a")])
+
+    def test_the_move_step_waits_for_another_plan_with_room(self):
+        # The move step needs another plan with room. While the others are limited it can't run, which says nothing
+        # of the release: it's tried again later.
+        self.plans.add("b", "Plan B")
+        host_fakes.sign_in(self.cfg, "b")
+        self.plans.refresh()
+        self.limit("b")
+        now = time.time()
+        status = self.updater.tick(now)
+        self.assertEqual(status, look("2.1.332", now, "error", "2.1.340", detail=(
+            "No other plan has room for the move step, so Relay tries 2.1.340 again later.")))
+        self.assertEqual((self.check.runs, self.kept()), ([], ["2.1.332"]))
+        self.db.upsert("plans", {"id": "b", "usage": None})
+        self.assertEqual(self.updater.tick(now + RETRY_SECONDS)["result"], "passed")
+        # A plan that's signed out doesn't hold a check up: it takes no move until it's signed in again.
+        host_fakes.sign_in(self.cfg, "b", loggedIn=False)
+        self.plans.refresh()
+        self.server.latest = "2.1.341"
+        self.assertEqual(self.updater.tick(now + RETRY_SECONDS + CHECK_SECONDS)["result"], "passed")
+        self.assertEqual(len(self.check.runs), 2)
+
+    def test_never_downgrades(self):
+        now = time.time()
+        for n, latest in enumerate(("2.1.330", "2.1.332")):
+            self.server.latest = latest
+            at = now + n * CHECK_SECONDS
+            self.assertEqual(self.updater.tick(at), look("2.1.332", at, "current"))
+        self.server.latest = "2.1.330"
+        self.assertEqual(self.updater.check_now(now + 2 * CHECK_SECONDS)["result"], "current")  # nor by hand
+        self.assertEqual(self.server.fetched, [f"{releases.BASE}/latest"] * 3)  # nothing downloaded
+        self.assertEqual(self.check.runs, [])
+        self.assertEqual(self.pinned()[1:], ("2.1.332", self.binary("2.1.332")))
+
+    def test_use_switches_back_to_a_kept_version(self):
+        now = time.time()
+        self.updater.tick(now)  # 2.1.340 passes and is pinned
+        self.updater.roll_out()
+        self.assertEqual(self.pinned()[1], "2.1.340")
+        self.updater.use("2.1.332")
+        self.assertEqual(self.pinned(), (self.binary("2.1.332"), "2.1.332", self.binary("2.1.332")))
+        self.assertTrue(self.updater.rollout_pending())  # the folders start again on it once no turn is under way
+        self.assertEqual(self.kept(), ["2.1.332", "2.1.340"])  # the one it went back from stays, to go forward again
+        self.assertEqual(self.statuses()[-1]["version"], "2.1.332")
+        # The next look leaves it there: 2.1.340 has had its check, and isn't taken up again on its own.
+        self.assertEqual(self.updater.tick(now + CHECK_SECONDS)["version"], "2.1.332")
+        self.assertEqual(len(self.check.runs), 1)
+        # A version Relay doesn't keep is refused, and nothing changes.
+        for version in ("2.1.200", "../installed/versions/2.1.332"):
+            with self.subTest(version=version), self.assertRaises(HostError) as refused:
+                self.updater.use(version)
+            self.assertEqual(str(refused.exception),
+                             f"Relay doesn't keep Claude Code {version}. It keeps 2.1.332 and 2.1.340.")
+        self.assertEqual(self.pinned()[1], "2.1.332")
+        self.updater.use("2.1.340")  # and forward again
+        self.assertEqual(self.pinned(), (self.binary("2.1.340"), "2.1.340", self.binary("2.1.340")))
+
+    def test_only_the_current_and_previous_versions_stay_on_disk(self):
+        now = time.time()
+        for n, version in enumerate(("2.1.340", "2.1.341", "2.1.342")):
+            self.server.latest = version
+            self.assertEqual(self.updater.tick(now + n * CHECK_SECONDS)["version"], version)
+        self.assertEqual(self.kept(), ["2.1.341", "2.1.342"])
+        self.assertTrue(self.installed.exists())  # Claude Code's own install is never touched
+
+    def test_a_version_a_program_still_runs_stays_on_disk(self):
+        # A server starts each chat from its own file, so a version stays while anything runs it: a server that
+        # wouldn't stop, say. Claude Code's installer keeps the same rule.
+        now = time.time()
+        self.updater.tick(now)  # 2.1.340, with 2.1.332 before it
+        running = subprocess.Popen(["/bin/bash", "-c", 'exec -a "$0" /bin/sleep 60', self.binary("2.1.332")])
+        self.addCleanup(lambda: (running.kill(), running.wait()))
+        self.server.latest = "2.1.341"
+        self.updater.tick(now + CHECK_SECONDS)
+        self.assertEqual(self.kept(), ["2.1.332", "2.1.340", "2.1.341"])
+        running.kill()
+        running.wait()
+        self.server.latest = "2.1.342"
+        self.updater.tick(now + 2 * CHECK_SECONDS)
+        self.assertEqual(self.kept(), ["2.1.341", "2.1.342"])
+
+    def test_a_check_relay_couldnt_run_is_tried_again_sooner_but_not_forever(self):
+        self.check.results = [COULDNT] * (RETRIES + 1)
+        now = time.time()
+        self.assertEqual(self.updater.tick(now), look("2.1.332", now, "error", "2.1.340", detail=COULDNT.detail))
+        at = now
+        for _ in range(RETRIES - 1):
+            self.assertIsNone(self.updater.tick(at + RETRY_SECONDS - 1))
+            at += RETRY_SECONDS
+            self.assertEqual(self.updater.tick(at)["result"], "error")
+        self.assertEqual(len(self.check.runs), RETRIES)
+        # That's as often as it's tried: after that, it waits for the next look, six hours on.
+        self.assertIsNone(self.updater.tick(at + RETRY_SECONDS))
+        self.assertIsNone(self.updater.tick(at + CHECK_SECONDS - 1))
+        self.assertEqual(self.updater.tick(at + CHECK_SECONDS)["result"], "error")
+        self.assertEqual(len(self.check.runs), RETRIES + 1)
+        # Downloaded once, kept for the tries, and nothing pinned until a check passes.
+        self.assertEqual(self.server.fetched.count(f"{releases.BASE}/2.1.340/{releases.PLATFORM}/claude"), 1)
+        self.assertEqual(self.pinned()[1], "2.1.332")
+        status = self.updater.tick(at + 2 * CHECK_SECONDS)
+        self.assertEqual((status["result"], status["version"]), ("passed", "2.1.340"))
+
+    def test_anything_the_release_server_raises_is_a_check_that_couldnt_run(self):
+        now = time.time()
+        reading = [(HostError("Couldn't reach Claude's release server."), "Couldn't reach Claude's release server."),
+                   (http.client.IncompleteRead(b"2.1"), "IncompleteRead(3 bytes read)"),
+                   (ValueError("invalid literal for int() with base 10: 'x'"),
+                    "invalid literal for int() with base 10: 'x'")]
+        for n, (error, said) in enumerate(reading):
+            with self.subTest(error=error):
+                self.server.fails = {"/latest": error}
+                at = now + n * CHECK_SECONDS
+                self.assertEqual(self.updater.tick(at), look("2.1.332", at, "error", detail=(
+                    f"Relay couldn't look for a new Claude Code: {said}")))
+        # A download cut short, or one that doesn't match Claude's checksum, leaves nothing behind.
+        self.server.fails = {"/claude": http.client.IncompleteRead(b"#!")}
+        at = now + len(reading) * CHECK_SECONDS
+        self.assertEqual(self.updater.tick(at), look("2.1.332", at, "error", "2.1.340", detail=(
+            "Relay couldn't download Claude Code 2.1.340: IncompleteRead(2 bytes read)")))
+        self.assertEqual((self.check.runs, self.kept(), self.pinned()[1]), ([], ["2.1.332"], "2.1.332"))
+        # An error deleting old versions after a pass doesn't undo it: it's logged, and tried again with the next.
+        self.server.fails = {}
+        with mock.patch.object(releases, "prune", side_effect=OSError(66, "Directory not empty")), \
+                self.assertLogs("relay.host", "WARNING") as logged:
+            status = self.updater.tick(at + CHECK_SECONDS)
+        self.assertEqual((status["result"], status["version"]), ("passed", "2.1.340"))
+        self.assertIn("Directory not empty", logged.output[0])
+
+    def test_a_check_by_hand_tries_the_latest_release_whatever_the_last_look_found(self):
+        self.check.results = [CheckResult(False, "usage", "/usage didn't show the weekly window with a reset time.")]
+        self.updater.tick()
+        status = self.updater.check_now()  # as `python3 -m Host claude check` does, for the live check
+        self.assertEqual((status["result"], status["version"], len(self.check.runs)), ("passed", "2.1.340", 2))
+        # The release in use is tried as it is: nothing is downloaded, and nothing changes.
+        self.updater.roll_out()
+        fetched = len(self.server.fetched)
+        status = self.updater.check_now()
+        self.assertEqual((status["result"], status["candidate"], status["version"]), ("passed", "2.1.340", "2.1.340"))
+        self.assertEqual(self.server.fetched[fetched:], [f"{releases.BASE}/latest"])
+        self.assertEqual(self.check.runs[-1], (self.binary("2.1.340"), "a"))
+        self.assertFalse(self.updater.rollout_pending())
+
+
+class DaemonTests(unittest.TestCase):
+    """The daemon's side: the pin from its start, its looks off its loop, and the restart that rolls a pin out, which
+    a settings change shares (HostApp.settle_restarts)."""
+
+    def setUp(self):
+        self.cfg = host_fakes.make_host(self)
+        self.app = HostApp(self.cfg)
+        self.app.plans.add("a", "Plan A")
+        host_fakes.sign_in(self.cfg, "a")
+        self.app.plans.refresh()
+        self.server = host_fakes.ReleaseServer(self.cfg, "2.1.340")
+        self.app.updater.fetch = self.server
+        self.app.updater.check = host_fakes.FakeCheck()
+        self.cfg.claude_bin = str(host_fakes.install_claude(self.cfg, "2.1.332"))
+        self.app.updater.adopt()
+        self.pinned = str(self.cfg.releases / "2.1.340" / "claude")
+
+    def busy(self):
+        """A chat of a folder's server, its turn under way."""
+        self.app.db.upsert("sessions", {"id": "busy", "plan": "a", "state": "running", "remote": "server",
+                                        "cwd": str(self.cfg.projects_root), "created": time.time(),
+                                        "updated": time.time(), "last_activity": time.time()})
+
+    def test_a_newer_release_that_passes_is_pinned_and_servers_relaunch(self):
+        self.busy()
+        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch:
+            self.assertEqual(self.app.updater.tick()["result"], "passed")
+            self.assertEqual((self.app.db.setting("claude_bin"), self.app.db.setting("claude_version")),
+                             (self.pinned, "2.1.340"))
+            self.assertEqual(self.cfg.claude(), self.pinned)  # every launch from now on
+            for _ in range(2):
+                self.app.settle_restarts()
+            relaunch.assert_not_called()  # a chat is mid-turn
+            set_state(self.app.db, "busy", "idle")
+            self.app.settle_restarts()
+            relaunch.assert_called_once_with(reason="update")
+            self.app.settle_restarts()
+        relaunch.assert_called_once_with(reason="update")  # once: everything runs the new release now
+
+    def test_a_release_waits_for_the_turns_under_way_as_long_as_a_settings_restart_and_no_longer(self):
+        self.busy()
+        self.app.updater.tick()
+        now = time.time()
+        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch, \
+                self.assertLogs("relay.host", "WARNING") as logged:
+            self.app.settle_restarts(now)
+            self.app.settle_restarts(now + daemon.RESTART_WAIT - 1)
+            relaunch.assert_not_called()
+            self.app.settle_restarts(now + daemon.RESTART_WAIT)
+        relaunch.assert_called_once_with(reason="update")
+        self.assertTrue(any("still under way" in line for line in logged.output), logged.output)
+
+    def test_a_relaunch_for_a_release_that_couldnt_start_is_tried_again(self):
+        self.app.updater.tick()
+        now = time.time()
+        refused = HostError("A transfer is already running.", 409)
+        with mock.patch.object(self.app.transfer, "relaunch", side_effect=[refused, RELAUNCHED]) as relaunch, \
+                self.assertLogs("relay.host", "WARNING"):
+            self.app.settle_restarts(now)
+            self.assertTrue(self.app.updater.rollout_pending())
+            self.app.settle_restarts(now + 1)  # not before the retry is due
+            self.assertEqual(relaunch.call_count, 1)
+            self.app.settle_restarts(now + daemon.RESTART_RETRY)
+        self.assertEqual(relaunch.call_count, 2)
+        self.assertFalse(self.app.updater.rollout_pending())
+
+    def test_a_settings_restart_and_a_release_share_one_relaunch(self):
+        self.app.updater.tick()
+        with mock.patch.object(self.app.servers, "refusing", return_value=["relay"]), \
+                mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch, \
+                self.assertLogs("relay.host", "WARNING"):
+            self.app.settle_restarts()
+        relaunch.assert_called_once_with(reason="update")  # the release's reason: it serves both
+        self.assertFalse(self.app.updater.rollout_pending())
+
+    def test_a_new_settings_file_at_the_hosts_start_and_a_release_share_one_relaunch(self):
+        # The host starts again, after a deploy that changed rc-settings.json, before a pin had gone out.
+        self.app.updater.tick()
+        restarted = HostApp(self.cfg)
+        with mock.patch.object(restarted.servers, "running", return_value=["rc-relay"]), \
+                mock.patch.object(restarted.transfer, "relaunch", return_value=RELAUNCHED) as relaunch:
+            restarted.keep_settings()
+            restarted.settle_restarts()
+        relaunch.assert_called_once_with(reason="update")
+        self.assertFalse(restarted.updater.rollout_pending())
+
+    def test_a_pin_from_the_command_line_reaches_the_daemon_before_its_relaunch(self):
+        # `python3 -m Host claude check` runs in a process of its own, with a config of its own.
+        cfg = HostConfig(self.cfg.root, socket=self.cfg.socket, claude_bin=self.cfg.claude_bin,
+                         projects_root=self.cfg.projects_root, launch_agents=self.cfg.launch_agents)
+        db = HostDB(cfg.db_path)
+        command = Updater(db, cfg, Plans(db, cfg), mock.Mock(), host_fakes.FakeCheck(), fetch=self.server)
+        self.assertEqual(command.check_now()["version"], "2.1.340")
+        self.assertNotEqual(self.cfg.claude(), self.pinned)
+        ran = []
+        with mock.patch.object(self.app.transfer, "relaunch",
+                               side_effect=lambda **kwargs: (ran.append(self.cfg.claude()), RELAUNCHED)[1]):
+            self.app.settle_restarts()
+        self.assertEqual(ran, [self.pinned])
+        self.assertEqual(self.cfg.claude(), self.pinned)
+
+    @unittest.skipIf(shutil.which("tmux") is None, "tmux not installed")
+    def test_a_release_starts_the_usage_windows_again(self):
+        # Each plan's idle claude for /usage outlives any relaunch: it's closed, and the next reading starts it on
+        # the new release.
+        self.app.tmux.ensure_server()
+        self.app.tmux.open("usage-a", ["/bin/sleep", "60"], self.cfg.host)
+        self.app.updater.tick()
+        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED):
+            self.app.settle_restarts()
+        self.assertIsNone(self.app.tmux.window("usage-a"))
+
+    def test_the_pinned_claude_is_every_launchs_from_the_host_start(self):
+        pinned = self.cfg.claude()
+        self.cfg.claude_bin = "/opt/elsewhere/claude"  # as RELAY_CLAUDE_BIN names it, in a command or the agent
+        HostApp(self.cfg)
+        self.assertEqual(self.cfg.claude(), pinned)
+        # A pin whose file has gone isn't used: the host's start pins what it finds then (adopt).
+        os.unlink(pinned)
+        self.cfg.claude_bin = "/opt/elsewhere/claude"
+        HostApp(self.cfg)
+        self.assertEqual(self.cfg.claude(), "/opt/elsewhere/claude")
+
+    def test_the_daemon_looks_for_releases_off_its_loop(self):
+        looking, done = threading.Event(), threading.Event()
+
+        def slow_look(now=None):
+            looking.set()
+            done.wait(10)
+        self.app._last.update(check=float("inf"), usage=float("inf"), update=float("-inf"))
+        with mock.patch.object(self.app.updater, "tick", side_effect=slow_look) as tick:
+            began = time.monotonic()
+            self.app.tick()
+            self.assertLess(time.monotonic() - began, 1.0)
+            self.assertTrue(looking.wait(5))
+            self.app._last["update"] = float("-inf")
+            self.app.tick()  # the look still runs: no second one starts
+            done.set()
+            self.app._updating.join(5)
+            self.app.tick()  # nor is it asked again before UPDATE_SECONDS
+        self.assertEqual(tick.call_count, 1)
+
+    def test_the_daemon_ends_what_a_check_left_off_its_loop_when_it_starts(self):
+        clearing, done = threading.Event(), threading.Event()
+
+        def slow_clear():
+            clearing.set()
+            done.wait(10)
+            return True
+        with mock.patch.object(self.app.check, "clear", side_effect=slow_clear) as clear:
+            began = time.monotonic()
+            self.app.clear_checks()
+            self.assertLess(time.monotonic() - began, 1.0)
+            self.assertTrue(clearing.wait(5))
+            done.set()
+        clear.assert_called_once_with()
+        with mock.patch.object(self.app, "startup"), mock.patch.object(self.app, "start_api"), \
+                mock.patch.object(self.app, "loop"), mock.patch.object(self.app, "clear_checks") as clears:
+            self.app.serve_forever()
+        clears.assert_called_once_with()
+
+
+if __name__ == "__main__":
+    unittest.main()

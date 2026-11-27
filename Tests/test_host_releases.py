@@ -108,6 +108,14 @@ class ReleasesTests(unittest.TestCase):
         self.assertEqual(calls, [[str(self.root / "2.1.332" / "claude"), "--version"]])
         self.assertFalse((self.root / "2.1.332").exists())
 
+    def test_kept_lists_the_version_folders_oldest_first(self):
+        self.assertEqual(releases.kept(self.root), [])  # none yet
+        for name in ("2.1.99", "2.1.332", "2.1.330", "scratch", ".hidden"):
+            (self.root / name).mkdir(parents=True)
+        (self.root / "2.1.100").write_text("a file, not a version folder")
+        (self.root / "2.1.400").symlink_to(self.root / "2.1.332")
+        self.assertEqual(releases.kept(self.root), ["2.1.99", "2.1.330", "2.1.332"])
+
     def test_prune_keeps_only_the_named_versions(self):
         self.assertEqual(releases.prune(self.root, set()), [])
         for name in ("2.1.330", "2.1.331", "2.1.332", "scratch"):

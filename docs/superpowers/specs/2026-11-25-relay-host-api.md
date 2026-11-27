@@ -69,9 +69,10 @@ Relay Host (`Host/api.py`) serves this API and Relay for Mac (`Sources/RelayHost
 | `request.answered` | `{"id": "…", "behavior": "allow", "answers": null}` |
 | `prompt.status` | `{"id": "uuid", "status": "queued"}`; `status` is `queued`, `sent`, `delivered` or `failed` |
 | `folder.state` | `{"folder": Folder}`, the folder as it is now, whenever its server's state, link or detail changes |
+| `claude.status` | `{"claude": Claude}`, as in the state, whenever any of it changes: a pin, or a look for a newer release (`checkedAt` moves with each) |
 | `plan.usage` | `{"plan": "a", "usage": {…as in Plan…}}` |
 | `plan.status` | `{"plan": Plan}` |
-| `transfer` | `{"id": "…", "target": "b", "phase": "started", "reason": "button", "relaunch": false}`; `phase` is `started`, `done` or `failed`. `reason` is `button` for a move. `relaunch` is `true` when nothing moves and everything restarts on the current plan (the `target`): `reason` is then `update`, so that a new Claude Code release takes over, or `settings`, so that a changed `rc-settings.json` does (each server keeps the file's hash from its start and starts no chat once it differs) |
+| `transfer` | `{"id": "…", "target": "b", "phase": "started", "reason": "button", "relaunch": false}`; `phase` is `started`, `done` or `failed`. `reason` is `button` for a move. `relaunch` is `true` when nothing moves and everything restarts on the current plan (the `target`): `reason` is then `update`, so that a new Claude Code release takes over (or one chosen by hand), or `settings`, so that a changed `rc-settings.json` does (each server keeps the file's hash from its start and starts no chat once it differs) |
 | `notice` | `{"text": "Moved to Plan B · A resets 3:40 PM", "level": "info"}`, or "Restarted Claude Code on Plan A" after a restart for an update ("… for a settings change" after one for `rc-settings.json`); `level` is `info` or `warn` |
 
 The `summary` in `tool.started` comes from the tool's input:
@@ -85,11 +86,25 @@ The `summary` in `tool.started` comes from the tool's input:
 
 Relay runs one Remote Control server for each folder it serves, under the current plan. A `Folder` is `{"name": "relay", "path": "/Users/charles/Developer/relay", "spawn": "same-dir", "state": "serving", "url": "https://claude.ai/code?environment=…", "detail": ""}`. `name` is the folder's last component and identifies it. `state` is `starting`, `serving`, `blocked` (the Claude app or another terminal already serves it; `detail` says what to turn off, and Relay tries again every 5 minutes), `error` (`detail` says why, and Relay starts it again with a growing delay) or `stopped`. `url` is the link that opens the folder in Claude, and is null until the server is `serving`. A chat one of these servers starts appears as a session like any other.
 
+## Claude Code
+
+Relay launches its own copy of Claude Code, pinned in the mini's `host/claude/<version>/claude`, and moves to a newer release only once it passes Relay's release test there. Every six hours Relay looks for Claude's latest release. A release newer than the one in use is tried with the test on the current plan (a server, a chat, a move to another plan, and `/usage`). One that passes is pinned at once, so every launch uses it from then on, and the servers and chat windows already running start again on it once no reply is under way, or after 30 minutes whatever runs (a `transfer` with `reason` `update`). Relay never goes back to an older release on its own; `python3 -m Host claude use <version>` does, by hand.
+
+`Claude` is `{"version": "2.1.332", "candidate": "2.1.340", "checkedAt": 1764020000.0, "result": "failed", "step": "chat", "detail": "The chat didn't reply within 60 seconds."}`.
+- `version` is the Claude Code every launch uses, or `null` before Relay has pinned one.
+- `checkedAt` is when Relay last looked for a newer release, or `null` before it first looked. There's no look while the current plan has no room for the test; one comes once it has.
+- `result` says how that look went, and is `null` before the first:
+  - `current`: there's no release newer than `version`. `candidate`, `step` and `detail` are `null`.
+  - `passed`: `candidate` passed every step, and `detail` says which ran ("The server, chat, move and usage steps passed."). `version` is now `candidate`, unless Charles has gone back from it by hand since.
+  - `failed`: `candidate` didn't pass `step`, which is `server`, `chat`, `move` or `usage`, and `detail` says what didn't happen there. Relay stays on `version`, and tries again only with a newer release.
+  - `error`: Relay couldn't check. `step` is `null` and `detail` says why: Relay couldn't reach the release server, download `candidate` (which is `null` when the look itself failed), or run the test itself, or no other plan had room for the move step. That says nothing of the release. Relay tries again 30 minutes later, up to 3 times in a row, then with the next look.
+- `detail` is plain English, for the panel to show as it is.
+
 ## Routes
 
 | Method and path | Body | Response |
 |---|---|---|
-| `GET /v1/state` | | `{"plans": [Plan], "sessions": [Session], "requests": [Request], "folders": [Folder], "lastSeq": 42, "host": {"version": "1", "claudeVersion": "2.1.330"}}` |
+| `GET /v1/state` | | `{"plans": [Plan], "sessions": [Session], "requests": [Request], "folders": [Folder], "claude": Claude, "lastSeq": 42, "host": {"version": "1", "claudeVersion": "2.1.330"}}`; `claudeVersion` is `claude.version` |
 | `GET /v1/events` | `Last-Event-ID: 42` header or `?after=42` | `text/event-stream`, described below |
 | `GET /v1/sessions/{id}/timeline?before=SEQ&limit=200` | | `{"events": [Event], "more": false}`, oldest first |
 | `POST /v1/sessions` | `{"cwd": "…", "plan": null, "model": null, "permissionMode": null}` | `201 {"session": Session}` |

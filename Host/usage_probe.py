@@ -133,6 +133,12 @@ class UsageProbe:
             read.append(plan_id)
         return read
 
+    def close_windows(self) -> None:
+        """Close each plan's window, so its next reading starts a claude afresh: on the Claude Code Relay pins now. A
+        reading under way meanwhile fails, and is asked again RETRY_SECONDS later."""
+        for row in self.plans.rows():
+            self.tmux.kill_window(f"usage-{row['id']}")
+
     def _read(self, row: dict, now: float) -> Optional[dict]:
         """The plan's usage from its window's panel (ask), or None. A window that fails FAILURE_LIMIT readings in a
         row is started anew."""

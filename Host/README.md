@@ -59,7 +59,7 @@ cd ~/Developer/relay
 /usr/bin/python3 -m Host doctor
 ```
 
-`install` writes `~/Library/LaunchAgents/dev.relay.host.plist` and starts it. The agent runs only in the logged-in GUI session (`LimitLoadToSessionType Aqua`), is restarted if it stops (`KeepAlive`), and runs as `ProcessType Interactive`. It pins the `claude` binary by path, so the host stays on that Claude Code version until you run `install` again. Logs go to `host/logs/host.log`. Running `install` again after an update restarts the host; the sessions keep running in tmux.
+`install` writes `~/Library/LaunchAgents/dev.relay.host.plist` and starts it. The agent runs only in the logged-in GUI session (`LimitLoadToSessionType Aqua`), is restarted if it stops (`KeepAlive`), and runs as `ProcessType Interactive`. The host launches its own copy of Claude Code, kept in `host/claude/<version>/claude` and pinned there on its first start, never the one Claude Code's installer updates (see Claude Code updates below). Logs go to `host/logs/host.log`. Running `install` again after an update restarts the host; the sessions keep running in tmux.
 
 Then publish the API to your tailnet (HTTPS, tailnet only, nothing on the public internet):
 
@@ -122,6 +122,15 @@ It runs `tmux -L relay attach-session -t relay:<id>`. Detach with Ctrl-b d; the 
 Every session moves to plan b: replies in progress stop, each program is confirmed gone, each conversation resumes under b in its own window, and the ones that were mid-reply get "Continue from where the previous turn stopped. Read the saved conversation and existing tool results before repeating any action." Each timeline gets one line, such as "Moved to Work · Personal resets 3:40 PM". A prompt sent during a transfer waits and goes once its session is back. Claude's prompt cache doesn't carry across plans, so each session's next turn costs more of the new plan than usual.
 
 Automatic transfer: when the current plan runs out (a turn fails with `rate_limit`, or the status line shows a window at 100%), the host moves everything to the next plan in priority order that isn't limited, signed out or cooling. If there is none, it says so once and waits. Turn it off or on with `POST /v1/settings {"autoTransfer": false}` (the switch in Relay for Mac).
+
+## Claude Code updates
+
+Every six hours the host looks for Claude Code's latest release, and tries one newer than the one in use with its release test, on the current plan: a Remote Control server, a chat that's stopped mid-turn, the chat resumed under another plan with room, and `/usage`. The test's chats are named "Relay release check" and deleted afterwards. A release that passes is pinned, every launch uses it from then on, and what already runs starts again on it once no reply is under way. One that fails is reported, and the host tries again only with a newer release. The host keeps the version in use and the one before it.
+
+```sh
+/usr/bin/python3 -m Host claude check          # try the latest release now, and use it if it passes
+/usr/bin/python3 -m Host claude use 2.1.332    # go back to the version before, or forward again
+```
 
 ## Health
 

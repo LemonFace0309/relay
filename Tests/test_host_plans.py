@@ -49,6 +49,14 @@ class PlansTests(unittest.TestCase):
         with self.assertRaises(HostError):
             self.plans.add("../escape", "bad")
 
+    def test_every_launch_turns_claude_codes_own_updater_off(self):
+        # A pinned copy that updated itself would update Charles's own install, and run untested releases.
+        argv = hostplans.claude_command(self.cfg, self.cfg.plan_dir("a"), ["remote-control"])
+        binary = argv.index(self.cfg.claude())
+        self.assertEqual(argv[:2], ["/usr/bin/env", "-i"])
+        self.assertIn("DISABLE_AUTOUPDATER=1", argv[2:binary])
+        self.assertEqual(argv[binary:], [self.cfg.claude(), "remote-control"])
+
     def test_create_picks_the_first_free_id(self):
         self.plans.add("a", "personal")
         self.assertEqual(self.plans.create("work"), "b")

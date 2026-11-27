@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
-from Host import cli, launchagent  # noqa: E402
+from Host import HostError, cli, launchagent  # noqa: E402
 from Host.db import HostDB  # noqa: E402
 
 
@@ -127,6 +127,64 @@ class CLITests(unittest.TestCase):
                                                            "attach-session", "-t", f"relay:{sid}"])
         self.assertEqual(self.run_cli("attach", "nope")[0], 1)
 
+    def updating(self):
+        """The host as `python3 -m Host claude …` builds it, with plan a and Claude Code 2.1.332 pinned, Claude's
+        release server offering 2.1.340, and the release test a fake."""
+        from Host import daemon
+        app = daemon.HostApp(self.cfg)
+        app.plans.add("a", "Plan A")
+        host_fakes.sign_in(self.cfg, "a")
+        app.plans.refresh()
+        app.updater.fetch = host_fakes.ReleaseServer(self.cfg, "2.1.340")
+        app.updater.check = host_fakes.FakeCheck()
+        self.cfg.claude_bin = str(host_fakes.install_claude(self.cfg, "2.1.332"))
+        app.updater.adopt()
+        patcher = mock.patch.object(cli, "_app", return_value=app)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return app
+
+    def test_claude_check_tries_the_latest_release_now_and_says_how_it_went(self):
+        from Host.release_check import CheckResult
+        app = self.updating()
+        code, out = self.run_cli("claude", "check")
+        self.assertEqual(code, 0)
+        self.assertEqual(out, "Checking Claude Code's latest release. This can take a few minutes.\n"
+                              "Claude Code 2.1.340 passed Relay's checks. The server, chat, move and usage steps "
+                              "passed. Relay uses it now, and the folders start again on it once no reply is under "
+                              "way.\n")
+        self.assertEqual(self.db.setting("claude_version"), "2.1.340")
+        code, out = self.run_cli("claude", "check")
+        self.assertEqual((code, out.splitlines()[-1]), (0, "Claude Code 2.1.340 passed Relay's checks. The server, "
+                                                           "chat, move and usage steps passed. Relay uses it already."))
+        app.updater.fetch.latest = "2.1.341"
+        app.updater.check.results = [CheckResult(False, "chat", "The chat didn't reply within 60 seconds.")]
+        code, out = self.run_cli("claude", "check")
+        self.assertEqual((code, out.splitlines()[-1]), (1, "Claude Code 2.1.341 didn't pass Relay's checks at the "
+                                                           "chat step: The chat didn't reply within 60 seconds. Relay "
+                                                           "stays on 2.1.340."))
+        app.updater.fetch.fails = {"/latest": HostError("Couldn't reach Claude's release server.")}
+        code, out = self.run_cli("claude", "check")
+        self.assertEqual((code, out.splitlines()[-1]), (1, "Relay couldn't look for a new Claude Code: Couldn't "
+                                                           "reach Claude's release server."))
+        app.updater.fetch.fails, app.updater.fetch.latest = {}, "2.1.300"
+        code, out = self.run_cli("claude", "check")
+        self.assertEqual((code, out.splitlines()[-1]), (0, "Relay uses Claude Code 2.1.340, and no newer release "
+                                                           "is out."))
+
+    def test_claude_use_goes_back_to_a_kept_version(self):
+        app = self.updating()
+        app.updater.check_now()  # 2.1.340 passes and is pinned
+        self.assertEqual(self.run_cli("claude", "use", "2.1.332"), (0, (
+            "Relay uses Claude Code 2.1.332 now. The folders start again on it once no reply is under way.\n")))
+        self.assertEqual((self.db.setting("claude_version"), self.cfg.claude()),
+                         ("2.1.332", str(self.cfg.releases / "2.1.332" / "claude")))
+        self.assertEqual(self.run_cli("claude", "use", "2.1.332"), (0, "Relay uses Claude Code 2.1.332 already.\n"))
+        self.assertEqual(self.run_cli("claude", "use", "2.1.200"),
+                         (1, "Relay doesn't keep Claude Code 2.1.200. It keeps 2.1.332 and 2.1.340.\n"))
+        code, out = self.run_cli("claude")
+        self.assertEqual(code, 2)
+        self.assertIn("usage: python3 -m Host claude check", out)
 
     @unittest.skipIf(shutil.which("tmux") is None, "tmux not installed")
     def test_the_daemon_catches_up_after_a_restart(self):

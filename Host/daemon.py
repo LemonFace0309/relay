@@ -1,15 +1,18 @@
 """The Relay Host daemon: one process, run by the LaunchAgent in the mini's GUI session.
 
-At start it writes the overlay, starts the tmux server, catches up on the spool, finishes any journaled transfer,
-brings rc-settings.json up to date (keep_settings), brings back the Remote Control chat windows whose programs ended
-while it was down, and parks or stops the sessions whose programs are gone. Then it loops every 0.25 s: ingest,
-deliver, and every few seconds the reaper, the chat windows whose Remote Control hasn't come on yet, the plans'
-statuses, the Remote Control servers, those that refuse chats over a changed settings file (Relay's bytes go back,
-and the folders start again once no turn is under way, if that doesn't cure one: settle_refusals), and the chats of
-each server that ended unseen (revive_served), every minute the Claude home for conversations Relay didn't start
-(Host.imports), and every ten minutes the plans' sign-ins and the chat windows idle for three days, and on a thread
-of its own each plan's /usage every half hour. The API serves on its own thread. tmux owns the sessions and the
-Remote Control servers, so restarting or upgrading the daemon never stops one.
+At start it writes the overlay, starts the tmux server, takes up the Claude Code Relay pinned (pinning the one it finds
+on a first start: Host.updater), catches up on the spool, finishes any journaled transfer, brings rc-settings.json up
+to date (keep_settings), brings back the Remote Control chat windows whose programs ended while it was down, and parks
+or stops the sessions whose programs are gone. On a thread of its own it ends what a release check cut short left.
+Then it loops every 0.25 s: ingest, deliver, and every few seconds the reaper, the chat windows whose Remote Control
+hasn't come on yet, the plans' statuses, the Remote Control servers, the restarts they wait for (settle_restarts), and
+the chats of each server that ended unseen (revive_served). A restart starts every server and chat window again once
+no turn is under way, or after half an hour whatever runs: for a newer Claude Code Relay pinned, and for servers that
+refuse chats over a changed settings file, which Relay's bytes going back didn't cure. Every minute it scans the
+Claude home for conversations Relay didn't start (Host.imports). Every ten minutes it refreshes the plans' sign-ins,
+closes the chat windows idle for three days, and asks whether a look for a newer Claude Code is due, which runs on a
+thread of its own, as does each plan's /usage every half hour. The API serves on its own thread. tmux owns the
+sessions and the Remote Control servers, so restarting or upgrading the daemon never stops one.
 """
 from __future__ import annotations
 
@@ -19,12 +22,10 @@ import os
 from pathlib import Path
 import shutil
 import signal
-import subprocess
 import threading
 import time
 from typing import Optional
 
-from Contracts.claude import base_env
 from Contracts.tmux_session import TMUX_FLOOR, tmux_version
 from Host import HostError, launchagent
 from Host.config import HostConfig, load
@@ -34,10 +35,12 @@ from Host.imports import Importer
 from Host.ingest import Ingest
 from Host.overlay import rc_settings_current, write_overlay, write_rc_settings
 from Host.plans import Plans, expires_at, mask_email, signed_in
+from Host.release_check import ReleaseCheck
 from Host.servers import Servers
 from Host.sessions import REVIVE_GRACE, REVIVE_UNSERVED, Sessions, exclusive
 from Host.tmux import HostTmux
 from Host.transfer import Transfer
+from Host.updater import Updater, version_of
 from Host.usage_probe import UsageProbe
 
 log = logging.getLogger("relay.host")
@@ -46,25 +49,17 @@ REAP_SECONDS = 2.0
 CHECK_SECONDS = 5.0
 REFRESH_SECONDS = 600.0
 IMPORT_SECONDS = 60.0   # how often the Claude home is checked for conversations Relay didn't start
+UPDATE_SECONDS = 600.0  # how often the updater is asked whether a look for a newer Claude Code is due
 EXPIRY_WARNING_DAYS = 3.0
 DISK_FLOOR = 5 * 1024 ** 3
-SETTINGS_WAIT = 30 * 60.0  # how long a restart for a refused chat waits for the turns under way to end
-SETTINGS_RETRY = 300.0     # how soon a restart for a refused chat that failed is tried again
+RESTART_WAIT = 30 * 60.0  # how long a restart for refused chats or a new Claude Code waits for turns under way to end
+RESTART_RETRY = 300.0     # how soon such a restart that failed is tried again
 TAILSCALE_APP = Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale")
 
 
-def claude_version(cfg: HostConfig) -> Optional[str]:
-    try:
-        env = [f"{k}={v}" for k, v in base_env().items()]
-        out = subprocess.run(["/usr/bin/env", "-i", *env, cfg.claude(), "--version"], capture_output=True,
-                             text=True, timeout=20).stdout.split()
-        return out[0] if out else None
-    except Exception:
-        return None
-
-
 class HostApp:
-    """Every part of Relay Host, wired together once: the store, tmux, plans, sessions, ingest and transfer."""
+    """Every part of Relay Host, wired together once: the store, tmux, plans, sessions, ingest, transfer and updates.
+    Every launch uses the Claude Code Relay pinned from here on, a command's as much as the daemon's."""
 
     def __init__(self, cfg: HostConfig):
         self.cfg = cfg.ensure()
@@ -78,20 +73,24 @@ class HostApp:
         self.transfer = Transfer(self.db, cfg, self.sessions, self.plans, servers=self.servers, sync=self.ingest.poll)
         self.importer = Importer(self.db, cfg, self.plans)
         self.usage = UsageProbe(self.db, cfg, self.tmux, self.plans)
+        self.check = ReleaseCheck(cfg, self.tmux, self.plans)
+        self.updater = Updater(self.db, cfg, self.plans, self.transfer, self.check)
+        self.updater.apply()
         self._probing = None
+        self._updating = None
         self.stopping = threading.Event()
         self.api = None
         self.revive_grace = REVIVE_GRACE
-        self._restart_due = None  # when a folder's server first needed starting again to take chats (settle_refusals)
+        self._restart_due = None  # when the folders first needed starting again (settle_restarts)
         self._restart_next = 0.0  # the soonest a restart for that is tried again
         now = time.monotonic()
-        self._last = {"reap": 0.0, "check": 0.0, "refresh": now, "import": now, "usage": now}
+        self._last = {"reap": 0.0, "check": 0.0, "refresh": now, "import": now, "usage": now, "update": now}
 
     def startup(self) -> None:
         write_overlay(self.cfg)
         self.tmux.ensure_server()
         self.folders.seed()
-        self.db.set_setting("claude_version", claude_version(self.cfg))
+        self.updater.adopt()      # the pinned Claude Code, in Relay's own folder, before anything is launched
         self.ingest.poll()        # what the hooks spooled while the host was down
         self.keep_settings()      # before a server starts on rc-settings.json
         self.serve_folders()      # after finishing a transfer a dead host left half done
@@ -113,75 +112,92 @@ class HostApp:
             if plan and self.servers.plan_id != plan:
                 self.servers.start_all(plan)
             self.servers.check()
-            self.settle_refusals()
+            self.settle_restarts()
 
-    def settle_refusals(self, now: Optional[float] = None) -> None:
-        """Each server that refused a chat because rc-settings.json changed after it started (Servers.refusing), as
-        a chat in bypass mode can change it. Relay's own bytes go back first: a server started on them takes chats
-        again. One that refuses with them back started on other bytes, and only starting again cures it: the folders
-        start again (a relaunch, their chats carried) once no turn is under way, or after SETTINGS_WAIT whatever
-        runs, and until then each says it takes no new chats. A relaunch that fails is tried again SETTINGS_RETRY
-        later. One whose server wouldn't stop can't cure it: that folder says so, and nothing starts every folder
-        again for it until the host next starts (Servers.stuck). Skipped while another thread stops or starts a
-        server, which can take a minute: the next check comes round in seconds."""
+    def settle_restarts(self, now: Optional[float] = None) -> None:
+        """Start the folders again (a relaunch, their chats carried) for whatever needs it, once no turn is under way,
+        or after RESTART_WAIT whatever runs. A relaunch that fails is tried again RESTART_RETRY later.
+        - A newer Claude Code Relay pinned (Updater.roll_out): every server and chat window starts again on it.
+        - Each server that refused a chat because rc-settings.json changed after it started (Servers.refusing), as a
+          chat in bypass mode can change it. Relay's own bytes go back first: a server started on them takes chats
+          again. One that refuses with them back started on other bytes, and only starting again cures it: until
+          then each folder says it takes no new chats. One whose server wouldn't stop can't cure it: that folder says
+          so, and nothing starts every folder again for it until the host next starts (Servers.stuck).
+        When both are due, the one relaunch for the new Claude Code serves both. Skipped while another thread stops
+        or starts a server, which can take a minute: the next check comes round in seconds."""
         if not self.servers.lock.acquire(blocking=False):
             return
         try:
-            due = self._restart_now(time.time() if now is None else now)
+            reason = self._restart_now(time.time() if now is None else now)
         finally:
             self.servers.lock.release()  # a relaunch takes it as it needs it
-        if not due:
+        if reason is None:
             return
         try:
-            result = self.transfer.relaunch(reason="settings")
+            result = self._relaunch(reason)
         except HostError as error:
-            log.warning("the folders couldn't start again for their settings: %s", error)
+            log.warning("the folders couldn't start again %s: %s",
+                        "on the new Claude Code" if reason == "update" else "for their settings", error)
             return
         self._restart_due = None
-        journal = self.db.get("transfers", result["id"]) or {}
-        stuck = self.servers.stuck((journal.get("data") or {}).get("stuckServers") or [])
+        journal = self.db.get("transfers", result["id"]) if result else None
+        stuck = self.servers.stuck(((journal or {}).get("data") or {}).get("stuckServers") or [])
         if stuck:  # starting every folder again can't cure them: no more of that for them until the host starts
             log.warning("the servers for %s wouldn't stop to take Relay's settings, so Relay leaves them until it "
                         "next starts", ", ".join(stuck))
 
-    def _restart_now(self, now: float) -> bool:
-        """Whether the folders start again now for servers that refuse chats (settle_refusals), once Relay's bytes
-        are back. Under Servers.lock."""
+    def _restart_now(self, now: float) -> Optional[str]:
+        """Why the folders start again now (settle_restarts): "update" for a Claude Code Relay pinned since they
+        started, or "settings" for servers that refuse chats once Relay's bytes are back. None while nothing needs it,
+        or it waits. Under Servers.lock."""
         refusing = self.servers.refusing()
         if refusing and write_rc_settings(self.cfg):
             log.warning("the servers for %s refused chats: rc-settings.json had changed, so Relay put its own back",
                         ", ".join(refusing))
             self.servers.written_back()
             refusing = self.servers.refusing()  # those started on other bytes, which only starting again cures
-        if not refusing:
+        update = self.updater.rollout_pending()
+        if not refusing and not update:
             self._restart_due = None
-            return False
-        self.servers.restart_pending(refusing)
+            return None
+        if refusing:
+            self.servers.restart_pending(refusing)
         if self._restart_due is None:
             self._restart_due = now
-            log.warning("the servers for %s refuse chats with Relay's own rc-settings.json, so the folders start "
-                        "again once no turn is under way", ", ".join(refusing))
+            if refusing:
+                log.warning("the servers for %s refuse chats with Relay's own rc-settings.json, so the folders start "
+                            "again once no turn is under way", ", ".join(refusing))
         busy = self.sessions.turns_under_way()
-        if (busy and now - self._restart_due < SETTINGS_WAIT) or now < self._restart_next:
-            return False
+        if (busy and now - self._restart_due < RESTART_WAIT) or now < self._restart_next:
+            return None
         if busy:
             log.warning("%d turns were still under way after %.0f minutes, so the folders start again now",
-                        len(busy), SETTINGS_WAIT / 60)
-        self._restart_next = now + SETTINGS_RETRY
-        return True
+                        len(busy), RESTART_WAIT / 60)
+        self._restart_next = now + RESTART_RETRY
+        return "update" if update else "settings"
+
+    def _relaunch(self, reason: str) -> Optional[dict]:
+        """Start every server and chat window again, their chats carried: on a newer Claude Code Relay pinned
+        ("update", Updater.roll_out), which takes rc-settings.json up as well, or for rc-settings.json ("settings")."""
+        if reason == "settings":
+            return self.transfer.relaunch(reason="settings")
+        result = self.updater.roll_out()
+        self.usage.close_windows()  # each plan's idle claude starts again on it with its next reading
+        return result
 
     def keep_settings(self) -> None:
         """rc-settings.json as this Relay writes it. A server keeps the file's hash from its start and starts no chat
         once the content differs, so the file changes only while no server runs: written as it is when none does,
         else through a relaunch, which writes it once every server and chat has stopped and starts them all again,
-        their chats carried. A journal a dead host left is finished first, and finishing it writes the file."""
+        their chats carried, on a newer Claude Code too if one waits to go out. A journal a dead host left is finished
+        first, and finishing it writes the file."""
         with exclusive(self.cfg):
             self.transfer.recover()
             if rc_settings_current(self.cfg):
                 return
             if self.plans.current() is not None and self.servers.running():
                 log.info("rc-settings.json changed, so Relay starts the folders again with it")
-                self.transfer.relaunch(reason="settings")
+                self._relaunch("update" if self.updater.rollout_pending() else "settings")
             else:
                 write_rc_settings(self.cfg)
 
@@ -222,6 +238,9 @@ class HostApp:
         if now - self._last["usage"] >= CHECK_SECONDS:
             self._last["usage"] = now
             self.probe_usage()
+        if now - self._last["update"] >= UPDATE_SECONDS:
+            self._last["update"] = now
+            self.update_claude()
 
     def probe_usage(self) -> None:
         """Ask the plans whose time has come for /usage on a thread of its own: a panel can take ten seconds to
@@ -236,6 +255,25 @@ class HostApp:
             self.usage.tick()
         except Exception:
             log.exception("usage: a step failed; it runs again next time")
+
+    def update_claude(self) -> None:
+        """Look for a newer Claude Code, once a look is due (Updater.tick), on a thread of its own: its release test
+        runs for minutes, and the loop and the API wait for no one."""
+        if self._updating is not None and self._updating.is_alive():
+            return
+        self._updating = threading.Thread(target=self._update, name="claude-update", daemon=True)
+        self._updating.start()
+
+    def _update(self) -> None:
+        try:
+            self.updater.tick()
+        except Exception:
+            log.exception("updates: a step failed; it runs again next time")
+
+    def clear_checks(self) -> None:
+        """End what a release check that a restart cut short left (ReleaseCheck.clear), on a thread of its own: it
+        can take minutes when a leftover program won't stop."""
+        threading.Thread(target=self.check.clear, name="release-check-clear", daemon=True).start()
 
     def loop(self) -> None:
         while not self.stopping.is_set():
@@ -259,6 +297,7 @@ class HostApp:
 
     def serve_forever(self) -> None:
         self.startup()
+        self.clear_checks()
         self.start_api()
         try:
             self.loop()
@@ -273,11 +312,11 @@ def doctor(app: HostApp) -> list:
     def check(name: str, ok, detail: str) -> None:
         checks.append({"name": name, "ok": bool(ok), "detail": detail})
 
-    version = claude_version(cfg)
     try:
         where = cfg.claude()
     except Exception:
         where = None
+    version = version_of(where)
     check("Claude Code", version, f"{version} at {where}" if version
           else "Install Claude Code, or point RELAY_CLAUDE_BIN at it.")
     try:
