@@ -24,24 +24,28 @@ UNDER_WAY = "esc to interrupt"
 
 
 def _top_rule(line: str) -> bool:
-    """Whether the line is the box's top rule: a plain one, or one carrying the conversation's name, with at least
-    eight ─ in all. A reply of words and dashes isn't one: only the name sits between runs of ─."""
-    if RULE.fullmatch(line):
-        return True
-    titled = TITLED_RULE.fullmatch(line)
-    return bool(titled) and len(titled.group(1)) + len(titled.group(2)) >= 8
+    """Whether the line is the box's top rule: a plain one, or one carrying the conversation's name between runs of
+    ─, however short a long name, or a window an attached terminal narrowed, leaves them. A reply of words and dashes
+    isn't one: only the name sits between runs of ─, and the rest of the box must follow (_under_boxes)."""
+    return bool(RULE.fullmatch(line) or TITLED_RULE.fullmatch(line))
 
 
 def _under_boxes(screen: str) -> list:
     """The lines under each prompt box at the bottom of the screen, at most three of them. A box is a top rule
-    (_top_rule), a line starting "❯" (empty, typed, or a placeholder), and a plain rule."""
-    lines = [line.strip() for line in screen.splitlines() if line.strip()]
+    (_top_rule), a line starting "❯" (empty, typed, or a placeholder), the indented lines of a draft that runs on
+    below it, as a prompt of two lines Claude Code puts back in the box does, and a plain rule."""
+    drawn = [line.rstrip() for line in screen.splitlines() if line.strip()]
+    lines = [line.strip() for line in drawn]
     found = []
-    for i in range(max(0, len(lines) - 6), len(lines) - 2):
-        if _top_rule(lines[i]) and lines[i + 1].startswith("\u276f") and RULE.fullmatch(lines[i + 2]):
-            below = lines[i + 3:]
-            if len(below) <= 3:
-                found.append(below)
+    for end in range(len(lines) - 1, max(0, len(lines) - 4) - 1, -1):  # the bottom rule, at most three lines up
+        if not RULE.fullmatch(lines[end]):
+            continue
+        start = end - 1
+        while start > 0 and drawn[start][:1].isspace() and not lines[start].startswith("\u276f") \
+                and not RULE.fullmatch(lines[start]):
+            start -= 1  # a line of the draft, run on below the box's "❯" line
+        if start > 0 and lines[start].startswith("\u276f") and _top_rule(lines[start - 1]):
+            found.append(lines[end + 1:])
     return found
 
 

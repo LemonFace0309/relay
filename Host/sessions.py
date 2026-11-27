@@ -38,7 +38,7 @@ from Host.plans import Plans, claude_command
 from Host.screen import ENABLE_ASK, asking, prompt_up, turn_under_way
 from Host.tmux import HostTmux
 from Host.transcripts import (REMOTE_ACTIVE, api_error, asked_since, remote_said, reply_began, transcript_has,
-                              turn_finished, turn_stopped)
+                              turn_finished, turn_stopped, unanswered_since)
 
 log = logging.getLogger("relay.host")
 
@@ -57,6 +57,10 @@ UNCHECKED = ("Relay couldn't check whether another program on the mini has this 
              "moment.")
 RC_WAIT = 60.0  # how long a chat window has to show Remote Control active before it's stopped as unreachable
 DIALOG_HOLD = 120.0  # how long after a chat window starts a continue message waits for Claude's prompt
+# How long a server's chat whose last prompt has nothing after it counts as Claude still at its first think. Claude
+# Code records a block only once it's whole, so a long think writes nothing for minutes; a quarter of an hour without
+# a block is far past one, and the turn is one Charles stopped before Claude's first reply, which leaves no mark.
+FIRST_THINK = 15 * 60.0
 
 
 class _HostLock:
@@ -460,8 +464,9 @@ class Sessions:
     def turns_under_way(self) -> list:
         """The sessions in a turn, or about to be: running or waiting on you, with a prompt Relay pasted that Claude
         Code hasn't reported yet, or with a continue message waiting to carry a cut-off turn on. Not a chat whose
-        turn Charles stopped in Claude's apps (turn_open sets it idle), nor a chat window whose screen shows Claude
-        idle at its prompt, as one stopped before Claude's first reply does, whatever its hooks say."""
+        turn Charles stopped in Claude's apps (turn_open sets it idle), nor one stopped before Claude's first reply,
+        whatever its hooks say: a chat window whose screen shows Claude idle at its prompt, or a server's chat whose
+        prompt has had nothing after it for longer than a first think takes (FIRST_THINK)."""
         busy = []
         for row in self.db.rows("sessions", "archived = 0"):
             if row.get("state") not in LIVE_STATES:
@@ -469,7 +474,8 @@ class Sessions:
             if self.db.rows("prompts", "session = ? AND (status = 'sent' OR (status = 'queued' AND text = ?))",
                             (row["id"], CONTINUE)):
                 busy.append(row["id"])
-            elif row.get("state") in MID_TURN and self.turn_open(row) and not self._idle_on_screen(row):
+            elif (row.get("state") in MID_TURN and self.turn_open(row) and not self._idle_on_screen(row)
+                  and not self._stopped_early(row)):
                 busy.append(row["id"])
         return busy
 
@@ -478,6 +484,13 @@ class Sessions:
         leaves no hook and no stop mark (Claude Code 2.1.330 and 2.1.332 put the prompt back in the box), so only the
         screen says that turn is over. A chat a server runs has no window of Relay's."""
         return row.get("remote") != "server" and self.turn_on_screen(row["id"]) == "idle"
+
+    @staticmethod
+    def _stopped_early(row: dict) -> bool:
+        """Whether a server's chat, which no screen of Relay's shows, has had nothing after its last prompt for
+        longer than a first think takes: Charles stopped it before Claude's first reply."""
+        asked = unanswered_since(row.get("transcript")) if row.get("remote") == "server" else None
+        return asked is not None and time.time() - asked > FIRST_THINK
 
     def turn_on_screen(self, sid: str) -> Optional[str]:
         """What the session's window shows of its turn: "running" while its footer says "esc to interrupt", which

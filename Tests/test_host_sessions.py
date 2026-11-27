@@ -21,7 +21,7 @@ from Host.db import HostDB, set_state  # noqa: E402
 from Host.folders import Folders  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
 from Host.plans import Plans  # noqa: E402
-from Host.sessions import (CONTINUE, DIALOG_HOLD, HELD, RC_WAIT, REVIVE_AGAIN_SECONDS, UNCHECKED, UNLISTED,  # noqa: E402
+from Host.sessions import (CONTINUE, DIALOG_HOLD, FIRST_THINK, HELD, RC_WAIT, REVIVE_AGAIN_SECONDS, UNCHECKED, UNLISTED,  # noqa: E402
                            WAITING_SECONDS, Sessions, continue_id, turn_stopped)
 from Host.tmux import HostTmux  # noqa: E402
 from Host.transcripts import api_error, asked_since, reply_began, turn_finished  # noqa: E402
@@ -1440,6 +1440,27 @@ class SessionsTests(unittest.TestCase):
             self.pump()
             time.sleep(0.05)
         self.assertEqual((self.prompts_to("done"), self.host_notices()), (["Rename the lesson files"], []))
+
+    def test_a_turn_stopped_before_claudes_first_reply_isnt_under_way_however_its_box_is_drawn(self):   # E8
+        self.window_chat("drafted")
+        host_fakes.set_mode(self.cfg, first_think=True)  # Claude hasn't begun to answer: nothing is recorded yet
+        self.tmux.paste("drafted", "Count from 1 to 3000,\none number per line")  # from Charles's phone
+        self.tmux.enter("drafted")
+        self.wait_state("drafted", "running")
+        self.tmux.send_keys("drafted", "Escape")  # he stops it: the prompt goes back in the box, two lines of it
+        host_fakes.wait_until(lambda: "  one number per line" in self.tmux.capture("drafted", lines=0))
+        host_fakes.set_mode(self.cfg)
+        # A server's chat stopped as early has no screen: its prompt with nothing after it for longer than a first
+        # think takes says the same.
+        self.remote_chat("served", state="running")
+        host_fakes.begin_turn(Path(self.db.get("sessions", "served")["transcript"]), "Rename the lesson files",
+                              replied=False, at=time.time() - FIRST_THINK - 60)
+        self.remote_chat("thinking", state="running")
+        host_fakes.begin_turn(Path(self.db.get("sessions", "thinking")["transcript"]), "Plan the migration",
+                              replied=False, at=time.time() - 60)
+        self.assertEqual(self.sessions.turns_under_way(), ["thinking"])
+        self.last_active("drafted", 4 * 86400)  # and a window like it, quiet for days, is closed as idle
+        self.assertEqual(self.sessions.close_idle(), ["drafted"])
 
     def test_turns_under_way_are_those_running_or_about_to_carry_on(self):   # Ruling 21 and 22
         for sid in ("running", "unanswered", "continuing", "calm"):

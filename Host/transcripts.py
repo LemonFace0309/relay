@@ -246,3 +246,32 @@ def turn_finished(path: Optional[str], before: Optional[float] = None, strict: b
         if line.get("type") == "user" and _turn_mark(line) == "asked":
             return finished
     return finished
+
+
+def unanswered_since(path: Optional[str], strict: bool = False) -> Optional[float]:
+    """When the transcript's last prompt was asked, by Claude Code's own time for it, while nothing has come after it:
+    no block of Claude's, no API error, no stop mark and no record of the turn ending. None otherwise, or when its
+    line has no time. A turn stopped before Claude's first block leaves the transcript so (2.1.330 and 2.1.332), as
+    does one still thinking."""
+    for raw in reversed(_tail(path, strict)):
+        try:
+            line = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(line, dict):
+            continue
+        if line.get("type") == "system" and line.get("subtype") in FINISHED:
+            return None
+        if not isinstance(line.get("message"), dict):
+            continue
+        if line.get("type") == "assistant":
+            if line["message"].get("model") == SYNTHETIC and not line.get("isApiErrorMessage"):
+                continue
+            return None
+        if line.get("type") == "user":
+            mark = _turn_mark(line)
+            if mark == "asked":
+                return _when(line)
+            if mark == "stopped":
+                return None
+    return None

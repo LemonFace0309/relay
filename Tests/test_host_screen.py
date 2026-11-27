@@ -47,9 +47,25 @@ class ScreenTests(unittest.TestCase):
         # A long name leaves little rule, the end of it most of all.
         long = "A conversation with a name as long as a sentence, about the release check on the mini"
         self.assertTrue(prompt_up(screen("─" * 6 + f" {long} " + "─" * 2, "❯ ", RULE, BYPASS)))
-        self.assertFalse(prompt_up(screen("─" * 5 + f" {long} " + "─" * 2, "❯ ", RULE, BYPASS)))
+        # So does a window an attached terminal narrowed: a dash each side is still the box's rule (E8).
+        self.assertTrue(prompt_up(screen("─" * 2 + f" {long} " + "─", "❯ ", RULE, BYPASS)))
         # Only the top rule carries it.
         self.assertFalse(prompt_up(screen(RULE, "❯ ", "─" * 40 + " Relay probe ─", BYPASS)))
+
+    def test_a_draft_that_runs_on_below_the_boxs_first_line_is_still_in_the_box(self):   # E8 (hunt 2B m1)
+        # A prompt of two lines that Claude Code put back in the box when Charles stopped it before Claude's first
+        # reply, and a long one that wraps: the lines after the first are indented under it.
+        for draft in (["❯ Count from 1 to 3000,", "  one number per line"],
+                      ["❯ Fix the login screen: the form posts twice, and the button stays grey after the",
+                       "  error comes back, so nobody can try again without", "  reloading", "  the page"]):
+            with self.subTest(lines=len(draft)):
+                shown = screen("Done.", RULE, *draft, RULE, "  Haiku 5.5 · 7d 42%", BYPASS + " · ← for agents")
+                self.assertTrue(prompt_up(shown))
+                self.assertFalse(turn_under_way(shown))
+                self.assertTrue(turn_under_way(shown.replace("← for agents", "esc to interrupt · ← for agents")))
+        # Lines that aren't indented under a "❯" line aren't a draft: a reply between rules isn't a box.
+        self.assertFalse(prompt_up(screen(RULE, "Results", "  all passed", RULE, BYPASS)))
+        self.assertFalse(prompt_up(screen(RULE, "❯ first", "second", RULE, BYPASS)))
 
     def test_a_reply_of_words_and_dashes_is_no_rule(self):
         for top in ("Results ──────────",

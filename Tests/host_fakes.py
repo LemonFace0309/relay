@@ -399,6 +399,7 @@ def box(typed="", under_way=False):
     the footer."""
     top = "\u2500" * (57 - len(title)) + " " + title + " \u2500" if title else "\u2500" * 60
     under = ("  " + status + "\r\n" if status else "") + FOOTER
+    typed = typed.replace("\n", "\r\n  ")  # a draft's later lines, indented under its first
     return (top + "\r\n\u276f " + typed + "\r\n" + "\u2500" * 60 + "\r\n" + under
             + (UNDER_WAY if under_way and not started.get("quiet_footer") else "") + "\r\n")
 
