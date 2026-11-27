@@ -183,7 +183,7 @@ class Transfer:
             source = data.get("from")
             if journal.get("finished"):
                 return self._result(tid, target, journal.get("phase"), data)
-            entries = data["sessions"]
+            entries, relaunch = data["sessions"], bool(data.get("relaunch"))
 
             self._save(tid, data, "stopping")
             if "stoppingAt" not in data:  # once: a stop mark on a chat counts only if it's older (turn_stopped)
@@ -232,7 +232,7 @@ class Transfer:
                             entry["underWay"] = entry["midTurn"] and self.sessions.shows_turn(entry["id"])
                         entry["stoppingAt"] = time.time()
                         self._save(tid, data)
-                    if not self.sessions.stop(entry["id"]):
+                    if not self.sessions.stop(entry["id"], cause="restart" if relaunch else "move"):
                         entry["failed"] = "Its program wouldn't stop."
                         self._save(tid, data)
                         continue
@@ -285,7 +285,6 @@ class Transfer:
                 self._save(tid, data)
 
             self._save(tid, data, "continuing")
-            relaunch = bool(data.get("relaunch"))
             for entry in entries:
                 if not (entry.get("resumed") and entry.get("live") and entry.get("midTurn")):
                     continue

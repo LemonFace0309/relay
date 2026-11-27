@@ -388,11 +388,11 @@ class Sessions:
             return False
         return processes.same_start(now, started) if started else None
 
-    def stop(self, sid: str, timeout: float = 10.0, tell: bool = True) -> bool:
+    def stop(self, sid: str, timeout: float = 10.0, tell: bool = True, cause: str = "stop") -> bool:
         """Stop the session's program and confirm it's gone: SIGTERM to its process group, SIGKILL after `timeout`,
         then the pid and start time Relay recorded are checked too. False if anything survived. A continue message
-        still waiting fails with it, and Charles is told, unless `tell` is False for a caller that tells him itself
-        (_end_continues)."""
+        still waiting fails with it, and Charles is told that Relay stopped it, for a "move", a "restart" or a plain
+        "stop" (`cause`), unless `tell` is False for a caller that tells him itself (_end_continues)."""
         with exclusive(self.cfg):
             row = self.require(sid)
             if not self.tmux.stop(sid, timeout=timeout) or not self._kill_recorded(row, timeout):
@@ -400,7 +400,7 @@ class Sessions:
             self.db.upsert("sessions", {"id": sid, "pid": None, "pid_start": None})
             for request in open_requests(self.db, sid):
                 close_request(self.db, self.cfg, request)
-            self._end_continues(sid, tell)
+            self._end_continues(sid, tell, stopped=cause)
             set_state(self.db, sid, rest_state(row.get("state")))
             return True
 
@@ -937,10 +937,11 @@ class Sessions:
             session = self.db.get("sessions", sid) or {"id": sid}
             self._mark(prompt, "delivered" if transcript_has(session.get("transcript"), prompt["text"]) else "queued")
 
-    def _end_continues(self, sid: str, tell: bool = True) -> None:
-        """The program a continue message was queued for has ended, been stopped, or rested before the message was
-        pasted: it fails, so nothing pastes it into a later program, long after the turn it was for, and Charles is
-        told (_cut_short) unless the caller tells him itself. One pasted that the transcript has was delivered."""
+    def _end_continues(self, sid: str, tell: bool = True, stopped: Optional[str] = None) -> None:
+        """The program a continue message was queued for has ended, been stopped (why Relay stopped it: `stopped`),
+        or rested before the message was pasted: it fails, so nothing pastes it into a later program, long after the
+        turn it was for, and Charles is told (_cut_short) unless the caller tells him itself. One pasted that the
+        transcript has was delivered."""
         session = self.db.get("sessions", sid) or {"id": sid}  # a notice names it by its id at least
         failed = None
         for prompt in self.db.rows("prompts", "session = ? AND status IN ('queued', 'sent') AND text = ?",
@@ -951,16 +952,21 @@ class Sessions:
             self._mark(prompt, "failed")
             failed = prompt
         if failed is not None and tell:
-            self._cut_short(session, failed)
+            self._cut_short(session, failed, stopped)
 
-    def _cut_short(self, row: dict, prompt: dict) -> None:
-        """Tell Charles that a cut-off turn didn't carry on: the program its continue message waited for ended first.
-        No second one is sent, as he may have moved on in that chat (Ruling 18); he can ask Claude himself."""
-        cause = self._cut_by(prompt)
+    def _cut_short(self, row: dict, prompt: dict, stopped: Optional[str] = None) -> None:
+        """Tell Charles that a cut-off turn didn't carry on: the program its continue message waited for ended first,
+        on its own, or as Relay stopped it, which `stopped` says why ("move", "restart" or "stop"). No second one is
+        sent, as he may have moved on in that chat (Ruling 18); he can ask Claude himself."""
+        cut = self._cut_by(prompt)
+        if stopped is None:
+            ended = "Claude Code ended there" + (" again" if cut == "end" else "") + " before Relay could continue it"
+        else:
+            ended = ("Relay " + {"move": "moved", "restart": "restarted", "stop": "stopped"}[stopped] + " it"
+                     + (" again" if stopped == cut else "") + " before it could continue")
         text = (f"Claude's reply in {chat_name(row)} was cut off"
-                + {"move": " by the move", "restart": " by the restart", "end": ""}[cause]
-                + " and didn't carry on: Claude Code ended there" + (" again" if cause == "end" else "")
-                + " before Relay could continue it. Ask Claude to continue if you still want it.")
+                + {"move": " by the move", "restart": " by the restart", "end": ""}[cut]
+                + f" and didn't carry on: {ended}. Ask Claude to continue if you still want it.")
         self.db.add_event(None, "notice", {"level": "warn", "text": text})
 
     def _cut_by(self, prompt: dict) -> str:

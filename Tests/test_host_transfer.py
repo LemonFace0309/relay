@@ -617,6 +617,34 @@ class TransferTests(unittest.TestCase):
         self.wait(lambda: self.prompts() == [("served", CONTINUE)], "the cut-off turn never carried on")
         self.assertEqual(self.host_notices(), ["Moved to Plan B"])
 
+    def moved_and_waiting(self):
+        """A chat moved to plan b mid-turn, its continue message still waiting when Relay stops it again."""
+        folder = self.serve("gleam")
+        self.adopt("busy", folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Fix the coupon bug"}))
+        self.sessions.settle = 30.0  # its window has only just gone idle
+        self.assertEqual(self.transfer.run("b")["moved"], ["busy"])
+        self.wait(lambda: self.state("busy") == "idle", "the moved chat never started")
+        self.assertEqual([p["status"] for p in self.db.rows("prompts")], ["queued"])
+
+    def test_a_second_move_says_relay_moved_the_chat_before_its_turn_could_carry_on(self):   # Ruling 18
+        self.moved_and_waiting()
+        self.assertEqual(self.transfer.run("c")["moved"], ["busy"])
+        self.assertEqual([p["status"] for p in self.db.rows("prompts")], ["failed"])
+        self.assertEqual(self.host_notices(), [
+            "Moved to Plan B",
+            "Claude's reply in gleam: Fix the coupon bug was cut off by the move and didn't carry on: Relay moved it "
+            "again before it could continue. Ask Claude to continue if you still want it.",
+            "Moved to Plan C"])
+
+    def test_a_restart_says_relay_restarted_the_chat_before_its_turn_could_carry_on(self):   # Ruling 18
+        self.moved_and_waiting()
+        self.assertEqual(self.transfer.relaunch()["moved"], ["busy"])
+        self.assertEqual([p["status"] for p in self.db.rows("prompts")], ["failed"])
+        self.assertEqual(self.host_notices()[1:], [
+            "Claude's reply in gleam: Fix the coupon bug was cut off by the move and didn't carry on: Relay restarted "
+            "it before it could continue. Ask Claude to continue if you still want it.",
+            "Restarted Claude Code on Plan B"])
+
     def test_a_move_finished_again_judges_a_mark_by_its_first_stop(self):
         folder = self.serve()
         host_fakes.set_mode(self.cfg, hold_turn=True, mark_on_term=True)
