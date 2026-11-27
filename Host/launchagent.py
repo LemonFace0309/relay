@@ -30,7 +30,9 @@ def agent(cfg: HostConfig) -> dict:
     env = {"HOME": home, "LANG": "en_US.UTF-8",
            "PATH": f"/opt/homebrew/bin:{home}/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"}
     try:
-        env["RELAY_CLAUDE_BIN"] = cfg.claude()  # pinned: the daemon keeps this Claude Code until the next install
+        # Read only when the host has no pinned Claude Code, at its first start or once the pinned file has gone: it
+        # copies this one into its own folder and pins that, then keeps it up to date itself (Host.updater).
+        env["RELAY_CLAUDE_BIN"] = cfg.claude()
     except Exception:
         pass
     if cfg.root is not None:
