@@ -85,6 +85,30 @@ class PlansTests(unittest.TestCase):
         self.assertAlmostEqual(plan["loginExpiresAt"], 1797622526.664, places=2)
         self.assertEqual(self.plans.plan_object(self.db.get("plans", "b"))["status"], "signed_out")
 
+    def test_a_sign_in_that_cant_be_read_keeps_the_last_one_read(self):   # E10 (hunt 2B m3)
+        for plan_id in ("a", "b"):
+            self.plans.add(plan_id, plan_id.upper())
+        host_fakes.sign_in(self.cfg, "a")
+        self.plans.refresh("a")
+        good = self.db.get("plans", "a")["auth"]
+        events = len(self.plan_events())
+        host_fakes.set_mode(self.cfg, auth_fails=True)  # a read cut short on a busy mini, say
+        with self.assertLogs("relay.host", "WARNING") as logged:
+            self.plans.refresh()
+        self.assertIn("couldn't read plan a's sign-in, so its last one stands", logged.output[0])
+        auth = self.db.get("plans", "a")["auth"]
+        self.assertEqual({k: auth[k] for k in good}, good)  # the sign-in it last read stands, with when it read it
+        self.assertTrue(auth["error"].startswith("JSONDecodeError"))
+        self.assertGreaterEqual(auth["errorAt"], good["checkedAt"])
+        self.assertEqual(self.plans.status(self.db.get("plans", "a")), "ok")
+        self.assertEqual([p["status"] for p in self.plan_events()[events:] if p["id"] == "a"], ["ok"])
+        # A plan never read has nothing to keep, so it can't be confirmed signed in.
+        self.assertEqual(self.plans.status(self.db.get("plans", "b")), "signed_out")
+        host_fakes.set_mode(self.cfg)  # a read that works clears the note
+        self.plans.refresh("a")
+        auth = self.db.get("plans", "a")["auth"]
+        self.assertEqual((auth["loggedIn"], "error" in auth, "errorAt" in auth), (True, False, False))
+
     def test_current_plan_round_trips(self):
         self.assertIsNone(self.plans.current())
         self.plans.add("a", "A")

@@ -15,6 +15,7 @@ from __future__ import annotations
 from datetime import datetime
 import itertools
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -32,6 +33,8 @@ from Host.ingest import is_limited, number
 from Host.tmux import HostTmux
 from config_file import read_object, user_config_lock  # Engine/
 from storage import RelayError, Store, atomic_json, identifier  # Engine/
+
+log = logging.getLogger("relay.host")
 
 COOLDOWN_SECONDS = 120.0  # a plan a transfer just failed to reach is skipped this long
 # What each plan's .claude.json says, so that nothing Claude Code asks stands between Relay and a chat: onboarding is
@@ -195,13 +198,20 @@ class Plans:
     def refresh(self, plan_id: Optional[str] = None) -> None:
         """Ask Claude Code who each plan is signed in as, and record it. Only the fields Relay shows are kept. Only
         Relay Host's own process records: in a command this does nothing, as one over SSH would read every plan as
-        signed out."""
+        signed out. A read that fails, as `auth status` timing out on a busy mini or printing something that isn't
+        JSON, says nothing of the sign-in: the last record read stands, with when it was read (checkedAt), and the
+        failure is noted beside it (error, errorAt) until a read works again."""
         if not self.records_auth:
             return
         for row in ([self.require(plan_id)] if plan_id else self.rows()):
-            auth = self.read_signin(row)
-            old = row.get("auth") or {}
-            self.db.upsert("plans", {"id": row["id"], "auth": dict(auth, checkedAt=time.time())})
+            auth, old, now = self.read_signin(row), row.get("auth") or {}, time.time()
+            if "error" in auth:
+                log.warning("couldn't read plan %s's sign-in, so its last one stands: %s", row["id"], auth["error"])
+                kept = {k: v for k, v in old.items() if k not in ("error", "errorAt")} or {"loggedIn": False}
+                auth = dict(kept, error=auth["error"], errorAt=now)
+            else:
+                auth = dict(auth, checkedAt=now)
+            self.db.upsert("plans", {"id": row["id"], "auth": auth})
             if any(old.get(k) != auth.get(k) for k in AUTH_FIELDS):
                 self.emit(row["id"])
         self.check_statuses()

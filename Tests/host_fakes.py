@@ -4,7 +4,7 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
 - `--version` prints 2.1.330.
 - `auth status --json` prints <plan>/fake-auth.json, or signed out. With fake-mode.json's {"over_ssh": true} it
   prints signed out whatever the plan's sign-in, as Claude Code does in a plain SSH session, where macOS keeps the
-  login keychain from it.
+  login keychain from it, and with {"auth_fails": true} it prints an error that isn't JSON and exits 1.
 - `auth login --claudeai` prints a sign-in link, reads a code, and signs the plan in for "good-code". With
   {"login_stays": true} it's still at work a minute after the code, its prompt and the code the last thing on screen.
 - Without --session-id or --resume it is a plain interactive claude. It draws in the alternate screen, as Claude
@@ -121,6 +121,9 @@ if args[:1] == ["--version"]:
     sys.exit(0)
 if args[:2] == ["auth", "status"]:
     log("auth-status")
+    if mode().get("auth_fails"):  # as a binary that broke, or a read cut short, would
+        print("Error: couldn't read the account", flush=True)
+        sys.exit(1)
     if mode().get("over_ssh"):
         print(json.dumps({"loggedIn": False, "authMethod": "none"}))
         sys.exit(0)
