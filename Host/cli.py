@@ -176,10 +176,9 @@ def transfer(cfg, args, out, stdin) -> int:
     app.tmux.ensure_server()  # over SSH, only once Relay Host has started it, before anything stops
     before = app.db.last_seq()
     result = app.transfer.run(args[0])
-    notices = [e["data"]["text"] for e in app.db.events_after(before, 100000)
-               if e["type"] == "notice" and e["session"] is None]
-    if notices:
-        out.write(notices[-1] + "\n")
+    for event in app.db.events_after(before, 100000):  # every host-wide notice since the move began, in order
+        if event["type"] == "notice" and event["session"] is None:
+            out.write(event["data"]["text"] + "\n")
     out.write(f"{len(result['moved'])} session(s) moved, {len(result['failed'])} couldn't move.\n")
     return 0 if result["phase"] == "done" else 1
 

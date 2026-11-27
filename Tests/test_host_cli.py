@@ -178,6 +178,26 @@ class CLITests(unittest.TestCase):
                                                            "attach-session", "-t", f"relay:{sid}"])
         self.assertEqual(self.run_cli("attach", "nope")[0], 1)
 
+    def test_transfer_prints_every_notice_the_move_posted(self):   # E11
+        for plan_id in ("a", "b"):
+            self.run_cli("plans", "add", plan_id, f"Plan {plan_id.upper()}")
+            host_fakes.sign_in(self.cfg, plan_id)
+        from Host import daemon
+        daemon.HostApp(self.cfg).plans.refresh()
+        project = self.cfg.test_tmp / "projects" / "gleam"
+        project.mkdir(parents=True)
+        transcript = self.cfg.plan_dir("a") / "projects" / "fake-project" / "asked.jsonl"
+        transcript.parent.mkdir(parents=True)
+        host_fakes.begin_turn(transcript, "Fix the login screen", replied=False)  # Claude hadn't begun to answer
+        now = time.time()
+        self.db.upsert("sessions", {"id": "asked", "plan": "a", "cwd": str(project), "state": "running",
+                                    "created": now, "updated": now, "last_activity": now, "remote": "server",
+                                    "title": "Fix the login screen", "transcript": str(transcript)})
+        code, out = self.run_cli("transfer", "b")
+        self.assertEqual((code, out), (0, "Relay moved gleam: Fix the login screen before Claude answered its last "
+                                          "prompt, so it didn't send it on. Send it again if you still want it.\n"
+                                          "Moved to Plan B\n1 session(s) moved, 0 couldn't move.\n"))
+
     def updating(self):
         """The host as `python3 -m Host claude …` builds it, with plan a and Claude Code 2.1.332 pinned, Claude's
         release server offering 2.1.340, and the release test a fake."""
