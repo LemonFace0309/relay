@@ -49,11 +49,12 @@ def _app(cfg: HostConfig):
     return HostApp(cfg, command=True)
 
 
-def _last_said(screen: Optional[str]) -> str:
-    """The last line a login window's program wrote, not tmux's note that it ended: never the pasted code above it."""
+def _shown(screen: Optional[str], code: str) -> list:
+    """The lines of a login window's screen a sign-in command prints: what its program wrote, never tmux's note that it
+    ended, nor a line holding the pasted code."""
     from Host.servers import DEAD
-    lines = [line.strip() for line in (screen or "").splitlines() if line.strip() and not DEAD.match(line.strip())]
-    return lines[-1] if lines else ""
+    return [line.strip() for line in (screen or "").splitlines()
+            if line.strip() and not DEAD.match(line.strip()) and not (code and code in line)]
 
 
 def _usage(limits) -> str:
@@ -110,15 +111,18 @@ def plans(cfg, args, out, stdin) -> int:
         status = app.plans.signin_code(plan_id, code) if code else app.plans.signin_status(plan_id)
         later = "Relay Host checks it within 10 minutes, and the panel and python3 -m Host plans show it then.\n"
         if not status["confirmed"]:
-            said = _last_said(status["screen"])
+            said = _shown(status["screen"], code)
+            ending = (" Claude Code hadn't finished yet." if status["running"]
+                      else f" Claude Code said: {said[-1]}" if said else "")
             out.write("Relay can't confirm the sign-in from an SSH session, as macOS keeps the login keychain from it "
-                      "there." + (f" Claude Code said: {said}" if said else "") + "\n" + later)
+                      "there." + ending + "\n" + later)
             return 1
         if status["signedIn"]:
             plan = status["plan"]
             out.write(f"Plan {plan_id} is signed in as {plan['emailMasked']} ({plan['subscription']}). " + later)
             return 0
-        out.write(f"Plan {plan_id} isn't signed in yet.\n" + (f"{status['screen']}\n" if status["screen"] else ""))
+        shown = _shown(status["screen"], code)
+        out.write(f"Plan {plan_id} isn't signed in yet.\n" + "".join(f"{line}\n" for line in shown))
         return 1
     out.write(USAGE)
     return 2

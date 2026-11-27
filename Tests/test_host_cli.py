@@ -124,6 +124,15 @@ class CLITests(unittest.TestCase):
         self.assertIn("FAIL Plan b signed in · Run Add plan again · read just now", self.run_cli("doctor")[1])
 
     @unittest.skipIf(shutil.which("tmux") is None, "tmux not installed")
+    def test_a_sign_in_that_didnt_take_shows_claude_codes_screen_without_the_pasted_code(self):
+        self.run_cli("plans", "add", "c", "Plan C")
+        code, out = self.run_cli("plans", "login", "c", stdin="bad-code\n")
+        self.assertEqual(code, 1)
+        self.assertIn("Plan c isn't signed in yet.\n", out)
+        self.assertIn("Invalid code.", out)
+        self.assertNotIn("bad-code", out)
+
+    @unittest.skipIf(shutil.which("tmux") is None, "tmux not installed")
     def test_plans_new_transfer_and_attach_from_the_command_line(self):
         for plan_id in ("a", "b"):
             self.run_cli("plans", "add", plan_id, f"Plan {plan_id.upper()}")
@@ -348,6 +357,23 @@ class OverSSHTests(unittest.TestCase):
             "Claude Code said: Login successful.\n"
             "Relay Host checks it within 10 minutes, and the panel and python3 -m Host plans show it then.\n"), out)
         self.assertNotIn("good-code", out)  # the code pasted into Claude Code's window stays there
+        self.assertNothingRead()
+
+    def test_signing_in_over_ssh_never_prints_the_pasted_code_while_claude_code_is_still_at_it(self):
+        # The wait for Claude Code ends with it still at work: its prompt, with the code after it, is its last line.
+        from Host import plans as hostplans
+        host_fakes.set_mode(self.cfg, over_ssh=True, login_stays=True)
+        self.run_cli("plans", "add", "c", "Plan C")
+        paste = hostplans.Plans.signin_code
+        with mock.patch.object(hostplans.Plans, "signin_code",
+                               lambda plans, plan_id, code: paste(plans, plan_id, code, timeout=0.5)):
+            code, out = self.run_cli("plans", "login", "c", stdin="good-code\n")
+        self.assertEqual(code, 1)
+        self.assertTrue(out.endswith(
+            "Relay can't confirm the sign-in from an SSH session, as macOS keeps the login keychain from it there. "
+            "Claude Code hadn't finished yet.\n"
+            "Relay Host checks it within 10 minutes, and the panel and python3 -m Host plans show it then.\n"), out)
+        self.assertNotIn("good-code", out)
         self.assertNothingRead()
 
     def test_a_move_over_ssh_goes_by_relay_hosts_record(self):
