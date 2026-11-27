@@ -199,6 +199,44 @@ class UpdaterTests(unittest.TestCase):
         self.updater.use("2.1.340")  # and forward again
         self.assertEqual(self.pinned(), (self.binary("2.1.340"), "2.1.340", self.binary("2.1.340")))
 
+    def test_a_release_charles_went_back_from_stays_held_whatever_the_looks_since_find(self):
+        now = time.time()
+        self.updater.tick(now)  # 2.1.340 passes and is pinned
+        self.updater.roll_out()
+        self.assertEqual(self.updater.tick(now + CHECK_SECONDS)["result"], "current")  # the next look finds no newer
+        self.updater.use("2.1.332")  # Charles goes back by hand
+        self.updater.roll_out()
+        held = look("2.1.332", now + 2 * CHECK_SECONDS, "held", "2.1.340",
+                    detail="You went back from it by hand, so Relay waits for a newer release.")
+        self.assertEqual(self.updater.tick(now + 2 * CHECK_SECONDS), held)
+        # A look that couldn't reach the release server between them doesn't undo it either.
+        self.server.fails = {"/latest": HostError("Couldn't reach Claude's release server.")}
+        self.assertEqual(self.updater.tick(now + 3 * CHECK_SECONDS)["result"], "error")
+        self.server.fails = {}
+        self.assertEqual(self.updater.tick(now + 3 * CHECK_SECONDS + RETRY_SECONDS)["result"], "held")
+        self.assertEqual((len(self.check.runs), self.pinned()[1]), (1, "2.1.332"))
+        self.assertFalse(self.updater.rollout_pending())
+        # Going forward to it again by hand ends the hold, and a newer release is tried as any other.
+        self.updater.use("2.1.340")
+        self.server.latest = "2.1.341"
+        self.assertEqual(self.updater.tick(now + 4 * CHECK_SECONDS + RETRY_SECONDS)["result"], "passed")
+        self.assertEqual(len(self.check.runs), 2)
+
+    def test_a_failed_release_isnt_tried_again_after_a_look_that_couldnt_run(self):
+        self.check.results = [FAILED]  # and a pass, if it were run again
+        now = time.time()
+        failed = self.updater.tick(now)
+        self.server.fails = {"/latest": HostError("Couldn't reach Claude's release server.")}
+        self.assertEqual(self.updater.tick(now + CHECK_SECONDS)["result"], "error")
+        self.server.fails = {}
+        self.assertEqual(self.updater.tick(now + CHECK_SECONDS + RETRY_SECONDS),
+                         dict(failed, checkedAt=now + CHECK_SECONDS + RETRY_SECONDS))
+        self.assertEqual(len(self.check.runs), 1)
+        self.assertEqual(self.server.fetched.count(f"{releases.BASE}/2.1.340/{releases.PLATFORM}/claude"), 1)
+        self.assertEqual(self.pinned()[1], "2.1.332")
+        # By hand, it's tried again: Charles asked.
+        self.assertEqual(self.updater.check_now()["result"], "passed")
+
     def test_only_the_current_and_previous_versions_stay_on_disk(self):
         now = time.time()
         for n, version in enumerate(("2.1.340", "2.1.341", "2.1.342")):

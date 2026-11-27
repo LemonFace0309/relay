@@ -88,15 +88,16 @@ Relay runs one Remote Control server for each folder it serves, under the curren
 
 ## Claude Code
 
-Relay launches its own copy of Claude Code, pinned in the mini's `host/claude/<version>/claude`, and moves to a newer release only once it passes Relay's release test there. Every six hours Relay looks for Claude's latest release. A release newer than the one in use is tried with the test on the current plan (a server, a chat, a move to another plan, and `/usage`). One that passes is pinned at once, so every launch uses it from then on, and the servers and chat windows already running start again on it once no reply is under way, or after 30 minutes whatever runs (a `transfer` with `reason` `update`). Relay never goes back to an older release on its own; `python3 -m Host claude use <version>` does, by hand.
+Relay launches its own copy of Claude Code, pinned in the mini's `host/claude/<version>/claude`, and moves to a newer release only once it passes Relay's release test there. Every six hours Relay looks for Claude's latest release. A release newer than the one in use is tried with the test on the current plan (a server, a chat, a move to another plan, and `/usage`). One that passes is pinned at once, so every launch uses it from then on, and the servers and chat windows already running start again on it once no reply is under way, or after 30 minutes whatever runs (a `transfer` with `reason` `update`). Relay never goes back to an older release on its own; `python3 -m Host claude use <version>` does, by hand, and the release it goes back from is then held until Charles goes forward to it the same way.
 
 `Claude` is `{"version": "2.1.332", "candidate": "2.1.340", "checkedAt": 1764020000.0, "result": "failed", "step": "chat", "detail": "The chat didn't reply within 60 seconds."}`.
 - `version` is the Claude Code every launch uses, or `null` before Relay has pinned one.
 - `checkedAt` is when Relay last looked for a newer release, or `null` before it first looked. There's no look while the current plan has no room for the test; one comes once it has.
 - `result` says how that look went, and is `null` before the first:
   - `current`: there's no release newer than `version`. `candidate`, `step` and `detail` are `null`.
-  - `passed`: `candidate` passed every step, and `detail` says which ran ("The server, chat, move and usage steps passed."). `version` is now `candidate`, unless Charles has gone back from it by hand since.
-  - `failed`: `candidate` didn't pass `step`, which is `server`, `chat`, `move` or `usage`, and `detail` says what didn't happen there. Relay stays on `version`, and tries again only with a newer release.
+  - `passed`: `candidate` passed every step, and `detail` says which ran ("The server, chat, move and usage steps passed."). It's `version` now.
+  - `failed`: `candidate` didn't pass `step`, which is `server`, `chat`, `move` or `usage`, and `detail` says what didn't happen there. Relay stays on `version`. Every later look gives `candidate` the same verdict, without testing it again, until a newer release is out. Only `python3 -m Host claude check`, by hand, tries it again.
+  - `held`: Charles went back from `candidate` by hand, to `version`. Every later look gives it this verdict, without testing it, until a newer release is out or he goes forward to it by hand. `detail` says so ("You went back from it by hand, so Relay waits for a newer release.").
   - `error`: Relay couldn't check. `step` is `null` and `detail` says why: Relay couldn't reach the release server, download `candidate` (which is `null` when the look itself failed), or run the test itself, or no other plan had room for the move step. That says nothing of the release. Relay tries again 30 minutes later, up to 3 times in a row, then with the next look.
 - `detail` is plain English, for the panel to show as it is.
 

@@ -6,13 +6,14 @@ on only to a release that passed the release test (Host.release_check).
   start copies the Claude Code that cfg.claude() finds then (adopt). The daemon and each command take the pin up at
   their start (apply), and the daemon takes up one a command made before it starts anything on it (rollout_pending).
 - Checking: every CHECK_SECONDS the daemon looks for Claude's latest release (Host.releases), on a thread of its own,
-  as the test runs for minutes. Only a release newer than the version in use is tried, never an older one, and a
-  release keeps its verdict: one that failed waits for a newer release, and one Charles went back from by hand (use)
-  isn't taken up again on its own. The test runs under the current plan, so there's no look while that plan has no
-  room, and one comes once it has. A test Relay couldn't run says nothing of the release, nor does a look or download
-  that failed, nor a test held back because another plan is limited and none has room for its move step: each is
-  tried again RETRY_SECONDS later, RETRIES times in a row at most, then with the next look. `python3 -m Host claude
-  check` tries the latest release at once, whatever the last look found (check_now).
+  as the test runs for minutes. Only a release newer than the version in use is tried, never an older one, and each
+  release keeps its verdict, whatever later looks find: one that failed waits for a newer release, and one Charles
+  went back from by hand (use) isn't taken up again on its own, until he goes forward to it by hand. The test runs
+  under the current plan, so there's no look while that plan has no room, and one comes once it has. A test Relay
+  couldn't run says nothing of the release, nor does a look or download that failed, nor a test held back because
+  another plan is limited and none has room for its move step: each is tried again RETRY_SECONDS later, RETRIES times
+  in a row at most, then with the next look. `python3 -m Host claude check` tries the latest release at once,
+  whatever the last look found (check_now).
 - Rolling out: a pin is what every launch uses from then on. What already runs starts again on it once no turn is
   under way, in the daemon's restart that a changed rc-settings.json shares (HostApp.settle_restarts, roll_out). Only
   the version in use and the one before it stay on disk, with any version a program still runs.
@@ -48,10 +49,10 @@ CHECK_SECONDS = 6 * 3600  # how often Relay looks for a newer Claude Code
 RETRY_SECONDS = 30 * 60   # how soon a check that couldn't run is tried again
 RETRIES = 3               # checks in a row that couldn't run, before the next is left to the next look
 # The settings: the pinned binary and its version, the version before it, the pin that still has to reach what runs,
-# and how the last look went.
+# how the last look went, and the releases held back, each with its verdict ({version: {result, step, detail}}).
 BIN, VERSION, PREVIOUS = "claude_bin", "claude_version", "claude_previous"
-ROLLOUT, LOOK = "claude_rollout", "claude_check"
-VERDICTS = ("passed", "failed")
+ROLLOUT, LOOK, HELD = "claude_rollout", "claude_check", "claude_held"
+WENT_BACK = "You went back from it by hand, so Relay waits for a newer release."
 
 
 def version_of(binary: Optional[str]) -> Optional[str]:
@@ -164,7 +165,10 @@ class Updater:
             if self.db.setting(BIN) == str(self.binary(version)):
                 return
             before = self.status()
+            left = self.db.setting(VERSION)
             self._pin(version, self.binary(version))
+            if left and releases.newer(left, version):  # back from it: no look takes it up again on its own
+                self._hold(left, "held", None, WENT_BACK)
             self._prune()
             self._announce(before)
 
@@ -179,6 +183,9 @@ class Updater:
             self.db.set_setting(VERSION, version)
             if roll_out:
                 self.db.set_setting(ROLLOUT, str(path))
+            # A hold on this release or an older one has done its work: no look tries those any more.
+            self.db.set_setting(HELD, {held: verdict for held, verdict in (self.db.setting(HELD) or {}).items()
+                                       if releases.newer(held, version)})
         self.cfg.claude_bin = str(path)
         log.info("Relay uses Claude Code %s now%s", version,
                  ", and the folders start again on it once no turn is under way" if roll_out else "")
@@ -248,7 +255,6 @@ class Updater:
 
     def _look(self, now: float, by_hand: bool) -> dict:
         before = self.status()
-        last = self.db.setting(LOOK) or {}
         in_use = self.db.setting(VERSION) or (self._adopt() and self.db.setting(VERSION))
         if in_use is None:
             self._record(now, None, "error", None, "Relay has no Claude Code of its own yet. Install Claude Code on "
@@ -260,10 +266,11 @@ class Updater:
         except Exception as error:  # any of them: the release server's answer, a read cut short, Relay's own fault
             self._record(now, None, "error", None, f"Relay couldn't look for a new Claude Code: {_said(error)}")
             return self._announce(before)
+        held = (self.db.setting(HELD) or {}).get(latest)
         if not newer and not (by_hand and latest == in_use):
             self._record(now, None, "current", None, None)
-        elif not by_hand and latest == last.get("candidate") and last.get("result") in VERDICTS:
-            self._record(now, latest, last["result"], last.get("step"), last.get("detail"))  # its verdict stands
+        elif not by_hand and held:  # its verdict stands
+            self._record(now, latest, held["result"], held.get("step"), held.get("detail"))
         elif not by_hand and self._move_waits(self.plans.current()):
             self._record(now, latest, "error", None,
                          f"No other plan has room for the move step, so Relay tries {latest} again later.")
@@ -296,7 +303,16 @@ class Updater:
             self._record(now, version, "error", None, result.detail)
         else:
             self._record(now, version, "failed", result.step, result.detail)
+            self._hold(version, "failed", result.step, result.detail)
             self._prune()  # the release that failed, unless it's the one in use, tried by hand
+
+    def _hold(self, version: str, result: str, step: Optional[str], detail: str) -> None:
+        """Hold the release back with its verdict, which every later look gives it without a check: one that failed,
+        or one Charles went back from by hand. Pinning it, by hand, ends the hold."""
+        with self.db.transaction():
+            held = self.db.setting(HELD) or {}
+            held[version] = {"result": result, "step": step, "detail": detail}
+            self.db.set_setting(HELD, held)
 
     def _record(self, now: float, candidate: Optional[str], result: str, step: Optional[str],
                 detail: Optional[str]) -> None:
