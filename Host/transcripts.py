@@ -40,7 +40,9 @@ def _text_of(content) -> str:
 
 
 def _tail(path: Optional[str], strict: bool = False) -> list:
-    """The transcript's last lines, as many as fit in TRANSCRIPT_TAIL; the first may be cut short."""
+    """The transcript's last lines, as many as fit in TRANSCRIPT_TAIL; the first may be cut short. A line ends only at
+    a newline: Claude Code writes U+2028 and U+2029 inside a record as they are, and splitting there, as
+    str.splitlines does, would cut the record in two, so every reader would skip a prompt that holds one."""
     if not path:
         return []
     try:
@@ -48,7 +50,7 @@ def _tail(path: Optional[str], strict: bool = False) -> list:
             stream.seek(0, os.SEEK_END)
             size = stream.tell()
             stream.seek(max(0, size - TRANSCRIPT_TAIL))
-            return stream.read().decode("utf-8", "replace").splitlines()
+            return stream.read().decode("utf-8", "replace").split("\n")
     except FileNotFoundError:
         return []
     except OSError:

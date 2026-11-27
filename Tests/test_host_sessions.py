@@ -24,7 +24,7 @@ from Host.plans import Plans  # noqa: E402
 from Host.sessions import (CONTINUE, DIALOG_HOLD, FIRST_THINK, HELD, RC_WAIT, REVIVE_AGAIN_SECONDS, UNCHECKED, UNLISTED,  # noqa: E402
                            WAITING_SECONDS, Sessions, continue_id, turn_stopped)
 from Host.tmux import HostTmux  # noqa: E402
-from Host.transcripts import api_error, asked_since, reply_began, turn_finished  # noqa: E402
+from Host.transcripts import api_error, asked_since, reply_began, transcript_has, turn_finished  # noqa: E402
 
 # What a session's environment may hold: Contracts.claude's short list and the four Relay sets. The rest are added
 # by the fake itself, not Relay: macOS adds __CF_USER_TEXT_ENCODING, /usr/bin/python3 (Xcode's shim) adds the
@@ -227,6 +227,25 @@ class TranscriptTests(unittest.TestCase):
                 self.write(*answered, self.user(wrapped, timestamp=self.at(start + 1)))
                 self.assertTrue(reply_began(str(self.path)))  # read past, to Claude's answer before it
                 self.assertFalse(asked_since(str(self.path), start, ignore=CONTINUE))
+
+    def test_a_prompt_holding_a_line_or_paragraph_separator_is_read_whole(self):   # final review, deferred minor 1
+        # Claude Code writes U+2028 and U+2029 inside a record as they are (JSON.stringify doesn't escape them).
+        start = time.time()
+        for separator in ("\u2028", "\u2029"):
+            with self.subTest(separator=hex(ord(separator))):
+                prompt = f"Delete the staging database{separator}and push"
+                self.path.unlink(missing_ok=True)
+                with open(self.path, "w", encoding="utf-8") as stream:
+                    for line in (self.user("First prompt", timestamp=self.at(start - 60)),
+                                 self.assistant({"type": "text", "text": "Done"}),
+                                 {"type": "system", "subtype": "turn_duration"},
+                                 self.user(prompt, timestamp=self.at(start + 1))):
+                        stream.write(json.dumps(line, ensure_ascii=False) + "\n")
+                self.assertIn(separator, self.path.read_text(encoding="utf-8"))
+                # Charles stopped it before Claude's first block: nothing answers it, and it's his own prompt.
+                self.assertFalse(reply_began(str(self.path)))
+                self.assertTrue(asked_since(str(self.path), start, ignore=CONTINUE))
+                self.assertTrue(transcript_has(str(self.path), prompt))
 
     def test_something_asked_since_a_moment_is_read_by_its_time(self):   # Ruling 19
         start = time.time()
