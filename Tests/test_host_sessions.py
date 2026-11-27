@@ -380,10 +380,9 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual((row["plan"], row["cwd"], row["state"], row["remote"]),
                          ("a", str(self.project.resolve()), "starting", "window"))
         (call,) = host_fakes.wait_until(lambda: host_fakes.calls(self.cfg, "session"))
-        # A conversation Claude Code has no record of yet gets the model chosen for it.
-        self.assertEqual(call["argv"], ["--session-id", sid, "--remote-control", "--permission-mode",
-                                        "bypassPermissions", "--settings", str(self.cfg.rc_settings), "--model",
-                                        "opus"])
+        # Resumed, the conversation keeps the model Claude Code saved with it, which --model would override.
+        self.assertEqual(call["argv"], ["--resume", sid, "--remote-control", "--permission-mode",
+                                        "bypassPermissions", "--settings", str(self.cfg.rc_settings)])
         self.assertEqual(call["env"]["CLAUDE_CONFIG_DIR"], str(self.cfg.plan_dir("a")))
         self.assertEqual(call["env"]["RELAY_SESSION"], sid)
         self.assertLessEqual(set(call["env"]), ALLOWED_ENV)  # a clean environment, no inherited sign-in
@@ -467,9 +466,24 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual((self.state(sid), len(self.launches(sid))), ("parked", 1))
         self.sessions.resume(sid)
         launches = [c["argv"] for c in self.launches(sid, 2)]
-        self.assertEqual([argv[:2] for argv in launches], [["--session-id", sid], ["--resume", sid]])
-        # The model is chosen for a new conversation; a resumed one keeps the model Claude Code saved with it.
-        self.assertEqual(["--model" in argv for argv in launches], [True, False])
+        self.assertEqual([argv[:2] for argv in launches], [["--resume", sid], ["--resume", sid]])
+        self.assertEqual(["--model" in argv for argv in launches], [False, False])  # it keeps the model it was saved with
+
+    def test_a_conversation_whose_transcript_is_gone_isnt_started_as_an_empty_one(self):   # final review, minor
+        # `--resume` has nothing to bring back without its transcript, and `--session-id` would start an empty
+        # conversation in bypass under the same ID. A resume by hand says why, and nothing starts.
+        self.remote_chat("deleted", state="parked")
+        os.unlink(self.db.get("sessions", "deleted")["transcript"])
+        self.db.upsert("sessions", {"id": "unrecorded", "plan": "a", "cwd": str(self.project), "state": "parked",
+                                    "created": 1.0, "updated": 1.0, "remote": "window"})  # its transcript never known
+        for sid in ("deleted", "unrecorded"):
+            with self.subTest(sid=sid):
+                with self.assertRaises(HostError) as refused:
+                    self.sessions.resume(sid)
+                self.assertEqual((str(refused.exception), refused.exception.status), (
+                    "Relay can't find this conversation's transcript, so it couldn't bring it back.", 409))
+                self.assertEqual(self.state(sid), "parked")
+        self.assertEqual(host_fakes.calls(self.cfg, "session"), [])
 
     def test_a_chat_brought_back_by_hand_waits_for_another_program_to_close_it(self):
         # One an earlier Relay listed from the Claude home, say, which the mini's Claude app has open. Brought back by

@@ -55,6 +55,8 @@ HELD = "This conversation is open in another program on the mini. Close it there
 UNLISTED = -1  # holder() when the mini's programs can't be listed: not a pid, but held all the same
 UNCHECKED = ("Relay couldn't check whether another program on the mini has this conversation open. Try again in a "
              "moment.")
+# Why a chat isn't started: `--resume` has nothing to bring back, and `--session-id` would start an empty conversation.
+NO_TRANSCRIPT = "Relay can't find this conversation's transcript, so it couldn't bring it back."
 RC_WAIT = 60.0  # how long a chat window has to show Remote Control active before it's stopped as unreachable
 DIALOG_HOLD = 120.0  # how long after a chat window starts a continue message waits for Claude's prompt
 # How long a server's chat whose last prompt has nothing after it counts as Claude still at its first think. Claude
@@ -298,19 +300,17 @@ class Sessions:
             raise HostError("Relay doesn't know which folder this conversation is in.", 409)
         if not Path(row["cwd"]).is_dir():  # tmux would start it in the home folder instead
             raise HostError(f"{row['cwd']} isn't a folder on the mini any more.", 409)
+        if not row.get("transcript") or not Path(row["transcript"]).exists():  # never an empty conversation instead
+            raise HostError(NO_TRANSCRIPT, 409)
         plan_dir = Path(self.plans.require(plan_id)["config"])
         self.tmux.ensure_server()  # refused for a command over SSH while Relay Host hasn't started it, before anything
         self.plans.trust(plan_dir, row["cwd"])
-        transcript = row.get("transcript")
-        resume = bool(transcript) and Path(transcript).exists()
-        args = ["--resume" if resume else "--session-id", self.claude_id(row), "--remote-control",
+        args = ["--resume", self.claude_id(row), "--remote-control",
                 "--permission-mode", REMOTE_PERMISSION, "--settings", str(self.cfg.rc_settings)]
         if not self.cfg.rc_settings.exists():
             write_rc_settings(self.cfg)
-        # The model is chosen for a new conversation: a resumed one keeps the model Claude Code saved with it, which
-        # --model would override. Effort isn't kept, so a chat gets the one it last ran with.
-        if not resume and row.get("model"):
-            args += ["--model", row["model"]]
+        # A resumed conversation keeps the model Claude Code saved with it. Effort isn't kept, so a chat gets the one
+        # it last ran with.
         if row.get("effort"):
             args += ["--effort", row["effort"]]
         argv = claude_command(self.cfg, plan_dir, args, extra_env={"RELAY_SESSION": sid})

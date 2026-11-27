@@ -709,14 +709,24 @@ def spool_hook(cfg: HostConfig, sid: str, event: str, plan_id: str = "a", **data
         stream.write(json.dumps(record) + "\n")
 
 
+def transcript_of(cfg: HostConfig, sid: str, plan_id: str = "a") -> Path:
+    """The conversation's transcript where the fake keeps it, under the plan's folder, made empty if it isn't there:
+    every chat Relay starts resumes one."""
+    transcript = cfg.plan_dir(plan_id) / "projects" / "fake-project" / f"{sid}.jsonl"
+    transcript.parent.mkdir(parents=True, exist_ok=True)
+    transcript.touch()
+    return transcript
+
+
 def chat_window(sessions, cwd: Path, sid: Optional[str] = None, **fields) -> str:
-    """A chat brought back by hand in a window of its own, as `python3 -m Host resume` does, under the current plan.
-    Claude Code has no record of it yet, so it starts with --session-id. Its ID."""
+    """A chat brought back by hand in a window of its own, as `python3 -m Host resume` does, under the current plan,
+    from its transcript, which holds nothing yet. Its ID."""
     sid = sid or str(uuid.uuid4())
     now = time.time()
+    transcript = transcript_of(sessions.cfg, sid, sessions.plans.current())
     sessions.db.upsert("sessions", dict({"id": sid, "plan": sessions.plans.current(), "cwd": str(Path(cwd).resolve()),
-                                         "state": "parked", "created": now, "updated": now, "remote": "window"},
-                                        **fields))
+                                         "state": "parked", "created": now, "updated": now, "remote": "window",
+                                         "transcript": str(transcript)}, **fields))
     sessions.resume(sid)
     return sid
 

@@ -176,11 +176,12 @@ class CLITests(unittest.TestCase):
         # One at rest comes back by hand, in Remote Control.
         sid = "7f3c9a1e-0000-4000-8000-000000000001"
         self.db.upsert("sessions", {"id": sid, "plan": "a", "cwd": str(project), "state": "parked", "created": 1.0,
-                                    "updated": 1.0, "remote": "window"})
+                                    "updated": 1.0, "remote": "window",
+                                    "transcript": str(host_fakes.transcript_of(self.cfg, sid))})
         code, out = self.run_cli("resume", sid[:8])
         self.assertEqual((code, out), (0, f"Started {sid} again on plan a.\n"))
         (launch,) = host_fakes.wait_until(lambda: host_fakes.calls(self.cfg, "session"))
-        self.assertEqual(launch["argv"][:3], ["--session-id", sid, "--remote-control"])
+        self.assertEqual(launch["argv"][:3], ["--resume", sid, "--remote-control"])
         code, out = self.run_cli("transfer", "b")
         self.assertEqual(code, 0)
         self.assertIn("Moved to Plan B", out)
@@ -469,7 +470,8 @@ class OverSSHTests(unittest.TestCase):
 
     def test_resume_and_claude_over_ssh_never_read_a_sign_in(self):
         self.db.upsert("sessions", {"id": "7f3c9a1e-resumed", "plan": "a", "state": "parked",
-                                    "cwd": str(self.cfg.test_tmp), "created": 1.0, "updated": 1.0})
+                                    "cwd": str(self.cfg.test_tmp), "created": 1.0, "updated": 1.0,
+                                    "transcript": str(host_fakes.transcript_of(self.cfg, "7f3c9a1e-resumed"))})
         self.assertEqual(self.run_cli("resume", "7f3c9a1e")[0], 0)
         host_fakes.wait_until(lambda: host_fakes.calls(self.cfg, "session"), message="the session never started")
         from Host import daemon

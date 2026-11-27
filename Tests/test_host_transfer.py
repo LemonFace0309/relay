@@ -271,7 +271,7 @@ class TransferTests(unittest.TestCase):
         time.sleep(0.5)  # a program started twice would have logged its launch by now
         for sid in (idle, busy):
             with self.subTest(sid=sid):
-                self.assertEqual([c["argv"][0] for c in self.launches(sid, 2)], ["--session-id", "--resume"])
+                self.assertEqual([c["argv"][0] for c in self.launches(sid, 2)], ["--resume", "--resume"])
                 self.assertEqual(self.db.get("sessions", sid)["plan"], "b")
         continues = [p for p in self.db.rows("prompts") if p["text"] == CONTINUE]
         self.assertEqual([p["session"] for p in continues], [busy])
@@ -328,6 +328,33 @@ class TransferTests(unittest.TestCase):
         (again,) = self.launches("old", 1)
         self.assertEqual((again["argv"][:3], again["env"]["CLAUDE_CONFIG_DIR"]),
                          (["--resume", "old", "--remote-control"], str(self.cfg.plan_dir("b"))))
+
+    def test_a_chat_whose_transcript_has_gone_isnt_moved_as_an_empty_one(self):   # final review, minor
+        # Started with --session-id instead, it would be an empty conversation in bypass, reported as moved.
+        folder = self.serve()
+        for sid in ("kept", "lost"):
+            self.adopt(sid, folder, time.time() - 60)
+        os.unlink(self.transcript("lost"))
+        result = self.transfer.run("b")
+        self.assertEqual((result["phase"], result["moved"], result["failed"]), ("failed", ["kept"], ["lost"]))
+        self.launches("kept", 1)
+        time.sleep(0.5)  # a chat started all the same would have logged its launch by now
+        self.assertEqual(self.launches("lost"), [])
+        self.assertEqual(self.host_notices()[-1], "Moved to Plan B · relay couldn't move: Relay can't find this "
+                                                  "conversation's transcript, so it couldn't bring it back.")
+
+    def test_a_chat_whose_transcript_has_gone_isnt_restarted_as_an_empty_one(self):   # final review, minor
+        own = host_fakes.chat_window(self.sessions, self.project)
+        self.wait(lambda: self.state(own) == "idle", "the chat window never started")
+        os.unlink(self.db.get("sessions", own)["transcript"])
+        result = self.transfer.relaunch()
+        self.assertEqual((result["phase"], result["failed"]), ("failed", [own]))
+        time.sleep(0.5)  # a chat started all the same would have logged its launch by now
+        self.assertEqual(len(self.launches(own)), 1)
+        self.assertEqual(self.state(own), "parked")  # at rest, where its old program left it
+        self.assertEqual(self.host_notices()[-1], "Restarted Claude Code on Plan A · gleam couldn't restart: Relay "
+                                                  "can't find this conversation's transcript, so it couldn't bring it "
+                                                  "back.")
 
     def test_a_move_to_a_plan_without_room_stops_nothing(self):   # Review Focus 3
         folder = self.serve()
