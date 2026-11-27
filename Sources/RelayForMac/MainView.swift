@@ -192,11 +192,15 @@ private struct Toasts: View {
         let text: String
         let warn: Bool
         let sticky: Bool
+        /// The notice's, or nil for a problem.
+        var notice: Int?
     }
 
     private var toast: Toast? {
         if let problem = store.problem { return Toast(text: problem, warn: true, sticky: true) }
-        if let notice = store.notice { return Toast(text: notice.text, warn: notice.level == .warn, sticky: false) }
+        if let notice = store.notices.last {
+            return Toast(text: notice.text, warn: notice.level == .warn, sticky: false, notice: notice.id)
+        }
         return nil
     }
 
@@ -214,7 +218,7 @@ private struct Toasts: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                     Button {
-                        if store.problem != nil { store.dismissProblem() } else { store.dismissNotice() }
+                        if let notice = toast.notice { store.dismissNotice(notice) } else { store.dismissProblem() }
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 9, weight: .bold))
@@ -236,7 +240,7 @@ private struct Toasts: View {
                 .task(id: toast) {
                     guard !toast.sticky else { return }
                     try? await Task.sleep(for: .seconds(6))
-                    if !Task.isCancelled { store.dismissNotice() }
+                    if !Task.isCancelled, let notice = toast.notice { store.dismissNotice(notice) }
                 }
             }
         }

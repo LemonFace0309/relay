@@ -14,6 +14,8 @@ enum PanelWindow {
 private let edge: CGFloat = 16
 /// The room the panel leaves below itself, so it never runs to the screen's foot.
 private let screenMargin: CGFloat = 40
+/// The share of the panel's room its messages take at most. Past that they scroll, and the sections keep the rest.
+private let messageShare: CGFloat = 0.4
 
 /// Relay for Mac's menu bar panel: the accounts and their usage, the folders the mini serves, the Claude Code it runs,
 /// and the connection.
@@ -31,7 +33,8 @@ struct AccountsPanel: View {
         VStack(alignment: .leading, spacing: 0) {
             if let store = model.store {
                 if store.isLoaded {
-                    PanelSections(store: store, openings: openings, overflows: $overflows, open: open)
+                    PanelSections(store: store, openings: openings, overflows: $overflows,
+                                  messageRoom: (screenHeight - screenMargin) * messageShare, open: open)
                 } else {
                     Connecting(store: store) { open(PanelWindow.pairing) }
                 }
@@ -65,13 +68,23 @@ private struct PanelSections: View {
     let openings: Int
     /// Whether the sections are taller than their room, so a scroll bar that takes room shows beside them.
     @Binding var overflows: Bool
+    /// The most the messages take.
+    let messageRoom: CGFloat
     let open: (String) -> Void
     @State private var contentHeight: CGFloat = 0
     @State private var visibleHeight: CGFloat = 0
+    @State private var messagesHeight: CGFloat = 0
 
     var body: some View {
-        Message(store: store)
-            .padding(.trailing, scrollBar)
+        // As tall as the messages, up to their room; past that they scroll on their own.
+        ScrollView {
+            Messages(store: store)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { messagesHeight = $0 }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(height: min(messagesHeight, messageRoom))
+        // Scrolling, they have a scroll bar of their own where the sections' is.
+        .padding(.trailing, messagesHeight > messageRoom ? 0 : scrollBar)
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 TimelineView(.periodic(from: .now, by: 30)) { context in
@@ -80,7 +93,9 @@ private struct PanelSections: View {
                 Hairline()
                 FoldersSection(store: store, openings: openings)
                 Hairline()
-                ClaudeCodeRow(version: store.host?.claudeVersion)
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    ClaudeCodeRow(store: store, now: context.date)
+                }
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
                 contentHeight = $0
@@ -291,6 +306,11 @@ private struct FolderRow: View {
                 .accessibilityValue(folder.stateLabel)
             } else {
                 row(opens: false)
+                    // A folder the mini's Claude app took stands out from those that move with the plan, and two in
+                    // a row stay two.
+                    .background(RoundedRectangle(cornerRadius: Theme.radiusRow, style: .continuous)
+                        .fill(Theme.signal.opacity(folder.tone == .blocked ? 0.1 : 0))
+                        .padding(.vertical, 1))
                     .accessibilityElement(children: .combine)
             }
             if !pending {
@@ -334,10 +354,9 @@ private struct FolderRow: View {
                     .lineLimit(1)
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     StatusMark(kind: mark).centeredOnCapHeight(of: 12)
-                    state
+                    HostWords(lead: Text(folder.stateLabel).foregroundStyle(stateColor), text: note)
                         .font(Theme.meta)
                         .foregroundStyle(Theme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: 8)
@@ -354,12 +373,13 @@ private struct FolderRow: View {
         .padding(.vertical, 7)
     }
 
-    /// "Blocked · Turn Remote Control off for gleam in the Claude app. Relay will try again."
-    private var state: Text {
-        let label = Text(folder.stateLabel).foregroundStyle(stateColor)
-        guard let note = folder.note else { return label }
+    /// The host's words after its state: "Blocked · The Claude app on the mini serves gleam. Turn Remote Control off
+    /// for it there, and Relay serves it again within 5 minutes."
+    private var note: HostText? {
+        guard var text = folder.note.map(HostText.init) else { return nil }
         // A path wraps whole rather than at one of its slashes.
-        return Text("\(label) · \(note.replacingOccurrences(of: "/", with: "/\u{2060}"))")
+        text.prose = text.prose.replacingOccurrences(of: "/", with: "/\u{2060}")
+        return text
     }
 
     private var stateColor: Color {
@@ -425,92 +445,158 @@ private struct AddFolderMenu: View {
 
 // MARK: Claude Code
 
+/// "Claude Code 2.1.332" and when Relay last looked for a newer release, then what that look found when it's news: a
+/// release that didn't pass Relay's checks, one Charles went back from, or a check that couldn't run.
 private struct ClaudeCodeRow: View {
-    let version: String?
+    let store: HostStore
+    let now: Date
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text("Claude Code")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Theme.primary)
-            Spacer(minLength: 8)
-            Text(version ?? "Not reported")
-                .font(Theme.meta)
-                .monospacedDigit()
-                .foregroundStyle(Theme.secondary)
-                .textSelection(.enabled)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                title
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(1)
+                    .textSelection(.enabled)
+                Spacer(minLength: 8)
+                if let checked {
+                    Text(checked)
+                        .font(Theme.small)
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(1)
+                }
+            }
+            // "2.1.340 didn't pass Relay's checks: moving a chat to another plan · The chat resumed under Plan B
+            // didn't reply within 60 seconds."
+            if let news = store.claude?.news {
+                let attention = news.tone == .attention
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    StatusMark(kind: attention ? .attention : .off).centeredOnCapHeight(of: 12)
+                    HostWords(lead: Text(news.headline).foregroundStyle(attention ? Theme.signal : Theme.secondary),
+                              text: news.detail.map(HostText.init))
+                        .font(Theme.meta)
+                        .foregroundStyle(Theme.secondary)
+                        .textSelection(.enabled)
+                }
+            }
         }
         .padding(.horizontal, edge)
         .padding(.vertical, 12)
         .accessibilityElement(children: .combine)
     }
+
+    private var version: String? { store.claude?.version ?? store.host?.claudeVersion }
+
+    /// "Claude Code 2.1.332", the version a step quieter than the name.
+    private var title: Text {
+        let name = Text("Claude Code").foregroundStyle(Theme.primary)
+        guard let version else { return name }
+        return Text("\(name) \(Text(version).foregroundStyle(Theme.secondary).monospacedDigit())")
+    }
+
+    /// When Relay last looked, or "Not reported" from a host that says nothing of its Claude Code.
+    private var checked: String? {
+        if let claude = store.claude { return claude.lastCheck(at: now) }
+        return version == nil ? "Not reported" : nil
+    }
 }
 
 // MARK: Messages
 
-/// What this Mac asked for that failed, or the host's latest notice. A problem or a warning waits to be dismissed;
-/// any other notice leaves on its own.
-private struct Message: View {
+/// What this Mac asked for that failed, then the host's notices, oldest first. A problem or a warning waits to be
+/// dismissed, however many come after it; any other notice leaves on its own.
+private struct Messages: View {
     let store: HostStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private struct Shown: Equatable {
-        let text: String
-        let warn: Bool
-        let sticky: Bool
-    }
-
-    private var shown: Shown? {
-        if let problem = store.problem { return Shown(text: problem, warn: true, sticky: true) }
-        if let notice = store.notice {
-            return Shown(text: notice.text, warn: notice.level == .warn, sticky: notice.level == .warn)
-        }
-        return nil
-    }
-
     var body: some View {
-        VStack(spacing: 0) {
-            if let shown {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: shown.warn ? "exclamationmark.triangle.fill" : "info.circle")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(shown.warn ? Theme.signal : Theme.secondary)
-                        .centeredOnCapHeight(of: 12)
-                    Text(shown.text)
-                        .font(Theme.meta)
-                        .foregroundStyle(Theme.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                    Spacer(minLength: 0)
-                    Button {
-                        if store.problem != nil { store.dismissProblem() } else { store.dismissNotice() }
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(Theme.muted)
-                            .frame(width: 18, height: 18)
-                            .contentShape(Rectangle())
+        VStack(spacing: 6) {
+            if let problem = store.problem {
+                MessageRow(text: HostText(prose: problem, command: nil), warn: true) { store.dismissProblem() }
+            }
+            ForEach(store.notices) { notice in
+                MessageRow(text: HostText(notice.text), warn: notice.level == .warn) { store.dismissNotice(notice.id) }
+                    .task(id: notice.id) {
+                        guard notice.level != .warn else { return }
+                        try? await Task.sleep(for: .seconds(6))
+                        if !Task.isCancelled { store.dismissNotice(notice.id) }
                     }
-                    .buttonStyle(PressStyle())
-                    .accessibilityLabel("Dismiss")
-                    .centeredOnCapHeight(of: 12)
-                }
-                .padding(.leading, edge - 8)
-                .padding(.trailing, 4)
-                .padding(.vertical, 8)
-                .background(RoundedRectangle(cornerRadius: Theme.radiusRow, style: .continuous)
-                    .fill(Theme.primary.opacity(0.05)))
-                .padding(.horizontal, 8)
-                .padding(.top, 8)
-                .transition(.opacity)
-                .task(id: shown) {
-                    guard !shown.sticky else { return }
-                    try? await Task.sleep(for: .seconds(6))
-                    if !Task.isCancelled { store.dismissNotice() }
-                }
             }
         }
+        .padding(.horizontal, 8)
+        .padding(.top, shown.isEmpty ? 0 : 8)
         .motion(Theme.quick, value: shown, reduce: reduceMotion)
+    }
+
+    /// What's showing: the problem, then each notice.
+    private var shown: [String] {
+        (store.problem.map { [$0] } ?? []) + store.notices.map { String($0.id) }
+    }
+}
+
+/// One message, with what it says to run on the mini set as code, and its dismiss button.
+private struct MessageRow: View {
+    let text: HostText
+    let warn: Bool
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: warn ? "exclamationmark.triangle.fill" : "info.circle")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(warn ? Theme.signal : Theme.secondary)
+                .centeredOnCapHeight(of: 12)
+            HostWords(text: text)
+                .font(Theme.meta)
+                .foregroundStyle(Theme.primary)
+                .textSelection(.enabled)
+            Spacer(minLength: 0)
+            Button(action: dismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(Theme.muted)
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressStyle())
+            .accessibilityLabel("Dismiss")
+            .centeredOnCapHeight(of: 12)
+        }
+        .padding(.leading, edge - 8)
+        .padding(.trailing, 4)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: Theme.radiusRow, style: .continuous)
+            .fill(Theme.primary.opacity(0.05)))
+        .transition(.opacity)
+    }
+}
+
+/// The host's words, after what leads them on their line ("Blocked · …"), and the command they end with on a line of
+/// its own, in code, so it reads and copies whole.
+private struct HostWords: View {
+    var lead: Text?
+    var text: HostText?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            line.fixedSize(horizontal: false, vertical: true)
+            if let command = text?.command {
+                Text(command)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Theme.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var line: Text {
+        let prose = text.map(\.prose).flatMap { $0.isEmpty ? nil : $0 }
+        switch (lead, prose) {
+        case let (lead?, prose?): return Text("\(lead) · \(prose)")
+        case let (lead?, nil): return lead
+        case let (nil, prose?): return Text(prose)
+        case (nil, nil): return Text(verbatim: "")
+        }
     }
 }
 

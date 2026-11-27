@@ -72,11 +72,12 @@ extension HostStore {
 
     /// Why a move, or a change to the folders, has to wait. Nil when it can go ahead.
     public var waitReason: String? {
-        if connection != .live { return "Not connected to the mini." }
-        if transfer?.isUpdate == true { return "Claude Code is starting everything again for its update." }
-        if transfer?.isRelaunch == true { return "Relay is starting the folders again for a settings change." }
-        if transfer != nil { return "A move is under way." }
-        return nil
+        guard connection == .live else { return "Not connected to the mini." }
+        guard let transfer else { return nil }
+        if transfer.isUpdate { return "Claude Code is starting everything again for its update." }
+        if transfer.reason == "settings" { return "Relay is starting the folders again for a settings change." }
+        if transfer.isRelaunch { return "Relay is starting everything again." }
+        return "A move is under way."
     }
 
     /// The mini's folders Relay doesn't serve yet.
@@ -127,6 +128,100 @@ extension ServedFolder {
     public var environmentURL: URL? {
         guard let url, !url.isEmpty else { return nil }
         return URL(string: url)
+    }
+}
+
+// MARK: Claude Code
+
+/// What Relay's last look for a newer Claude Code found that's worth a line of its own.
+public struct ReleaseNews: Hashable, Sendable {
+    public enum Tone: Hashable, Sendable {
+        /// A release that didn't pass, or a check that couldn't run.
+        case attention
+        /// Charles's own doing, or what a newer host says.
+        case quiet
+    }
+
+    /// "2.1.340 didn't pass Relay's checks: moving a chat to another plan".
+    public var headline: String
+    /// The host's own words, shown as they are.
+    public var detail: String?
+    public var tone: Tone
+
+    public init(headline: String, detail: String?, tone: Tone) {
+        self.headline = headline
+        self.detail = detail
+        self.tone = tone
+    }
+}
+
+extension ClaudeStatus {
+    /// "Checked just now", "Checked 12m ago", "Checked 3h ago", "Checked 2d ago", or "Not checked yet" before Relay's
+    /// first look.
+    public func lastCheck(at date: Date) -> String {
+        guard let checkedAt else { return "Not checked yet" }
+        let seconds = date.timeIntervalSince1970 - checkedAt
+        if seconds < 60 { return "Checked just now" }
+        if seconds < 3600 { return "Checked \(Int(seconds / 60))m ago" }
+        if seconds < 86_400 { return "Checked \(Int(seconds / 3600))h ago" }
+        return "Checked \(Int(seconds / 86_400))d ago"
+    }
+
+    /// A release that didn't pass, one Charles went back from, or a check that couldn't run. Nil while Relay is up to
+    /// date, and before its first look.
+    public var news: ReleaseNews? {
+        let release = candidate ?? "The latest release"
+        switch result {
+        case nil, .current, .passed:
+            return nil
+        case .failed:
+            let check = step.map { ": " + Self.words(forStep: $0) } ?? ""
+            return ReleaseNews(headline: "\(release) didn't pass Relay's checks\(check)", detail: detail,
+                               tone: .attention)
+        case .held:
+            let back = version.map { ": you went back to \($0)" } ?? ""
+            return ReleaseNews(headline: "\(release) is held\(back)", detail: nil, tone: .quiet)
+        case .error:
+            let what = candidate.map { "Couldn't check \($0) yet" } ?? "Couldn't check for a new release"
+            return ReleaseNews(headline: what, detail: detail, tone: .attention)
+        default:
+            return detail.map { ReleaseNews(headline: $0, detail: nil, tone: .quiet) }
+        }
+    }
+
+    /// The step of Relay's release test, for a person: "moving a chat to another plan" for `move`.
+    static func words(forStep step: String) -> String {
+        switch step {
+        case "server": "serving a folder"
+        case "chat": "running a chat"
+        case "move": "moving a chat to another plan"
+        case "usage": "reading usage"
+        default: step.replacingOccurrences(of: "_", with: " ")
+        }
+    }
+}
+
+// MARK: Commands in the host's words
+
+/// The host's words, with the command to run on the mini that they end with, if any, apart: "Try again on the mini
+/// with:" and "python3 -m Host resume 7f3c9a1e". A command that a sentence follows stays part of the words.
+public struct HostText: Hashable, Sendable {
+    public var prose: String
+    public var command: String?
+
+    public init(prose: String, command: String?) {
+        self.prose = prose
+        self.command = command
+    }
+
+    public init(_ text: String) {
+        guard let start = text.range(of: "python3 -m Host ", options: .backwards)?.lowerBound,
+              !text[start...].contains(". "), !text[start...].contains("\n") else {
+            self.init(prose: text, command: nil)
+            return
+        }
+        let prose = text[..<start].replacing(/\s+$/, with: "")
+        self.init(prose: String(prose), command: String(text[start...]))
     }
 }
 

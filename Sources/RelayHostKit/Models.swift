@@ -74,6 +74,22 @@ public struct NoticeLevel: RawRepresentable, Codable, Hashable, Sendable {
     public static let warn = NoticeLevel(rawValue: "warn")
 }
 
+/// How Relay's last look for a newer Claude Code went.
+public struct ReleaseResult: RawRepresentable, Codable, Hashable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    /// No release is newer than the one in use.
+    public static let current = ReleaseResult(rawValue: "current")
+    /// The candidate passed every step, and is the one in use now.
+    public static let passed = ReleaseResult(rawValue: "passed")
+    /// The candidate didn't pass a step, so Relay stays on the one in use.
+    public static let failed = ReleaseResult(rawValue: "failed")
+    /// Charles went back from the candidate by hand.
+    public static let held = ReleaseResult(rawValue: "held")
+    /// Relay couldn't check, which says nothing of the release.
+    public static let error = ReleaseResult(rawValue: "error")
+}
+
 // MARK: Objects
 
 public struct UsageWindow: Codable, Hashable, Sendable {
@@ -242,7 +258,35 @@ public struct Question: Codable, Hashable, Sendable {
 
 public struct HostInfo: Codable, Hashable, Sendable {
     public var version: String
+    /// `claude.version`.
     public var claudeVersion: String?
+}
+
+/// The Claude Code every launch on the mini uses, and how Relay's last look for a newer release went: `claude` in
+/// the state, and in each `claude.status` event.
+public struct ClaudeStatus: Codable, Hashable, Sendable {
+    /// Nil before Relay has pinned one.
+    public var version: String?
+    /// The release the last look tried. Nil when none was newer, or the look itself failed.
+    public var candidate: String?
+    /// When Relay last looked, or nil before its first look.
+    public var checkedAt: Double?
+    /// Nil before the first look.
+    public var result: ReleaseResult?
+    /// The step a failed release didn't pass: `server`, `chat`, `move` or `usage`.
+    public var step: String?
+    /// Plain English, to show as it is.
+    public var detail: String?
+
+    public init(version: String?, candidate: String? = nil, checkedAt: Double? = nil, result: ReleaseResult? = nil,
+                step: String? = nil, detail: String? = nil) {
+        self.version = version
+        self.candidate = candidate
+        self.checkedAt = checkedAt
+        self.result = result
+        self.step = step
+        self.detail = detail
+    }
 }
 
 // MARK: Events
@@ -305,6 +349,7 @@ public enum EventData: Hashable, Sendable {
     case transfer(TransferProgress)
     case notice(Notice)
     case folderState(FolderStateChange)
+    case claudeStatus(ClaudeStatusChange)
     case unknown(JSONValue)
 
     /// The contract's name for this data's event type.
@@ -326,6 +371,7 @@ public enum EventData: Hashable, Sendable {
         case .transfer: "transfer"
         case .notice: "notice"
         case .folderState: "folder.state"
+        case .claudeStatus: "claude.status"
         case .unknown: nil
         }
     }
@@ -352,6 +398,7 @@ public enum EventData: Hashable, Sendable {
         case "transfer": typed(TransferProgress.self).map(EventData.transfer)
         case "notice": typed(Notice.self).map(EventData.notice)
         case "folder.state": typed(FolderStateChange.self).map(EventData.folderState)
+        case "claude.status": typed(ClaudeStatusChange.self).map(EventData.claudeStatus)
         default: nil
         }
         return decoded ?? .unknown(json)
@@ -380,6 +427,7 @@ public enum EventData: Hashable, Sendable {
         case .transfer(let payload): value(payload)
         case .notice(let payload): value(payload)
         case .folderState(let payload): value(payload)
+        case .claudeStatus(let payload): value(payload)
         case .unknown(let json): json
         }
     }
@@ -549,6 +597,12 @@ public struct FolderStateChange: Codable, Hashable, Sendable {
     public init(folder: ServedFolder) { self.folder = folder }
 }
 
+/// The Claude Code status as it is now, after a pin or a look for a newer release.
+public struct ClaudeStatusChange: Codable, Hashable, Sendable {
+    public var claude: ClaudeStatus
+    public init(claude: ClaudeStatus) { self.claude = claude }
+}
+
 public struct FolderResponse: Codable, Hashable, Sendable {
     public var folder: ServedFolder
 }
@@ -564,15 +618,18 @@ public struct HostState: Codable, Hashable, Sendable {
     public var host: HostInfo?
     /// Empty from a host that doesn't serve folders.
     public var folders: [ServedFolder]
+    /// Nil from a host from before Relay pinned its own Claude Code.
+    public var claude: ClaudeStatus?
 
     public init(plans: [Plan], sessions: [Session], requests: [Request], lastSeq: Int, host: HostInfo? = nil,
-                folders: [ServedFolder] = []) {
+                folders: [ServedFolder] = [], claude: ClaudeStatus? = nil) {
         self.plans = plans
         self.sessions = sessions
         self.requests = requests
         self.lastSeq = lastSeq
         self.host = host
         self.folders = folders
+        self.claude = claude
     }
 
     public init(from decoder: any Decoder) throws {
@@ -583,6 +640,7 @@ public struct HostState: Codable, Hashable, Sendable {
         lastSeq = try container.decode(Int.self, forKey: .lastSeq)
         host = try container.decodeIfPresent(HostInfo.self, forKey: .host)
         folders = try container.decodeIfPresent([ServedFolder].self, forKey: .folders) ?? []
+        claude = try container.decodeIfPresent(ClaudeStatus.self, forKey: .claude)
     }
 }
 

@@ -78,7 +78,8 @@ private func folder(_ state: String, url: String? = nil, detail: String? = nil) 
 }
 
 @Test func aFolderKeepsTheHostsWordsAndDropsAnEmptyDetail() {
-    let fix = "Turn Remote Control off for gleam in the Claude app. Relay will try again."
+    let fix = "The Claude app on the mini serves gleam. Turn Remote Control off for it there, and Relay serves it again "
+        + "within 5 minutes."
     #expect(folder("blocked", detail: fix).note == fix)
     #expect(folder("serving", detail: "").note == nil)
     #expect(folder("serving", detail: " ").note == nil)
@@ -135,9 +136,83 @@ private func folder(_ state: String, url: String? = nil, detail: String? = nil) 
     #expect(store.waitReason == "Relay is starting the folders again for a settings change.")
     store.apply(Event(seq: 5, t: 1_764_020_000, session: nil,
                       data: .transfer(TransferProgress(id: "t2", target: "a", phase: .done, reason: "settings", relaunch: true))))
-    store.apply(Event(seq: 6, t: 1_764_020_000, session: nil,
-                      data: .transfer(TransferProgress(id: "t3", target: "b", phase: .started, reason: "button"))))
+    // A relaunch for a reason this client doesn't know is worded for neither an update nor settings.
+    let other = TransferProgress(id: "t3", target: "a", phase: .started, reason: "repair", relaunch: true)
+    store.apply(Event(seq: 6, t: 1_764_020_000, session: nil, data: .transfer(other)))
+    #expect(store.waitReason == "Relay is starting everything again.")
+    store.apply(Event(seq: 7, t: 1_764_020_000, session: nil,
+                      data: .transfer(TransferProgress(id: "t3", target: "a", phase: .done, reason: "repair", relaunch: true))))
+    store.apply(Event(seq: 8, t: 1_764_020_000, session: nil,
+                      data: .transfer(TransferProgress(id: "t4", target: "b", phase: .started, reason: "button"))))
     #expect(store.waitReason == "A move is under way.")
+}
+
+// MARK: Claude Code
+
+private func claude(_ result: ReleaseResult?, candidate: String? = "2.1.340", step: String? = nil,
+                    detail: String? = nil, checkedAgo: Double? = 2 * 3600) -> ClaudeStatus {
+    ClaudeStatus(version: "2.1.332", candidate: candidate, checkedAt: checkedAgo.map { now.timeIntervalSince1970 - $0 },
+                 result: result, step: step, detail: detail)
+}
+
+@Test func claudeCodeSaysWhenRelayLastLooked() {
+    #expect(claude(.current, checkedAgo: 20).lastCheck(at: now) == "Checked just now")
+    #expect(claude(.current, checkedAgo: 12 * 60).lastCheck(at: now) == "Checked 12m ago")
+    #expect(claude(.current, checkedAgo: 5 * 3600 + 59 * 60).lastCheck(at: now) == "Checked 5h ago")
+    #expect(claude(.current, checkedAgo: 50 * 3600).lastCheck(at: now) == "Checked 2d ago")
+    // The mini's clock can run a little ahead.
+    #expect(claude(.current, checkedAgo: -30).lastCheck(at: now) == "Checked just now")
+    #expect(claude(nil, candidate: nil, checkedAgo: nil).lastCheck(at: now) == "Not checked yet")
+}
+
+@Test func beingUpToDateIsNoNews() {
+    #expect(claude(.current, candidate: nil).news == nil)
+    #expect(claude(.passed, detail: "The server, chat, move and usage steps passed.").news == nil)
+    #expect(claude(nil, candidate: nil, checkedAgo: nil).news == nil)
+}
+
+@Test func aReleaseThatFailedSaysWhichCheckInWords() {
+    let detail = "The chat resumed under Plan B didn't reply within 60 seconds."
+    #expect(claude(.failed, step: "move", detail: detail).news
+            == ReleaseNews(headline: "2.1.340 didn't pass Relay's checks: moving a chat to another plan", detail: detail,
+                           tone: .attention))
+    #expect(["server", "chat", "usage", "network"].map { claude(.failed, step: $0).news?.headline } == [
+        "2.1.340 didn't pass Relay's checks: serving a folder",
+        "2.1.340 didn't pass Relay's checks: running a chat",
+        "2.1.340 didn't pass Relay's checks: reading usage",
+        "2.1.340 didn't pass Relay's checks: network"
+    ])
+}
+
+@Test func aReleaseCharlesWentBackFromIsHisChoice() {
+    let held = claude(.held, detail: "You went back from it by hand, so Relay waits for a newer release.")
+    #expect(held.news == ReleaseNews(headline: "2.1.340 is held: you went back to 2.1.332", detail: nil, tone: .quiet))
+}
+
+@Test func aCheckThatCouldntRunSaysSoAndWhyWithoutBlamingTheRelease() {
+    let waiting = "Relay tests each new Claude Code with a move to another plan. Sign in to Plan B again, and the next "
+        + "look tests 2.1.340."
+    #expect(claude(.error, detail: waiting).news
+            == ReleaseNews(headline: "Couldn't check 2.1.340 yet", detail: waiting, tone: .attention))
+    let unreachable = "Relay couldn't look for a new Claude Code: Claude's release server's answer was cut short or "
+        + "unreadable."
+    #expect(claude(.error, candidate: nil, detail: unreachable).news
+            == ReleaseNews(headline: "Couldn't check for a new release", detail: unreachable, tone: .attention))
+    // A result this client doesn't know still shows what the host wrote for the panel.
+    #expect(claude(ReleaseResult(rawValue: "paused"), detail: "Relay doesn't look while the mini is on battery.").news
+            == ReleaseNews(headline: "Relay doesn't look while the mini is on battery.", detail: nil, tone: .quiet))
+}
+
+// MARK: Commands in the host's words
+
+@Test func aCommandToRunOnTheMiniComesApartFromTheWordsBeforeIt() {
+    let notice = HostText("Relay couldn't start gleam: Fix it again. Try again on the mini with: python3 -m Host resume "
+                          + "7f3c9a1e")
+    #expect(notice == HostText(prose: "Relay couldn't start gleam: Fix it again. Try again on the mini with:",
+                               command: "python3 -m Host resume 7f3c9a1e"))
+    #expect(HostText("Restarted Claude Code on Plan A") == HostText(prose: "Restarted Claude Code on Plan A", command: nil))
+    // Only a command that ends the text: one a sentence follows stays part of it.
+    #expect(HostText("Run python3 -m Host doctor on the mini. Then try again.").command == nil)
 }
 
 // MARK: The connection

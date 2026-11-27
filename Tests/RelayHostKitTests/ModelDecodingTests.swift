@@ -29,6 +29,11 @@ private let requestJSON = """
  "input": {"command": "npm test"}, "status": "open", "opened": 1764020050.0}
 """
 
+private let claudeJSON = """
+{"version": "2.1.332", "candidate": "2.1.340", "checkedAt": 1764020000.0, "result": "failed", "step": "chat",
+ "detail": "The chat didn't reply within 60 seconds."}
+"""
+
 private func event(_ type: String, _ data: String, session: String? = "7f3c9a1e-…") throws -> Event {
     let sessionField = session.map { "\"\($0)\"" } ?? "null"
     return try decode(Event.self, """
@@ -280,6 +285,14 @@ private func event(_ type: String, _ data: String, session: String? = "7f3c9a1e-
     #expect(data.level == .warn)
 }
 
+@Test func claudeStatusCarriesTheClaudeCodeAsItIsNow() throws {
+    guard case .claudeStatus(let data) = try event("claude.status", "{\"claude\": \(claudeJSON)}", session: nil).data else {
+        Issue.record("claude.status didn't decode"); return
+    }
+    #expect(data.claude.version == "2.1.332")
+    #expect(data.claude.result == .failed)
+}
+
 @Test func anEventTypeTheClientDoesNotKnowIsKeptAsUnknown() throws {
     let unknown = try event("host.health", #"{"ok": true}"#, session: nil)
     #expect(unknown.data == .unknown(.object(["ok": .bool(true)])))
@@ -308,6 +321,37 @@ private func event(_ type: String, _ data: String, session: String? = "7f3c9a1e-
     #expect(state.lastSeq == 42)
     #expect(state.host?.version == "1")
     #expect(state.host?.claudeVersion == "2.1.330")
+}
+
+@Test func claudeCodeDecodesTheContractExample() throws {
+    let claude = try decode(ClaudeStatus.self, claudeJSON)
+    #expect(claude.version == "2.1.332")
+    #expect(claude.candidate == "2.1.340")
+    #expect(claude.checkedAt == 1764020000.0)
+    #expect(claude.result == .failed)
+    #expect(claude.step == "chat")
+    #expect(claude.detail == "The chat didn't reply within 60 seconds.")
+
+    // Before Relay's first look, and from a host that knows a result this client doesn't.
+    let unlooked = try decode(ClaudeStatus.self, """
+    {"version": "2.1.332", "candidate": null, "checkedAt": null, "result": null, "step": null, "detail": null}
+    """)
+    #expect(unlooked == ClaudeStatus(version: "2.1.332"))
+    let newer = try decode(ClaudeStatus.self, #"{"version": null, "checkedAt": 1764020000.0, "result": "paused"}"#)
+    #expect(newer.version == nil)
+    #expect(newer.result?.rawValue == "paused")
+}
+
+@Test func theStateSaysWhichClaudeCodeTheMiniRuns() throws {
+    let state = try decode(HostState.self, """
+    {"plans": [], "sessions": [], "requests": [], "folders": [], "claude": \(claudeJSON), "lastSeq": 42,
+     "host": {"version": "1", "claudeVersion": "2.1.332"}}
+    """)
+    #expect(state.claude?.version == "2.1.332")
+    #expect(state.claude?.result == .failed)
+    // A host from before Relay pinned its own Claude Code reports only the version.
+    let older = try decode(HostState.self, #"{"plans": [], "sessions": [], "requests": [], "lastSeq": 1}"#)
+    #expect(older.claude == nil)
 }
 
 @Test func timelinePageDecodes() throws {

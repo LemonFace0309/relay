@@ -30,15 +30,20 @@ public final class HostStore {
     public private(set) var sessions: [Session] = []
     /// Open requests, oldest first.
     public private(set) var requests: [Request] = []
+    /// Its `claudeVersion` follows `claude`, as the contract says.
     public private(set) var host: HostInfo?
+    /// The Claude Code the mini runs, and how Relay's last look for a newer release went. Nil from a host from before
+    /// Relay pinned its own.
+    public private(set) var claude: ClaudeStatus?
     /// The folders the host serves, in the order it listed them.
     public private(set) var folders: [ServedFolder] = []
     /// The last event applied.
     public private(set) var lastSeq = 0
     /// A transfer that has started and not yet finished.
     public private(set) var transfer: TransferProgress?
-    /// The latest host-wide notice.
-    public private(set) var notice: Notice?
+    /// The host-wide notices to show, oldest first: each warning until it's dismissed, however many come after it, and
+    /// the latest other notice until it's dismissed or a newer one takes its place.
+    public private(set) var notices: [HostNotice] = []
     public private(set) var outbox: [OutboxPrompt] = []
     /// The last thing this Mac asked for that failed, in a sentence.
     public private(set) var problem: String?
@@ -187,6 +192,7 @@ public final class HostStore {
         sessions = state.sessions
         requests = state.requests.filter { $0.status == .open }.sorted { $0.opened < $1.opened }
         host = state.host
+        claude = state.claude
         folders = state.folders
         if state.lastSeq < lastSeq {
             // The host's event log started over, so the history held here belongs to the old one.
@@ -258,9 +264,15 @@ public final class HostStore {
                 transfer = progress
             }
         case .notice(let notice):
-            if event.session == nil { self.notice = notice }
+            // A session's own notice belongs to its timeline.
+            guard event.session == nil else { break }
+            if notice.level != .warn { notices.removeAll { $0.level != .warn } }
+            notices.append(HostNotice(id: event.seq, text: notice.text, level: notice.level))
         case .folderState(let change):
             upsert(change.folder)
+        case .claudeStatus(let change):
+            claude = change.claude
+            host?.claudeVersion = change.claude.version
         case .assistantMessage, .toolStarted, .toolFinished, .unknown:
             break
         }
@@ -396,8 +408,8 @@ public final class HostStore {
         problem = nil
     }
 
-    public func dismissNotice() {
-        notice = nil
+    public func dismissNotice(_ id: Int) {
+        notices.removeAll { $0.id == id }
     }
 
     // MARK: The outbox
@@ -564,6 +576,20 @@ public final class HostStore {
     private func updateSession(_ id: String, _ change: (inout Session) -> Void) {
         guard let index = sessions.firstIndex(where: { $0.id == id }) else { return }
         change(&sessions[index])
+    }
+}
+
+/// A host-wide notice, known by the event that brought it.
+public struct HostNotice: Hashable, Sendable, Identifiable {
+    /// The event's `seq`.
+    public let id: Int
+    public let text: String
+    public let level: NoticeLevel
+
+    public init(id: Int, text: String, level: NoticeLevel) {
+        self.id = id
+        self.text = text
+        self.level = level
     }
 }
 

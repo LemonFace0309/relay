@@ -158,7 +158,47 @@ private func offlineStore(outbox: URL? = nil) -> (HostStore, MockTransport) {
     #expect(store.transfer == nil)
     #expect(store.currentPlan?.id == "b")
     #expect(store.plans.filter(\.current).count == 1)
-    #expect(store.notice?.text == "Moved to Plan B · A resets 3:40 PM")
+    #expect(store.notices.map(\.text) == ["Moved to Plan B · A resets 3:40 PM"])
+}
+
+@Test @MainActor func everyWarningWaitsToBeDismissedWhateverComesAfterIt() {
+    let (store, _) = offlineStore()
+    store.load(state())
+    // A relaunch tells of each chat it cut, then sums up: none of it may hide the rest.
+    store.apply([
+        event(43, "notice", #"{"text": "Relay restarted gleam: Fix it before Claude answered its last prompt, so it didn't send it on. Send it again if you still want it.", "level": "warn"}"#, session: nil),
+        event(44, "notice", #"{"text": "Claude's reply in relay: Panel was cut off by the restart and didn't carry on: Relay restarted it before it could continue. Ask Claude to continue if you still want it.", "level": "warn"}"#, session: nil),
+        event(45, "notice", #"{"text": "Restarted Claude Code on Plan A", "level": "info"}"#, session: nil)
+    ])
+    #expect(store.notices.map(\.id) == [43, 44, 45])
+    #expect(store.notices.map(\.level) == [.warn, .warn, .info])
+
+    // A newer notice that isn't a warning takes the older one's place; the warnings stay.
+    store.apply(event(46, "notice", #"{"text": "Moved to Plan B · A resets 3:40 PM", "level": "info"}"#, session: nil))
+    #expect(store.notices.map(\.id) == [43, 44, 46])
+
+    store.dismissNotice(43)
+    store.dismissNotice(46)
+    #expect(store.notices.map(\.text) == ["Claude's reply in relay: Panel was cut off by the restart and didn't carry on: Relay restarted it before it could continue. Ask Claude to continue if you still want it."])
+    // One chat's own notice belongs to its timeline.
+    store.apply(event(47, "notice", #"{"text": "Claude needs your attention", "level": "warn"}"#, session: "s1"))
+    #expect(store.notices.map(\.id) == [44])
+}
+
+@Test @MainActor func theClaudeCodeTheMiniRunsFollowsItsEvent() throws {
+    let (store, _) = offlineStore()
+    var loaded = state()
+    loaded.host = HostInfo(version: "1", claudeVersion: "2.1.332")
+    loaded.claude = ClaudeStatus(version: "2.1.332", checkedAt: 1764020000, result: .current)
+    store.load(loaded)
+    #expect(store.claude?.result == .current)
+
+    // A release passed and is pinned.
+    store.apply(event(43, "claude.status", #"{"claude": {"version": "2.1.340", "candidate": "2.1.340", "checkedAt": 1764041600.0, "result": "passed", "step": null, "detail": "The server, chat, move and usage steps passed."}}"#, session: nil))
+    #expect(store.claude == ClaudeStatus(version: "2.1.340", candidate: "2.1.340", checkedAt: 1764041600, result: .passed,
+                                         detail: "The server, chat, move and usage steps passed."))
+    // The host's version is the pinned one, as the contract says, for every screen that shows it.
+    #expect(store.host?.claudeVersion == "2.1.340")
 }
 
 @Test @MainActor func anUpdateStartingEverythingAgainIsNotAMove() {
@@ -199,7 +239,7 @@ private func offlineStore(outbox: URL? = nil) -> (HostStore, MockTransport) {
         ])
         #expect(store.transfer == nil)
         #expect(store.problem == nil)
-        #expect(store.notice == Notice(text: text, level: .warn))
+        #expect(store.notices == [HostNotice(id: 44, text: text, level: .warn)])
     }
 }
 
