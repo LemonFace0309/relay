@@ -28,6 +28,7 @@ from Host.sessions import (CONTINUE, DIALOG_HOLD, FIRST_THINK, HELD, RC_WAIT, RE
 from Host.tmux import HostTmux  # noqa: E402
 from Host.transcripts import (_records, api_error, asked_since, entered_plan_mode, reply_began,  # noqa: E402
                               transcript_has, turn_finished, waits_for_charles)
+from Host.transfer import Transfer  # noqa: E402
 
 # What a session's environment may hold: Contracts.claude's short list and the four Relay sets. The rest are added
 # by the fake itself, not Relay: macOS adds __CF_USER_TEXT_ENCODING, /usr/bin/python3 (Xcode's shim) adds the
@@ -985,6 +986,59 @@ class SessionsTests(unittest.TestCase):
         holder.wait()
         self.sessions.resume(sid)  # closed there: a resume by hand brings it back
         self.assertEqual(len(self.launches(sid, 2)), 2)
+
+    def late_holder(self, sid):
+        """Charles opens the conversation in another program just after Relay's first look for one, which a pass
+        over many chats lists the mini's programs for once (Sessions.one_listing): as a server bringing its own chats
+        back can. The programs it started."""
+        started, real = [], self.sessions.holder
+
+        def holder(claude_id):
+            found = real(claude_id)
+            if claude_id == sid and not started:
+                started.append(host_fakes.hold_conversation(self, sid))
+            return found
+        patch = mock.patch.object(self.sessions, "holder", side_effect=holder)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return started
+
+    def test_a_start_looks_again_however_old_its_passs_listing(self):   # /simplify review, Minor 1
+        sid = "6b2d4e81-late"
+        self.remote_chat(sid, state="parked")
+        with self.sessions.one_listing():
+            self.assertIsNone(self.sessions.holder(sid))  # the pass's listing: nobody has it
+            host_fakes.hold_conversation(self, sid)
+            with self.assertRaises(HostError) as refused:
+                self.sessions.resume_remote(sid, "a")
+        self.assertEqual((str(refused.exception), refused.exception.status), (HELD, 409))
+        time.sleep(0.5)  # a program started for it would have logged its launch by now
+        self.assertEqual(self.launches(sid), [])
+
+    def test_a_chat_coming_back_isnt_started_beside_a_program_that_took_it_up_since_relay_looked(self):   # Minor 1
+        sid = "9a4c2e63-late"
+        self.window_chat(sid)
+        self.end_program(sid)  # it crashes
+        started = self.late_holder(sid)
+        with self.assertLogs("relay.host", "WARNING") as logged:
+            self.assertEqual(self.sessions.reap(), [sid])  # it rests instead of coming back
+        self.assertEqual(len(started), 1)
+        self.assertIn("couldn't bring 9a4c2e63-late back", logged.output[-1])
+        time.sleep(0.5)  # a program started for it would have logged its launch by now
+        self.assertEqual((len(self.launches(sid)), self.state(sid)), (1, "stopped"))
+        self.assertEqual(self.host_notices()[-1], "Relay couldn't start gleam again. Try again on the mini with: "
+                                                  "python3 -m Host resume 9a4c2e63")
+
+    def test_a_move_doesnt_start_a_chat_beside_a_program_that_took_it_up_since_relay_looked(self):   # Minor 1
+        sid = "2f8b6d14-late"
+        self.window_chat(sid)
+        started = self.late_holder(sid)
+        result = Transfer(self.db, self.cfg, self.sessions, self.plans).relaunch(reason="settings")
+        self.assertEqual(len(started), 1)
+        self.assertEqual(result["failed"], [sid])
+        time.sleep(0.5)  # a program started for it would have logged its launch by now
+        self.assertEqual(len(self.launches(sid)), 1)
+        self.assertEqual(self.db.get("transfers", result["id"])["data"]["sessions"][0]["failed"], HELD)
 
     def test_a_chat_held_elsewhere_mid_turn_gets_one_notice(self):
         sid = "7d2e8f10-held"

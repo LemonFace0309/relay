@@ -195,7 +195,8 @@ class Sessions:
     def one_listing(self) -> Iterator[None]:
         """One listing of the mini's programs for a pass over many chats on this thread (reap, revive, a move's
         resumes): each chat's holder reads it rather than listing them all again. It's listed afresh once Relay starts
-        a program (_launch), or waits for one to let go (still_held). A pass inside another shares the outer one's."""
+        a program (_launch), or waits for one to let go (still_held), and the look just before a start never uses it
+        (resume_remote). A pass inside another shares the outer one's."""
         if getattr(self._pass, "active", False):
             yield
             return
@@ -268,9 +269,13 @@ class Sessions:
         """Bring a chat back in a window of its own under the plan, so it carries on in that account's Claude apps.
         The caller has made sure its old program is gone: a resume by hand, or a move once the servers stop. Any other
         program with the conversation open refuses it, so it never has two, and so does a listing of the mini's
-        programs that fails, as Relay can't tell then."""
+        programs that fails, as Relay can't tell then. That look is the last before the start, so it lists them
+        afresh, never from a pass's listing (one_listing): a program can take the conversation up after a pass
+        listed them, as a server bringing its own chats back does."""
         with exclusive(self.cfg):
-            holder = self.holder(self.claude_id(self.require(sid)))
+            row = self.require(sid)
+            self._relist()
+            holder = self.holder(self.claude_id(row))
             if holder == UNLISTED:
                 raise HostError(UNCHECKED, 503)
             if holder:
