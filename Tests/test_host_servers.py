@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
-from Host import overlay, processes  # noqa: E402
+from Host import overlay, processes, servers  # noqa: E402
 from Host.db import HostDB  # noqa: E402
 from Contracts.tmux_session import Tmux, TmuxError  # noqa: E402
 from Host.folders import Folders, window_name  # noqa: E402
@@ -505,6 +505,59 @@ class ServersTests(unittest.TestCase):
             self.assertTrue(self.servers.stop("pathlete"))
         self.assertIn("so Relay ends them", logged.output[0])
         self.assertFalse(process_exists(chat))  # it was ended before the stop counted
+
+    def test_a_servers_chat_is_found_by_its_sdk_url_whatever_binary_it_runs(self):   # final review I3
+        # A chat a server starts may not name the binary at all, only --sdk-url (hunt 1B §6): it's the server's all
+        # the same, and has ended before the server counts as stopped.
+        timeline = host_fakes.serve_with_chats(self.cfg, linger=None, name=host_fakes.SDK_CHAT)
+        self.addCleanup(host_fakes.end_chats, timeline)
+        self.servers.stop_grace = 1.0
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        chat = host_fakes.chat_pid(timeline)
+        self.assertNotIn(self.cfg.claude_bin, processes.command(chat))
+        with self.assertLogs("relay.host", "WARNING") as logged:
+            self.assertTrue(self.servers.stop("pathlete"))
+        self.assertIn("so Relay ends them", logged.output[0])
+        self.assertFalse(process_exists(chat))  # it was ended before the stop counted
+
+    def test_what_a_server_that_died_left_running_is_ended_before_its_chats_come_back(self):   # final review I3
+        # A server that crashes can leave its chats running, out of any pane of Relay's. What it ran, as Relay last
+        # saw it, is kept with the folder's record of losing its server, through a restart of the host.
+        timeline = host_fakes.serve_with_chats(self.cfg, linger=None, name=host_fakes.SDK_CHAT)
+        self.addCleanup(host_fakes.end_chats, timeline)
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        orphan = host_fakes.chat_pid(timeline)
+        for _ in range(3):
+            self.servers.check()  # each look notes what the server runs
+        (server,) = host_fakes.calls(self.cfg, "rc-server")
+        os.kill(server["pid"], signal.SIGKILL)  # it crashes, and its chat runs on without it
+        self.wait(lambda: len(host_fakes.calls(self.cfg, "rc-server")) == 2 and self.state("pathlete") == "serving",
+                  timeout=20)
+        self.assertTrue(process_exists(orphan))
+        again = Servers(self.db, self.cfg, self.tmux, self.plans, self.folders)  # the host starts again in the wait
+        again.stop_grace = 1.0
+        again.start_all("a")
+        due = {str(self.path): time.time()}
+        with mock.patch.object(servers, "END_WAIT", 0.5), self.assertLogs("relay.host", "WARNING") as logged:
+            self.assertEqual(again.left_over(due), due)
+        self.assertIn("ended unseen and left a program running, so Relay ends it", logged.output[0])
+        self.assertFalse(process_exists(orphan))
+        self.assertEqual(again.left_over(due), due)  # nothing is left of it, and it isn't looked for again
+        # A server that dies with nothing left behind holds nothing up, and a stop of the folders ends what one left.
+        (_, second) = host_fakes.calls(self.cfg, "rc-server")
+        chats = lambda: [json.loads(line)["pid"] for line in timeline.read_text().splitlines()
+                         if json.loads(line)["kind"] == "chat"]
+        for _ in range(3):
+            again.check()
+        os.kill(second["pid"], signal.SIGKILL)
+        host_fakes.wait_until(lambda: (again.check(), self.tmux.pane_dead(self.window("pathlete")))[1])
+        again.check()
+        with mock.patch.object(servers, "END_WAIT", 0.5), self.assertLogs("relay.host", "WARNING") as logged:
+            self.assertEqual(again.stop_all(), [])
+        self.assertTrue(any("ended unseen and left" in line for line in logged.output), logged.output)
+        self.assertEqual([pid for pid in chats() if process_exists(pid)], [])
 
     def served_by_another_terminal(self, tool, script):
         """The folder's server exits as already served by a terminal, while `tool` runs the script: Relay can't tell

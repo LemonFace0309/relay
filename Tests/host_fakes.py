@@ -78,6 +78,7 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -731,12 +732,19 @@ def chat_window(sessions, cwd: Path, sid: Optional[str] = None, **fields) -> str
     return sid
 
 
-def serve_with_chats(cfg: HostConfig, linger: Optional[float], folder: Optional[Path] = None) -> Path:
+# What the arguments of a chat a Remote Control server starts may hold, as 2.1.330 starts them (hunt 1B §6): neither
+# the binary's path nor the conversation's local ID.
+SDK_CHAT = "claude --print --sdk-url wss://bridge.claude.ai/v1/sessions/cse_fake --session-id cse_fake"
+
+
+def serve_with_chats(cfg: HostConfig, linger: Optional[float], folder: Optional[Path] = None,
+                     name: Optional[str] = None) -> Path:
     """Put a claude in front of the fake whose Remote Control server starts a chat, as a real server does: a process
     of its own under the server, which takes `linger` seconds to end once it's told to stop. With None it ignores
-    being told and runs on, as a native claude would: the claude binary is its first argument. The claude goes in
-    `folder`, or beside the fake. The file returned notes the chat's pid, each write it makes, and each claude
-    started."""
+    being told and runs on, as a native claude would: its arguments are the claude binary's path, or `name`
+    (SDK_CHAT, say). The claude goes in `folder`, or beside the fake. The file returned notes the chat's pid, each
+    write it makes, and each claude started. A chat that ignores being told outlives its server: end_chats ends
+    it."""
     timeline = cfg.fake_dir / "timeline.jsonl"
     wrapper = Path(folder or cfg.fake_dir) / "claude-with-chats"
     wrapper.parent.mkdir(parents=True, exist_ok=True)
@@ -750,7 +758,8 @@ if args[:1] == ["remote-control"] and os.fork() == 0:
     linger, stopping, born = {linger!r}, [], time.time()
     note(kind="chat")
     if linger is None:
-        os.execv("/bin/bash", ["bash", "-c", 'trap "" INT TERM HUP; exec -a "$0" /bin/sleep 120', {str(wrapper)!r}])
+        os.execv("/bin/bash", ["bash", "-c", 'trap "" INT TERM HUP; exec -a "$0" /bin/sleep 120',
+                               {(name or str(wrapper))!r}])
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *_: stopping.append(time.time()))
     while (not stopping or time.time() - stopping[0] < linger) and time.time() - born < 120:
@@ -763,6 +772,17 @@ os.execv({str(cfg.claude_bin)!r}, [{str(cfg.claude_bin)!r}] + args)
     wrapper.chmod(0o755)
     cfg.claude_bin = str(wrapper)
     return timeline
+
+
+def end_chats(timeline: Path) -> None:
+    """End each chat serve_with_chats started that ignores being told to stop and still runs, as a test's cleanup: it
+    outlives its server. Only a process that still runs as such a chat, its sleep, is ended."""
+    if not timeline.exists():
+        return
+    for row in map(json.loads, timeline.read_text().splitlines()):
+        args = subprocess.run(["ps", "-o", "args=", "-p", str(row["pid"])], capture_output=True, text=True).stdout
+        if row["kind"] == "chat" and args.rstrip().endswith(" 120"):
+            os.kill(row["pid"], signal.SIGKILL)
 
 
 def ask_for_chat(cfg: HostConfig, folder: str) -> None:

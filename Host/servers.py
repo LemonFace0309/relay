@@ -2,7 +2,9 @@
 folders table names for it (Host.folders.window_name), started in that folder and nowhere else. The state of each is
 read off its screen and kept in memory, by the daemon. A move from the command line stops and starts the windows
 itself, and the daemon takes them over afterwards. A server counts as stopped only once it, and every chat it
-started, has ended: a chat is a program of its own, which a stopping server gives up to 30 seconds."""
+started, has ended: a chat is a program of its own, which a stopping server gives up to 30 seconds. Each look notes
+what each server runs, so that what one that ended unseen left running is ended before its chats come back, or a move
+starts them again (left_over): one conversation never has two programs."""
 from __future__ import annotations
 
 import logging
@@ -31,6 +33,10 @@ STOP_GRACE = 45.0  # a stopping server gives its chats 30 s to end, then archive
 END_WAIT = 5.0     # after the grace, for what's left to go on SIGTERM, then on SIGKILL
 STABLE = 60.0  # a server that has served this long before it exits starts the backoff again
 DOWN = "server_down:"  # the setting, per folder, for when it lost its server
+LEFT = "server_left:"  # and, beside it, what its servers that ended unseen ran, as Relay last saw it: {pid: start}
+# In the arguments of each chat a server starts, whatever binary runs it: 2.1.330 starts them with `--print --sdk-url
+# <url> --session-id <id>` (hunt 1B §6), where neither the binary's path nor the local conversation ID need appear.
+SDK_URL = "--sdk-url"
 
 ENABLE_PROMPT = "Enable Remote Control? (y/n)"
 SERVED_BY_APP = "already served by the Claude app"
@@ -101,10 +107,26 @@ def serving(screen: str) -> Optional[str]:
     return url.group(0) if url and ("Ready \u00b7 " in screen or "Connected \u00b7 " in screen) else None
 
 
+def family_in(listed: list, root: Optional[int], binary: Optional[str]) -> dict:
+    """The program `root`, from the mini's programs as `listed`, and every program under it that's one of its chats:
+    one whose arguments hold the claude binary, or --sdk-url, which a server starts each chat with whatever binary runs
+    it. {pid: start time}; empty when no program has that pid."""
+    children = {}
+    for found in listed:
+        children.setdefault(found.parent, []).append(found)
+    family = {found.pid: found.started for found in listed if found.pid == root}
+    below = [root] if family else []
+    while below:
+        for found in children.get(below.pop(), ()):
+            below.append(found.pid)
+            if (binary and binary in found.args) or SDK_URL in found.args:
+                family[found.pid] = found.started
+    return family
+
+
 def family_of(tmux: HostTmux, window: str, binary: Optional[str]) -> Optional[dict]:
-    """The program running in the window and every program under it that runs the claude binary (the chats a server
-    started), as {pid: start time}. Without the binary, only the window's own program. None when the mini's programs
-    can't be listed, after a few tries."""
+    """The program running in the window and the chats under it (family_in), as {pid: start time}. None when the
+    mini's programs can't be listed, after a few tries."""
     root = tmux.pane_pid(window)
     for attempt in range(3):
         try:
@@ -115,17 +137,7 @@ def family_of(tmux: HostTmux, window: str, binary: Optional[str]) -> Optional[di
                 log.warning("couldn't list the server for %s's chats: %s", window, error)
                 return None
             time.sleep(0.2)
-    children = {}
-    for found in listed:
-        children.setdefault(found.parent, []).append(found)
-    family = {found.pid: found.started for found in listed if found.pid == root}
-    below = [root] if family else []
-    while below:
-        for found in children.get(below.pop(), ()):
-            below.append(found.pid)
-            if binary and binary in found.args:
-                family[found.pid] = found.started
-    return family
+    return family_in(listed, root, binary)
 
 
 def wait_out(tmux: HostTmux, window: str, deadline: float, family: dict, label: str, grace: float) -> bool:
@@ -301,7 +313,8 @@ class Servers:
 
     def stop_all(self) -> list:
         """Interrupt every server, including those a host before this one or another process started, and wait for
-        each, and its chats, to end. The folders, or the windows no folder has, that wouldn't stop."""
+        each, and its chats, to end, then end what a folder's earlier server that ended unseen left running (_finish).
+        The folders, or the windows no folder has, that wouldn't stop."""
         with self.lock:
             self.plan_id = None
             folders = {self.window(folder): folder["name"] for folder in self.folders.rows()}
@@ -333,28 +346,99 @@ class Servers:
             return [servers[window] or window for window in stuck]
 
     def _finish(self, window: str, name: Optional[str], deadline: float, family: dict) -> bool:
-        """Wait for the interrupted server and its chats to end (wait_out), close its window and forget its
-        folder's."""
+        """Wait for the interrupted server and its chats to end (wait_out), close its window, end what the folder's
+        earlier servers left running (_end_left), and forget its folder's."""
         if not wait_out(self.tmux, window, deadline, family, name or window, self.stop_grace):
             return False
         if name is not None:
+            if not self._end_left(name):
+                log.warning("what an earlier server for %s left running wouldn't end", name)
+                return False
             self.db.set_setting(DOWN + name, None)  # stopped by hand, not lost
             if self._records.pop(name, None) is not None:
                 self._change(name, self._stopped(name), time.time())
         return True
 
-    def _family(self, window: str) -> Optional[dict]:
-        """The server running in the window and the chats it started (family_of), known by the binary the server was
-        started with, which tmux keeps: one started before the pinned Claude Code last changed runs the one before,
-        and starts its chats from it (Host.updater). By the pinned binary when that can't be read."""
+    def _binary(self, window: str) -> Optional[str]:
+        """The claude binary the server in the window was started with, which tmux keeps: one started before the pinned
+        Claude Code last changed runs the one before, and starts its chats from it (Host.updater). The pinned binary
+        when that can't be read, and None without it."""
         words = self.tmux.started_with(window) or []
         if "remote-control" in words[1:]:
-            return family_of(self.tmux, window, words[words.index("remote-control") - 1])
+            return words[words.index("remote-control") - 1]
         try:
-            binary = self.cfg.claude()
-        except Exception:  # without the binary's name, only the server itself is known
-            binary = None
-        return family_of(self.tmux, window, binary)
+            return self.cfg.claude()
+        except Exception:  # without the binary's name, a chat is known by --sdk-url alone
+            return None
+
+    def _family(self, window: str) -> Optional[dict]:
+        """The server running in the window and the chats it started (family_of)."""
+        return family_of(self.tmux, window, self._binary(window))
+
+    # What a server that ended unseen left running
+
+    def _note_families(self, now: float) -> None:
+        """Note what each server Relay read this look runs: the server and its chats (family_in), from one listing of
+        the mini's programs. Should a server end unseen, in a crash, its chats can run on out of its pane, and what it
+        ran is kept for them to be ended (_lost). A listing that fails keeps what was noted last."""
+        live = [(folder, record) for folder, record in self._served() if record["read"] == now]
+        if not live:
+            return
+        try:
+            listed = processes.listing()
+        except processes.Unlisted:
+            return
+        for folder, record in live:
+            if record["pane"] is None:  # the same for as long as the server runs
+                window = self.window(folder)
+                record["pane"] = (self.tmux.pane_pid(window), self._binary(window))
+            record["family"] = family_in(listed, *record["pane"])
+
+    def _lost(self, name: str, record: dict) -> None:
+        """The folder's server has ended without Relay stopping it: what it ran, as last noted, is kept beside the
+        folder's server_down record, through a restart of the host, until it's ended (left_over, _finish)."""
+        if record["family"]:
+            self._set_left(name, {**self._left(name), **record["family"]})
+            record["family"] = {}
+
+    def _left(self, name: str) -> dict:
+        """What the folder's servers that ended unseen ran, and may have left running: {pid: start time}."""
+        left = self.db.setting(LEFT + name)
+        return {int(pid): started for pid, started in left.items() if str(pid).isdigit() and isinstance(started, str)
+                } if isinstance(left, dict) else {}
+
+    def _set_left(self, name: str, left: dict) -> None:
+        self.db.set_setting(LEFT + name, {str(pid): started for pid, started in left.items()} if left else None)
+
+    def _end_left(self, name: str) -> bool:
+        """End what the folder's servers that ended unseen left running (_end), and forget it once it's gone. False
+        while any of it survives, or Relay can't tell."""
+        left = self._left(name)
+        running = _alive(left)
+        if running:
+            log.warning("the server for %s ended unseen and left %s running, so Relay ends %s", name,
+                        "a program" if len(running) == 1 else f"{len(running)} programs",
+                        "it" if len(running) == 1 else "them")
+            if not _end(running):
+                return False
+        elif running is None:
+            return False
+        if left:
+            self._set_left(name, {})
+        return True
+
+    def left_over(self, due: dict) -> dict:
+        """Those of the folders due to have their chats looked at (ended) whose earlier servers left nothing running,
+        once what each left has been ended (_end_left): a chat whose server died can run on without it, and bringing
+        its conversation back beside that would give it two programs. A folder whose leftovers won't end, or can't be
+        seen to, waits for the next look. Skipped while another thread stops a server."""
+        if not self.lock.acquire(blocking=False):
+            return {}
+        try:
+            return {folder["path"]: due[folder["path"]] for folder in self.folders.rows()
+                    if folder["path"] in due and self._end_left(folder["name"])}
+        finally:
+            self.lock.release()
 
     def check(self, now: Optional[float] = None) -> list:
         """Read each server's screen and move on whatever has changed. The folders whose state changed. Skipped while
@@ -372,6 +456,7 @@ class Servers:
                     self._begin(folder, now, changed)
                 else:
                     self._look(folder, record, now, changed)
+            self._note_families(now)
             return changed
         finally:
             self.lock.release()
@@ -386,18 +471,22 @@ class Servers:
         if record is None:
             # When the folder lost its server, if it has: the store keeps it across a restart of the host.
             down = self.db.setting(DOWN + name)
+            # What the server runs, as last noted (family), from its pane's pid and binary (pane), at the last look that
+            # read its screen (read): _note_families.
             record = self._records[name] = {
                 "failures": 0, "next": None, "served_since": None, "answered": False, "waiting": None,
                 "state": None, "url": None, "detail": "", "started": None, "taken_over": False, "down_since": down,
-                "refusals": 0, "refusing": None, "relays_bytes": None, "reached": None}
+                "refusals": 0, "refusing": None, "relays_bytes": None, "reached": None, "family": {}, "pane": None,
+                "read": None}
         if not Path(folder["path"]).is_dir():
             record.update(next=None)
             self._down(name, record, now)
             self._set(folder, record, "error", "", f"Folder not found: {folder['path']}", now, changed)
         elif self.tmux.alive(window):
-            record.update(started=_started(self.tmux.pane_pid(window)), taken_over=True)
+            record.update(started=_started(self.tmux.pane_pid(window)), taken_over=True, pane=None)
             self._set(folder, record, "starting", "", "", now, changed)
         else:
+            self._lost(name, record)  # its window has gone, and its server with it
             self._down(name, record, now)
             try:
                 self.plans.trust(Path(self.plans.require(self.plan_id)["config"]), folder["path"])
@@ -411,7 +500,7 @@ class Servers:
                 self._set(folder, record, "error", "", f"Couldn't start Remote Control: {error}", now, changed)
                 self._later(record, now)
                 return
-            record.update(answered=False, next=None, taken_over=False, refusals=0, refusing=None)
+            record.update(answered=False, next=None, taken_over=False, refusals=0, refusing=None, pane=None)
             self._set(folder, record, "starting", "", "", now, changed)
 
     def _look(self, folder: dict, record: dict, now: float, changed: list) -> None:
@@ -444,6 +533,7 @@ class Servers:
             self._begin(folder, now, changed)
 
     def _read(self, folder: dict, record: dict, window: str, now: float, changed: list) -> None:
+        record["read"] = now  # its server runs: what it runs is noted after this look (_note_families)
         screen = self.tmux.capture(window, lines=0, join=True)  # the server redraws its state in place
         # A refusal since the last look: one more on the screen than then. One that scrolled away counts no more.
         refusals = screen.count(SETTINGS_CHANGED)
@@ -470,6 +560,7 @@ class Servers:
 
     def _exited(self, folder: dict, record: dict, screen: str, now: float, changed: list) -> None:
         name = folder["name"]
+        self._lost(name, record)
         self._down(name, record, now)
         if SERVED_BY_APP in screen:
             record["next"] = now + BLOCKED_RETRY

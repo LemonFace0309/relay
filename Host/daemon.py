@@ -217,15 +217,18 @@ class HostApp:
         """The chats of each folder whose server ended with them still live, unseen: after a reboot, a crash, or a
         server that gave up. Once the folder's server now running has served for revive_grace (a server started
         again brings back its own recent chats first, each reporting starting), or once it has gone REVIVE_UNSERVED
-        without one that serves, the rest come back in windows of their own or rest (Sessions.revive). Nothing of
-        this is held in memory: a host started again in the wait, by a deploy say, waits out what's left of it."""
+        without one that serves, the rest come back in windows of their own or rest (Sessions.revive). First, what
+        the server that ended left running is ended (Servers.left_over): a chat of its can run on without it, and
+        one conversation never has two programs. Nothing of this is held in memory: a host started again in the
+        wait, by a deploy say, waits out what's left of it."""
         due = self.servers.ended(self.revive_grace, REVIVE_UNSERVED)
         if not due:
             return []
         with exclusive(self.cfg, blocking=False) as held:
             if not held:
                 return []
-            return self.sessions.revive(servers=due)
+            due = self.servers.left_over(due)
+            return self.sessions.revive(servers=due) if due else []
 
     def tick(self) -> None:
         self.ingest.poll()

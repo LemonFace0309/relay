@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
 from Contracts.tmux_session import Tmux  # noqa: E402
-from Host import HostError, daemon, hook, overlay, processes  # noqa: E402
+from Host import HostError, daemon, hook, overlay, processes, servers  # noqa: E402
 from Host.db import HostDB, set_state  # noqa: E402
 from Host.folders import Folders  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
@@ -979,6 +979,28 @@ class TransferTests(unittest.TestCase):
         writes = [r["t"] for r in rows if r["kind"] == "chat-writes" and r["plan"] == "a"]
         self.assertLess(max(writes), resumed)  # the conversation never had two programs at once
 
+    def test_a_move_waits_for_a_servers_chat_that_names_no_binary(self):   # final review I3
+        # A chat its server started may hold only --sdk-url in its arguments: neither the binary's path, which a
+        # server's stop waits on, nor the local conversation ID, which holder() looks for. It's the server's all the
+        # same, and has ended before the move starts its conversation again.
+        timeline = host_fakes.serve_with_chats(self.cfg, linger=None, name=host_fakes.SDK_CHAT)
+        self.addCleanup(host_fakes.end_chats, timeline)
+        self.servers.stop_grace = 1.0
+        folder = self.serve()
+        self.adopt("carried", folder, time.time() - 300)
+        chat = host_fakes.chat_pid(timeline)
+        resume, alive_then = self.sessions.resume_remote, []
+
+        def watched(sid, plan_id):
+            alive_then.append(alive(chat))
+            return resume(sid, plan_id)
+        with mock.patch.object(self.sessions, "resume_remote", side_effect=watched), \
+                self.assertLogs("relay.host", "INFO") as logged:
+            result = self.transfer.run("b")
+        self.assertEqual((result["phase"], result["moved"]), ("done", ["carried"]))
+        self.assertEqual(alive_then, [False])  # one conversation, one program
+        self.assertTrue(any("so Relay ends them" in line for line in logged.output), logged.output)
+
     def test_a_carried_chat_waits_a_while_for_another_program_to_let_it_go(self):
         folder = self.serve()
         finishing, still_open = "3f1d0c7e-finishing", "9a2b4c6d-still-open"
@@ -1571,6 +1593,39 @@ class DaemonMoveTests(unittest.TestCase):
         self.assertEqual(self.state("old"), "parked")
         self.daemon.sessions.resume("old")
         self.assertEqual(len(self.launches("old", 1)), 1)
+
+    def test_what_a_server_that_died_left_running_ends_before_its_chats_come_back(self):   # final review I3
+        # A server that crashes can leave a chat of its running out of its pane, sending no more hooks: Relay ends it
+        # before its folder's chats come back in windows of their own, so no conversation runs twice.
+        timeline = host_fakes.serve_with_chats(self.cfg, linger=None, name=host_fakes.SDK_CHAT)
+        self.addCleanup(host_fakes.end_chats, timeline)
+        self.daemon.revive_grace = 1.0
+        (first,) = host_fakes.calls(self.cfg, "rc-server")
+        os.kill(first["pid"], signal.SIGKILL)  # the next server Relay starts runs a chat of its own
+        host_fakes.wait_until(lambda: (self.check(), len(self.starts("rc-server")) == 2 and
+                                       self.daemon.servers.states()[0]["state"] == "serving")[1],
+                              timeout=20, message="the folder was never served again")
+        orphan = host_fakes.chat_pid(timeline)
+        spool_chat(self.cfg, "busy", self.folder, time.time(), ("UserPromptSubmit", {"prompt": "Ship it"}))
+        for _ in range(3):
+            self.check()  # each look notes what the server runs
+        (_, second) = host_fakes.calls(self.cfg, "rc-server")
+        resume, seen = self.daemon.sessions.resume_remote, []
+
+        def watched(sid, plan_id):
+            seen.append((sid, alive(orphan)))
+            return resume(sid, plan_id)
+        with mock.patch.object(self.daemon.sessions, "resume_remote", side_effect=watched), \
+                mock.patch.object(servers, "END_WAIT", 0.5), self.assertLogs("relay.host", "INFO") as logged:
+            os.kill(second["pid"], signal.SIGKILL)  # it crashes too, and its chat runs on without it
+            host_fakes.wait_until(lambda: (self.check(), seen)[1], timeout=30, message="the chat never came back")
+        self.assertEqual(seen, [("busy", False)])
+        self.assertTrue(any("ended unseen and left a program running, so Relay ends it" in line
+                            for line in logged.output), logged.output)
+        prompts = lambda: [c["text"] for c in host_fakes.calls(self.cfg, "prompt")
+                           if c["env"]["RELAY_SESSION"] == "busy"]
+        host_fakes.wait_until(lambda: (self.check(), prompts() == [CONTINUE])[1], timeout=20,
+                              message="the cut-off turn never carried on")
 
     def test_a_host_started_twice_after_a_reboot_still_brings_back_a_cut_off_chat(self):
         spool_chat(self.cfg, "cut-off", self.folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Ship it"}))
