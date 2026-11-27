@@ -143,26 +143,52 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(self.updater.tick()["result"], "passed")
         self.assertEqual(self.check.runs, [(self.binary("2.1.340"), "a")])
 
-    def test_the_move_step_waits_for_another_plan_with_room(self):
-        # The move step needs another plan with room. While the others are limited it can't run, which says nothing
-        # of the release: it's tried again later.
-        self.plans.add("b", "Plan B")
-        host_fakes.sign_in(self.cfg, "b")
+    def another_plan(self, plan_id="b", **auth):
+        """Another plan, signed in as `auth` says, which the release test's move step would go to if it had room."""
+        self.plans.add(plan_id, f"Plan {plan_id.upper()}")
+        host_fakes.sign_in(self.cfg, plan_id, **auth)
         self.plans.refresh()
-        self.limit("b")
+
+    def held_for_the_move(self, detail):
+        """The look waits for a plan the move step can go to: it tries nothing, pins nothing, and says why."""
         now = time.time()
-        status = self.updater.tick(now)
-        self.assertEqual(status, look("2.1.332", now, "error", "2.1.340", detail=(
-            "No other plan has room for the move step, so Relay tries 2.1.340 again later.")))
-        self.assertEqual((self.check.runs, self.kept()), ([], ["2.1.332"]))
+        self.assertEqual(self.updater.tick(now), look("2.1.332", now, "error", "2.1.340", detail=detail))
+        self.assertEqual((self.check.runs, self.kept(), self.pinned()[1]), ([], ["2.1.332"], "2.1.332"))
+        # By hand too: Charles is told the same, and nothing is pinned that skipped its move.
+        self.assertEqual(self.updater.check_now(now)["detail"], detail)
+        self.assertEqual((self.check.runs, self.pinned()[1]), ([], "2.1.332"))
+        return now
+
+    def test_another_plan_thats_limited_holds_the_check_until_its_limit_resets(self):
+        # The move step can't run without a plan with room, which says nothing of the release: it waits.
+        self.another_plan()
+        self.limit("b")
+        now = self.held_for_the_move("Relay tests each new Claude Code with a move to another plan, so it tests 2.1.340 "
+                                     "once Plan B's limit resets.")
         self.db.upsert("plans", {"id": "b", "usage": None})
         self.assertEqual(self.updater.tick(now + RETRY_SECONDS)["result"], "passed")
-        # A plan that's signed out doesn't hold a check up: it takes no move until it's signed in again.
-        host_fakes.sign_in(self.cfg, "b", loggedIn=False)
-        self.plans.refresh()
-        self.server.latest = "2.1.341"
-        self.assertEqual(self.updater.tick(now + RETRY_SECONDS + CHECK_SECONDS)["result"], "passed")
-        self.assertEqual(len(self.check.runs), 2)
+        self.assertEqual(self.check.runs, [(self.binary("2.1.340"), "a")])
+
+    def test_another_plan_signed_out_or_past_its_sign_in_holds_the_check_until_charles_signs_in(self):
+        for auth in ({"loggedIn": False}, {"loginExpiresAt": "2026-01-01T00:00:00.000Z"}):
+            with self.subTest(auth=auth):
+                self.setUp()
+                self.another_plan(**auth)
+                self.held_for_the_move("Relay tests each new Claude Code with a move to another plan. Sign in to "
+                                       "Plan B again, and the next look tests 2.1.340.")
+
+    def test_each_plan_without_room_is_named_with_what_to_do(self):
+        self.another_plan("b")
+        self.limit("b")
+        self.another_plan("c")
+        self.limit("c")
+        self.another_plan("d", loggedIn=False)
+        self.held_for_the_move("Relay tests each new Claude Code with a move to another plan, so it tests 2.1.340 "
+                               "once Plan B's or Plan C's limit resets, or once you sign in to Plan D again.")
+
+    def test_a_single_plan_has_no_move_to_test_and_passes_without_it(self):
+        self.assertEqual(self.updater.tick()["result"], "passed")
+        self.assertEqual((self.check.runs, self.pinned()[1]), ([(self.binary("2.1.340"), "a")], "2.1.340"))
 
     def test_never_downgrades(self):
         now = time.time()

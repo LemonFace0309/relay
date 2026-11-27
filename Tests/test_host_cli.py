@@ -172,6 +172,15 @@ class CLITests(unittest.TestCase):
         self.assertEqual((code, out.splitlines()[-1]), (0, "Relay uses Claude Code 2.1.340, and no newer release "
                                                            "is out."))
 
+    def test_claude_check_waits_like_a_look_for_a_plan_its_move_can_go_to(self):
+        app = self.updating()
+        app.plans.add("b", "Plan B")  # signed out: the test's chat has no plan to move to
+        code, out = self.run_cli("claude", "check")
+        self.assertEqual((code, out.splitlines()[-1]), (1, "Relay tests each new Claude Code with a move to another "
+                                                           "plan. Sign in to Plan B again, and the next look tests "
+                                                           "2.1.340."))
+        self.assertEqual((self.db.setting("claude_version"), app.updater.check.runs), ("2.1.332", []))
+
     def test_claude_use_goes_back_to_a_kept_version(self):
         app = self.updating()
         app.updater.check_now()  # 2.1.340 passes and is pinned

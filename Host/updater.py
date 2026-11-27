@@ -11,8 +11,8 @@ on only to a release that passed the release test (Host.release_check).
   went back from by hand (use) isn't taken up again on its own, until he goes forward to it by hand. The test runs
   under the current plan, so there's no look while that plan has no room, and one comes once it has. A test Relay
   couldn't run says nothing of the release, nor does a look or download that failed, nor a test held back because
-  another plan is limited and none has room for its move step: each is tried again RETRY_SECONDS later, RETRIES times
-  in a row at most, then with the next look. `python3 -m Host claude check` tries the latest release at once,
+  there's another plan and none has room for the move step: each is tried again RETRY_SECONDS later, RETRIES times in
+  a row at most, then with the next look. `python3 -m Host claude check` tries the latest release at once,
   whatever the last look found (check_now).
 - Rolling out: a pin is what every launch uses from then on. What already runs starts again on it once no turn is
   under way, in the daemon's restart that a changed rc-settings.json shares (HostApp.settle_restarts, roll_out). Only
@@ -73,9 +73,9 @@ def _said(error: BaseException) -> str:
     return str(error).strip() or type(error).__name__
 
 
-def _listed(names: list) -> str:
-    """2.1.330, 2.1.332 and 2.1.340."""
-    return " and ".join(filter(None, (", ".join(names[:-1]), names[-1]))) if names else "none"
+def _listed(names: list, last: str = "and") -> str:
+    """2.1.330, 2.1.332 and 2.1.340, or with `last` "or", Plan B, Plan C or Plan D."""
+    return f" {last} ".join(filter(None, (", ".join(names[:-1]), names[-1]))) if names else "none"
 
 
 class Updater:
@@ -227,8 +227,8 @@ class Updater:
 
     def check_now(self, now: Optional[float] = None) -> dict:
         """Look for the latest release and try it now, as `python3 -m Host claude check` does: whatever the last look
-        found, unless the release is older than the one in use, and with the move step only if another plan has room.
-        HostError when the current plan has no room for the test. Waits for a look or pin under way."""
+        found, unless the release is older than the one in use, or the test has to wait for another plan with room for
+        its move step. HostError when the current plan has no room for the test. Waits for a look or pin under way."""
         why = self._room()
         if why is not None:
             raise HostError(why, 409)
@@ -246,12 +246,27 @@ class Updater:
         label = row.get("label") or f"Plan {plan_id}"
         return f"{label} has no room for Relay's checks right now. Try again once it has."
 
-    def _move_waits(self, plan_id: str) -> bool:
-        """Whether the test's move step has to wait: another plan is limited, so it takes moves again later, and none
-        has room now. Plans signed out or past their sign-in don't hold the test: they take no move until Charles signs
-        them in again."""
-        rooms = [self.plans.no_room(row) for row in self.plans.rows() if row["id"] != plan_id]
-        return "limited" in rooms and None not in rooms
+    def _move_hold(self, plan_id: str, version: str) -> Optional[str]:
+        """Why the test waits, naming each other plan and what Charles can do, or None when it can run. With another
+        plan, the test moves its chat to one that has room (Plans.no_room), so it waits while none has: limited,
+        signed out or past its sign-in. With one plan alone there's no move to test, and the test runs without it."""
+        limited, signed_out = [], []
+        for row in self.plans.rows():
+            if row["id"] == plan_id:
+                continue
+            why = self.plans.no_room(row)
+            if why is None:
+                return None
+            (limited if why == "limited" else signed_out).append(row.get("label") or f"Plan {row['id']}")
+        if not limited and not signed_out:
+            return None
+        lead = "Relay tests each new Claude Code with a move to another plan"
+        names = _listed(signed_out, "or")
+        if not limited:
+            return f"{lead}. Sign in to {names} again, and the next look tests {version}."
+        resets = _listed([f"{name}'s" for name in limited], "or")
+        then = f", or once you sign in to {names} again." if signed_out else "."
+        return f"{lead}, so it tests {version} once {resets} limit resets{then}"
 
     def _look(self, now: float, by_hand: bool) -> dict:
         before = self.status()
@@ -271,11 +286,12 @@ class Updater:
             self._record(now, None, "current", None, None)
         elif not by_hand and held:  # its verdict stands
             self._record(now, latest, held["result"], held.get("step"), held.get("detail"))
-        elif not by_hand and self._move_waits(self.plans.current()):
-            self._record(now, latest, "error", None,
-                         f"No other plan has room for the move step, so Relay tries {latest} again later.")
         else:
-            self._try(now, latest)
+            hold = self._move_hold(self.plans.current(), latest)  # by hand too: nothing pinned that skipped its move
+            if hold:
+                self._record(now, latest, "error", None, hold)
+            else:
+                self._try(now, latest)
         return self._announce(before)
 
     def _try(self, now: float, version: str) -> None:
