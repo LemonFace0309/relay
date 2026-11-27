@@ -1248,6 +1248,35 @@ class DaemonMoveTests(unittest.TestCase):
         self.assertEqual((self.daemon.transfer.unfinished(), self.daemon.plans.current()), ([], "b"))
         self.assertEqual(self.starts(), [str(self.cfg.plan_dir(p)) for p in ("a", "b")])
 
+    def test_a_journal_that_cant_be_finished_never_stops_the_folders_being_looked_after(self):   # final review, Minor 2
+        tid = self.daemon.transfer.begin("b")["id"]  # a move whose finish fails each time it's tried: a fault of Relay's
+        checks = []
+        looked = Servers.check
+
+        def look(servers, *args, **kwargs):
+            checks.append(servers)
+            return looked(servers, *args, **kwargs)
+        with mock.patch.object(Transfer, "finish", side_effect=RuntimeError("a fault in finish")), \
+                mock.patch.object(Servers, "check", look), self.assertLogs("relay.host", "ERROR") as logged:
+            for _ in range(3):
+                self.check()
+            self.assertEqual((self.daemon.servers.states()[0]["state"], self.starts()), (
+                "serving", [str(self.cfg.plan_dir("a"))]))  # its server serves on, under the plan it had
+            restarted = HostApp(self.cfg)
+            restarted.startup()  # nor a host's start
+        self.assertEqual(len([c for c in checks if c is self.daemon.servers]), 3)
+        self.assertIn(restarted.servers, checks)
+        self.assertIn("a fault in finish", "\n".join(logged.output))
+        notices = [e["data"] for e in self.daemon.db.events_after(0, 100000) if e["type"] == "notice"]
+        self.assertEqual(notices, [{"level": "warn", "text": (
+            "Relay couldn't finish moving to Plan B. It tries again every few seconds, and looks after the folders "
+            "meanwhile. Relay Host's log says why.")}])
+        # Once finish works again, the next check finishes the journal, and a journal stuck later is told of afresh.
+        self.check()
+        self.assertIsNotNone(self.daemon.db.get("transfers", tid)["finished"])
+        self.assertIsNone(self.daemon.db.setting(daemon.STUCK))
+        self.served("b")
+
     def test_the_daemon_stands_aside_while_a_move_holds_the_lock(self):
         # A move on another thread, or in another process, before its journal is written.
         holding, done = threading.Event(), threading.Event()

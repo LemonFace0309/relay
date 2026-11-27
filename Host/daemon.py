@@ -53,6 +53,7 @@ DISK_FLOOR = 5 * 1024 ** 3
 RESTART_WAIT = 30 * 60.0  # how long a restart for servers that refuse chats waits for turns under way to end
 RESTART_RETRY = 300.0     # how soon such a restart that failed is tried again
 TAILSCALE_APP = Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale")
+STUCK = "transfer_stuck"  # the setting: the journal Charles was told couldn't be finished, while it's still open
 CANT_CONFIRM = ("Relay can't confirm it from an SSH session, as macOS keeps the login keychain from it there, and "
                 "Relay Host hasn't checked it yet. Run doctor in Terminal on the mini, or look at the panel once Relay "
                 "Host runs.")
@@ -107,16 +108,49 @@ class HostApp:
         """Keep the folders served under the current plan: start the servers once there is one, take over those a move
         from the command line started, and restart one that exits. A move stops and starts the servers itself, so this
         stands aside while one holds the lock, in this process or another. With the lock held, no move runs anywhere:
-        a journal still open was left by a host that died or a command cut short, and it's finished first."""
+        a journal still open was left by a host that died or a command cut short, and it's finished first. One that
+        can't be finished never stops the servers being looked after (_recover)."""
         with exclusive(self.cfg, blocking=False) as held:
             if not held:
                 return
-            self.transfer.recover()
+            self._recover()
             plan = self.plans.current()
             if plan and self.servers.plan_id != plan:
                 self.servers.start_all(plan)
             self.servers.check()
             self.settle_restarts()
+
+    def _recover(self) -> bool:
+        """Finish each journal a host that died or a command cut short left open (Transfer.recover). One that can't be
+        finished is logged, and Charles is told once (_tell_unfinished), and the caller goes on: the next check tries
+        it again. False while one stays open."""
+        try:
+            self.transfer.recover()
+        except Exception:
+            log.exception("transfer: a journal couldn't be finished; the next check tries it again")
+            self._tell_unfinished()
+            return False
+        if self.db.setting(STUCK) is not None:
+            self.db.set_setting(STUCK, None)
+        return True
+
+    def _tell_unfinished(self) -> None:
+        """Tell Charles, on every screen, once for each journal, that Relay couldn't finish it. While it's open, chats
+        don't come back on their own, nor are they pasted into or closed (Sessions), so he hears of it."""
+        try:
+            journal = next(iter(self.transfer.unfinished()), None)
+            if journal is None or self.db.setting(STUCK) == journal["id"]:
+                return
+            label = (self.plans.get(journal["target"]) or {}).get("label") or f"Plan {journal['target']}"
+            what = (f"restarting Claude Code on {label}" if (journal.get("data") or {}).get("relaunch")
+                    else f"moving to {label}")
+            with self.db.transaction():
+                self.db.add_event(None, "notice", {"level": "warn", "text": (
+                    f"Relay couldn't finish {what}. It tries again every few seconds, and looks after the folders "
+                    "meanwhile. Relay Host's log says why.")})
+                self.db.set_setting(STUCK, journal["id"])
+        except Exception:
+            log.exception("couldn't tell Charles that a transfer's journal couldn't be finished")
 
     def settle_restarts(self, now: Optional[float] = None) -> None:
         """Start the folders again (a relaunch, their chats carried) for whatever needs it, once no turn is under way.
@@ -209,9 +243,10 @@ class HostApp:
         once the content differs, so the file changes only while no server runs: written as it is when none does,
         else through a relaunch, which writes it once every server and chat has stopped and starts them all again,
         their chats carried, on a newer Claude Code too if one waits to go out. A journal a dead host left is finished
-        first, and finishing it writes the file."""
+        first, and finishing it writes the file: while one can't be finished, the file waits for it."""
         with exclusive(self.cfg):
-            self.transfer.recover()
+            if not self._recover():
+                return
             if rc_settings_current(self.cfg):
                 return
             if self.plans.current() is not None and self.servers.running():
