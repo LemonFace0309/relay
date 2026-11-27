@@ -34,6 +34,17 @@ class HostDBTests(unittest.TestCase):
         self.assertEqual(self.db.events_after(third), [])
         self.assertEqual([e["seq"] for e in self.db.events_after(0, limit=2)], [first, second])
 
+    def test_a_notice_is_a_host_wide_event_a_warning_unless_it_says_otherwise(self):
+        warned = self.db.notice("Relay couldn't finish moving to Plan B.")
+        waits = self.db.notice("Claude Code stopped mid-turn in gleam.", chat="7f3c9a1e")
+        said = self.db.notice("Moved to Plan B", "info")
+        self.assertEqual([(e["seq"], e["session"], e["type"], e["data"]) for e in self.db.events_after(0)], [
+            (warned, None, "notice", {"level": "warn", "text": "Relay couldn't finish moving to Plan B."}),
+            (waits, None, "notice", {"level": "warn", "text": "Claude Code stopped mid-turn in gleam.",
+                                     "chat": "7f3c9a1e"}),
+            (said, None, "notice", {"level": "info", "text": "Moved to Plan B"})])
+        self.assertEqual([e["seq"] for e in self.db.warnings_since(0)], [warned, waits])
+
     def test_an_older_database_gains_the_new_columns(self):
         path = self.tmp / "old" / "host.db"
         path.parent.mkdir()

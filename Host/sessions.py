@@ -28,7 +28,7 @@ from typing import Iterator, Optional
 import uuid
 
 from Contracts.tmux_session import TmuxError
-from Host import HostError, processes
+from Host import HostError, notices, processes
 from Host.config import HostConfig
 from Host.db import HostDB, LIVE_STATES, MID_TURN, rest_state, set_state
 from Host.folders import Folders, folder_of
@@ -157,20 +157,6 @@ def kept_from_carrying(state: Optional[str], mode: Optional[str], asking: bool =
     return None
 
 
-def chat_name(row: dict) -> str:
-    """How a notice names a session: its folder and title ("gleam: Fix the login screen"), or whichever it has, else
-    its id. Every caller passes at least {"id": …}, a session's row that's gone among them."""
-    folder, title = os.path.basename(row.get("cwd") or ""), row.get("title")
-    return f"{folder}: {title}" if folder and title else title or folder or row["id"]
-
-
-def by_hand(command: str, sid: str) -> str:
-    """A command to run on the mini for a chat, with the short ID the command line takes: "python3 -m Host resume
-    7f3c9a1e" brings it back, as no screen of Relay's has a Resume (Ruling 27), and "attach" shows its window. A
-    notice ends with it, whole, to copy."""
-    return f"python3 -m Host {command} {sid[:8]}"
-
-
 def chat_args(conversation: str, settings: Path, effort: Optional[str] = None, new: bool = False,
               name: Optional[str] = None, model: Optional[str] = None) -> list:
     """claude's arguments for a Remote Control chat as Relay starts one (_launch): the conversation resumed, with Remote
@@ -187,11 +173,6 @@ def chat_args(conversation: str, settings: Path, effort: Optional[str] = None, n
     if effort:
         args += ["--effort", effort]
     return args
-
-
-def _sentence(text: str) -> str:
-    """The text, ending as a sentence does."""
-    return text if text.endswith((".", "!", "?", "…")) else text + "."
 
 
 class Sessions:
@@ -266,7 +247,7 @@ class Sessions:
         """The chat waits for Charles to bring it back by hand: he's told on every screen, and the notice stays noted
         on the chat, so a screen that connects later is told too (notices), until it runs again or he dismisses it."""
         with self.db.transaction():  # a screen's snapshot sees both or neither
-            seq = self.db.add_event(None, "notice", {"level": "warn", "text": text, "chat": sid})
+            seq = self.db.notice(text, chat=sid)
             self.db.upsert("sessions", {"id": sid, "waiting": seq})
 
     def notices(self, now: Optional[float] = None) -> list:
@@ -434,19 +415,14 @@ class Sessions:
                 log.warning("Relay's window for %s wouldn't stop, though another program runs it", sid)
                 if sid not in self._unyielded:
                     self._unyielded.add(sid)
-                    self.db.add_event(None, "notice", {"level": "warn", "text": (
-                        f"{chat_name(row)} was opened in another program on the mini, but Relay's own window for it "
-                        f"won't close, so both have it open. Relay keeps trying. See it with: "
-                        f"{by_hand('attach', sid)}")})
+                    self.db.notice(notices.window_kept(row))
                 return False
             self.tmux.kill_window(sid)
             self.db.upsert("sessions", {"id": sid, "pid": None, "pid_start": None})
             log.info("stopped Relay's window for %s, which another program runs now", sid)
             self._unyielded.discard(sid)
             if running:
-                self.db.add_event(None, "notice", {"level": "warn", "text": (
-                    f"{chat_name(row)} was opened in another program on the mini, so Relay closed its own window for "
-                    "it.")})
+                self.db.notice(notices.window_closed(row))
             return True
 
     def _caught_up(self, rows: list, gone) -> list:
@@ -469,8 +445,7 @@ class Sessions:
         self.settle_sent(row["id"], tell)
         set_state(self.db, row["id"], state, error=error)
         if state == "stopped" and tell:
-            self._wait_for_charles(row["id"], f"Claude Code stopped mid-turn in {chat_name(row)}. Bring it back on the "
-                                              f"mini with: {by_hand('resume', row['id'])}")
+            self._wait_for_charles(row["id"], notices.stopped_mid_turn(row))
 
     def mid_turn(self, row: dict) -> bool:
         """Whether the session is in the middle of a turn: running, waiting on you or failed partway by its hooks, or
@@ -547,35 +522,19 @@ class Sessions:
         answer its prompt: he may have stopped it there, which leaves no mark, and in bypass mode sending it again
         could do what he stopped (Ruling 21). The cause is "move", "restart", or "end" for a program that ended on
         its own."""
-        name = chat_name(row)
-        text = {"move": f"Relay moved {name} before Claude answered its last prompt, so it didn't send it on.",
-                "restart": f"Relay restarted {name} before Claude answered its last prompt, so it didn't send it on.",
-                "end": (f"{name} ended before Claude answered its last prompt, so Relay didn't send it on when it came "
-                        "back.")}[cause]
-        self.db.add_event(None, "notice", {"level": "warn", "text": text + " Send it again if you still want it."})
+        self.db.notice(notices.unanswered(row, cause))
 
     def tell_kept(self, row: dict, cause: str, why: str) -> None:
         """Tell Charles that a cut-off turn didn't carry on, though Claude had begun to answer, as it was waiting for
         him or ran outside bypass (kept_from_carrying, `why`): Relay brought the chat back in bypass, where carrying
         it on would do what he hadn't approved or answered. The cause is "move", "restart", or "end" for a program
         that ended on its own."""
-        name = chat_name(row)
-        if why == "waiting":
-            text = ({"move": f"Relay moved {name}", "restart": f"Relay restarted {name}", "end": f"{name} ended"}[cause]
-                    + " while Claude was waiting for you, so "
-                    + ("Relay didn't carry it on when it came back." if cause == "end" else "it didn't carry on.")
-                    + " Reply to Claude there if you still want it to go on.")
-        else:
-            text = ({"move": f"Relay moved {name} and brought it back", "restart": f"Relay restarted {name} and "
-                     "brought it back", "end": f"{name} ended, and Relay brought it back"}[cause]
-                    + " in bypass mode, so it didn't carry on the turn it was in. Ask Claude to continue if you still "
-                    "want it.")
-        self.db.add_event(None, "notice", {"level": "warn", "text": text})
+        self.db.notice(notices.kept(row, cause, why))
 
     def _bring_back(self, row: dict, now: float) -> bool:
         """Start again, in a window of its own under the current plan, a Remote Control chat whose program ended
         without Charles ending it, if it had a prompt or a reply in the last day. Otherwise it rests, and Charles
-        brings it back by hand (by_hand). True once it has started.
+        brings it back by hand (notices.by_hand). True once it has started.
 
         One cut off mid-turn gets the continue message, as after a move, once Claude had begun to answer: with no
         screen left to read, only an answer in the transcript shows the turn was running, and not stopped by Charles
@@ -614,17 +573,14 @@ class Sessions:
         if holder:  # one notice says why it waits, and of its cut-off turn
             continuing = self.db.rows("prompts", "session = ? AND status IN ('queued', 'sent') AND text = ?",
                                       (sid, CONTINUE))
-            turn = ", and its cut-off turn won't carry on" if continuing else ""
             if holder == UNLISTED:  # the mini's programs couldn't be listed: another may have it open
                 self._rest(row, error="unlisted", tell=False)
-                text = (f"Relay couldn't check whether another program on the mini has {chat_name(row)} open, so it "
-                        f"didn't start it again{turn}. Try again on the mini with: {by_hand('resume', sid)}")
+                text = notices.unchecked(row, continuing)
             else:
                 log.warning("%s is open in another program on the mini (pid %s), so it waits to be brought back by "
                             "hand", sid, holder)
                 self._rest(row, error="held_elsewhere", tell=False)
-                text = (f"{chat_name(row)} is open in another program on the mini, so Relay didn't start it "
-                        f"again{turn}. Once it's closed there, bring it back with: {by_hand('resume', sid)}")
+                text = notices.held(row, continuing)
             self._wait_for_charles(sid, text)
             return False
         unsent = None  # the continue message its program never took, told of once Relay knows how this ends
@@ -635,9 +591,7 @@ class Sessions:
         except (HostError, TmuxError, OSError, subprocess.SubprocessError, sqlite3.Error) as error:
             log.warning("couldn't bring %s back: %s", sid, error)
             self._rest(row, "stopped", error="start_failed", tell=False)
-            turn = ", and its cut-off turn won't carry on" if unsent else ""
-            self._wait_for_charles(sid, f"Relay couldn't start {chat_name(row)} again{turn}. Try again on the mini "
-                                        f"with: {by_hand('resume', sid)}")
+            self._wait_for_charles(sid, notices.start_failed(row, unsent))
             return False
         if unsent:
             self._cut_short(self.db.get("sessions", sid) or row, unsent)
@@ -732,8 +686,7 @@ class Sessions:
         stopped = rest_state(row.get("state")) == "stopped"
         self._rest(row, tell=not stopped)
         if stopped:
-            self._wait_for_charles(row["id"], f"{chat_name(row)} stopped mid-turn because its folder was removed from "
-                                              f"Relay. Bring it back on the mini with: {by_hand('resume', row['id'])}")
+            self._wait_for_charles(row["id"], notices.folder_removed(row))
 
     # Prompts
 
@@ -854,11 +807,7 @@ class Sessions:
         for prompt in held:
             self._mark(prompt, "failed")
         log.warning("%s isn't at Claude's prompt (%s), so its continue message failed", sid, why)
-        state = (f'Claude Code is asking "{why}" in its window' if why != "prompt"
-                 else "its window isn't at Claude's prompt")
-        self.db.add_event(None, "notice", {"level": "warn", "text": (
-            f"Relay didn't carry on the cut-off turn in {chat_name(row)}: {state}. See it with: "
-            f"{by_hand('attach', sid)}")})
+        self.db.notice(notices.not_at_prompt(row, why))
 
     def _remote_on(self, row: dict) -> bool:
         """Whether the chat window's Remote Control has come on since Relay started it, which it then notes (clearing
@@ -908,12 +857,7 @@ class Sessions:
                 self.tmux.kill_window(sid)
                 self.db.upsert("sessions", {"id": sid, "rc_pending": None})
                 set_state(self.db, sid, "stopped", error="remote_control")
-                text = (f"Remote Control didn't start for {chat_name(row)}, so Relay stopped it there"
-                        + (", and its cut-off turn won't carry on." if continuing else "."))
-                if said:
-                    text += f" Claude Code said: {_sentence(said[:200])}"
-                text += f" Try again on the mini with: {by_hand('resume', sid)}"
-                self._wait_for_charles(sid, text)
+                self._wait_for_charles(sid, notices.remote_failed(row, continuing, said))
                 stopped.append(sid)
         return stopped
 
@@ -975,18 +919,7 @@ class Sessions:
         on its own, or as Relay stopped it, which `stopped` says why ("move", "restart" or "stop"), or the message was
         `lost` on its way to Claude Code. No second one is sent, as he may have moved on in that chat (Ruling 18); he
         can ask Claude himself."""
-        cut = self._cut_by(prompt)
-        if lost:
-            ended = "Relay's continue message didn't reach Claude Code"
-        elif stopped is None:
-            ended = "Claude Code ended there" + (" again" if cut == "end" else "") + " before Relay could continue it"
-        else:
-            ended = ("Relay " + {"move": "moved", "restart": "restarted", "stop": "stopped"}[stopped] + " it"
-                     + (" again" if stopped == cut else "") + " before it could continue")
-        text = (f"Claude's reply in {chat_name(row)} was cut off"
-                + {"move": " by the move", "restart": " by the restart", "end": ""}[cut]
-                + f" and didn't carry on: {ended}. Ask Claude to continue if you still want it.")
-        self.db.add_event(None, "notice", {"level": "warn", "text": text})
+        self.db.notice(notices.cut_short(row, self._cut_by(prompt), stopped, lost))
 
     def _cut_by(self, prompt: dict) -> str:
         """What cut off the turn a continue message was for: "move" or "restart" for one a transfer queued (its ID is

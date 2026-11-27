@@ -1,0 +1,136 @@
+"""What Relay tells Charles of a chat, in the words every screen shows. A notice names the chat (chat_name), and one
+that waits for him ends with the command that brings it back on the mini (by_hand). Each is a pure function of the
+chat's row and what happened to it, which Host.sessions stores (HostDB.notice)."""
+from __future__ import annotations
+
+import os
+from typing import Optional
+
+# What Relay did to a chat's program, as a notice says it.
+_DID = {"move": "moved", "restart": "restarted", "stop": "stopped"}
+
+
+def chat_name(row: dict) -> str:
+    """How a notice names a session: its folder and title ("gleam: Fix the login screen"), or whichever it has, else
+    its id. Every caller passes at least {"id": …}, a session's row that's gone among them."""
+    folder, title = os.path.basename(row.get("cwd") or ""), row.get("title")
+    return f"{folder}: {title}" if folder and title else title or folder or row["id"]
+
+
+def by_hand(command: str, sid: str) -> str:
+    """A command to run on the mini for a chat, with the short ID the command line takes: "python3 -m Host resume
+    7f3c9a1e" brings it back, as no screen of Relay's has a Resume (Ruling 27), and "attach" shows its window. A
+    notice ends with it, whole, to copy."""
+    return f"python3 -m Host {command} {sid[:8]}"
+
+
+def _sentence(text: str) -> str:
+    """The text, ending as a sentence does."""
+    return text if text.endswith((".", "!", "?", "…")) else text + "."
+
+
+def cut_turn(continuing: object) -> str:
+    """What a notice adds when a continue message waited for the chat (`continuing`): its cut-off turn won't carry
+    on."""
+    return ", and its cut-off turn won't carry on" if continuing else ""
+
+
+def _lead(name: str, cause: str) -> str:
+    """How a notice opens on what cut the chat's turn off: "Relay moved …" for a "move", "Relay restarted …" for a
+    "restart", and "… ended" for a program that ended on its own ("end")."""
+    return f"{name} ended" if cause == "end" else f"Relay {_DID[cause]} {name}"
+
+
+def unanswered(row: dict, cause: str) -> str:
+    """A turn under way when its program stopped didn't carry on, as Claude hadn't begun to answer its prompt
+    (Sessions.tell_unanswered)."""
+    so = "Relay didn't send it on when it came back." if cause == "end" else "it didn't send it on."
+    return (f"{_lead(chat_name(row), cause)} before Claude answered its last prompt, so {so} Send it again if you "
+            "still want it.")
+
+
+def kept(row: dict, cause: str, why: str) -> str:
+    """A cut-off turn didn't carry on, though Claude had begun to answer, as it was waiting for Charles ("waiting") or
+    ran outside bypass ("outside"), the mode Relay brought the chat back in (Sessions.tell_kept)."""
+    lead = _lead(chat_name(row), cause)
+    if why == "waiting":
+        so = "Relay didn't carry it on when it came back." if cause == "end" else "it didn't carry on."
+        return f"{lead} while Claude was waiting for you, so {so} Reply to Claude there if you still want it to go on."
+    back = ", and Relay brought it back" if cause == "end" else " and brought it back"
+    return (f"{lead}{back} in bypass mode, so it didn't carry on the turn it was in. Ask Claude to continue if you "
+            "still want it.")
+
+
+def cut_short(row: dict, cut: str, stopped: Optional[str] = None, lost: bool = False) -> str:
+    """A cut-off turn didn't carry on (Sessions._cut_short): the program its continue message waited for ended first,
+    on its own, or as Relay stopped it (`stopped`: "move", "restart" or "stop"), or the message was `lost` on its way
+    to Claude Code. `cut` is what cut the turn off: "move", "restart", or "end" for a program that ended on its own."""
+    if lost:
+        ended = "Relay's continue message didn't reach Claude Code"
+    elif stopped is None:
+        ended = "Claude Code ended there" + (" again" if cut == "end" else "") + " before Relay could continue it"
+    else:
+        ended = f"Relay {_DID[stopped]} it" + (" again" if stopped == cut else "") + " before it could continue"
+    by = "" if cut == "end" else f" by the {cut}"
+    return (f"Claude's reply in {chat_name(row)} was cut off{by} and didn't carry on: {ended}. Ask Claude to continue "
+            "if you still want it.")
+
+
+def stopped_mid_turn(row: dict) -> str:
+    """A chat whose program ended mid-turn without Charles ending it, which waits for him (Sessions._rest)."""
+    return (f"Claude Code stopped mid-turn in {chat_name(row)}. Bring it back on the mini with: "
+            f"{by_hand('resume', row['id'])}")
+
+
+def folder_removed(row: dict) -> str:
+    """A server's chat that stopped mid-turn as its folder was removed from Relay (Sessions._rest_ended)."""
+    return (f"{chat_name(row)} stopped mid-turn because its folder was removed from Relay. Bring it back on the mini "
+            f"with: {by_hand('resume', row['id'])}")
+
+
+def window_kept(row: dict) -> str:
+    """Relay's own window for a chat another program took up won't close (Sessions.yield_window)."""
+    return (f"{chat_name(row)} was opened in another program on the mini, but Relay's own window for it won't close, "
+            f"so both have it open. Relay keeps trying. See it with: {by_hand('attach', row['id'])}")
+
+
+def window_closed(row: dict) -> str:
+    """Relay closed its own window for a chat another program took up (Sessions.yield_window)."""
+    return f"{chat_name(row)} was opened in another program on the mini, so Relay closed its own window for it."
+
+
+def unchecked(row: dict, continuing: object) -> str:
+    """A chat that didn't come back, as Relay couldn't list the mini's programs to see who has it open
+    (Sessions._bring_back)."""
+    return (f"Relay couldn't check whether another program on the mini has {chat_name(row)} open, so it didn't start "
+            f"it again{cut_turn(continuing)}. Try again on the mini with: {by_hand('resume', row['id'])}")
+
+
+def held(row: dict, continuing: object) -> str:
+    """A chat that didn't come back, as another program on the mini has it open (Sessions._bring_back)."""
+    return (f"{chat_name(row)} is open in another program on the mini, so Relay didn't start it again"
+            f"{cut_turn(continuing)}. Once it's closed there, bring it back with: {by_hand('resume', row['id'])}")
+
+
+def start_failed(row: dict, continuing: object) -> str:
+    """A chat Relay couldn't start again (Sessions._bring_back)."""
+    return (f"Relay couldn't start {chat_name(row)} again{cut_turn(continuing)}. Try again on the mini with: "
+            f"{by_hand('resume', row['id'])}")
+
+
+def not_at_prompt(row: dict, why: str) -> str:
+    """A chat window that wasn't at Claude's prompt in time for its continue message (Sessions._hold): the question
+    Claude Code asks there, by its title, or "prompt" for anything else."""
+    state = (f'Claude Code is asking "{why}" in its window' if why != "prompt"
+             else "its window isn't at Claude's prompt")
+    return (f"Relay didn't carry on the cut-off turn in {chat_name(row)}: {state}. See it with: "
+            f"{by_hand('attach', row['id'])}")
+
+
+def remote_failed(row: dict, continuing: object, said: str) -> str:
+    """A chat window whose Remote Control didn't come on, which Relay stopped (Sessions.watch_remote), with what Claude
+    Code `said` of it, if anything."""
+    text = f"Remote Control didn't start for {chat_name(row)}, so Relay stopped it there{cut_turn(continuing)}."
+    if said:
+        text += f" Claude Code said: {_sentence(said[:200])}"
+    return text + f" Try again on the mini with: {by_hand('resume', row['id'])}"

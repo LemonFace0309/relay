@@ -708,5 +708,16 @@ class ServersTests(unittest.TestCase):
         host_fakes.wait_until(lambda: (again.check(), again.states()[0]["state"] == "blocked")[1])
         self.assertEqual(again.ended(grace=0.0, unserved=600.0, now=now + 601), {str(self.path): None})
 
+
+class BlockedWordsTests(unittest.TestCase):
+    def test_a_folder_another_server_serves_says_whose_when_relay_can_tell(self):
+        self.assertEqual(servers._served_elsewhere("pathlete", True), (
+            "Another claude remote-control on the mini serves pathlete. Stop it, and Relay serves it again within 5 "
+            "minutes."))
+        self.assertEqual(servers._served_elsewhere("pathlete", False), (
+            "Another claude remote-control on the mini serves pathlete, and Relay couldn't tell whose. Relay will try "
+            "again."))
+
+
 if __name__ == "__main__":
     unittest.main()

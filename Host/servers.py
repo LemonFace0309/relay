@@ -93,6 +93,15 @@ def _end(family: Optional[dict]) -> bool:
     return _alive(family) == {}
 
 
+def _served_elsewhere(name: str, known: bool) -> str:
+    """Why a folder is blocked while another `claude remote-control` on the mini serves it: someone else's, or, when
+    not `known`, one Relay couldn't tell whose (Servers._wait_for_holder)."""
+    served = f"Another claude remote-control on the mini serves {name}"
+    if not known:
+        return f"{served}, and Relay couldn't tell whose. Relay will try again."
+    return f"{served}. Stop it, and Relay serves it again within {BLOCKED_RETRY / 60:g} minutes."
+
+
 def server_args(spawn: str, settings: Path, prefix: str) -> list:
     """claude's arguments for a Remote Control server: chats spawned as `spawn`, in bypass with the settings file,
     named after the prefix, and no empty chat made at its start."""
@@ -604,13 +613,8 @@ class Servers:
                 record["waiting"] = (pid, None)
             self._set(folder, record, "starting", "", f"Waiting for the old server for {folder['name']} to stop.",
                       now, changed)
-        elif pid is None:
-            self._set(folder, record, "blocked", "", f"Another claude remote-control on the mini serves "
-                      f"{folder['name']}, and Relay couldn't tell whose. Relay will try again.", now, changed)
         else:
-            self._set(folder, record, "blocked", "", f"Another claude remote-control on the mini serves "
-                      f"{folder['name']}. Stop it, and Relay serves it again within {BLOCKED_RETRY / 60:g} minutes.",
-                      now, changed)
+            self._set(folder, record, "blocked", "", _served_elsewhere(folder["name"], pid is not None), now, changed)
         return True
 
     def _holder(self, folder: dict) -> Optional[tuple]:

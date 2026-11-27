@@ -44,10 +44,11 @@ from Host import HostError
 from Host.config import HostConfig
 from Host.db import HostDB, LIVE_STATES, rest_state, set_state
 from Host.ingest import exhausted, number
+from Host.notices import chat_name
 from Host.overlay import write_rc_settings
 from Host.plans import Plans
 from Host.servers import Servers
-from Host.sessions import Sessions, carry_on, chat_name, continue_id, exclusive, kept_from_carrying
+from Host.sessions import Sessions, carry_on, continue_id, exclusive, kept_from_carrying
 from Host.transcripts import (api_error, entered_plan_mode, reply_began, turn_finished, turn_stopped,
                               waits_for_charles)
 
@@ -359,7 +360,7 @@ class Transfer:
             with self.db.transaction():
                 if not data.get("announced"):
                     text = self._notice(source, target, entries, relaunch, data.get("reason"), data.get("version"))
-                    self.db.add_event(None, "notice", {"text": text, "level": "warn" if failed else "info"})
+                    self.db.notice(text, "warn" if failed else "info")
                     data["announced"] = True
                 if failed and not relaunch:  # a move was cut short by the plan it went to
                     self.plans.cool(target)

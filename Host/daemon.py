@@ -147,9 +147,8 @@ class HostApp:
             what = (f"restarting Claude Code on {label}" if (journal.get("data") or {}).get("relaunch")
                     else f"moving to {label}")
             with self.db.transaction():
-                self.db.add_event(None, "notice", {"level": "warn", "text": (
-                    f"Relay couldn't finish {what}. It tries again every few seconds, and looks after the folders "
-                    "meanwhile. Relay Host's log says why.")})
+                self.db.notice(f"Relay couldn't finish {what}. It tries again every few seconds, and looks after the "
+                               "folders meanwhile. Relay Host's log says why.")
                 self.db.set_setting(STUCK, journal["id"])
         except Exception:
             log.exception("couldn't tell Charles that a transfer's journal couldn't be finished")

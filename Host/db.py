@@ -145,6 +145,14 @@ class HostDB:
                                   (time.time() if t is None else float(t), session, type, _dump(data)))
             return int(cursor.lastrowid)
 
+    def notice(self, text: str, level: str = "warn", chat: Optional[str] = None) -> int:
+        """Store a host-wide notice, which every screen shows: a warning stays until Charles dismisses it
+        (dismiss_warning). `chat` names the chat one waits for him on (Sessions._wait_for_charles). Its seq."""
+        data = {"level": level, "text": text}
+        if chat is not None:
+            data["chat"] = chat
+        return self.add_event(None, "notice", data)
+
     @staticmethod
     def _event(row: sqlite3.Row) -> dict:
         return {"seq": row["seq"], "t": row["t"], "session": row["session"], "type": row["type"],
