@@ -33,11 +33,12 @@ from Host.ingest import Ingest, number
 from Host.overlay import rc_settings_current, write_rc_settings
 from Host.plans import Plans, ago, checked_by_host, expires_at, mask_email, over_ssh, sign_in_again, signed_in
 from Host.release_check import ReleaseCheck
+from Host.releases import version_of
 from Host.servers import Servers
 from Host.sessions import REVIVE_GRACE, REVIVE_UNSERVED, Sessions, exclusive
 from Host.tmux import HostTmux
 from Host.transfer import Transfer
-from Host.updater import Updater, version_of
+from Host.updater import Updater
 from Host.usage_probe import UsageProbe
 
 log = logging.getLogger("relay.host")

@@ -31,18 +31,16 @@ import logging
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import time
 from typing import Optional
 
-from Contracts.claude import base_env
 from Host import HostError, processes, releases
 from Host.config import HostConfig
 from Host.db import HostDB
 from Host.ingest import number
 from Host.plans import Plans
 from Host.release_check import CheckResult, ReleaseCheck, couldnt
-from Host.releases import fetch_bytes
+from Host.releases import fetch_bytes, version_of
 
 log = logging.getLogger("relay.host")
 
@@ -57,20 +55,6 @@ ROLLOUT, LOOK, HELD = "claude_rollout", "claude_check", "claude_held"
 WENT_BACK = "You went back from it by hand, so Relay waits for a newer release."
 UNREADABLE = "Claude's release server's answer was cut short or unreadable."
 DISK = "The mini's disk wouldn't take it."
-
-
-def version_of(binary: Optional[str]) -> Optional[str]:
-    """The version a Claude Code binary reports, run as Relay runs it (env -i, with Contracts.claude's environment),
-    or None when it doesn't run or says something else."""
-    if not binary:
-        return None
-    try:
-        env = [f"{k}={v}" for k, v in base_env().items()]
-        words = subprocess.run(["/usr/bin/env", "-i", *env, binary, "--version"], capture_output=True, text=True,
-                               timeout=20).stdout.split()
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return words[0] if words and releases.is_version(words[0]) else None
 
 
 def _plain(error: BaseException, sentence: str) -> str:

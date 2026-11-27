@@ -6,9 +6,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from Contracts.claude import base_env  # noqa: E402
 from Host import HostError  # noqa: E402
 from Host import releases  # noqa: E402
 
@@ -105,8 +107,19 @@ class ReleasesTests(unittest.TestCase):
         with self.assertRaises(HostError) as caught:
             releases.download("2.1.332", self.root, fake_fetch(), run)
         self.assertIn("2.1.332", str(caught.exception))
-        self.assertEqual(calls, [[str(self.root / "2.1.332" / "claude"), "--version"]])
+        ((env, clear, *kept, binary, flag),) = calls  # run as every launch runs claude: env -i, Relay's few variables
+        self.assertEqual((env, clear, binary, flag), ("/usr/bin/env", "-i", str(self.root / "2.1.332" / "claude"),
+                                                      "--version"))
+        self.assertEqual(kept, [f"{k}={v}" for k, v in base_env().items()])
         self.assertFalse((self.root / "2.1.332").exists())
+
+    def test_download_runs_the_new_binary_without_the_hosts_environment(self):   # final review, Minor 7
+        # As version_of runs a pinned one: what the daemon's own environment holds never reaches a release on trial.
+        payload = b'#!/bin/sh\nif [ -n "$RELAY_LEAKED" ]; then exit 1; fi\necho "2.1.332 (Claude Code)"\n'
+        with mock.patch.dict(os.environ, RELAY_LEAKED="a token the daemon holds"):
+            path = releases.download("2.1.332", self.root, fake_fetch(payload=payload))
+        self.assertEqual(path.read_bytes(), payload)
+        self.assertEqual(releases.version_of(str(path)), "2.1.332")
 
     def test_kept_lists_the_version_folders_oldest_first(self):
         self.assertEqual(releases.kept(self.root), [])  # none yet
