@@ -9,7 +9,7 @@ sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
 from Host import HostError  # noqa: E402
 from Host.db import HostDB  # noqa: E402
-from Host.folders import Folders, window_name  # noqa: E402
+from Host.folders import Folders, login_window, usage_window, window_name  # noqa: E402
 
 
 class FoldersTests(unittest.TestCase):
@@ -64,6 +64,10 @@ class FoldersTests(unittest.TestCase):
         # Two folders of one name at two paths never share a window, as one at a path reused would its old server.
         self.assertNotEqual(window_name("app", "/Users/charles/Developer/app"),
                             window_name("app", "/Users/charles/Work/app"))
+
+    def test_each_plans_sign_in_and_usage_windows_are_named_after_it(self):
+        self.assertEqual((login_window("a"), usage_window("a")), ("login-a", "usage-a"))
+        self.assertEqual((login_window("plan27"), usage_window("plan27")), ("login-plan27", "usage-plan27"))
 
     def test_an_older_database_gains_the_remote_column(self):
         columns = {row[1] for row in self.db.conn().execute("PRAGMA table_info(sessions)")}

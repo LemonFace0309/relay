@@ -16,7 +16,7 @@ import subprocess
 from typing import Optional
 import urllib.request
 
-from Contracts.claude import base_env
+from Contracts.claude import base_env, clean_env_command
 from Host import HostError
 
 BASE = "https://downloads.claude.ai/claude-code-releases"
@@ -52,8 +52,7 @@ def version_of(binary: Optional[str], run=subprocess.run) -> Optional[str]:
     if not binary:
         return None
     try:
-        env = [f"{k}={v}" for k, v in base_env().items()]
-        words = run(["/usr/bin/env", "-i", *env, binary, "--version"], capture_output=True, text=True,
+        words = run(clean_env_command(base_env(), binary, ["--version"]), capture_output=True, text=True,
                     timeout=20).stdout.split()
     except (OSError, subprocess.SubprocessError):
         return None

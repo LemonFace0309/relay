@@ -54,6 +54,11 @@ class HostTmux(Tmux):
     def window(self, name: str) -> Optional[str]:
         return self.windows().get(name)
 
+    def server_pid(self) -> Optional[int]:
+        """The pid of Relay's tmux server, or None when none runs or its answer can't be read."""
+        pid = self._run("display-message", "-p", "#{pid}", check=False).stdout.strip()
+        return int(pid) if pid.isdigit() else None
+
     def _target(self, name: str) -> str:
         return self.window(name) or NO_WINDOW
 
@@ -107,6 +112,10 @@ class HostTmux(Tmux):
 
     def send_keys(self, name: str, *keys: str) -> None:
         self._run("send-keys", "-t", self._target(name), *keys)
+
+    def answer_yes(self, name: str) -> None:
+        """Answer y to the question in the window: "Enable Remote Control? (y/n)" (Host.screen.ENABLE_ASK)."""
+        self.send_keys(name, "y", "Enter")
 
     def kill_window(self, name: str) -> None:
         window_id = self.window(name)

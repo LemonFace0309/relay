@@ -489,6 +489,21 @@ private func folderJSON(_ name: String, state: String = "serving", url: String? 
     #expect(store.problem?.contains("A folder named app is already served.") == true)
 }
 
+@Test @MainActor func anActionWhoseTokenIsRefusedSaysSoAndDisconnects() async {
+    let (store, transport) = offlineStore()
+    var loaded = state()
+    loaded.folders = [ServedFolder(name: "relay", path: "/Users/charles/Developer/relay", spawn: "same-dir", state: "serving",
+                                   url: nil, detail: nil)]
+    store.load(loaded)
+    await transport.on("DELETE /v1/folders/relay") { _, _ in (401, #"{"error": "unauthorized"}"#) }
+
+    await store.removeFolder(name: "relay")
+
+    #expect(store.connection == .unauthorized)
+    #expect(store.folders.map(\.name) == ["relay"])
+    #expect(store.problem?.hasPrefix("Couldn't remove relay. ") == true)
+}
+
 @Test @MainActor func removeFolderTakesItOffAtOnceAndBringsItBackWhenRefused() async {
     let (store, transport) = offlineStore()
     var loaded = state()

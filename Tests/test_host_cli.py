@@ -56,6 +56,13 @@ class CLITests(unittest.TestCase):
         self.assertEqual(lines[2].split(), ["7f3c9a1e-0000-4000-8000-000000000002", "parked", "b", "relay", "-"])
         self.assertEqual(len(lines), 3)
 
+    def test_a_command_that_starts_programs_has_relays_tmux_server_up_first(self):
+        app = mock.Mock()
+        with mock.patch.object(cli, "_app", return_value=app) as made:
+            self.assertIs(cli._starting(self.cfg), app)
+        made.assert_called_once_with(self.cfg)
+        app.tmux.ensure_server.assert_called_once_with()
+
     def test_pair_prints_a_token_and_stores_its_hash(self):
         code, out = self.run_cli("pair", "macbook")
         self.assertEqual(code, 0)

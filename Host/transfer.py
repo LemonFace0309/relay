@@ -44,11 +44,12 @@ from Host import HostError
 from Host.config import HostConfig
 from Host.db import HostDB, LIVE_STATES, rest_state, set_state
 from Host.ingest import exhausted, number
+from Host.locks import exclusive
 from Host.notices import chat_name
 from Host.overlay import write_rc_settings
-from Host.plans import Plans
+from Host.plans import Plans, plural
 from Host.servers import Servers
-from Host.sessions import Sessions, carry_on, continue_id, exclusive, kept_from_carrying
+from Host.sessions import Sessions, carry_on, continue_id, kept_from_carrying
 from Host.transcripts import (api_error, entered_plan_mode, reply_began, turn_finished, turn_stopped,
                               waits_for_charles)
 
@@ -411,6 +412,6 @@ class Transfer:
         if failed:  # named, as no screen lists the chats: "gleam: Fix the login screen and 1 other couldn't move: …"
             first = chat_name(self.db.get("sessions", failed[0]["id"]) or {"id": failed[0]["id"]})
             others = len(failed) - 1
-            also = f" and {others} other{'s' if others > 1 else ''}" if others else ""
+            also = f" and {plural(others, 'other')}" if others else ""
             text += f" · {first}{also} couldn't {verb}: {failed[0]['failed']}"
         return text

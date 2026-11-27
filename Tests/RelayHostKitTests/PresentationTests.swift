@@ -36,6 +36,15 @@ private let now = Date(timeIntervalSince1970: 1_764_020_000)
     #expect(!PlanUsage(fiveHour: window, sevenDay: nil, observedAt: now.timeIntervalSince1970 - 60).isStale(at: now))
 }
 
+@Test func howLongAgoReadsInItsLargestWholeUnit() {
+    #expect(shortAgo(60) == "1m ago")
+    #expect(shortAgo(59 * 60 + 59) == "59m ago")
+    #expect(shortAgo(3600) == "1h ago")
+    #expect(shortAgo(23 * 3600 + 3599) == "23h ago")
+    #expect(shortAgo(86_400) == "1d ago")
+    #expect(shortAgo(9 * 86_400 + 1) == "9d ago")
+}
+
 @Test func aReadingFromTheLastUsageProbeIsCurrent() {
     // The host asks every plan for /usage every 30 minutes, so a reading that old is the latest there is.
     let window = UsageWindow(usedPercentage: 10, resetsAt: now.timeIntervalSince1970 + 7200)

@@ -9,6 +9,7 @@ ever. A record that can't be handled is logged and skipped, so one bad line neve
 """
 from __future__ import annotations
 
+from datetime import datetime
 import fcntl
 import json
 import logging
@@ -37,6 +38,17 @@ CONTINUE = ("Continue from where the previous turn stopped. Read the saved conve
 
 def number(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def parse_iso(value) -> Optional[float]:
+    """An ISO time as Unix seconds, with the Z Claude Code ends one with for UTC (2026-12-18T19:35:26.664Z). None for
+    anything else."""
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
 
 
 def strip_wrapper(text: str) -> str:

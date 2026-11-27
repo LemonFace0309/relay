@@ -179,9 +179,7 @@ extension ClaudeStatus {
         guard let checkedAt else { return "Not checked yet" }
         let seconds = date.timeIntervalSince1970 - checkedAt
         if seconds < 60 { return "Checked just now" }
-        if seconds < 3600 { return "Checked \(Int(seconds / 60))m ago" }
-        if seconds < 86_400 { return "Checked \(Int(seconds / 3600))h ago" }
-        return "Checked \(Int(seconds / 86_400))d ago"
+        return "Checked " + shortAgo(seconds)
     }
 
     /// A release that didn't pass, one Charles went back from, or a check that couldn't run. Nil while Relay is up to

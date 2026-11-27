@@ -12,7 +12,6 @@ record, reads a sign-in itself only outside SSH, and records nothing.
 """
 from __future__ import annotations
 
-from datetime import datetime
 import itertools
 import json
 import logging
@@ -25,11 +24,12 @@ import threading
 import time
 from typing import Optional
 
-from Contracts.claude import plan_env
+from Contracts.claude import clean_env_command, plan_env
 from Host import HostError
 from Host.config import HostConfig
 from Host.db import HostDB
-from Host.ingest import is_limited, number
+from Host.folders import login_window
+from Host.ingest import is_limited, number, parse_iso
 from Host.tmux import HostTmux
 from config_file import read_object, user_config_lock  # Engine/
 from storage import RelayError, Store, atomic_json, identifier  # Engine/
@@ -59,12 +59,7 @@ def expires_at(value) -> Optional[float]:
     """loginExpiresAt as Unix seconds. Claude Code 2.1.330 reports an ISO time such as 2026-12-18T19:35:26.664Z."""
     if number(value):
         return float(value) / 1000 if value > 1e11 else float(value)
-    if isinstance(value, str) and value:
-        try:
-            return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
-        except ValueError:
-            return None
-    return None
+    return parse_iso(value)
 
 
 def over_ssh() -> bool:
@@ -72,13 +67,22 @@ def over_ssh() -> bool:
     return bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"))
 
 
+def plural(count: float, word: str) -> str:
+    """A whole count and the word, plural unless it's one: 1 minute, 4 minutes."""
+    return f"{count:.0f} {word}{'' if count == 1 else 's'}"
+
+
+def in_about(seconds: float) -> str:
+    """How soon it is, in whole minutes rounded up: in about 1 minute, in about 4 minutes."""
+    return f"in about {plural(-(-seconds // 60), 'minute')}"
+
+
 def ago(at: float, now: Optional[float] = None) -> str:
     """How long ago it was: just now, 1 minute ago, 4 minutes ago, 2 hours ago, 3 days ago."""
     elapsed = max(0.0, (time.time() if now is None else now) - at)
     for unit, seconds in (("day", 86400), ("hour", 3600), ("minute", 60)):
         if elapsed >= seconds:
-            count = int(elapsed // seconds)
-            return f"{count} {unit}{'' if count == 1 else 's'} ago"
+            return f"{plural(int(elapsed // seconds), unit)} ago"
     return "just now"
 
 
@@ -111,7 +115,7 @@ def claude_command(cfg: HostConfig, plan_dir: Path, args: list, extra_env: Optio
         raise HostError(str(error), 500) from error
     env = plan_env(Path(plan_dir))
     env.update(extra_env or {})
-    return ["/usr/bin/env", "-i", *[f"{k}={v}" for k, v in env.items()], binary, *args]
+    return clean_env_command(env, binary, args)
 
 
 def pick_url(text: str) -> Optional[str]:
@@ -355,7 +359,7 @@ class Plans:
     def signin_start(self, plan_id: str, timeout: float = SIGNIN_SECONDS) -> str:
         """Run `claude auth login --claudeai` for the plan in tmux window login-<plan>, and return its link."""
         row = self.require(plan_id)
-        window = f"login-{plan_id}"
+        window = login_window(plan_id)
         self.tmux.ensure_server()
         if self.tmux.window(window) is not None:
             self.tmux.stop(window)
@@ -379,7 +383,7 @@ class Plans:
     def signin_code(self, plan_id: str, code: str, timeout: float = CODE_SECONDS) -> dict:
         """Paste the code from the browser into the plan's login window, and report how the sign-in went."""
         self.require(plan_id)
-        window = f"login-{plan_id}"
+        window = login_window(plan_id)
         code = (code or "").strip()
         if not code or len(code) > 1000 or any(ord(c) < 32 for c in code):
             raise HostError("That code doesn't look right. Copy it from the browser and paste it again.", 400)
@@ -406,7 +410,7 @@ class Plans:
         elif confirmed:
             row = dict(row, auth=self.read_signin(row))
         plan = self.plan_object(row)
-        window = f"login-{plan_id}"
+        window = login_window(plan_id)
         screen = None
         if self.tmux.window(window) is not None:
             try:

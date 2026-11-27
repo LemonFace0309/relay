@@ -41,8 +41,6 @@ nor the exclusive lock: it runs on a thread of its own while the daemon goes on.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
-import fcntl
 import glob
 import json
 import logging
@@ -60,10 +58,11 @@ from Contracts.tmux_session import TmuxError
 from Host import HostError, processes
 from Host.config import HostConfig
 from Host.ingest import normalize, number, strip_wrapper, usage_from
+from Host.locks import file_lock
 from Host.overlay import rc_settings, write_hook
 from Host.plans import Plans, claude_command
 from Host.screen import BYPASS_FOOTER, ENABLE_ASK, asking, prompt_up, turn_under_way
-from Host.servers import DEAD, ENABLE_PROMPT, STOP_GRACE, family_of, server_args, serving, wait_out
+from Host.servers import DEAD, STOP_GRACE, family_of, server_args, serving, wait_out
 from Host.sessions import REMOTE_PERMISSION, chat_args
 from Host.tmux import HostTmux
 from Host.transcripts import FINISHED, REMOTE_ACTIVE, remote_said, reply_blocks, turn_ends, turn_stopped
@@ -222,20 +221,10 @@ class ReleaseCheck:
         return next((row for row in self.plans.rows()
                      if row["id"] != plan_id and self.plans.no_room(row) is None), None)
 
-    @contextmanager
     def _alone(self, blocking: bool = True):
         """One check at a time, across threads and processes: a lock on a file of the check's own. Without blocking,
         it yields False while a check holds it."""
-        fd = os.open(str(self.folder / "lock"), os.O_RDWR | os.O_CREAT, 0o600)
-        try:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
-            except BlockingIOError:
-                yield False
-                return
-            yield True
-        finally:
-            os.close(fd)  # closing drops the lock
+        return file_lock(self.folder / "lock", blocking)
 
     def _step(self, step: str, run: _Run) -> Optional[str]:
         """What didn't happen in the step, or None when it passed. Its windows close either way: one that won't means
@@ -260,9 +249,9 @@ class ReleaseCheck:
                 return None
             if self.tmux.pane_dead(SERVER):
                 return "The server stopped before it served." + self._said(SERVER)
-            if ENABLE_PROMPT in screen and not answered:  # as Relay's servers answer it, the first time for a plan
+            if ENABLE_ASK in screen and not answered:  # as Relay's servers answer it, the first time for a plan
                 answered = True
-                self.tmux.send_keys(SERVER, "y", "Enter")
+                self.tmux.answer_yes(SERVER)
             if time.monotonic() >= deadline:
                 return f"The server didn't connect within {self._limit()}."
             time.sleep(POLL)
@@ -429,7 +418,7 @@ class ReleaseCheck:
                 return True
             if enable and not answered and asking(screen) == ENABLE_ASK:
                 answered = True
-                self.tmux.send_keys(window, "y", "Enter")
+                self.tmux.answer_yes(window)
             return self.tmux.pane_dead(window)
         self._until(up, deadline)
         if prompt_up(self.tmux.capture(window, lines=0), footer):

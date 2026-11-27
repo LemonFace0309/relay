@@ -46,6 +46,14 @@ def _app(cfg: HostConfig):
     return HostApp(cfg, command=True)
 
 
+def _starting(cfg: HostConfig):
+    """The app for a command that starts programs, once Relay's tmux server is up: over SSH, only once Relay Host has
+    started it (Host.tmux.NOT_RUNNING), before anything else is done."""
+    app = _app(cfg)
+    app.tmux.ensure_server()
+    return app
+
+
 def _shown(screen: Optional[str], code: str) -> list:
     """The lines of a login window's screen a sign-in command prints: what its program wrote, never tmux's note that it
     ended, nor a line holding the pasted code."""
@@ -79,7 +87,8 @@ def serve(cfg, args, out, stdin) -> int:
 
 
 def plans(cfg, args, out, stdin) -> int:
-    app = _app(cfg)
+    login = len(args) == 2 and args[0] == "login"
+    app = _starting(cfg) if login else _app(cfg)
     if not args:
         rows = app.plans.list(refresh=False)  # as Relay Host recorded them
         if not rows:
@@ -96,9 +105,8 @@ def plans(cfg, args, out, stdin) -> int:
         path = app.plans.add(args[1], " ".join(args[2:]) or args[1])
         out.write(f"Added plan {args[1]} at {path}\nSign it in with: python3 -m Host plans login {args[1]}\n")
         return 0
-    if args[0] == "login" and len(args) == 2:
+    if login:
         plan_id = args[1]
-        app.tmux.ensure_server()  # over SSH, only once Relay Host has started it
         url = app.plans.signin_start(plan_id)
         out.write(f"Open this link on any device and sign in to the Claude account for plan {plan_id}:\n\n"
                   f"  {url}\n\n"
@@ -166,7 +174,7 @@ def resume(cfg, args, out, stdin) -> int:
         out.write("usage: python3 -m Host resume <id>\n")
         return 2
     app = _app(cfg)
-    row = _session(app, args[0])
+    row = _session(app, args[0])  # an unknown ID is said before Relay's tmux server is started for it
     app.tmux.ensure_server()  # over SSH, only once Relay Host has started it
     app.sessions.resume(row["id"])
     out.write(f"Started {row['id']} again on plan {app.db.get('sessions', row['id'])['plan']}.\n")
@@ -177,8 +185,7 @@ def transfer(cfg, args, out, stdin) -> int:
     if len(args) != 1:
         out.write("usage: python3 -m Host transfer <plan>\n")
         return 2
-    app = _app(cfg)
-    app.tmux.ensure_server()  # over SSH, only once Relay Host has started it, before anything stops
+    app = _starting(cfg)  # before anything stops
     before = app.db.last_seq()
     result = app.transfer.run(args[0])
     for event in app.db.events_after(before, 100000):  # every host-wide notice since the move began, in order
@@ -190,8 +197,7 @@ def transfer(cfg, args, out, stdin) -> int:
 
 def claude(cfg, args, out, stdin) -> int:
     if args == ["check"]:
-        app = _app(cfg)
-        app.tmux.ensure_server()  # over SSH, only once Relay Host has started it
+        app = _starting(cfg)
         out.write("Checking Claude Code's latest release. This can take a few minutes.\n")
         out.flush()
         before = app.updater.status()["version"]

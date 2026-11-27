@@ -24,7 +24,7 @@ from Host.plans import Plans  # noqa: E402
 from Host.sessions import (CONTINUE, DIALOG_HOLD, FIRST_THINK, HELD, RC_WAIT, REVIVE_AGAIN_SECONDS,  # noqa: E402
                            UNCHECKED, UNLISTED, WAITING_SECONDS, Sessions, continue_id, turn_stopped)
 from Host.tmux import HostTmux  # noqa: E402
-from Host.transcripts import (api_error, asked_since, entered_plan_mode, reply_began,  # noqa: E402
+from Host.transcripts import (_records, api_error, asked_since, entered_plan_mode, reply_began,  # noqa: E402
                               transcript_has, turn_finished, waits_for_charles)
 
 # What a session's environment may hold: Contracts.claude's short list and the four Relay sets. The rest are added
@@ -56,6 +56,22 @@ class TranscriptTests(unittest.TestCase):
     @staticmethod
     def user(content, **extra):
         return dict({"type": "user", "message": {"role": "user", "content": content}}, **extra)
+
+    def test_a_transcripts_records_are_its_lines_that_read_as_objects(self):
+        self.assertEqual(list(_records(None)), [])
+        self.assertEqual(list(_records(str(self.path))), [])  # no transcript yet
+        asked, ended = self.user("Fix the login screen"), {"type": "system", "subtype": "turn_duration"}
+        bare = {"type": "user", "message": "not an object"}
+        self.write(asked, "not JSON", "[1, 2]", ended, bare, '{"type": "assistant", "mess')
+        self.assertEqual(list(_records(str(self.path))), [asked])
+        self.assertEqual(list(_records(str(self.path), need_message=False)), [asked, ended, bare])
+        self.assertEqual(list(_records(str(self.path), reverse=True, need_message=False)), [bare, ended, asked])
+        # A transcript that can't be read reads as nothing written, unless strict.
+        unreadable = self.path.parent / "unreadable.jsonl"
+        unreadable.mkdir()
+        self.assertEqual(list(_records(str(unreadable))), [])
+        with self.assertRaises(OSError):
+            list(_records(str(unreadable), strict=True))
 
     def test_a_turn_is_stopped_when_its_last_mark_is_claude_codes(self):
         self.assertFalse(turn_stopped(None))
@@ -289,6 +305,25 @@ class TranscriptTests(unittest.TestCase):
         self.write(self.user("Never mind, fix the signup screen", timestamp=self.at(start + 4)))
         self.assertTrue(asked_since(str(self.path), start, ignore=CONTINUE))
         self.assertFalse(asked_since(str(self.path), start + 5, ignore=CONTINUE))
+
+
+class ContinuesTests(unittest.TestCase):
+    def test_a_chats_continue_messages_are_read_by_their_status(self):
+        cfg = host_fakes.make_host(self)
+        db = HostDB(cfg.db_path)
+        self.addCleanup(db.close)
+        sessions = Sessions(db, cfg)
+        for pid, session, text, status, created in (("queued", "s1", CONTINUE, "queued", 2.0),
+                                                    ("sent", "s1", CONTINUE, "sent", 1.0),
+                                                    ("delivered", "s1", CONTINUE, "delivered", 3.0),
+                                                    ("failed", "s1", CONTINUE, "failed", 4.0),
+                                                    ("typed", "s1", "Fix the login screen", "queued", 5.0),
+                                                    ("other-chat", "s2", CONTINUE, "queued", 6.0)):
+            db.upsert("prompts", {"id": pid, "session": session, "text": text, "status": status, "created": created})
+        self.assertEqual([p["id"] for p in sessions.continues("s1", order="created")], ["sent", "queued"])
+        self.assertEqual([p["id"] for p in sessions.continues("s1", ("queued",))], ["queued"])
+        self.assertEqual([p["id"] for p in sessions.continues("s2")], ["other-chat"])
+        self.assertEqual(sessions.continues("s3"), [])
 
 
 @unittest.skipIf(shutil.which("tmux") is None, "tmux not installed")

@@ -5,13 +5,12 @@ as nothing written; with strict, only a missing one does, and any other read err
 an error must never read as Claude Code writing nothing)."""
 from __future__ import annotations
 
-from datetime import datetime
 import json
 import os
 import re
 from typing import Iterator, Optional
 
-from Host.ingest import normalize, strip_wrapper
+from Host.ingest import normalize, parse_iso, strip_wrapper
 
 TRANSCRIPT_TAIL = 4 * 1024 * 1024
 REMOTE_ACTIVE = "/remote-control is active"  # what Claude Code 2.1.330 says once a chat's Remote Control is on
@@ -60,14 +59,23 @@ def _tail(path: Optional[str], strict: bool = False) -> list:
         return []
 
 
-def _user_lines(lines) -> Iterator[dict]:
-    for raw in lines:
+def _records(path: Optional[str], strict: bool = False, reverse: bool = False,
+             need_message: bool = True) -> Iterator[dict]:
+    """The transcript's records (_tail), oldest first, or newest first with `reverse`: each line that reads as a JSON
+    object, and with `need_message` only those that hold a message object. Any other line is skipped."""
+    lines = _tail(path, strict)
+    for raw in reversed(lines) if reverse else lines:
         try:
             line = json.loads(raw)
         except ValueError:
             continue
-        if isinstance(line, dict) and line.get("type") == "user" and isinstance(line.get("message"), dict):
+        if isinstance(line, dict) and (not need_message or isinstance(line.get("message"), dict)):
             yield line
+
+
+def _user_lines(path: Optional[str], strict: bool = False, reverse: bool = False) -> Iterator[dict]:
+    """The transcript's user messages (_records)."""
+    return (line for line in _records(path, strict, reverse) if line.get("type") == "user")
 
 
 def transcript_has(path: Optional[str], text: str) -> bool:
@@ -75,7 +83,7 @@ def transcript_has(path: Optional[str], text: str) -> bool:
     internal, so this reads only `type` and `message.content`."""
     target = normalize(text)
     return any(normalize(strip_wrapper(_text_of(line["message"].get("content")))) == target
-               for line in _user_lines(_tail(path)))
+               for line in _user_lines(path))
 
 
 def _turn_mark(line: dict) -> Optional[str]:
@@ -105,13 +113,7 @@ def reply_blocks(path: Optional[str], text: str, strict: bool = False) -> list:
     was stopped: the content blocks of its messages (thinking, tool calls, text), in order. Empty until its reply
     has begun: Claude Code records each block once it's whole."""
     target, found, replying = normalize(text), [], False
-    for raw in _tail(path, strict):
-        try:
-            line = json.loads(raw)
-        except ValueError:
-            continue
-        if not isinstance(line, dict) or not isinstance(line.get("message"), dict):
-            continue
+    for line in _records(path, strict):
         content = line["message"].get("content")
         if line.get("type") == "user":
             if normalize(strip_wrapper(_text_of(content))) == target:
@@ -130,13 +132,7 @@ def turn_ends(path: Optional[str], text: str, strict: bool = False) -> list:
     once the turn has ended. A block of Claude's after them carries the turn on, so only what follows the reply's last
     block counts. Empty while the reply hasn't begun (Host.release_check)."""
     target, found, after, answered = normalize(text), [], False, False
-    for raw in _tail(path, strict):
-        try:
-            line = json.loads(raw)
-        except ValueError:
-            continue
-        if not isinstance(line, dict):
-            continue
+    for line in _records(path, strict, need_message=False):
         kind = line.get("type")
         if kind == "user" and isinstance(line.get("message"), dict):
             if normalize(strip_wrapper(_text_of(line["message"].get("content")))) == target:
@@ -155,13 +151,7 @@ def _answer(path: Optional[str], strict: bool = False) -> Optional[dict]:
     after it, or Claude Code's record of the API error that ended its turn (isApiErrorMessage, with the error's kind).
     None while nothing answers it. Claude Code's other records of its own are read past: it writes "No response
     requested." where a prompt got no answer, just before the next message."""
-    for raw in reversed(_tail(path, strict)):
-        try:
-            line = json.loads(raw)
-        except ValueError:
-            continue
-        if not isinstance(line, dict) or not isinstance(line.get("message"), dict):
-            continue
+    for line in _records(path, strict, reverse=True):
         if line.get("type") == "assistant":
             if line["message"].get("model") == SYNTHETIC and not line.get("isApiErrorMessage"):
                 continue
@@ -193,11 +183,7 @@ def api_error(path: Optional[str], strict: bool = False) -> Optional[str]:
 
 def _when(line: dict) -> Optional[float]:
     """When Claude Code wrote the transcript line, from its own timestamp."""
-    value = line.get("timestamp")
-    try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp() if isinstance(value, str) else None
-    except ValueError:
-        return None
+    return parse_iso(line.get("timestamp"))
 
 
 def asked_since(path: Optional[str], since: float, ignore: Optional[str] = None) -> bool:
@@ -205,7 +191,7 @@ def asked_since(path: Optional[str], since: float, ignore: Optional[str] = None)
     other than `ignore`: a prompt typed into a program that started then, say. A line with no time can't be placed,
     so it doesn't count."""
     left_out = normalize(ignore) if ignore is not None else None
-    for line in _user_lines(_tail(path)):
+    for line in _user_lines(path):
         when = _when(line)
         if when is None or when < since or _turn_mark(line) != "asked":
             continue
@@ -219,12 +205,8 @@ def remote_said(path: Optional[str], since: float, strict: bool = False) -> list
     writes a bridge_status line to the transcript each time a run with --remote-control connects ("/remote-control is
     active · …"), and a resumed transcript keeps the lines of the runs before."""
     said = []
-    for raw in _tail(path, strict):
-        try:
-            line = json.loads(raw)
-        except ValueError:
-            continue
-        if (isinstance(line, dict) and line.get("type") == "system" and line.get("subtype") == "bridge_status"
+    for line in _records(path, strict, need_message=False):
+        if (line.get("type") == "system" and line.get("subtype") == "bridge_status"
                 and isinstance(line.get("content"), str) and (_when(line) or 0) >= since):
             said.append(line["content"])
     return said
@@ -236,7 +218,7 @@ def turn_stopped(path: Optional[str], before: Optional[float] = None, strict: bo
     only a mark made before then counts: one made later came from that stop or the program started after it, not
     from Charles. A mark with no time counts, as it can't be told apart. The format is Claude Code's own, so this
     only ever rules a turn out."""
-    for line in _user_lines(reversed(_tail(path, strict))):
+    for line in _user_lines(path, strict, reverse=True):
         mark = _turn_mark(line)
         if mark == "stopped" and before is not None:
             when = _when(line)
@@ -256,13 +238,7 @@ def turn_finished(path: Optional[str], strict: bool = False) -> bool:
     nothing to its transcript (2.1.332), so they're a turn that really finished, in the moment before the stop or as
     its server let it finish."""
     finished = False
-    for raw in reversed(_tail(path, strict)):
-        try:
-            line = json.loads(raw)
-        except ValueError:
-            continue
-        if not isinstance(line, dict):
-            continue
+    for line in _records(path, strict, reverse=True, need_message=False):
         if line.get("type") == "system" and line.get("subtype") in FINISHED:
             finished = True
             continue
@@ -282,13 +258,7 @@ def unanswered_since(path: Optional[str], strict: bool = False) -> Optional[floa
     no block of Claude's, no API error, no stop mark and no record of the turn ending. None otherwise, or when its
     line has no time. A turn stopped before Claude's first block leaves the transcript so (2.1.330 and 2.1.332), as
     does one still thinking."""
-    for raw in reversed(_tail(path, strict)):
-        try:
-            line = json.loads(raw)
-        except ValueError:
-            continue
-        if not isinstance(line, dict):
-            continue
+    for line in _records(path, strict, reverse=True, need_message=False):
         if line.get("type") == "system" and line.get("subtype") in FINISHED:
             return None
         if not isinstance(line.get("message"), dict):
@@ -312,13 +282,7 @@ def waits_for_charles(path: Optional[str], strict: bool = False) -> bool:
     each call of a message as its own record and runs the message's other calls while the question waits, so another
     call, and its result, can come after the question."""
     answered = set()
-    for raw in reversed(_tail(path, strict)):
-        try:
-            line = json.loads(raw)
-        except ValueError:
-            continue
-        if not isinstance(line, dict) or not isinstance(line.get("message"), dict):
-            continue
+    for line in _records(path, strict, reverse=True):
         content = line["message"].get("content")
         blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
         if line.get("type") == "user":
@@ -335,13 +299,7 @@ def waits_for_charles(path: Optional[str], strict: bool = False) -> bool:
 def entered_plan_mode(path: Optional[str], strict: bool = False) -> bool:
     """Whether Claude put the transcript's last turn in plan mode, by its EnterPlanMode call after the last prompt:
     no hook says when a turn's mode changes, so it may have gone on under approvals since."""
-    for raw in reversed(_tail(path, strict)):
-        try:
-            line = json.loads(raw)
-        except ValueError:
-            continue
-        if not isinstance(line, dict) or not isinstance(line.get("message"), dict):
-            continue
+    for line in _records(path, strict, reverse=True):
         if line.get("type") == "user" and _turn_mark(line) == "asked":
             return False
         content = line["message"].get("content")

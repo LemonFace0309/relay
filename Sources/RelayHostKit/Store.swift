@@ -222,8 +222,7 @@ public final class HostStore {
             // The stream can report the end before this answer arrives.
             if !finishedTransfers.contains(progress.id) { transfer = progress }
         } catch {
-            if case APIError.unauthorized = error { connection = .unauthorized }
-            problem = "Couldn't move everything to \(self.plan(plan)?.displayName ?? plan). \(error.localizedDescription)"
+            fail(error, "Couldn't move everything to \(self.plan(plan)?.displayName ?? plan).")
         }
     }
 
@@ -258,8 +257,7 @@ public final class HostStore {
         do {
             upsert(try await client.addFolder(path: path))
         } catch {
-            if case APIError.unauthorized = error { connection = .unauthorized }
-            problem = "Couldn't add the folder. \(error.localizedDescription)"
+            fail(error, "Couldn't add the folder.")
         }
     }
 
@@ -272,9 +270,8 @@ public final class HostStore {
             // Anything the stream brought for it while the host answered goes with it.
             folders.removeAll { $0.name == name }
         } catch {
-            if case APIError.unauthorized = error { connection = .unauthorized }
             if !folders.contains(where: { $0.name == name }) { folders.insert(removed, at: min(index, folders.count)) }
-            problem = "Couldn't remove \(name). \(error.localizedDescription)"
+            fail(error, "Couldn't remove \(name).")
         }
     }
 
@@ -291,6 +288,12 @@ public final class HostStore {
     }
 
     // MARK: Plumbing
+
+    /// A request that failed: `message` and the error's own words land in `problem`, and a refused token disconnects.
+    private func fail(_ error: Error, _ message: String) {
+        if case APIError.unauthorized = error { connection = .unauthorized }
+        problem = "\(message) \(error.localizedDescription)"
+    }
 
     private func upsert(_ plan: Plan) {
         if let index = plans.firstIndex(where: { $0.id == plan.id }) {

@@ -39,8 +39,13 @@ extension PlanUsage {
         guard let observedAt else { return nil }
         let seconds = date.timeIntervalSince1970 - observedAt
         guard seconds > 2700 else { return nil }
-        if seconds < 3600 { return "Read \(Int(seconds / 60))m ago" }
-        if seconds < 86_400 { return "Read \(Int(seconds / 3600))h ago" }
-        return "Read \(Int(seconds / 86_400))d ago"
+        return "Read " + shortAgo(seconds)
     }
+}
+
+/// "12m ago", "3h ago" or "2d ago": how long ago a moment at least a minute back was, in its largest whole unit.
+func shortAgo(_ seconds: Double) -> String {
+    if seconds < 3600 { return "\(Int(seconds / 60))m ago" }
+    if seconds < 86_400 { return "\(Int(seconds / 3600))h ago" }
+    return "\(Int(seconds / 86_400))d ago"
 }

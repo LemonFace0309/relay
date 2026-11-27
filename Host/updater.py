@@ -26,8 +26,6 @@ pin at once.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
-import fcntl
 import logging
 import os
 from pathlib import Path
@@ -39,6 +37,7 @@ from Host import HostError, processes, releases
 from Host.config import HostConfig
 from Host.db import HostDB
 from Host.ingest import number
+from Host.locks import file_lock
 from Host.plans import Plans
 from Host.release_check import CheckResult, ReleaseCheck, couldnt
 from Host.releases import fetch_bytes, version_of
@@ -414,17 +413,7 @@ class Updater:
             if pending and (binary is None or pending["binary"] == binary):
                 self.db.set_setting(ROLLOUT, None)
 
-    @contextmanager
     def _alone(self, blocking: bool = True):
         """One look, pin or check by hand at a time, across threads and processes. Without blocking, it yields False
         while another holds the lock."""
-        fd = os.open(str(self.cfg.host / "updater.lock"), os.O_RDWR | os.O_CREAT, 0o600)
-        try:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
-            except BlockingIOError:
-                yield False
-                return
-            yield True
-        finally:
-            os.close(fd)  # closing drops the lock
+        return file_lock(self.cfg.host / "updater.lock", blocking)

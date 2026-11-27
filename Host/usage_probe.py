@@ -19,6 +19,7 @@ from Contracts.tmux_session import TmuxError
 from Host import HostError
 from Host.config import HostConfig
 from Host.db import HostDB
+from Host.folders import usage_window
 from Host.ingest import _same_usage, number
 from Host.plans import Plans, claude_command
 from Host.screen import prompt_up
@@ -125,7 +126,7 @@ class UsageProbe:
                 self._failures[plan_id] = self._failures.get(plan_id, 0) + 1
                 if self._failures[plan_id] >= FAILURE_LIMIT:  # wedged on a dialog, say: the next try starts afresh
                     self._failures[plan_id] = 0
-                    self.tmux.kill_window(f"usage-{plan_id}")
+                    self.tmux.kill_window(usage_window(plan_id))
                 continue
             self._failures[plan_id] = 0
             self._due[plan_id] = now + USAGE_SECONDS
@@ -137,12 +138,12 @@ class UsageProbe:
         """Close each plan's window, so its next reading starts a claude afresh: on the Claude Code Relay pins now. A
         reading under way meanwhile fails, and is asked again RETRY_SECONDS later."""
         for row in self.plans.rows():
-            self.tmux.kill_window(f"usage-{row['id']}")
+            self.tmux.kill_window(usage_window(row["id"]))
 
     def _read(self, row: dict, now: float) -> Optional[dict]:
         """The plan's usage from its window's panel (ask), or None. A window that fails FAILURE_LIMIT readings in a
         row is started anew."""
-        name = f"usage-{row['id']}"
+        name = usage_window(row["id"])
         plan_dir = Path(row["config"])
         if not self.tmux.alive(name):
             self.cfg.check_root.mkdir(parents=True, exist_ok=True)

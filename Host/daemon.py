@@ -15,7 +15,6 @@ tmux owns the sessions and the Remote Control servers, so restarting or upgradin
 """
 from __future__ import annotations
 
-import fcntl
 import logging
 import os
 from pathlib import Path
@@ -31,12 +30,14 @@ from Host.config import HostConfig, load
 from Host.db import HostDB
 from Host.folders import Folders
 from Host.ingest import Ingest, number
+from Host.locks import exclusive, take
 from Host.overlay import hook_runs, rc_settings_current, write_hook, write_rc_settings
-from Host.plans import Plans, ago, checked_by_host, expires_at, mask_email, over_ssh, sign_in_again, signed_in
+from Host.plans import (Plans, ago, checked_by_host, expires_at, in_about, mask_email, over_ssh, sign_in_again,
+                        signed_in)
 from Host.release_check import ReleaseCheck
 from Host.releases import version_of
 from Host.servers import Servers
-from Host.sessions import REVIVE_GRACE, REVIVE_UNSERVED, Sessions, exclusive
+from Host.sessions import REVIVE_GRACE, REVIVE_UNSERVED, Sessions
 from Host.tmux import HostTmux
 from Host.transfer import Transfer
 from Host.updater import Updater
@@ -430,8 +431,7 @@ def _signin(app: HostApp, row: dict) -> tuple:
             " · read just now: Relay Host records it at its next check" if signed_in(auth) else " · read just now")
     elif record and number(record.get("checkedAt")):
         left = record["checkedAt"] + REFRESH_SECONDS - time.time()
-        minutes = -(-left // 60)
-        when = f"in about {minutes:.0f} minute{'' if minutes == 1 else 's'}" if left > 0 else "at its next check"
+        when = in_about(left) if left > 0 else "at its next check"
         saw = (f"Relay Host saw it signed out {ago(record['checkedAt'])}, and checks again {when}. From an SSH session "
                "Relay can't read it itself: run doctor in Terminal on the mini to see it now.")
         return False, saw, None
@@ -445,13 +445,14 @@ def _signin(app: HostApp, row: dict) -> tuple:
 
 def _single(cfg: HostConfig):
     """One daemon per host root: a second one exits instead of fighting the first over the port."""
-    fd = os.open(str(cfg.host / "daemon.lock"), os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        holder = os.pread(fd, 32, 0).decode(errors="replace").strip() or "unknown"
-        os.close(fd)
-        raise HostError(f"Relay Host is already running (pid {holder}).", 409) from None
+    path = cfg.host / "daemon.lock"
+    fd = take(path, blocking=False)
+    if fd is None:
+        try:
+            holder = path.read_bytes()[:32].decode(errors="replace").strip() or "unknown"
+        except OSError:
+            holder = "unknown"
+        raise HostError(f"Relay Host is already running (pid {holder}).", 409)
     os.ftruncate(fd, 0)
     os.pwrite(fd, str(os.getpid()).encode(), 0)
     return fd

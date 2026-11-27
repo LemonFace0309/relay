@@ -29,6 +29,16 @@ def window_name(name: str, path: str) -> str:
     return f"{PREFIX}{slug}-{hashlib.sha256(path.encode('utf-8')).hexdigest()[:6]}"
 
 
+def login_window(plan_id: str) -> str:
+    """The window a plan's sign-in runs in (Plans.signin_start)."""
+    return f"login-{plan_id}"
+
+
+def usage_window(plan_id: str) -> str:
+    """The window of a plan's idle claude, which the usage probe asks for /usage (Host.usage_probe)."""
+    return f"usage-{plan_id}"
+
+
 def server_window(folder: dict) -> str:
     """The window of the folder's server, as the folders table keeps it. A row an older host added while this one
     runs names none: its server runs in rc-<name>, as the store fills it in when it next opens (HostDB FILLED)."""

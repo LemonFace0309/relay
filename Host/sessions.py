@@ -14,17 +14,14 @@ the transcript is checked, and Charles is told rather than the message sent agai
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
-import fcntl
 import logging
 import os
 from pathlib import Path
 import signal
 import sqlite3
 import subprocess
-import threading
 import time
-from typing import Iterator, Optional
+from typing import Optional
 import uuid
 
 from Contracts.tmux_session import TmuxError
@@ -33,6 +30,7 @@ from Host.config import HostConfig
 from Host.db import HostDB, LIVE_STATES, MID_TURN, rest_state, set_state
 from Host.folders import Folders, folder_of
 from Host.ingest import CONTINUE
+from Host.locks import exclusive
 from Host.overlay import write_rc_settings
 from Host.plans import Plans, claude_command
 from Host.screen import ENABLE_ASK, asking, prompt_up, turn_under_way
@@ -59,63 +57,13 @@ UNCHECKED = ("Relay couldn't check whether another program on the mini has this 
 MOVING = "A move, or a restart of Claude Code, is under way. Try again once it's done."
 # Why a chat isn't started: `--resume` has nothing to bring back, and `--session-id` would start an empty conversation.
 NO_TRANSCRIPT = "Relay can't find this conversation's transcript, so it couldn't bring it back."
+PENDING = ("queued", "sent")  # a continue message not yet delivered, nor failed
 RC_WAIT = 60.0  # how long a chat window has to show Remote Control active before it's stopped as unreachable
 DIALOG_HOLD = 120.0  # how long after a chat window starts a continue message waits for Claude's prompt
 # How long a server's chat whose last prompt has nothing after it counts as Claude still at its first think. Claude
 # Code records a block only once it's whole, so a long think writes nothing for minutes; a quarter of an hour without
 # a block is far past one, and the turn is one Charles stopped before Claude's first reply, which leaves no mark.
 FIRST_THINK = 15 * 60.0
-
-
-class _HostLock:
-    """One process-management step at a time, across this process's threads (an RLock) and across processes (flock
-    on host/sessions.lock): creating, resuming, stopping and delivering, and a transfer from start to finish."""
-
-    def __init__(self, path: Path):
-        self.path = Path(path)
-        self.rlock = threading.RLock()
-        self.depth = 0
-        self.fd = None
-
-    def acquire(self, blocking: bool = True) -> bool:
-        if not self.rlock.acquire(blocking):
-            return False
-        if self.depth == 0:
-            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            fd = os.open(str(self.path), os.O_RDWR | os.O_CREAT, 0o600)
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
-            except BlockingIOError:
-                os.close(fd)
-                self.rlock.release()
-                return False
-            self.fd = fd
-        self.depth += 1
-        return True
-
-    def release(self) -> None:
-        self.depth -= 1
-        if self.depth == 0:
-            os.close(self.fd)  # closing drops the flock
-            self.fd = None
-        self.rlock.release()
-
-
-_locks = {}
-_locks_guard = threading.Lock()
-
-
-@contextmanager
-def exclusive(cfg: HostConfig, blocking: bool = True) -> Iterator[bool]:
-    with _locks_guard:
-        lock = _locks.setdefault(str(cfg.lock_path), _HostLock(cfg.lock_path))
-    if not lock.acquire(blocking):
-        yield False
-        return
-    try:
-        yield True
-    finally:
-        lock.release()
 
 
 def continue_id(transfer_id: str, session_id: str) -> str:
@@ -200,6 +148,12 @@ class Sessions:
         if row is None:
             raise HostError(f"There's no session {sid}.", 404)
         return row
+
+    def continues(self, sid: str, statuses: tuple = PENDING, order: str = "") -> list:
+        """The chat's continue messages in these statuses: those still to go in (PENDING), or only those queued."""
+        listed = ", ".join(f"'{status}'" for status in statuses)
+        status = f"status = {listed}" if len(statuses) == 1 else f"status IN ({listed})"
+        return self.db.rows("prompts", f"session = ? AND {status} AND text = ?", (sid, CONTINUE), order=order)
 
     @staticmethod
     def claude_id(row: dict) -> str:
@@ -483,8 +437,7 @@ class Sessions:
         for row in self.db.rows("sessions", "archived = 0"):
             if row.get("state") not in LIVE_STATES:
                 continue
-            if self.db.rows("prompts", "session = ? AND status IN ('queued', 'sent') AND text = ?",
-                            (row["id"], CONTINUE)):
+            if self.continues(row["id"]):
                 busy.append(row["id"])
             elif (row.get("state") in MID_TURN and self.turn_open(row) and not self._idle_on_screen(row)
                   and not self._stopped_early(row)):
@@ -571,8 +524,7 @@ class Sessions:
             return False
         holder = self.holder(self.claude_id(row))
         if holder:  # one notice says why it waits, and of its cut-off turn
-            continuing = self.db.rows("prompts", "session = ? AND status IN ('queued', 'sent') AND text = ?",
-                                      (sid, CONTINUE))
+            continuing = self.continues(sid)
             if holder == UNLISTED:  # the mini's programs couldn't be listed: another may have it open
                 self._rest(row, error="unlisted", tell=False)
                 text = notices.unchecked(row, continuing)
@@ -735,8 +687,7 @@ class Sessions:
                     self._hold(row, blocked)
                 if blocked:
                     continue
-                queued = self.db.rows("prompts", "session = ? AND status = 'queued' AND text = ?", (sid, CONTINUE),
-                                      order="created")
+                queued = self.continues(sid, ("queued",), order="created")
                 if not queued:
                     continue
                 prompt = queued[0]
@@ -774,7 +725,7 @@ class Sessions:
         hook that says so has come (Ingest fails it then), or, `running`, the window shows a turn under way just before
         the paste. No cut turn runs in a window started again, so that one is his, or Claude Code's own. Relay's own
         continue message isn't his."""
-        waiting = self.db.rows("prompts", "session = ? AND status = 'queued' AND text = ?", (row["id"], CONTINUE))
+        waiting = self.continues(row["id"], ("queued",))
         if waiting and (running or asked_since(row.get("transcript"), row.get("launched") or 0, ignore=CONTINUE)):
             log.info("%s has %s, so its continue message failed", row["id"],
                      "a turn under way in its window" if running else "a prompt of Charles's own in its transcript")
@@ -801,7 +752,7 @@ class Sessions:
         sid = row["id"]
         if time.time() - (row.get("launched") or 0) < self.dialog_hold:
             return
-        held = self.db.rows("prompts", "session = ? AND status = 'queued' AND text = ?", (sid, CONTINUE))
+        held = self.continues(sid, ("queued",))
         if not held:
             return
         for prompt in held:
@@ -849,8 +800,7 @@ class Sessions:
                      if "Remote Control" in line or "/remote-control" in line), "")])[0]
                 log.warning("Remote Control didn't start for %s within %.0f seconds: %s", sid, self.rc_wait,
                             said or "nothing said")
-                continuing = self.db.rows("prompts", "session = ? AND status IN ('queued', 'sent') AND text = ?",
-                                          (sid, CONTINUE))
+                continuing = self.continues(sid)
                 if not self.stop(sid, tell=False):  # its continue message, if it had one, fails with it: told here
                     log.warning("watch_remote: the program for %s wouldn't stop", sid)
                     continue
@@ -874,7 +824,7 @@ class Sessions:
             return
         self._enabled[sid] = launched
         log.info("%s asked to enable Remote Control for its account, so Relay answered y", sid)
-        self.tmux.send_keys(sid, "y", "Enter")
+        self.tmux.answer_yes(sid)
 
     def _mark(self, prompt: dict, status: str) -> None:
         fields = {"id": prompt["id"], "status": status}
@@ -903,8 +853,7 @@ class Sessions:
         transcript has was delivered. The one that failed, if one did."""
         session = self.db.get("sessions", sid) or {"id": sid}  # a notice names it by its id at least
         failed = None
-        for prompt in self.db.rows("prompts", "session = ? AND status IN ('queued', 'sent') AND text = ?",
-                                   (sid, CONTINUE)):
+        for prompt in self.continues(sid):
             if prompt["status"] == "sent" and transcript_has(session.get("transcript"), prompt["text"]):
                 self._mark(prompt, "delivered")
                 continue

@@ -65,6 +65,13 @@ class IngestTests(unittest.TestCase):
     def record(self, event, t, session=C2, **data):
         return {"t": t, "event": event, "data": dict(session_id=session, hook_event_name=event, **data)}
 
+    def test_an_iso_time_reads_as_unix_seconds_and_anything_else_as_none(self):
+        self.assertEqual(ingest.parse_iso("2026-12-18T19:35:26.664Z"), 1797622526.664)
+        self.assertEqual(ingest.parse_iso("2026-12-18T19:35:26+00:00"), 1797622526.0)
+        for value in (None, "", "tomorrow", 1797550526, True):
+            with self.subTest(value=value):
+                self.assertIsNone(ingest.parse_iso(value))
+
     def test_a_real_turn_keeps_neither_its_prompt_nor_its_reply(self):   # final review, Minor 1
         # No screen reads what a chat said, which Claude's apps show, and every stream carries each event: a prompt
         # keeps only what tells Relay's own turns from Charles's (_relays_turn), and a reply keeps nothing.

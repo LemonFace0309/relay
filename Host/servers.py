@@ -22,7 +22,8 @@ from Host.config import HostConfig
 from Host.db import HostDB
 from Host.folders import PREFIX, Folders, server_window
 from Host.overlay import rc_settings_current
-from Host.plans import Plans, claude_command
+from Host.plans import Plans, claude_command, plural
+from Host.screen import ENABLE_ASK
 from Host.tmux import HostTmux
 
 log = logging.getLogger("relay.host")
@@ -38,7 +39,6 @@ LEFT = "server_left:"  # and, beside it, what its servers that ended unseen ran,
 # <url> --session-id <id>` (hunt 1B §6), where neither the binary's path nor the local conversation ID need appear.
 SDK_URL = "--sdk-url"
 
-ENABLE_PROMPT = "Enable Remote Control? (y/n)"
 SERVED_BY_APP = "already served by the Claude app"
 SERVED_BY_TERMINAL = "already served by a terminal"
 # Claude Code 2.1.330 keeps the settings file's hash from a server's start, and each chat asked for once the content
@@ -99,7 +99,7 @@ def _served_elsewhere(name: str, known: bool) -> str:
     served = f"Another claude remote-control on the mini serves {name}"
     if not known:
         return f"{served}, and Relay couldn't tell whose. Relay will try again."
-    return f"{served}. Stop it, and Relay serves it again within {BLOCKED_RETRY / 60:g} minutes."
+    return f"{served}. Stop it, and Relay serves it again within {plural(BLOCKED_RETRY / 60, 'minute')}."
 
 
 def server_args(spawn: str, settings: Path, prefix: str) -> list:
@@ -571,9 +571,9 @@ class Servers:
                 record["served_since"] = record["started"] if taken_over and record["started"] else now
                 self._up(folder["name"], record)
             self._set(folder, record, "serving", url, "", now, changed)
-        elif ENABLE_PROMPT in screen and not record["answered"]:
+        elif ENABLE_ASK in screen and not record["answered"]:
             record["answered"] = True
-            self.tmux.send_keys(window, "y", "Enter")
+            self.tmux.answer_yes(window)
 
     def _exited(self, folder: dict, record: dict, screen: str, now: float, changed: list) -> None:
         name = folder["name"]
@@ -583,8 +583,8 @@ class Servers:
             record["next"] = now + BLOCKED_RETRY
             # The mini's own Claude app: Charles has one on his MacBook and his phone too.
             self._set(folder, record, "blocked", "", f"The Claude app on the mini serves {name}. Turn Remote Control "
-                      f"off for it there, and Relay serves it again within {BLOCKED_RETRY / 60:g} minutes.", now,
-                      changed)
+                      f"off for it there, and Relay serves it again within {plural(BLOCKED_RETRY / 60, 'minute')}.",
+                      now, changed)
             return
         if SERVED_BY_TERMINAL in screen and self._wait_for_holder(folder, record, now, changed):
             return
@@ -622,7 +622,7 @@ class Servers:
         under its tmux server, or is one it started. None when none runs. (None, False) when Relay can't tell, as the
         mini's programs, or a server's working folder, couldn't be read: never taken for no holder at all."""
         path = Path(folder["path"]).resolve()
-        server = self.tmux._run("display-message", "-p", "#{pid}", check=False).stdout.strip()
+        server = self.tmux.server_pid()
         try:
             listed = processes.listing()
         except processes.Unlisted as error:
@@ -640,7 +640,7 @@ class Servers:
                 unread = True
                 continue
             if where == path:
-                return found.pid, _under(found.pid, int(server) if server.isdigit() else None, parents)
+                return found.pid, _under(found.pid, server, parents)
         return (None, False) if unread else None
 
     def _down(self, name: str, record: dict, now: float) -> None:
