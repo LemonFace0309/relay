@@ -53,6 +53,21 @@ private func folder(_ state: String, url: String? = nil, detail: String? = nil) 
     #expect(plan(status: .limited, expiresIn: 3600).standing(at: now) == .limited)
 }
 
+@Test func aPlanSignedOutOrRunningOutOffersToSignInAgain() {
+    // Signed out, past its sign-in, or within a week of it: its row offers Sign in again….
+    #expect(plan(signedIn: false, status: .signedOut).wantsSignIn(at: now))
+    #expect(plan(signedIn: false).wantsSignIn(at: now))
+    #expect(plan(expiresIn: -60).wantsSignIn(at: now))
+    #expect(plan(expiresIn: 6.5 * 86_400).wantsSignIn(at: now))
+    #expect(!plan(expiresIn: 7.5 * 86_400).wantsSignIn(at: now))
+    #expect(!plan().wantsSignIn(at: now))
+    // Beside it, when the sign-in runs out, unless the plan's standing says so already.
+    #expect(plan(expiresIn: 5 * 86_400 + 60).signInNote(at: now) == "Sign-in expires in 5 days")
+    #expect(plan(expiresIn: 2.5 * 86_400).signInNote(at: now) == nil)
+    #expect(plan(signedIn: false, status: .signedOut).signInNote(at: now) == nil)
+    #expect(plan(expiresIn: 7.5 * 86_400).signInNote(at: now) == nil)
+}
+
 @Test func anExpiredSignInTakesNoMove() {
     // Claude Code can still call it signed in, but nothing could carry on under it.
     #expect(!plan(expiresIn: -60).takesMoves(at: now))

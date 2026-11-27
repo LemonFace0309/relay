@@ -47,6 +47,23 @@ extension Plan {
         return nil
     }
 
+    /// Its row offers Sign in again… this long before its sign-in runs out.
+    static let renewal: Double = 7 * 86_400
+
+    /// Whether its row offers Sign in again…: it's signed out, or its sign-in runs out within a week, or has.
+    public func wantsSignIn(at date: Date) -> Bool {
+        if !signedIn || status == .signedOut { return true }
+        guard let loginExpiresAt else { return false }
+        return loginExpiresAt - date.timeIntervalSince1970 < Self.renewal
+    }
+
+    /// When its sign-in runs out, said beside Sign in again… on a row whose standing doesn't say it already: "Sign-in
+    /// expires in 5 days". Nil when its standing says something, or it offers no sign-in.
+    public func signInNote(at date: Date) -> String? {
+        guard standing(at: date) == nil, wantsSignIn(at: date), let loginExpiresAt else { return nil }
+        return PlanStanding.signInExpiring(seconds: loginExpiresAt - date.timeIntervalSince1970).label
+    }
+
     /// Move everything here can go to it: it's signed in, its sign-in hasn't run out, and it isn't limited.
     public func takesMoves(at date: Date) -> Bool {
         guard signedIn, status != .signedOut, status != .limited else { return false }

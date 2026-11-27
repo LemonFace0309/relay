@@ -107,7 +107,9 @@ class CLITests(unittest.TestCase):
         # Relay Host hasn't checked them yet, so doctor reads them itself, in Terminal on the mini.
         signed_in = "Plan a signed in · ch•••@example.com, max · not checked by Relay Host yet"
         self.assertEqual(checks[signed_in], "ok")
-        self.assertEqual(checks["Plan b signed in · Run Add plan again · not checked by Relay Host yet"], "FAIL")
+        self.assertEqual(checks["Plan b signed in · Signed out · not checked by Relay Host yet. To sign it in again, "
+                                "choose Sign in again… on the plan in Relay for Mac, or run on the mini: python3 -m "
+                                "Host plans login b"], "FAIL")
         self.assertIn("Plan a shared-home links · all linked", out)
         self.assertRegex(out, r"(?m)^ok\s+Claude Code · 2\.1\.330")
 
@@ -124,7 +126,9 @@ class CLITests(unittest.TestCase):
                       "next check", out)
         self.assertEqual(self.db.get("plans", "b")["auth"], recorded)
         host_fakes.sign_in(self.cfg, "b", loggedIn=False)  # and one that's really signed out says so
-        self.assertIn("FAIL Plan b signed in · Run Add plan again · read just now", self.run_cli("doctor")[1])
+        self.assertIn("FAIL Plan b signed in · Signed out · read just now. To sign it in again, choose Sign in again… "
+                      "on the plan in Relay for Mac, or run on the mini: python3 -m Host plans login b",
+                      self.run_cli("doctor")[1])
 
     @unittest.skipIf(shutil.which("tmux") is None, "tmux not installed")
     def test_a_sign_in_that_didnt_take_shows_claude_codes_screen_without_the_pasted_code(self):
@@ -325,7 +329,7 @@ class OverSSHTests(unittest.TestCase):
         code, out = self.run_cli("doctor")
         self.assertIn("ok   Plan a signed in · aa•••@example.com, max · checked by Relay Host just now", out)
         self.assertIn("ok   Plan b signed in · bb•••@example.com, max · checked by Relay Host just now", out)
-        self.assertNotIn("Run Add plan again", out)
+        self.assertNotIn("To sign it in again", out)
         self.assertNothingRead()
 
     def test_doctor_over_ssh_says_what_relay_host_last_saw_of_a_plan_signed_out(self):
@@ -336,7 +340,7 @@ class OverSSHTests(unittest.TestCase):
         self.assertIn("FAIL Plan b signed in · Relay Host saw it signed out 7 minutes ago, and checks again in about "
                       "3 minutes. From an SSH session Relay can't read it itself: run doctor in Terminal on the mini "
                       "to see it now.", out)
-        self.assertNotIn("Run Add plan again", out)
+        self.assertNotIn("To sign it in again", out)
         self.assertNothingRead()
 
     def test_doctor_over_ssh_says_it_cant_confirm_a_plan_relay_host_hasnt_checked(self):
@@ -347,7 +351,7 @@ class OverSSHTests(unittest.TestCase):
         self.assertIn("FAIL Plan c signed in · Relay can't confirm it from an SSH session, as macOS keeps the login "
                       "keychain from it there, and Relay Host hasn't checked it yet. Run doctor in Terminal on the "
                       "mini, or look at the panel once Relay Host runs.", out)
-        self.assertNotIn("Run Add plan again", out)
+        self.assertNotIn("To sign it in again", out)
         self.assertNothingRead()
 
     def test_a_host_started_over_ssh_records_no_sign_in_either(self):

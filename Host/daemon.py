@@ -31,7 +31,7 @@ from Host.db import HostDB
 from Host.folders import Folders
 from Host.ingest import Ingest, number
 from Host.overlay import rc_settings_current, write_rc_settings
-from Host.plans import Plans, ago, checked_by_host, expires_at, mask_email, over_ssh, signed_in
+from Host.plans import Plans, ago, checked_by_host, expires_at, mask_email, over_ssh, sign_in_again, signed_in
 from Host.release_check import ReleaseCheck
 from Host.servers import Servers
 from Host.sessions import REVIVE_GRACE, REVIVE_UNSERVED, Sessions, exclusive
@@ -345,7 +345,7 @@ def doctor(app: HostApp) -> list:
                 days = (expires - time.time()) / 86400
                 check(f"Plan {plan_id} sign-in expiry", days > EXPIRY_WARNING_DAYS,
                       f"in {days:.0f} days" if days > EXPIRY_WARNING_DAYS
-                      else f"expires in {max(days, 0):.1f} days: run Add plan again to renew it")
+                      else f"expires in {max(days, 0):.1f} days: to renew it, {sign_in_again(plan_id)}")
         conflicts = app.plans.store.portable_conflicts(Path(row["config"]))
         check(f"Plan {plan_id} shared-home links", not conflicts,
               "all linked" if not conflicts else "not linked: " + ", ".join(conflicts))
@@ -364,7 +364,7 @@ def _signin(app: HostApp, row: dict) -> tuple:
     """Doctor's check of a plan's sign-in: whether it's signed in, the detail to show, and the sign-in. Relay Host
     reads it afresh, and records it. A command goes by Relay Host's record when that says signed in. Otherwise, outside
     SSH, it reads the sign-in itself and shows it, recording nothing. Over SSH it can't: it says what Relay Host last
-    saw, or that it can't tell, and never to add the plan again."""
+    saw, or that it can't tell, and never to sign it in again."""
     record = row.get("auth")
     if app.plans.records_auth:
         auth, read = record or {}, ""
@@ -384,7 +384,7 @@ def _signin(app: HostApp, row: dict) -> tuple:
     else:
         return False, CANT_CONFIRM, None
     if not signed_in(auth):
-        return False, "Run Add plan again" + read, None
+        return False, f"Signed out{read}. To sign it in again, {sign_in_again(row['id'])}", None
     who = ", ".join(x for x in (mask_email(auth.get("email")), auth.get("subscriptionType")) if x)
     return True, (who or "signed in") + read, auth
 

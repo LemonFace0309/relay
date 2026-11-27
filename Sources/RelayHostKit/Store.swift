@@ -239,6 +239,13 @@ public final class HostStore {
         return added
     }
 
+    /// Starts a plan's sign-in again, with a new link: the same plan, never a new one.
+    public func signInAgain(_ plan: Plan) async throws -> PlanSignIn {
+        let started = try await client.signIn(plan: plan.id, label: plan.label)
+        upsert(started.plan)
+        return started
+    }
+
     public func submitSignInCode(_ code: String, plan: String) async throws {
         upsert(try await client.submitSignInCode(code, plan: plan))
     }

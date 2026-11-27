@@ -79,6 +79,13 @@ def ago(at: float, now: Optional[float] = None) -> str:
     return "just now"
 
 
+def sign_in_again(plan_id: str) -> str:
+    """How Charles signs a plan in again, to end a sentence with: in the panel, or the command on the mini, whole, to
+    copy. Adding the plan again would make another plan, and leave this one signed out."""
+    return (f"choose Sign in again… on the plan in Relay for Mac, or run on the mini: python3 -m Host plans login "
+            f"{plan_id}")
+
+
 def checked_by_host(auth, now: Optional[float] = None) -> str:
     """When Relay Host last read the sign-in it recorded: checked by Relay Host 4 minutes ago."""
     at = auth.get("checkedAt") if isinstance(auth, dict) else None
@@ -367,7 +374,7 @@ class Plans:
         if not code or len(code) > 1000 or any(ord(c) < 32 for c in code):
             raise HostError("That code doesn't look right. Copy it from the browser and paste it again.", 400)
         if not self.tmux.alive(window):
-            raise HostError("This sign-in has ended. Add the plan again for a new link.", 409)
+            raise HostError(f"This sign-in has ended. For a new link, {sign_in_again(plan_id)}", 409)
         self.tmux.paste(window, code)
         self.tmux.enter(window)
         deadline = time.monotonic() + timeout

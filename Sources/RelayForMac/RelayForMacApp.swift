@@ -26,6 +26,11 @@ struct RelayForMacApp: App {
         }
         .utilityWindow()
 
+        WindowGroup("Sign in again", id: PanelWindow.signIn, for: String.self) { $plan in
+            HostWindow(model: model) { AddPlanView(store: $0, again: plan) }
+        }
+        .utilityWindow()
+
         Window("Host checks", id: PanelWindow.checks) {
             HostWindow(model: model) { HostChecksView(store: $0) }
         }

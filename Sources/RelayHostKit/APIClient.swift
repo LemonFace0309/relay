@@ -64,6 +64,13 @@ public struct APIClient: Sendable {
         try await send("POST", ["v1", "plans"], body: .object(["label": .string(label)]), timeout: 90)
     }
 
+    /// Starts a plan's sign-in again, with a new link: the plan the mini has, by its ID, which keeps its name and
+    /// place. Open the returned URL, then send the code it shows.
+    public func signIn(plan: String, label: String) async throws -> PlanSignIn {
+        try await send("POST", ["v1", "plans"], body: .object(["id": .string(plan), "label": .string(label)]),
+                       timeout: 90)
+    }
+
     public func submitSignInCode(_ code: String, plan: String) async throws -> Plan {
         let response: PlanResponse = try await send("POST", ["v1", "plans", plan, "code"],
                                                     body: .object(["code": .string(code)]), timeout: 90)

@@ -2,31 +2,41 @@ import RelayHostKit
 import SwiftUI
 
 /// One plan: who it signs in as and what keeps it from everyday use, both usage windows, and Current or Move
-/// everything here. Its text sits on the edge it's placed at; the current plan's fill reaches past it, as a menu's
-/// highlight does.
+/// everything here. A plan signed out, or whose sign-in runs out within a week, offers Sign in again…: in Move
+/// everything here's place when it can't take a move, else beside what its sign-in says. Its text sits on the edge
+/// it's placed at; the current plan's fill reaches past it, as a menu's highlight does.
 struct PlanRow: View {
     let store: HostStore
     let plan: Plan
     let now: Date
+    let signIn: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(plan.displayName)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(plan.signedIn ? Theme.primary : Theme.secondary)
-                        .lineLimit(1)
-                    if let account = plan.account {
-                        Text(account).font(Theme.meta).foregroundStyle(Theme.secondary).lineLimit(1)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .center, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(plan.displayName)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(plan.signedIn ? Theme.primary : Theme.secondary)
+                            .lineLimit(1)
+                        if let account = plan.account {
+                            Text(account).font(Theme.meta).foregroundStyle(Theme.secondary).lineLimit(1)
+                        }
+                        // What keeps it from everyday use gets a line of its own, so a pill beside it never cuts it
+                        // off.
+                        if !signsInBeside, let standing = plan.standing(at: now) {
+                            Text(standing.label).font(Theme.meta).foregroundStyle(Theme.signal).lineLimit(1)
+                        }
                     }
-                    // What keeps it from everyday use gets a line of its own, so a pill beside it never cuts it off.
-                    if let standing = plan.standing(at: now) {
-                        Text(standing.label).font(Theme.meta).foregroundStyle(Theme.signal).lineLimit(1)
-                    }
+                    Spacer(minLength: 8)
+                    trailing
                 }
-                Spacer(minLength: 8)
-                trailing
+                // With Sign in again… beside it, the line takes the row's whole width, under the pill.
+                if signsInBeside, let said = plan.standing(at: now).map({ Text($0.label).foregroundStyle(Theme.signal) })
+                    ?? plan.signInNote(at: now).map({ Text($0).foregroundStyle(Theme.muted) }) {
+                    signInLine(said)
+                }
             }
             if plan.signedIn {
                 VStack(alignment: .leading, spacing: 6) {
@@ -63,7 +73,35 @@ struct PlanRow: View {
                 .disabled(store.waitReason != nil)
                 .help(store.waitReason ?? "Stops every chat and starts the folders again on \(plan.displayName). "
                       + "Chats from the last day carry on there, replies that were cut off included.")
+        } else if plan.wantsSignIn(at: now) {
+            Button("Sign in again…", action: signIn)
+                .buttonStyle(PillButtonStyle(compact: true))
+                .disabled(store.connection != .live)
+                .help(signInHelp)
         }
+    }
+
+    /// Sign in again… goes beside what its sign-in says, as the pill's place holds Current or a move.
+    private var signsInBeside: Bool {
+        plan.wantsSignIn(at: now) && (plan.current || store.move?.target == plan.id || plan.takesMoves(at: now))
+    }
+
+    /// What keeps it from everyday use, or when its sign-in runs out, then Sign in again….
+    private func signInLine(_ text: Text) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            text.lineLimit(1)
+            Text(verbatim: "·").foregroundStyle(Theme.muted)
+            Button("Sign in again…", action: signIn)
+                .buttonStyle(QuietButtonStyle(font: Theme.meta))
+                .fixedSize()
+                .disabled(store.connection != .live)
+                .help(signInHelp)
+        }
+        .font(Theme.meta)
+    }
+
+    private var signInHelp: String {
+        "Sign \(plan.displayName) in again with its Claude account. It keeps its name and place."
     }
 }
 

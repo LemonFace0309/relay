@@ -49,6 +49,22 @@ private func usage(_ percent: Double) -> String {
     "{\"plan\": \"b\", \"usage\": {\"fiveHour\": {\"usedPercentage\": \(percent), \"resetsAt\": 1764030000}, \"sevenDay\": null, \"observedAt\": 1764020043}}"
 }
 
+// MARK: Signing in
+
+@Test @MainActor func signingAPlanInAgainKeepsThatPlan() async throws {
+    let (store, transport) = offlineStore()
+    store.load(state())
+    let out = #"{"id": "b", "label": "Plan B", "priority": 1, "current": false, "signedIn": false, "emailMasked": null, "subscription": null, "status": "signed_out", "loginExpiresAt": null, "usage": null}"#
+    await transport.on("POST /v1/plans") { _, _ in (201, "{\"plan\": \(out), \"signin\": {\"url\": \"https://claude.ai/oauth\"}}") }
+
+    let started = try await store.signInAgain(try #require(store.plan("b")))
+
+    #expect(started.signin.url == "https://claude.ai/oauth")
+    #expect(store.plans.map(\.id) == ["a", "b"])  // no new plan
+    #expect(store.plan("b")?.status == .signedOut)
+    #expect(await transport.requests(to: "POST /v1/plans").map(body(of:)) == [["id": .string("b"), "label": .string("Plan B")]])
+}
+
 // MARK: Events
 
 @Test @MainActor func storeAppliesEventsInOrder() {

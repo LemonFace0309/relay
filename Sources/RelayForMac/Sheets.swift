@@ -179,23 +179,30 @@ struct PairingView: View {
     }
 }
 
-// MARK: A new plan
+// MARK: A new plan, or a plan's sign-in again
 
 /// Adds a plan on the mini and signs it in: the mini picks its ID and runs claude auth login, and you open its page
-/// here.
+/// here. With `again`, a plan's ID, it signs that plan in again instead, as when it's signed out or its sign-in runs
+/// out. Whatever goes wrong, every try after the first signs in the plan it made, or signs in again, with a new
+/// link: it never makes another.
 struct AddPlanView: View {
     let store: HostStore
+    var again: String? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var label = ""
     /// The plan the mini made and the page that signs it in, once sign-in has started.
     @State private var started: PlanSignIn?
+    /// The plan this sheet signs in: the one it made, or the one it signs in again.
+    @State private var made: Plan?
+    /// The plans the mini had before this sheet asked it for one, to know it among them should its answer not come.
+    @State private var before: Set<String>?
     @State private var code = ""
     @State private var working = false
     @State private var error: String?
 
     var body: some View {
-        SheetLayout(title: started == nil ? "Add a plan" : "Sign in to \(label)", subtitle: subtitle) {
+        SheetLayout(title: title, subtitle: subtitle) {
             VStack(alignment: .leading, spacing: 16) {
                 if let page = started?.signin.url {
                     Button {
@@ -207,7 +214,7 @@ struct AddPlanView: View {
                     .buttonStyle(PillButtonStyle(prominent: true))
                     .help(page)
                     Field(label: "Code", prompt: "Paste the code the page shows", text: $code, mono: true)
-                } else {
+                } else if again == nil {
                     Field(label: "Name", prompt: "work", text: $label)
                 }
                 if let error { ProblemText(text: error) }
@@ -218,33 +225,73 @@ struct AddPlanView: View {
             Button("Cancel", role: .cancel) { dismiss() }
                 .buttonStyle(PillButtonStyle())
                 .keyboardShortcut(.cancelAction)
-            Button(started == nil ? "Start Sign-In" : "Finish", action: next)
-                .buttonStyle(PillButtonStyle(prominent: started == nil))
-                .keyboardShortcut(.defaultAction)
-                .disabled(working || (started == nil ? name.isEmpty : code.isEmpty))
+            if started != nil {
+                // A link that ended, or a code typed wrong, needs a new link for the same plan.
+                Button("Sign In Again") { run { try await start() } }
+                    .buttonStyle(PillButtonStyle())
+                    .disabled(working)
+            }
+            Button(started == nil ? "Start Sign-In" : "Finish") {
+                run {
+                    if let plan = started?.plan.id {
+                        try await store.submitSignInCode(code.trimmingCharacters(in: .whitespacesAndNewlines), plan: plan)
+                        dismiss()
+                    } else {
+                        try await start()
+                    }
+                }
+            }
+            .buttonStyle(PillButtonStyle(prominent: started == nil))
+            .keyboardShortcut(.defaultAction)
+            .disabled(working || (started == nil ? name.isEmpty : code.isEmpty))
         }
         .animation(Theme.spring, value: started)
+        .onAppear {
+            if let again, let plan = store.plan(again) {
+                made = plan
+                label = plan.label
+            }
+        }
+    }
+
+    private var title: String {
+        if started != nil { return "Sign in to \(displayName)" }
+        return again == nil ? "Add a plan" : "Sign in to \(displayName) again"
     }
 
     private var subtitle: String {
-        started == nil
-            ? "Name it, then sign in with its Claude account."
-            : "Sign in with this plan's Claude account, then paste the code the page shows."
+        if started != nil { return "Sign in with this plan's Claude account, then paste the code the page shows." }
+        if again != nil { return "Sign in with its Claude account again. It keeps its name and its place." }
+        return "Name it, then sign in with its Claude account."
     }
 
     private var name: String { label.trimmingCharacters(in: .whitespaces) }
 
-    private func next() {
+    private var displayName: String { made?.displayName ?? name }
+
+    /// Starts the sign-in, or starts it again with a new link, for the plan this sheet signs in. Only the first try
+    /// of a new plan asks the mini to make one. The mini makes it before it starts its sign-in, so one made by a try
+    /// whose answer never came is among the plans by now: that's the one to sign in.
+    private func start() async throws {
+        if made == nil, let before {
+            made = store.plans.first { !before.contains($0.id) && $0.label == name }
+        }
+        if let made {
+            started = try await store.signInAgain(made)
+        } else {
+            before = Set(store.plans.map(\.id))
+            started = try await store.addPlan(label: name)
+        }
+        made = started?.plan
+        code = ""
+    }
+
+    private func run(_ step: @escaping () async throws -> Void) {
         working = true
         error = nil
         Task {
             do {
-                if let plan = started?.plan.id {
-                    try await store.submitSignInCode(code.trimmingCharacters(in: .whitespacesAndNewlines), plan: plan)
-                    dismiss()
-                } else {
-                    started = try await store.addPlan(label: name)
-                }
+                try await step()
             } catch {
                 self.error = error.localizedDescription
             }

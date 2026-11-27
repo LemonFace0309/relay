@@ -85,7 +85,7 @@ It prints a token once. In Relay for Mac, enter the host's address and the token
 /usr/bin/python3 -m Host plans                  # each plan: current (*), status, who, 5h and 7d usage
 ```
 
-`plans login` runs `claude auth login --claudeai` in tmux window `login-<plan>` and reads its link from the screen. Relay for Mac does the same through `POST /v1/plans` and `POST /v1/plans/{id}/code`, and the host records the sign-in at once. After `plans login`, the host records it at its next check, within 10 minutes, and over SSH `plans login` can't confirm it itself and says so. A plan's status is `ok`, `limited` (a window at 100% that hasn't reset), `signed_out`, or `cooling` for two minutes after a transfer to it failed. `doctor` warns three days before a sign-in expires; run `plans login` again to renew it.
+`plans login` runs `claude auth login --claudeai` in tmux window `login-<plan>` and reads its link from the screen. Relay for Mac does the same through `POST /v1/plans` and `POST /v1/plans/{id}/code`, and the host records the sign-in at once. After `plans login`, the host records it at its next check, within 10 minutes, and over SSH `plans login` can't confirm it itself and says so. A plan's status is `ok`, `limited` (a window at 100% that hasn't reset), `signed_out`, or `cooling` for two minutes after a transfer to it failed. `doctor` warns three days before a sign-in expires. Renew it with Sign in again… on the plan in Relay for Mac, which the panel offers for a plan signed out or within a week of its sign-in's end, or run `plans login` again: either signs in the same plan, where adding it again would make another.
 
 ## Chats
 

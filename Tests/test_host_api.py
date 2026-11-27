@@ -273,6 +273,23 @@ class APITests(unittest.TestCase):
         set_state(self.db, "7f3c9a1e-stopped", "starting")
         self.assertEqual(self.request("GET", "/v1/state")[1]["notices"], [])
 
+    def test_a_plan_is_signed_in_again_as_itself(self):   # E7 (hunt 2B I5, probe_signin)
+        status, body = self.request("POST", "/v1/plans", {"label": "work"})
+        made = body["plan"]["id"]
+        self.assertEqual((status, made), (201, "c"))
+        self.assertEqual(self.request("POST", f"/v1/plans/{made}/code", {"code": "a-mistyped-code"})[0], 200)
+        # The code was wrong, so Claude Code's sign-in ended: the host says how to get a new link.
+        self.assertEqual(self.request("POST", f"/v1/plans/{made}/code", {"code": "good-code"}),
+                         (409, {"error": "This sign-in has ended. For a new link, choose Sign in again… on the plan in "
+                                         "Relay for Mac, or run on the mini: python3 -m Host plans login c"}))
+        # Sign in again… posts the plan's own ID: the same plan, with a new link, and no other.
+        status, body = self.request("POST", "/v1/plans", {"id": made, "label": "work"})
+        self.assertEqual((status, body["plan"]["id"], body["plan"]["label"]), (201, "c", "work"))
+        self.assertTrue(body["signin"]["url"].startswith("https://claude.ai/oauth/authorize"))
+        status, body = self.request("POST", f"/v1/plans/{made}/code", {"code": "good-code"})
+        self.assertEqual((status, body["plan"]["signedIn"]), (200, True))
+        self.assertEqual([p["id"] for p in self.request("GET", "/v1/state")[1]["plans"]], ["a", "b", "c"])
+
     def test_events_resume_after_last_event_id(self):
         seqs = [self.db.add_event("s1", "notice", {"text": f"n{i}", "level": "info"}) for i in range(5)]
         response = self.stream("/v1/events", {"Last-Event-ID": str(seqs[1])})

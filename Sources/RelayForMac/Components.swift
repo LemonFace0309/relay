@@ -68,6 +68,33 @@ struct PillButtonStyle: ButtonStyle {
     }
 }
 
+/// Text that acts, for adding or a quiet next step: secondary at rest, primary under the pointer.
+struct QuietButtonStyle: ButtonStyle {
+    var font = Theme.control
+
+    func makeBody(configuration: Configuration) -> some View {
+        Quiet(label: configuration.label, font: font, pressed: configuration.isPressed)
+    }
+
+    struct Quiet<Label: View>: View {
+        let label: Label
+        var font = Theme.control
+        var pressed = false
+        @Environment(\.isEnabled) private var isEnabled
+        @State private var hovering = false
+
+        var body: some View {
+            label
+                .font(font)
+                .foregroundStyle(hovering && isEnabled ? Theme.primary : Theme.secondary)
+                .opacity(isEnabled ? (pressed ? 0.7 : 1) : 0.4)
+                .contentShape(Rectangle())
+                .onHover { hovering = $0 }
+                .animation(.easeOut(duration: 0.15), value: hovering)
+        }
+    }
+}
+
 /// A press that gives a little, for buttons drawn by hand.
 struct PressStyle: ButtonStyle {
     var scale: CGFloat = 0.94

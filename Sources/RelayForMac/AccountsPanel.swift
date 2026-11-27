@@ -7,6 +7,8 @@ import SwiftUI
 enum PanelWindow {
     static let pairing = "pairing"
     static let addPlan = "add-plan"
+    /// Signing a plan in again, by its ID.
+    static let signIn = "sign-in"
     static let checks = "checks"
 }
 
@@ -34,7 +36,8 @@ struct AccountsPanel: View {
             if let store = model.store {
                 if store.isLoaded {
                     PanelSections(store: store, openings: openings, overflows: $overflows,
-                                  messageRoom: (screenHeight - screenMargin) * messageShare, open: open)
+                                  messageRoom: (screenHeight - screenMargin) * messageShare, open: open,
+                                  signIn: signIn)
                 } else {
                     Connecting(store: store) { open(PanelWindow.pairing) }
                 }
@@ -59,6 +62,11 @@ struct AccountsPanel: View {
         openWindow(id: window)
         NSApp.activate()
     }
+
+    private func signIn(_ plan: Plan) {
+        openWindow(id: PanelWindow.signIn, value: plan.id)
+        NSApp.activate()
+    }
 }
 
 // MARK: Sections
@@ -71,6 +79,7 @@ private struct PanelSections: View {
     /// The most the messages take.
     let messageRoom: CGFloat
     let open: (String) -> Void
+    let signIn: (Plan) -> Void
     @State private var contentHeight: CGFloat = 0
     @State private var visibleHeight: CGFloat = 0
     @State private var messagesHeight: CGFloat = 0
@@ -88,7 +97,7 @@ private struct PanelSections: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 TimelineView(.periodic(from: .now, by: 30)) { context in
-                    AccountsSection(store: store, now: context.date) { open(PanelWindow.addPlan) }
+                    AccountsSection(store: store, now: context.date, signIn: signIn) { open(PanelWindow.addPlan) }
                 }
                 Hairline()
                 FoldersSection(store: store, openings: openings)
@@ -154,35 +163,12 @@ private struct AddLabel: View {
     }
 }
 
-/// Text that acts, for adding: secondary at rest, primary under the pointer.
-private struct QuietButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        Quiet(label: configuration.label, pressed: configuration.isPressed)
-    }
-
-    struct Quiet<Label: View>: View {
-        let label: Label
-        var pressed = false
-        @Environment(\.isEnabled) private var isEnabled
-        @State private var hovering = false
-
-        var body: some View {
-            label
-                .font(Theme.control)
-                .foregroundStyle(hovering && isEnabled ? Theme.primary : Theme.secondary)
-                .opacity(isEnabled ? (pressed ? 0.7 : 1) : 0.4)
-                .contentShape(Rectangle())
-                .onHover { hovering = $0 }
-                .animation(.easeOut(duration: 0.15), value: hovering)
-        }
-    }
-}
-
 // MARK: Accounts
 
 private struct AccountsSection: View {
     let store: HostStore
     let now: Date
+    let signIn: (Plan) -> Void
     let addPlan: () -> Void
 
     var body: some View {
@@ -195,7 +181,7 @@ private struct AccountsSection: View {
                     .padding(.vertical, 8)
             }
             ForEach(store.plans) { plan in
-                PlanRow(store: store, plan: plan, now: now)
+                PlanRow(store: store, plan: plan, now: now) { signIn(plan) }
             }
             Button(action: addPlan) { AddLabel(title: "Add plan…") }
                 .buttonStyle(QuietButtonStyle())

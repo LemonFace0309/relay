@@ -263,11 +263,17 @@ class Handler(BaseHTTPRequestHandler):
         label = body.get("label")
         if not label:
             return self.reply(400, {"error": "The request needs label as text."})
-        taken = {p["id"] for p in self.host.plans}
-        pid = body.get("id") or next(c for c in "abcdefghijklmnopqrstuvwxyz" if c not in taken)
-        plan = {"id": pid, "label": label, "priority": len(self.host.plans), "current": False, "signedIn": False,
-                "emailMasked": None, "subscription": None, "status": "signed_out", "loginExpiresAt": None, "usage": None}
-        self.host.plans.append(plan)
+        plan = self.host.plan(body.get("id")) if body.get("id") else None
+        if plan is not None:  # signing a plan in again: the same plan, with a new link
+            plan["label"] = label
+        else:
+            taken = {p["id"] for p in self.host.plans}
+            pid = body.get("id") or next(c for c in "abcdefghijklmnopqrstuvwxyz" if c not in taken)
+            plan = {"id": pid, "label": label, "priority": len(self.host.plans), "current": False, "signedIn": False,
+                    "emailMasked": None, "subscription": None, "status": "signed_out", "loginExpiresAt": None,
+                    "usage": None}
+            self.host.plans.append(plan)
+        pid = plan["id"]
         self.host.emit("plan.status", {"plan": plan})
         self.reply(201, {"plan": plan, "signin": {"url": "https://claude.ai/oauth/authorize?code=true&mock=" + pid}})
 
@@ -301,7 +307,7 @@ class Handler(BaseHTTPRequestHandler):
             {"name": "Claude Code", "ok": True, "detail": "2.1.332 at ~/Library/Application Support/Claude Relay/host/claude/2.1.332/claude"},
             {"name": "Plan a signed in", "ok": True, "detail": "ch•••@gmail.com, max"},
             {"name": "Plan b signed in", "ok": True, "detail": "ch•••@relay.dev, max"},
-            {"name": "Plan c signed in", "ok": False, "detail": "Run Add plan again"},
+            {"name": "Plan c signed in", "ok": False, "detail": "Signed out. To sign it in again, choose Sign in again… on the plan in Relay for Mac, or run on the mini: python3 -m Host plans login c"},
         ]})
 
     # Test controls

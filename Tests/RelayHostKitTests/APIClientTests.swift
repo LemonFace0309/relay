@@ -38,6 +38,21 @@ private let planJSON = #"{"id": "b", "label": "work", "priority": 1, "current": 
     #expect(await transport.requests(to: "POST /v1/plans/b/code").map(body(of:)) == [["code": .string("abc123")]])
 }
 
+@Test func signingInAgainStartsTheSameSignInByItsID() async throws {
+    let transport = MockTransport()
+    await transport.on("POST /v1/plans") { _, _ in (201, "{\"plan\": \(planJSON), \"signin\": {\"url\": \"https://claude.ai/oauth\"}}") }
+    let client = APIClient(baseURL: base, token: "device-token", transport: transport)
+
+    let again = try await client.signIn(plan: "b", label: "work")
+
+    #expect(again.plan.id == "b")
+    #expect(again.signin.url == "https://claude.ai/oauth")
+    // The host keeps the plan it has under that ID and starts its sign-in again (Host/api.py add_plan).
+    let post = try #require(await transport.requests(to: "POST /v1/plans").first)
+    #expect(body(of: post) == ["id": .string("b"), "label": .string("work")])
+    #expect(post.timeoutInterval >= 90)
+}
+
 @Test func errorsComeBackTyped() async throws {
     let transport = MockTransport()
     await transport.on("GET /v1/state") { _, _ in (401, #"{"error": "unauthorized"}"#) }
