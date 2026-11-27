@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -111,6 +112,21 @@ class CLITests(unittest.TestCase):
         self.assertEqual(checks["Plan b signed in · Run Add plan again · not checked by Relay Host yet"], "FAIL")
         self.assertIn("Plan a shared-home links · all linked", out)
         self.assertRegex(out, r"(?m)^ok\s+Claude Code · 2\.1\.330")
+
+    def test_doctor_reads_a_sign_in_relay_host_last_saw_signed_out_and_records_nothing(self):
+        # Charles signs plan b in from Terminal on the mini, after Relay Host last checked it.
+        from Host import daemon
+        host = daemon.HostApp(self.cfg)
+        host.plans.add("b", "Plan B")
+        host.plans.refresh()
+        recorded = self.db.get("plans", "b")["auth"]
+        host_fakes.sign_in(self.cfg, "b")
+        code, out = self.run_cli("doctor")
+        self.assertIn("ok   Plan b signed in · ch•••@example.com, max · read just now: Relay Host records it at its "
+                      "next check", out)
+        self.assertEqual(self.db.get("plans", "b")["auth"], recorded)
+        host_fakes.sign_in(self.cfg, "b", loggedIn=False)  # and one that's really signed out says so
+        self.assertIn("FAIL Plan b signed in · Run Add plan again · read just now", self.run_cli("doctor")[1])
 
     @unittest.skipIf(shutil.which("tmux") is None, "tmux not installed")
     def test_plans_new_transfer_and_attach_from_the_command_line(self):
@@ -294,6 +310,17 @@ class OverSSHTests(unittest.TestCase):
         code, out = self.run_cli("doctor")
         self.assertIn("ok   Plan a signed in · aa•••@example.com, max · checked by Relay Host just now", out)
         self.assertIn("ok   Plan b signed in · bb•••@example.com, max · checked by Relay Host just now", out)
+        self.assertNotIn("Run Add plan again", out)
+        self.assertNothingRead()
+
+    def test_doctor_over_ssh_says_what_relay_host_last_saw_of_a_plan_signed_out(self):
+        self.db.upsert("plans", {"id": "b", "auth": {"loggedIn": False, "checkedAt": time.time() - 7 * 60}})
+        self.recorded = self.record()
+        code, out = self.run_cli("doctor")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL Plan b signed in · Relay Host saw it signed out 7 minutes ago, and checks again in about "
+                      "3 minutes. From an SSH session Relay can't read it itself: run doctor in Terminal on the mini "
+                      "to see it now.", out)
         self.assertNotIn("Run Add plan again", out)
         self.assertNothingRead()
 
