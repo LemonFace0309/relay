@@ -901,6 +901,19 @@ class SessionsTests(unittest.TestCase):
                                  "prompt. See it with: python3 -m Host attach lost")
         self.assertEqual(self.prompts_to("lost"), [])
 
+    def test_a_chat_window_asked_to_enable_remote_control_is_answered_once_each_start(self):   # E3 (hunt 2B I4)
+        host_fakes.set_mode(self.cfg, chat_asks_enable="always")  # it asks at every start
+        self.remote_chat("asked", state="parked")
+        for start in (1, 2):
+            with self.subTest(start=start):
+                self.sessions.resume("asked")
+                self.wait(lambda: (self.sessions.watch_remote(), self.db.get("sessions", "asked")["rc_pending"])[1]
+                          is None, "Remote Control never came on")
+                for _ in range(5):
+                    self.sessions.watch_remote()
+                self.assertEqual([c["answer"] for c in host_fakes.calls(self.cfg, "enable-answered")], ["y"] * start)
+                self.assertTrue(self.sessions.stop("asked"))
+
     def test_a_chat_window_without_remote_control_is_stopped_with_a_reason(self):
         host_fakes.set_mode(self.cfg, rc_inactive=True)
         self.remote_chat("unseen", state="parked")

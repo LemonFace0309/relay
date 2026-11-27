@@ -35,7 +35,7 @@ from Host.folders import Folders, folder_of
 from Host.ingest import CONTINUE
 from Host.overlay import write_rc_settings
 from Host.plans import Plans, claude_command
-from Host.screen import asking, prompt_up, turn_under_way
+from Host.screen import ENABLE_ASK, asking, prompt_up, turn_under_way
 from Host.tmux import HostTmux
 from Host.transcripts import (REMOTE_ACTIVE, api_error, asked_since, remote_said, reply_began, transcript_has,
                               turn_finished, turn_stopped)
@@ -168,6 +168,8 @@ class Sessions:
         self.dialog_hold = DIALOG_HOLD
         # Chats whose window wouldn't give way to the program that took them up, which Charles has been told of.
         self._unyielded: set = set()
+        # The start of each chat window whose "Enable Remote Control?" Relay answered (_enable): once for each start.
+        self._enabled: dict = {}
 
     # Rows
 
@@ -775,9 +777,10 @@ class Sessions:
 
     def watch_remote(self, now: Optional[float] = None) -> list:
         """Each chat window Relay started that hasn't yet shown Remote Control active. Once it does, it's watched no
-        more. One that doesn't within rc_wait runs where no app can reach it, or beside another program that has
-        Remote Control for its conversation: it's stopped, with what Claude Code said, for a resume by hand to try
-        again. The chats stopped."""
+        more. Until then, Claude Code's "Enable Remote Control?", which an account that never had Remote Control asks
+        in a chat's box's place, is answered (_enable). One that doesn't come on within rc_wait runs where no app can
+        reach it, or beside another program that has Remote Control for its conversation: it's stopped, with what
+        Claude Code said, for a resume by hand to try again. The chats stopped."""
         now = time.time() if now is None else now
         stopped = []
         with exclusive(self.cfg, blocking=False) as held:
@@ -787,7 +790,10 @@ class Sessions:
                 sid = row["id"]
                 if row.get("state") not in LIVE_STATES or not self.tmux.alive(sid):
                     continue  # a program that ended is the reaper's
-                if self._remote_on(row) or now - row["rc_pending"] < self.rc_wait:
+                if self._remote_on(row):
+                    continue
+                self._enable(row)
+                if now - row["rc_pending"] < self.rc_wait:
                     continue
                 # What Claude Code last said of this run's Remote Control: in its transcript, else on its screen.
                 said = (remote_said(row.get("transcript"), row["rc_pending"])[-1:] or [next(
@@ -811,6 +817,21 @@ class Sessions:
                 self._wait_for_charles(sid, text)
                 stopped.append(sid)
         return stopped
+
+    def _enable(self, row: dict) -> None:
+        """Answer "Enable Remote Control? (y/n)" with y, once for each start of the chat's window, as Relay's servers
+        answer it for the plan (Host.servers) and its release check does for a moved chat: turning Remote Control on
+        is Relay's own standing choice for the chats it runs, never an answer to anything of Charles's work. Only while
+        the question waits on the bottom line with no prompt box up, so y is never typed into a prompt."""
+        sid, launched = row["id"], row.get("launched")
+        if self._enabled.get(sid) == launched:
+            return
+        screen = self.tmux.capture(sid, lines=0)
+        if asking(screen) != ENABLE_ASK or prompt_up(screen, footer=None):
+            return
+        self._enabled[sid] = launched
+        log.info("%s asked to enable Remote Control for its account, so Relay answered y", sid)
+        self.tmux.send_keys(sid, "y", "Enter")
 
     def _mark(self, prompt: dict, status: str) -> None:
         fields = {"id": prompt["id"], "status": status}

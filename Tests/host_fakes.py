@@ -51,7 +51,8 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   refuses a flag would. With {"chat_asks_enable": true}, a --remote-control chat under an account whose Remote
   Control isn't enabled yet (<plan>/rc-enabled, as the server keeps it) first asks "Enable Remote Control? (y/n)" in
   its box's place, as the server does, and y enables it ({"chat_asks_enable": "always"} asks an enabled account
-  again, as a release that forgot the answer would). A session started with --name keeps the name in its
+  again, as a release that forgot the answer would). The chat's question is modelled, as Relay's release check
+  assumes it: nobody has seen a real chat ask it yet. A session started with --name keeps the name in its
   transcript, as a custom-title record, and draws it in its prompt box's top rule, as 2.1.332 does; resumed, it draws
   the name its transcript holds.
 - `remote-control` is a Remote Control server for the folder it runs in: it logs rc-start with the hash of its

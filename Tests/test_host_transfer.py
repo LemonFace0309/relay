@@ -594,6 +594,24 @@ class TransferTests(unittest.TestCase):
         self.assertEqual((entry["midTurn"], entry["underWay"], entry["idle"], entry["replied"]),
                          (True, False, True, True))
 
+    def test_a_chat_moved_to_a_plan_that_never_had_remote_control_turns_it_on(self):   # E3 (hunt 2B I4)
+        folder = self.serve("gleam")  # plan a: its server's question was answered, as Relay's servers answer it
+        self.adopt("busy", folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Fix the coupon bug"}))
+        self.assertFalse((self.cfg.plan_dir("b") / "rc-enabled").exists())  # plan b has never had Remote Control
+        host_fakes.set_mode(self.cfg, chat_asks_enable=True)
+        self.assertEqual(self.transfer.run("b")["moved"], ["busy"])
+        # After the move, the daemon's loop: plan b's server and the moved chat each ask once, and Relay answers each.
+        daemon_loop = lambda: (self.servers.check(), self.sessions.watch_remote())
+        self.wait(lambda: (daemon_loop(), self.prompts())[1] == [("busy", CONTINUE)], "the cut-off turn never carried on",
+                  timeout=20)
+        self.assertEqual([c["answer"] for c in host_fakes.calls(self.cfg, "enable-answered")], ["y"])
+        for _ in range(10):  # and nothing more is typed in it
+            daemon_loop()
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual([c["answer"] for c in host_fakes.calls(self.cfg, "enable-answered")], ["y"])
+        self.assertEqual(self.host_notices(), ["Moved to Plan B"])
+
     def legacy_session(self, sid, active):
         """A session the chat window started, as an older host left it on the mini: no Remote Control row, its program
         still running in its own permission mode with that host's overlay, whose hooks held approvals for a screen,
