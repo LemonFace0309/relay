@@ -439,6 +439,18 @@ class OverSSHTests(unittest.TestCase):
         self.assertEqual((self.db.setting("current_plan"), app.updater.check.runs), ("a", []))
         self.assertEqual(host_fakes.calls(self.cfg, "session"), [])
 
+    def test_serve_over_ssh_never_starts_relays_tmux_server(self):   # fix wave E review, minor 8
+        # `python3 -m Host serve` typed over SSH before anyone has logged in at the mini: a host that started Relay's
+        # tmux server there would run every program it starts in the SSH session too.
+        host_fakes.end_tmux(Tmux(socket=self.cfg.socket, binary=self.cfg.tmux_bin))
+        from Host import daemon
+        with mock.patch("logging.basicConfig"), mock.patch.object(daemon.signal, "signal"), \
+                mock.patch.object(daemon.HostApp, "start_api"), mock.patch.object(daemon.HostApp, "loop"):
+            self.assertEqual(self.run_cli("serve"), (1, NOT_RUNNING + "\n"))  # serve's start, its loop left out
+        self.assertNotEqual(Tmux(socket=self.cfg.socket, binary=self.cfg.tmux_bin)._run(
+            "list-sessions", check=False).returncode, 0)  # still no tmux server
+        self.assertEqual(host_fakes.calls(self.cfg, "session"), [])
+
     def test_resume_and_claude_over_ssh_never_read_a_sign_in(self):
         self.db.upsert("sessions", {"id": "7f3c9a1e-resumed", "plan": "a", "state": "parked",
                                     "cwd": str(self.cfg.test_tmp), "created": 1.0, "updated": 1.0})

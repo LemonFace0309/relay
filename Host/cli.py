@@ -1,9 +1,9 @@
 """python3 -m Host <command>: Relay Host from a terminal on the mini.
 
 Commands work on the host's store and tmux server directly, so they work with the daemon up or down. Over SSH, a
-command that needs Relay's tmux server refuses to start it (Host.tmux.NOT_RUNNING): every program Relay starts would
-run under it, in the SSH login, where Claude Code can't reach the Keychain. In the mini's GUI session (Terminal, or
-Screen Sharing) a command starts it if it must. Once the LaunchAgent runs, tmux is already up, and every command is
+command that needs Relay's tmux server refuses to start it (Host.tmux.NOT_RUNNING), and so does `serve`: every program
+Relay starts would run under it, in the SSH login, where Claude Code can't reach the Keychain. In the mini's GUI
+session (Terminal, or Screen Sharing) a command starts it if it must. Once the LaunchAgent runs, tmux is already up, and every command is
 fine over SSH: none records a plan's sign-in, which an SSH session reads as signed
 out, and nor does `serve` started over SSH. They show Relay Host's record, with when it last checked (Plans.refresh,
 Ruling 30).

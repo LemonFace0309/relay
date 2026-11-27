@@ -27,8 +27,8 @@ WIDTH, HEIGHT = 200, 50     # wide enough that a sign-in link rarely wraps; an a
 class HostTmux(Tmux):
     def __init__(self, cfg: HostConfig, starts_server: bool = True):
         super().__init__(socket=cfg.socket, binary=cfg.tmux_bin, session=cfg.tmux_session)
-        # Whether this process may start Relay's tmux server: Relay Host, and a command in the mini's own login
-        # session, may; a command over SSH may not (NOT_RUNNING).
+        # Whether this process may start Relay's tmux server: Relay Host, and a command, in the mini's own login
+        # session, may; nothing over SSH may (NOT_RUNNING).
         self.starts_server = starts_server
 
     def ensure_server(self) -> None:
