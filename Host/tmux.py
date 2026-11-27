@@ -13,18 +13,29 @@ import shlex
 from typing import Optional
 
 from Contracts.tmux_session import Tmux, TmuxError
+from Host import HostError
 from Host.config import HostConfig
 
 NO_WINDOW = "@4294967295"  # an ID tmux never hands out, so a command aimed at it fails with "can't find window"
+# Why a command over SSH doesn't start Relay's tmux server: one started there would run every program Relay starts
+# in the SSH session, where macOS keeps the login keychain from Claude Code, and Relay Host would keep it.
+NOT_RUNNING = ("Relay Host isn't running on the mini yet. Log in on the mini first, and Relay Host starts with your "
+               "session: over SSH, Relay doesn't start it for you, as Claude Code couldn't read your sign-ins there.")
 WIDTH, HEIGHT = 200, 50     # wide enough that a sign-in link rarely wraps; an attached terminal resizes it
 
 
 class HostTmux(Tmux):
-    def __init__(self, cfg: HostConfig):
+    def __init__(self, cfg: HostConfig, starts_server: bool = True):
         super().__init__(socket=cfg.socket, binary=cfg.tmux_bin, session=cfg.tmux_session)
+        # Whether this process may start Relay's tmux server: Relay Host, and a command in the mini's own login
+        # session, may; a command over SSH may not (NOT_RUNNING).
+        self.starts_server = starts_server
 
     def ensure_server(self) -> None:
+        """Relay's session in Relay's tmux server, which a process that may (starts_server) starts when none runs."""
         if self._run("has-session", "-t", "=" + self.session, check=False).returncode != 0:
+            if not self.starts_server and self._run("list-sessions", check=False).returncode != 0:
+                raise HostError(NOT_RUNNING, 503)
             self._run("new-session", "-d", "-s", self.session, "-x", str(WIDTH), "-y", str(HEIGHT), "-n", "relay")
         for option, value in (("remain-on-exit", "on"), ("history-limit", "20000"), ("allow-rename", "off")):
             self._run("set-option", "-g", option, value)

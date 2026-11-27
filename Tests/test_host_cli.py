@@ -15,8 +15,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
+from Contracts.tmux_session import Tmux  # noqa: E402
 from Host import HostError, cli, launchagent  # noqa: E402
 from Host.db import HostDB  # noqa: E402
+from Host.tmux import NOT_RUNNING  # noqa: E402
 
 
 def over_ssh():
@@ -291,6 +293,7 @@ class OverSSHTests(unittest.TestCase):
             host.plans.add(plan_id, f"Plan {plan_id.upper()}")
             host_fakes.sign_in(self.cfg, plan_id, email=f"{plan_id}{plan_id}@example.com")
         host.plans.refresh()
+        host.tmux.ensure_server()  # Relay Host started its tmux server at login, in Charles's session
         self.recorded = self.record()
         host_fakes.set_mode(self.cfg, over_ssh=True)
         ssh = over_ssh()
@@ -389,6 +392,27 @@ class OverSSHTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("Moved to Plan B", out)
         self.assertNothingRead()
+
+    def test_a_command_over_ssh_never_starts_relays_tmux_server(self):   # E4 (hunt 2A §4)
+        # The mini restarted and nobody has logged in at it yet, so Relay Host hasn't started its tmux server. One
+        # started from SSH would run every program Relay starts in the SSH session, where Claude Code can't read the
+        # sign-ins, and Relay Host would keep it.
+        host_fakes.end_tmux(Tmux(socket=self.cfg.socket, binary=self.cfg.tmux_bin))
+        self.db.upsert("sessions", {"id": "7f3c9a1e-resumed", "plan": "a", "state": "parked", "remote": "window",
+                                    "cwd": str(self.cfg.test_tmp), "created": 1.0, "updated": 1.0})
+        from Host import daemon
+        app = daemon.HostApp(self.cfg, command=True)
+        app.updater.fetch = host_fakes.ReleaseServer(self.cfg, "2.1.340")
+        app.updater.check = host_fakes.FakeCheck()
+        with mock.patch.object(cli, "_app", return_value=app):
+            for argv in (("resume", "7f3c9a1e"), ("transfer", "b"), ("plans", "login", "a"), ("claude", "check")):
+                with self.subTest(argv=argv):
+                    self.assertEqual(self.run_cli(*argv), (1, NOT_RUNNING + "\n"))
+        self.assertNotEqual(Tmux(socket=self.cfg.socket, binary=self.cfg.tmux_bin)._run(
+            "list-sessions", check=False).returncode, 0)  # still no tmux server
+        self.assertEqual(self.db.get("sessions", "7f3c9a1e-resumed")["state"], "parked")
+        self.assertEqual((self.db.setting("current_plan"), app.updater.check.runs), ("a", []))
+        self.assertEqual(host_fakes.calls(self.cfg, "session"), [])
 
     def test_resume_and_claude_over_ssh_never_read_a_sign_in(self):
         self.db.upsert("sessions", {"id": "7f3c9a1e-resumed", "plan": "a", "state": "parked",

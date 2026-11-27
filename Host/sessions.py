@@ -277,6 +277,7 @@ class Sessions:
         if not Path(row["cwd"]).is_dir():  # tmux would start it in the home folder instead
             raise HostError(f"{row['cwd']} isn't a folder on the mini any more.", 409)
         plan_dir = Path(self.plans.require(plan_id)["config"])
+        self.tmux.ensure_server()  # refused for a command over SSH while Relay Host hasn't started it, before anything
         self.plans.trust(plan_dir, row["cwd"])
         transcript = row.get("transcript")
         resume = bool(transcript) and Path(transcript).exists()

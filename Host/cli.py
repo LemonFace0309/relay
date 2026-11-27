@@ -1,9 +1,10 @@
 """python3 -m Host <command>: Relay Host from a terminal on the mini.
 
-Commands work on the host's store and tmux server directly, so they work with the daemon up or down. Run them in
-the mini's GUI session (Terminal, or Screen Sharing): a command that has to start the tmux server would otherwise
-start it in an SSH login, where Claude Code can't reliably reach the Keychain. Once the LaunchAgent runs, tmux is
-already up, and every command is fine over SSH: none records a plan's sign-in, which an SSH session reads as signed
+Commands work on the host's store and tmux server directly, so they work with the daemon up or down. Over SSH, a
+command that needs Relay's tmux server refuses to start it (Host.tmux.NOT_RUNNING): every program Relay starts would
+run under it, in the SSH login, where Claude Code can't reach the Keychain. In the mini's GUI session (Terminal, or
+Screen Sharing) a command starts it if it must. Once the LaunchAgent runs, tmux is already up, and every command is
+fine over SSH: none records a plan's sign-in, which an SSH session reads as signed
 out, and nor does `serve` started over SSH. They show Relay Host's record, with when it last checked (Plans.refresh,
 Ruling 30).
 """
@@ -97,6 +98,7 @@ def plans(cfg, args, out, stdin) -> int:
         return 0
     if args[0] == "login" and len(args) == 2:
         plan_id = args[1]
+        app.tmux.ensure_server()  # over SSH, only once Relay Host has started it
         url = app.plans.signin_start(plan_id)
         out.write(f"Open this link on any device and sign in to the Claude account for plan {plan_id}:\n\n"
                   f"  {url}\n\n"
@@ -160,6 +162,7 @@ def resume(cfg, args, out, stdin) -> int:
         return 2
     app = _app(cfg)
     row = _session(app, args[0])
+    app.tmux.ensure_server()  # over SSH, only once Relay Host has started it
     app.sessions.resume(row["id"])
     out.write(f"Started {row['id']} again on plan {app.db.get('sessions', row['id'])['plan']}.\n")
     return 0
@@ -170,6 +173,7 @@ def transfer(cfg, args, out, stdin) -> int:
         out.write("usage: python3 -m Host transfer <plan>\n")
         return 2
     app = _app(cfg)
+    app.tmux.ensure_server()  # over SSH, only once Relay Host has started it, before anything stops
     before = app.db.last_seq()
     result = app.transfer.run(args[0])
     notices = [e["data"]["text"] for e in app.db.events_after(before, 100000)
@@ -183,6 +187,7 @@ def transfer(cfg, args, out, stdin) -> int:
 def claude(cfg, args, out, stdin) -> int:
     if args == ["check"]:
         app = _app(cfg)
+        app.tmux.ensure_server()  # over SSH, only once Relay Host has started it
         out.write("Checking Claude Code's latest release. This can take a few minutes.\n")
         out.flush()
         before = app.updater.status()["version"]

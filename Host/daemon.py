@@ -61,12 +61,13 @@ class HostApp:
     Every launch uses the Claude Code Relay pinned from here on, a command's as much as the daemon's. Only Relay Host
     itself, in Charles's login session as its LaunchAgent runs it, records a plan's sign-in (Plans.refresh): not a
     `command`, which may run over SSH, nor a host started by hand over SSH, where macOS keeps the login keychain from
-    Claude Code."""
+    Claude Code. Nor does a command over SSH start Relay's tmux server (Host.tmux.NOT_RUNNING): every program Relay
+    starts would run under it, in the SSH session."""
 
     def __init__(self, cfg: HostConfig, command: bool = False):
         self.cfg = cfg.ensure()
         self.db = HostDB(cfg.db_path)
-        self.tmux = HostTmux(cfg)
+        self.tmux = HostTmux(cfg, starts_server=not (command and over_ssh()))
         self.plans = Plans(self.db, cfg, self.tmux, records_auth=not command and not over_ssh())
         self.ingest = Ingest(self.db, cfg)
         self.sessions = Sessions(self.db, cfg, self.tmux, self.plans, sync=self.ingest.poll)
