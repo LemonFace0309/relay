@@ -86,8 +86,10 @@ class HostApp:
         self.stopping = threading.Event()
         self.api = None
         self.revive_grace = REVIVE_GRACE
-        self._restart_due = None  # when the folders first needed starting again (settle_restarts)
-        self._restart_next = 0.0  # the soonest a restart for that is tried again
+        # When servers first refused chats, which only starting them again cures (settle_restarts): that restart's
+        # wait counts from then. A release's needs no clock, as it waits however long.
+        self._settings_due = None
+        self._restart_next = 0.0  # the soonest a restart is tried again
         now = time.monotonic()
         self._last = {"reap": 0.0, "check": 0.0, "refresh": now, "usage": now, "update": now}
 
@@ -161,9 +163,10 @@ class HostApp:
         - Each server that refused a chat because rc-settings.json changed after it started (Servers.refusing), as a
           chat in bypass mode can change it. Relay's own bytes go back first: a server started on them takes chats
           again. One that refuses with them back started on other bytes, and only starting again cures it: until
-          then each folder says it takes no new chats, so every server and chat window starts again, after
-          RESTART_WAIT at most whatever runs. One whose server wouldn't stop can't cure it: that folder says so, and
-          nothing starts every folder again for it until the host next starts (Servers.stuck).
+          then each folder says it takes no new chats, so every server and chat window starts again, RESTART_WAIT at
+          most after they first refused, whatever runs: a wait of its own, however long a release had waited before.
+          One whose server wouldn't stop can't cure it: that folder says so, and nothing starts every folder again for
+          it until the host next starts (Servers.stuck).
         When both are due, the one relaunch for the settings takes the new Claude Code out too, and when the pin can't
         go out after all, its file gone, the settings still have theirs. Skipped while another thread stops or starts
         a server, which can take a minute: the next check comes round in seconds."""
@@ -181,7 +184,7 @@ class HostApp:
             log.warning("the folders couldn't start again %s: %s",
                         "on the new Claude Code" if "update" in causes else "for their settings", error)
             return
-        self._restart_due = None
+        self._settings_due = None
         journal = self.db.get("transfers", result["id"]) if result else None
         stuck = self.servers.stuck(((journal or {}).get("data") or {}).get("stuckServers") or [])
         if stuck:  # starting every folder again can't cure them: no more of that for them until the host starts
@@ -201,20 +204,21 @@ class HostApp:
         if self.updater.moved_out():  # a move started everything on the new Claude Code, but for these
             self.usage.close_windows()  # each plan's idle claude starts again on it with its next reading
         update = self.updater.rollout_pending()
+        if not refusing:
+            self._settings_due = None  # the next refusal starts its wait afresh
         if not refusing and not update:
-            self._restart_due = None
             return set()
         if refusing:
             self.servers.restart_pending(refusing)
-        if self._restart_due is None:
-            self._restart_due = now
-            if refusing:
+            if self._settings_due is None:
+                self._settings_due = now
                 log.warning("the servers for %s refuse chats with Relay's own rc-settings.json, so the folders start "
                             "again once no turn is under way", ", ".join(refusing))
         busy = self.sessions.turns_under_way()
-        # Servers that refuse chats meanwhile start none, so their restart waits so long and no longer. A release never
-        # cuts a turn: the one before keeps working (Ruling 35).
-        waits = busy and (not refusing or now - self._restart_due < RESTART_WAIT)
+        # Servers that refuse chats meanwhile start none, so their restart waits RESTART_WAIT at most, from when they
+        # first refused, however long a release had waited before. A release never cuts a turn: the one before keeps
+        # working (Ruling 35).
+        waits = busy and (not refusing or now - self._settings_due < RESTART_WAIT)
         if waits or now < self._restart_next:
             return set()
         if busy:
@@ -227,10 +231,10 @@ class HostApp:
         return causes
 
     def _relaunch(self, causes: set) -> Optional[dict]:
-        """Start the folders again, their chats carried: the servers alone on a newer Claude Code Relay pinned ("update",
-        Updater.roll_out), and every server and chat window for rc-settings.json ("settings"), on the new Claude Code
-        too when both are due. The relaunch's result, or None when nothing started again: the pin couldn't go out, and
-        the settings didn't need it."""
+        """Start the folders again, their chats carried: the servers alone on a newer Claude Code Relay pinned
+        ("update", Updater.roll_out), and every server and chat window for rc-settings.json ("settings"), on the new
+        Claude Code too when both are due. The relaunch's result, or None when nothing started again: the pin couldn't
+        go out, and the settings didn't need it."""
         if "update" in causes:
             result = self.updater.roll_out(everything="settings" in causes)
             if result is not None:

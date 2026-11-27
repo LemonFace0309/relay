@@ -496,6 +496,25 @@ class DaemonTests(unittest.TestCase):
         self.assertTrue(any("still under way" in line for line in logged.output), logged.output)
         self.assertFalse(self.app.updater.rollout_pending())
 
+    def test_a_settings_restart_that_comes_due_while_a_release_waits_gets_its_own_wait(self):   # re-review, Minor 2
+        # The release waits for the turn however long. Servers that start refusing chats two hours in get the turn
+        # RESTART_WAIT from when they first refused, not from when the release came due.
+        self.busy()
+        self.app.updater.tick()  # 2.1.340 pinned, waiting to go out
+        now = time.time()
+        refused = now + 2 * 3600
+        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch:
+            self.app.settle_restarts(now)
+            self.app.settle_restarts(refused - 1)
+            with mock.patch.object(self.app.servers, "refusing", return_value=["relay"]), \
+                    self.assertLogs("relay.host", "WARNING") as logged:
+                self.app.settle_restarts(refused)  # first seen now
+                self.app.settle_restarts(refused + daemon.RESTART_WAIT - 1)
+                relaunch.assert_not_called()
+                self.app.settle_restarts(refused + daemon.RESTART_WAIT)
+        relaunch.assert_called_once_with(reason="update", servers_only=False, version="2.1.340")
+        self.assertTrue(any("still under way after 30 minutes" in line for line in logged.output), logged.output)
+
     def test_a_relaunch_for_a_release_that_couldnt_start_is_tried_again(self):
         self.app.updater.tick()
         now = time.time()
