@@ -37,6 +37,8 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   begun (the first block, a thinking one, is in the transcript), until Escape ({"mark_on_term": true} marks it so on
   SIGTERM too, and {"mark_on_resume": true} has a resumed one note a cut tool call first); {"first_think": true}
   keeps each turn running before its reply begins, nothing of it recorded, until Escape, as a long first think does;
+  {"turn_on_start": true} starts a turn of its own once it's up, as a background task's notification does: its footer
+  says so, and no hook does;
   {"drop_prompts": true} saves each prompt to the transcript but sends no hook for
   it, {"lose_prompts": true} keeps no trace of it at all, {"ignore_term": true} ignores SIGTERM,
   {"deaf_after_turn": seconds} drops what's typed for that long after each reply (its input isn't ready again yet,
@@ -431,6 +433,9 @@ if "--remote-control" in args:
 hook("SessionStart", source="resume" if resume else "startup", model="claude-fake-1")
 draft, buf, turns, turn = b"", b"", 0, None  # turn: the one under way
 answer, replied_at = b"", 0.0  # what's typed to the Enable question; when the last reply came
+if started.get("turn_on_start"):  # a turn of its own, as a background task's notification starts one: no hook says so
+    turn = dict(text="", earlier=[], began=False, at=time.time(), tool=None, think=True)
+    redraw(under_way=True)
 
 
 def record(kind, content):

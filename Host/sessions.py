@@ -780,9 +780,11 @@ class Sessions:
                     continue
                 if row.get("remote") == "window":
                     blocked = self._blocked(row)
+                    if blocked == "running":  # a turn that isn't a cut one runs there: nothing is pasted on top
+                        self._moved_on(row, running=True)
+                    elif blocked and blocked != "remote":  # one whose Remote Control doesn't come on is watch_remote's
+                        self._hold(row, blocked)
                     if blocked:
-                        if blocked != "remote":  # one whose Remote Control doesn't come on is watch_remote's
-                            self._hold(row, blocked)
                         continue
                 queued = self.db.rows("prompts", "session = ? AND status = 'queued'", (sid,), order="created")
                 if not queued:
@@ -807,24 +809,30 @@ class Sessions:
                 sent.append(prompt["id"])
         return sent
 
-    def _moved_on(self, row: dict) -> None:
-        """A continue message waiting for a chat fails once its transcript shows Charles has asked something of the
-        program it waits for, before the hook that says so has come (Ingest fails it then): a cut-off turn never
-        carries on after he has moved on (Ruling 19). Relay's own continue message isn't his."""
+    def _moved_on(self, row: dict, running: bool = False) -> None:
+        """A continue message waiting for a chat fails once Charles has moved on, so a cut-off turn never carries on
+        after him (Ruling 19): its transcript shows he has asked something of the program it waits for, before the
+        hook that says so has come (Ingest fails it then), or, `running`, the window shows a turn under way just before
+        the paste. No cut turn runs in a window started again, so that one is his, or Claude Code's own. Relay's own
+        continue message isn't his."""
         waiting = self.db.rows("prompts", "session = ? AND status = 'queued' AND text = ?", (row["id"], CONTINUE))
-        if waiting and asked_since(row.get("transcript"), row.get("launched") or 0, ignore=CONTINUE):
-            log.info("%s has a prompt of Charles's own in its transcript, so its continue message failed", row["id"])
+        if waiting and (running or asked_since(row.get("transcript"), row.get("launched") or 0, ignore=CONTINUE)):
+            log.info("%s has %s, so its continue message failed", row["id"],
+                     "a turn under way in its window" if running else "a prompt of Charles's own in its transcript")
             for prompt in waiting:
                 self._mark(prompt, "failed")
 
     def _blocked(self, row: dict) -> Optional[str]:
         """What keeps a chat window from taking a prompt, or None when nothing does. "remote" until its Remote Control
-        is on, so that Charles sees the turn in Claude's apps; then whatever stands in place of Claude's prompt box,
-        which a paste and Enter would answer: the question Claude Code is asking, by its title, or "prompt" for
-        anything else."""
+        is on, so that Charles sees the turn in Claude's apps; "running" while its screen shows a turn under way,
+        which Claude Code would queue a paste behind, though its hook hasn't said so yet; then whatever stands in
+        place of Claude's prompt box, which a paste and Enter would answer: the question Claude Code is asking, by
+        its title, or "prompt" for anything else."""
         if row.get("rc_pending") is not None and not self._remote_on(row):
             return "remote"
         screen = self.tmux.capture(row["id"], lines=0)
+        if turn_under_way(screen):
+            return "running"
         return None if prompt_up(screen) else asking(screen) or "prompt"
 
     def _hold(self, row: dict, why: str) -> None:

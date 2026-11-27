@@ -879,6 +879,19 @@ class SessionsTests(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual((self.prompts_to("hooked"), self.prompts_to("written")), ([], []))
 
+    def test_a_continue_message_fails_when_its_window_shows_a_turn_running(self):   # Ruling 19
+        # A turn runs there before Relay pastes it, which no cut turn is: one Charles began a moment ago, whose hook
+        # and transcript line Relay hasn't read yet, or one Claude Code began itself. This one is Claude Code's.
+        host_fakes.set_mode(self.cfg, turn_on_start=True)
+        self.remote_chat("busy", state="parked")
+        self.sessions.resume("busy")
+        self.sessions.queue_prompt("busy", "p-continue", CONTINUE)
+        self.wait_state("busy", "idle")  # its hooks say idle
+        host_fakes.wait_until(lambda: "esc to interrupt" in self.tmux.capture("busy", lines=0))
+        self.wait(lambda: self.db.get("prompts", "p-continue")["status"] == "failed",
+                  "the continue message never failed")
+        self.assertEqual((self.prompt_states("p-continue"), self.prompts_to("busy")), (["queued", "failed"], []))
+
     def test_relays_own_continue_message_isnt_charles_moving_on(self):   # Ruling 19
         self.window_chat("continuing")
         self.sessions.queue_prompt("continuing", "p-first", CONTINUE)
