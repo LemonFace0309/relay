@@ -514,8 +514,9 @@ private func sessionObject(_ id: String, title: String?, archived: Bool = false)
 
 @Test @MainActor func theStoreCatchesUpFromItsLastEvent() async throws {
     let transport = MockTransport()
-    await transport.on("GET /v1/state") { _, _ in
-        (200, #"{"plans": [], "sessions": [{"id": "s1", "plan": "a", "cwd": "/r/gleam", "project": "gleam", "title": "T", "state": "idle", "created": 1, "updated": 1, "model": null, "permissionMode": null}], "requests": [], "settings": {"autoTransfer": true}, "lastSeq": 42, "host": {"version": "1", "claudeVersion": null}}"#)
+    await transport.on("GET /v1/state") { _, attempt in
+        // The host's state is never behind an event it has sent: by the reconnect it holds 43 and 44.
+        (200, #"{"plans": [], "sessions": [{"id": "s1", "plan": "a", "cwd": "/r/gleam", "project": "gleam", "title": "T", "state": "idle", "created": 1, "updated": 1, "model": null, "permissionMode": null}], "requests": [], "settings": {"autoTransfer": true}, "lastSeq": \#(attempt == 0 ? 42 : 44), "host": {"version": "1", "claudeVersion": null}}"#)
     }
     await transport.queueStream(.chunks([
         sseEvent(43, type: "message.user", data: #"{"text": "Hi", "promptId": null}"#),
@@ -534,6 +535,34 @@ private func sessionObject(_ id: String, title: String?, archived: Bool = false)
     #expect(resumes == ["42", "44"])
     #expect(store.timeline(for: "s1").map(\.id) == ["event-43", "event-45"])
     #expect(store.connection == .live)
+}
+
+@Test @MainActor func aHostWhoseEventLogStartedOverIsLoadedAfreshWhenTheStreamComesBack() async throws {
+    let transport = MockTransport()
+    await transport.on("GET /v1/state") { _, attempt in
+        // Between the first load and the reconnect the host gets a new store: its log starts over, behind this one.
+        attempt == 0
+            ? (200, #"{"plans": [], "sessions": [], "requests": [], "folders": [], "lastSeq": 42}"#)
+            : (200, #"{"plans": [], "sessions": [], "requests": [], "lastSeq": 3, "folders": [{"name": "site", "path": "/Users/charles/Developer/site", "spawn": "same-dir", "state": "serving", "url": null, "detail": null}]}"#)
+    }
+    await transport.queueStream(.chunks([
+        sseEvent(43, session: nil, type: "notice", data: #"{"text": "Relay moved gleam before Claude answered its last prompt, so it didn't send it on.", "level": "warn"}"#)
+    ], finish: true))
+    await transport.queueStream(.chunks([], finish: false))  // back, but the host has nothing after 43
+    await transport.queueStream(.chunks([
+        sseEvent(4, session: nil, type: "notice", data: #"{"text": "Restarted Claude Code on Plan A", "level": "info"}"#)
+    ], finish: false))
+    let store = HostStore(client: APIClient(baseURL: base, token: "t", transport: transport), outboxURL: nil, configuration: quick)
+
+    store.start()
+    defer { store.stop() }
+    try await waitUntil("the new log's event arrives") { store.lastSeq == 4 }
+
+    let resumes = await transport.streamRequests.map { $0.value(forHTTPHeaderField: "Last-Event-ID") }
+    #expect(resumes == ["42", "43", "3"])
+    #expect(store.folders.map(\.name) == ["site"])
+    #expect(store.notices.map(\.id) == [4])  // the old log's notice went with it
+    #expect(await transport.requests(to: "GET /v1/state").count == 2)  // the first opening needn't ask again
 }
 
 @Test @MainActor func aRefusedTokenStopsTheStore() async throws {

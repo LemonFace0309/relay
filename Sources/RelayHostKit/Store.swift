@@ -121,9 +121,26 @@ public final class HostStore {
             }
         }
         flushOutbox()
-        let stream = EventStream(client: client, configuration: configuration)
-        for await update in stream.updates(after: String(lastSeq)) {
-            handle(update)
+        await follow()
+    }
+
+    /// Follows the live stream from the last event applied. Each time the stream comes back after a drop, the host's
+    /// state is read: a host whose event log started over, as with a new store, is behind this one, and would send
+    /// nothing new, so its state is loaded afresh and followed from its own last event.
+    private func follow() async {
+        following: while !Task.isCancelled {
+            var opened = false
+            for await update in EventStream(client: client, configuration: configuration).updates(after: String(lastSeq)) {
+                if case .open = update {
+                    if opened, let state = try? await client.state(), state.lastSeq < lastSeq {
+                        load(state)
+                        continue following
+                    }
+                    opened = true
+                }
+                handle(update)
+            }
+            return
         }
     }
 
