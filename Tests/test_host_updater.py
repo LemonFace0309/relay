@@ -187,6 +187,23 @@ class UpdaterTests(unittest.TestCase):
         self.held_for_the_move("Relay tests each new Claude Code with a move to another plan, so it tests 2.1.340 "
                                "once Plan B's or Plan C's limit resets, or once you sign in to Plan D again.")
 
+    def test_a_plan_that_loses_its_room_while_the_release_downloads_holds_the_check(self):
+        # The download can take minutes, and the check's move step finds its plan only when the test starts.
+        self.another_plan()
+        fetch = self.server
+
+        def fetch_while_b_runs_out(url, *args, **kwargs):
+            if url.endswith(f"/{releases.PLATFORM}/claude"):
+                self.limit("b")
+            return fetch(url, *args, **kwargs)
+        self.updater.fetch = fetch_while_b_runs_out
+        now = time.time()
+        self.assertEqual(self.updater.tick(now), look("2.1.332", now, "error", "2.1.340", detail=(
+            "Relay tests each new Claude Code with a move to another plan, so it tests 2.1.340 once Plan B's limit "
+            "resets.")))
+        self.assertEqual((self.check.runs, self.pinned()[1]), ([], "2.1.332"))
+        self.assertEqual(self.kept(), ["2.1.332", "2.1.340"])  # downloaded, and kept for the next try
+
     def test_a_single_plan_has_no_move_to_test_and_passes_without_it(self):
         self.assertEqual(self.updater.tick()["result"], "passed")
         self.assertEqual((self.check.runs, self.pinned()[1]), ([(self.binary("2.1.340"), "a")], "2.1.340"))

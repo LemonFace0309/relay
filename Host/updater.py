@@ -308,9 +308,9 @@ class Updater:
         return self._announce(before)
 
     def _try(self, now: float, version: str) -> None:
-        """Download the release, unless Relay keeps it already, and run the test on it, under the current plan. One
-        that passes is pinned, one that fails is reported and deleted, and one Relay couldn't test is kept for the
-        next try."""
+        """Download the release, unless Relay keeps it already, and run the test on it, under the current plan, unless
+        the move step's plan lost its room while it downloaded (_move_hold). One that passes is pinned, one that fails
+        is reported and deleted, and one Relay couldn't test is kept for the next try."""
         try:
             path = self.binary(version)
             if version_of(str(path)) != version:
@@ -318,6 +318,10 @@ class Updater:
         except Exception as error:  # a disk error is an OSError: fetch_bytes says a network one itself
             said = _plain(error, DISK if isinstance(error, OSError) else UNREADABLE)
             self._record(now, version, "error", None, f"Relay couldn't download Claude Code {version}: {said}")
+            return
+        hold = self._move_hold(self.plans.current(), version)  # the last plan with room may have lost it meanwhile
+        if hold:
+            self._record(now, version, "error", None, hold)
             return
         try:
             result = self.check.run(str(path), self.plans.current())
