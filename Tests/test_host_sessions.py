@@ -21,8 +21,8 @@ from Host.db import HostDB, set_state  # noqa: E402
 from Host.folders import Folders  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
 from Host.plans import Plans  # noqa: E402
-from Host.sessions import (CONTINUE, DIALOG_HOLD, RC_WAIT, REVIVE_AGAIN_SECONDS, WAITING_SECONDS, Sessions,  # noqa: E402
-                           continue_id, turn_stopped)
+from Host.sessions import (CONTINUE, DIALOG_HOLD, HELD, RC_WAIT, REVIVE_AGAIN_SECONDS, UNCHECKED, UNLISTED,  # noqa: E402
+                           WAITING_SECONDS, Sessions, continue_id, turn_stopped)
 from Host.tmux import HostTmux  # noqa: E402
 from Host.transcripts import api_error, asked_since, reply_began  # noqa: E402
 
@@ -350,27 +350,50 @@ class SessionsTests(unittest.TestCase):
             self.pump()
             time.sleep(0.05)
         self.assertEqual(self.db.get("prompts", "p2")["status"], "queued")  # never pasted into a running turn
-        self.sessions.interrupt(sid)
-        self.assertEqual(self.state(sid), "idle")
+        self.tmux.send_keys(sid, "Escape")  # the turn ends, and Claude Code says so
+        host_fakes.spool_hook(self.cfg, sid, "Stop", last_assistant_message="Stopped there.")
         self.wait_prompt("p2", "delivered")
         self.assertEqual([c["text"] for c in host_fakes.calls(self.cfg, "prompt")],
                          ["first\nwith a second line", "second"])
         self.assertTrue(host_fakes.calls(self.cfg, "escape"))
 
-    def test_a_parked_session_starts_before_its_prompt(self):
+    def test_a_waiting_prompt_never_starts_a_session_at_rest(self):
+        # Only a resume by hand starts one again. The prompts Relay pastes are its own continue messages, and one left
+        # waiting for a program that has ended belonged to that program.
         sid = self.sessions.create(self.project, model="opus")
         self.wait_state(sid, "idle")
         self.assertTrue(self.sessions.stop(sid))
         self.assertEqual(self.state(sid), "parked")
-        self.sessions.queue_prompt(sid, "p1", "wake up")
-        self.wait_prompt("p1", "delivered")
-        launches = [c["argv"] for c in host_fakes.calls(self.cfg, "session")]
+        self.db.upsert("prompts", {"id": "p1", "session": sid, "text": CONTINUE, "status": "queued",
+                                   "created": time.time(), "sent": None, "delivered": None})
+        for _ in range(10):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual((self.state(sid), len(self.launches(sid))), ("parked", 1))
+        self.sessions.resume(sid)
+        launches = [c["argv"] for c in self.launches(sid, 2)]
         self.assertEqual([argv[:2] for argv in launches], [["--session-id", sid], ["--resume", sid]])
         # The model is chosen for a new conversation; a resumed one keeps the model Claude Code saved with it.
         self.assertEqual(["--model" in argv for argv in launches], [True, False])
-        states = self.states(sid)
-        parked = states.index("parked")
-        self.assertEqual(states[parked:parked + 4], ["parked", "starting", "idle", "running"])
+
+    def test_a_conversation_an_earlier_relay_listed_waits_for_another_program_to_close_it(self):
+        # An earlier Relay listed the Claude home's conversations as sessions of its own, and Relay may never have run
+        # one. Brought back by hand while another program has it open, or while Relay can't check, it's refused, so it
+        # never has two writers. The command says why, and nothing else does.
+        self.db.upsert("sessions", {"id": "listed", "plan": "a", "cwd": str(self.project), "state": "parked",
+                                    "created": 1.0, "updated": 1.0, "imported": time.time()})
+        for holder, refused in ((4242, (HELD, 409)), (UNLISTED, (UNCHECKED, 503))):
+            with self.subTest(holder=holder), \
+                    mock.patch.object(self.sessions, "holder", lambda claude_id: holder if claude_id == "listed" else None):
+                with self.assertRaises(HostError) as caught:
+                    self.sessions.resume("listed")
+                self.assertEqual((str(caught.exception), caught.exception.status), refused)
+        self.assertEqual([e for e in self.db.events_after(0, 10000) if e["type"] == "notice"], [])
+        self.assertEqual(self.launches("listed"), [])
+        # Closed there, it starts, and from then on it's Relay's to move.
+        self.sessions.resume("listed")
+        self.assertEqual(len(self.launches("listed", 1)), 1)
+        self.assertIsNotNone(self.db.get("sessions", "listed")["history_until"])
 
     def test_stop_confirms_the_process_is_gone(self):
         sid = self.sessions.create(self.project)
@@ -445,9 +468,9 @@ class SessionsTests(unittest.TestCase):
         host_fakes.set_mode(self.cfg, lose_prompts=True)  # it never arrives at all
         self.sessions.queue_prompt(sid, "p2", "never arrived")
         self.wait_prompt("p2", "failed")
-        notices = [e["data"] for e in self.db.events_after(0, 10000) if e["type"] == "notice" and e["session"] == sid]
-        self.assertEqual(notices[-1]["level"], "warn")
-        self.assertEqual(len(host_fakes.calls(self.cfg, "lost")), 1)  # asked about, never pasted again
+        self.assertEqual(len(host_fakes.calls(self.cfg, "lost")), 1)  # never pasted again
+        # Only a continue message that never arrives is told of, as a cut-off turn that didn't carry on.
+        self.assertEqual([e for e in self.db.events_after(0, 10000) if e["type"] == "notice"], [])
 
     def test_a_chat_a_server_runs_is_left_to_its_hooks(self):
         # Its program runs inside the Remote Control server, out of Relay's sight, so its hooks say whether it runs:
@@ -1133,17 +1156,13 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(self.sessions.revive(servers={str(self.project): None}), ["served"])
 
     def test_a_chat_window_whose_program_dies_comes_back(self):
-        pids = {sid: self.window_chat(sid) for sid in ("calm", "busy", "pasted", "continuing", "exited", "aged")}
+        pids = {sid: self.window_chat(sid) for sid in ("calm", "busy", "continuing", "exited", "aged")}
         host_fakes.set_mode(self.cfg, hold_turn=True)
         self.sessions.queue_prompt("busy", "p-work", "Fix the coupon bug")
         self.wait_state("busy", "running")
         host_fakes.set_mode(self.cfg)
-        # A prompt pasted just before the crash, which Claude Code hadn't confirmed: had it reached the transcript, it
-        # would have started a turn. It hadn't, so it goes in again.
-        self.db.upsert("prompts", {"id": "p-pasted", "session": "pasted", "text": "Rename the lesson list",
-                                   "status": "sent", "created": time.time(), "sent": time.time(), "delivered": None})
-        # And a continue message pasted just before, after a move, which never reached Claude Code either: it
-        # belonged to the program that ended, so it fails, and no turn of its own began.
+        # A continue message pasted just before the crash, after a move, which never reached Claude Code: it belonged
+        # to the program that ended, so it fails, and no turn of its own began.
         self.db.upsert("prompts", {"id": "p-moved", "session": "continuing", "text": CONTINUE, "status": "sent",
                                    "created": time.time(), "sent": time.time(), "delivered": None})
         self.last_active("aged", 30 * 3600)
@@ -1152,23 +1171,19 @@ class SessionsTests(unittest.TestCase):
         for sid in pids:
             self.end_program(sid)
         self.assertEqual(self.sessions.reap(), ["aged"])
-        # The four that crashed come back in Remote Control under the current plan.
-        for sid in ("calm", "busy", "pasted", "continuing"):
+        # The three that crashed come back in Remote Control under the current plan.
+        for sid in ("calm", "busy", "continuing"):
             with self.subTest(sid=sid):
                 launch = self.launches(sid, 2)[-1]
                 self.assertEqual(launch["argv"][:3], ["--resume", sid, "--remote-control"])
                 self.assertEqual(launch["env"]["CLAUDE_CONFIG_DIR"], str(self.cfg.plan_dir("a")))
-        # A turn that was cut off while Claude was answering carries on; the prompt that never reached Claude Code goes
-        # in again, and nothing else.
-        self.wait(lambda: self.prompts_to("busy") == ["Fix the coupon bug", CONTINUE]
-                  and self.prompts_to("pasted") == ["Rename the lesson list"], "the cut-off turn never carried on")
-        self.wait(lambda: {self.state(sid) for sid in ("calm", "pasted", "continuing")} == {"idle"},
-                  "the chats never came back")
+        # A turn that was cut off while Claude was answering carries on, and nothing else does.
+        self.wait(lambda: self.prompts_to("busy") == ["Fix the coupon bug", CONTINUE], "the cut-off turn never carried on")
+        self.wait(lambda: {self.state(sid) for sid in ("calm", "continuing")} == {"idle"}, "the chats never came back")
         for _ in range(10):
             self.pump()
             time.sleep(0.05)
-        self.assertEqual((self.prompts_to("pasted"), self.prompts_to("continuing"), self.prompts_to("calm")),
-                         (["Rename the lesson list"], [], []))
+        self.assertEqual((self.prompts_to("continuing"), self.prompts_to("calm")), ([], []))
         continuing = self.db.rows("prompts", "session = 'continuing'", order="created")
         self.assertEqual([(p["id"], p["status"]) for p in continuing], [("p-moved", "failed")])
         # The one ended with /exit stays ended, as does the one from 30 hours ago.

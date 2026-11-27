@@ -590,8 +590,14 @@ class TransferTests(unittest.TestCase):
         host_fakes.set_mode(self.cfg, first_think=True)  # its screen shows the turn running; nothing is recorded
         self.window_mid_turn("thinking", folder, "Count to three thousand")
         host_fakes.set_mode(self.cfg)
-        with mock.patch.object(self.sessions, "settle_sent", side_effect=KeyboardInterrupt("host killed")):
-            with self.assertRaises(KeyboardInterrupt):  # just after Relay stopped its program
+        stop = self.sessions.stop
+
+        def stop_then_die(sid, **kwargs):
+            stop(sid, **kwargs)
+            raise KeyboardInterrupt("host killed")  # just after Relay stopped its program
+
+        with mock.patch.object(self.sessions, "stop", side_effect=stop_then_die):
+            with self.assertRaises(KeyboardInterrupt):
                 self.transfer.run("b")
         self.tmux.kill_window("thinking")  # the host comes back with nothing of that screen left to read
         self.transfer.recover()

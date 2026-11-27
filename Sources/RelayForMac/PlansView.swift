@@ -1,104 +1,6 @@
 import RelayHostKit
 import SwiftUI
 
-/// The current plan at the foot of the sidebar: its name and both windows, at a glance. Clicking it shows every
-/// plan, where each other plan can take every session.
-struct PlanFooter: View {
-    let store: HostStore
-    let addPlan: () -> Void
-    @State private var showsPlans = false
-    @State private var hovering = false
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { context in
-            Button { showsPlans.toggle() } label: {
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text(headline)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(Theme.primary)
-                            .lineLimit(1)
-                            .contentTransition(.opacity)
-                        if let plan = store.currentPlan, plan.signedIn {
-                            HStack(spacing: 12) {
-                                Meter(label: "5h", value: plan.usage?.fiveHour?.percent(at: context.date))
-                                Meter(label: "7d", value: plan.usage?.sevenDay?.percent(at: context.date))
-                            }
-                        }
-                    }
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(Theme.muted)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 9)
-                .background(RoundedRectangle(cornerRadius: Theme.radiusRow, style: .continuous)
-                    .fill(Color.primary.opacity(hovering || showsPlans ? 0.06 : 0)))
-                .contentShape(RoundedRectangle(cornerRadius: Theme.radiusRow, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .onHover { hovering = $0 }
-            .animation(Theme.quick, value: hovering)
-            .padding(.horizontal, 10)
-            .padding(.bottom, 10)
-            // Opens upward from the foot of the sidebar, over the list, rather than hanging off the window.
-            .popover(isPresented: $showsPlans, arrowEdge: .top) {
-                PlansPopover(store: store, now: context.date) {
-                    showsPlans = false
-                    addPlan()
-                }
-            }
-            .help("Your plans and their usage")
-            .accessibilityLabel("Current plan")
-            .accessibilityValue(headline)
-        }
-    }
-
-    private var headline: String {
-        if let move = store.move {
-            return "Moving to \(store.plan(move.target)?.displayName ?? move.target)…"
-        }
-        return store.currentPlan?.displayName ?? (store.isLoaded ? "No plan yet" : "Loading…")
-    }
-}
-
-/// Every plan: its two windows, and Move everything here for the others.
-private struct PlansPopover: View {
-    let store: HostStore
-    let now: Date
-    let addPlan: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(store.plans) { plan in
-                    PlanRow(store: store, plan: plan, now: now)
-                }
-                if store.plans.isEmpty {
-                    Text("No plans on this host yet.")
-                        .font(Theme.control)
-                        .foregroundStyle(Theme.secondary)
-                        .padding(12)
-                }
-            }
-            .padding(8)
-            Rectangle().fill(Theme.hairline).frame(height: 1)
-            Button(action: addPlan) {
-                Label("Add plan…", systemImage: "plus")
-                    .font(Theme.control)
-                    .foregroundStyle(Theme.secondary)
-            }
-            .buttonStyle(.plain)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(16)
-        }
-        .frame(width: 320)
-        // The popover hands its first control keyboard focus as it opens; its ring reads as a stray box.
-        .focusEffectDisabled()
-    }
-}
-
 /// One plan: who it signs in as and what keeps it from everyday use, both usage windows, and Current or Move
 /// everything here. Its text sits on the edge it's placed at; the current plan's fill reaches past it, as a menu's
 /// highlight does.
@@ -192,26 +94,6 @@ struct WindowLine: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)
-        .accessibilityValue(value.map { "\(Int($0.rounded(.down))) percent used" } ?? "Not reported")
-    }
-}
-
-/// A compact window for the footer: "5h", a short bar, the amount.
-private struct Meter: View {
-    let label: String
-    let value: Double?
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Text(label).font(Theme.small).foregroundStyle(Theme.muted)
-            Bar(value: value, stale: false).frame(width: 36, height: 3)
-            Text(value.map { "\(Int($0.rounded(.down)))%" } ?? "–")
-                .font(Theme.small)
-                .monospacedDigit()
-                .foregroundStyle(Theme.secondary)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(label == "5h" ? "5 hours" : "7 days")
         .accessibilityValue(value.map { "\(Int($0.rounded(.down))) percent used" } ?? "Not reported")
     }
 }

@@ -8,11 +8,10 @@ Then it loops every 0.25 s: ingest, deliver, and every few seconds the reaper, t
 hasn't come on yet, the plans' statuses, the Remote Control servers, the restarts they wait for (settle_restarts), and
 the chats of each server that ended unseen (revive_served). A restart starts every server and chat window again once
 no turn is under way, or after half an hour whatever runs: for a newer Claude Code Relay pinned, and for servers that
-refuse chats over a changed settings file, which Relay's bytes going back didn't cure. Every minute it scans the
-Claude home for conversations Relay didn't start (Host.imports). Every ten minutes it refreshes the plans' sign-ins,
-closes the chat windows idle for three days, and asks whether a look for a newer Claude Code is due, which runs on a
-thread of its own, as does each plan's /usage every half hour. The API serves on its own thread. tmux owns the
-sessions and the Remote Control servers, so restarting or upgrading the daemon never stops one.
+refuse chats over a changed settings file, which Relay's bytes going back didn't cure. Every ten minutes it refreshes
+the plans' sign-ins, closes the chat windows idle for three days, and asks whether a look for a newer Claude Code is
+due, which runs on a thread of its own, as does each plan's /usage every half hour. The API serves on its own thread.
+tmux owns the sessions and the Remote Control servers, so restarting or upgrading the daemon never stops one.
 """
 from __future__ import annotations
 
@@ -31,7 +30,6 @@ from Host import HostError, launchagent
 from Host.config import HostConfig, load
 from Host.db import HostDB
 from Host.folders import Folders
-from Host.imports import Importer
 from Host.ingest import Ingest, number
 from Host.overlay import rc_settings_current, write_overlay, write_rc_settings
 from Host.plans import Plans, ago, checked_by_host, expires_at, mask_email, over_ssh, signed_in
@@ -48,7 +46,6 @@ log = logging.getLogger("relay.host")
 REAP_SECONDS = 2.0
 CHECK_SECONDS = 5.0
 REFRESH_SECONDS = 600.0
-IMPORT_SECONDS = 60.0   # how often the Claude home is checked for conversations Relay didn't start
 UPDATE_SECONDS = 600.0  # how often the updater is asked whether a look for a newer Claude Code is due
 EXPIRY_WARNING_DAYS = 3.0
 DISK_FLOOR = 5 * 1024 ** 3
@@ -77,7 +74,6 @@ class HostApp:
         self.folders = Folders(self.db, cfg)
         self.servers = Servers(self.db, cfg, self.tmux, self.plans, self.folders)
         self.transfer = Transfer(self.db, cfg, self.sessions, self.plans, servers=self.servers, sync=self.ingest.poll)
-        self.importer = Importer(self.db, cfg, self.plans)
         self.usage = UsageProbe(self.db, cfg, self.tmux, self.plans)
         self.check = ReleaseCheck(cfg, self.tmux, self.plans)
         self.updater = Updater(self.db, cfg, self.plans, self.transfer, self.check)
@@ -90,7 +86,7 @@ class HostApp:
         self._restart_due = None  # when the folders first needed starting again (settle_restarts)
         self._restart_next = 0.0  # the soonest a restart for that is tried again
         now = time.monotonic()
-        self._last = {"reap": 0.0, "check": 0.0, "refresh": now, "import": now, "usage": now, "update": now}
+        self._last = {"reap": 0.0, "check": 0.0, "refresh": now, "usage": now, "update": now}
 
     def startup(self) -> None:
         write_overlay(self.cfg)
@@ -103,7 +99,6 @@ class HostApp:
         self.sessions.revive()    # the chat windows whose programs ended while the host was down
         self.sessions.reap()      # after a restart: idle sessions parked, mid-turn ones stopped
         self.plans.refresh()
-        self.importer.scan()      # conversations from the Claude home that Relay didn't start
 
     def serve_folders(self) -> None:
         """Keep the folders served under the current plan: start the servers once there is one, take over those a move
@@ -247,9 +242,6 @@ class HostApp:
             self._last["refresh"] = now
             self.plans.refresh()
             self.sessions.close_idle()
-        if now - self._last["import"] >= IMPORT_SECONDS:
-            self._last["import"] = now
-            self.importer.scan()
         if now - self._last["usage"] >= CHECK_SECONDS:
             self._last["usage"] = now
             self.probe_usage()

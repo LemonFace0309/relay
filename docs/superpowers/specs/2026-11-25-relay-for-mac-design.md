@@ -115,4 +115,9 @@ Each pass was built, run against `scripts/mock-host.py`, captured window by wind
    - Shown runs of one task share its name, so each row says when it ran.
    - The host now names a conversation the way the Claude app does, because it reads the app's own records. That replaced 195 of 213 imported titles, among them 56 that read "Background (from the session that started this one):".
 
+8. **The chat window gave way to the menu bar panel** (26 and 27 November).
+   - Conversations moved to Claude's own apps, through the Remote Control servers Relay runs on the mini (`2026-11-26-relay-on-remote-control-design.md`). Relay for Mac became a menu bar panel: each plan's sign-in and usage, Move everything here, the served folders, Claude Code, and the notices that ask something of Charles.
+   - The sidebar, timeline, composer, approvals, plans footer, toasts and New Session went, with what only they used: the store's sessions, timeline, requests and outbox, the markdown blocks, the notifications for requests, and the host's routes for them.
+   - What carried over: the tokens above, the pill buttons, the press and spring motion, the plan rows with their usage bars, and pairing, Add a plan and Host checks, now small windows of their own.
+
 **Found outside the UI:** URLSession hands over an event stream's response only once body bytes arrive. An idle host sends nothing for 15 seconds, so the app showed "Connecting…" that long after every connect. The mock now writes `: ready` right after the headers. The real host and the API contract need the same line.

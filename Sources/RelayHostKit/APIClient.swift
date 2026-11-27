@@ -3,7 +3,8 @@ import Foundation
 public enum APIError: Error, Hashable, Sendable, LocalizedError {
     /// A missing or wrong token: pair this Mac again.
     case unauthorized
-    /// 409: the request isn't open any more.
+    /// 409: the host refused, as things stand: a plan that can't take a move, a folder served already, or a server
+    /// that wouldn't stop.
     case conflict(String?)
     case http(status: Int, message: String?)
     case invalidResponse
@@ -12,19 +13,12 @@ public enum APIError: Error, Hashable, Sendable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .unauthorized: "The host didn't accept this Mac's token."
-        case .conflict(let message): message ?? "That's no longer open."
+        case .conflict(let message): message ?? "The host refused that."
         case .http(let status, let message): message ?? "The host answered with HTTP \(status)."
         case .invalidResponse: "The host's answer wasn't HTTP."
         case .decoding(let detail): "The host's answer didn't match the API: \(detail)"
         }
     }
-}
-
-/// An answer to a request: a permission's allow or deny, or a question's chosen labels, one per question.
-public enum RequestAnswer: Hashable, Sendable {
-    case allow
-    case deny(message: String?)
-    case answers([String])
 }
 
 /// One call per route of the Relay Host API v1.
@@ -58,52 +52,10 @@ public struct APIClient: Sendable {
         try await send("GET", ["v1", "state"])
     }
 
-    /// Events of one session, oldest first, all with a `seq` below `before`.
-    public func timeline(session: String, before: Int?, limit: Int = 200) async throws -> TimelinePage {
-        var query = [URLQueryItem(name: "limit", value: String(limit))]
-        if let before { query.insert(URLQueryItem(name: "before", value: String(before)), at: 0) }
-        return try await send("GET", ["v1", "sessions", session, "timeline"], query: query)
-    }
-
-    public func createSession(cwd: String, plan: String? = nil, model: String? = nil,
-                              permissionMode: String? = nil) async throws -> Session {
-        let body: JSONValue = .object(["cwd": .string(cwd), "plan": .optional(plan), "model": .optional(model),
-                                       "permissionMode": .optional(permissionMode)])
-        let response: SessionResponse = try await send("POST", ["v1", "sessions"], body: body)
-        return response.session
-    }
-
-    /// Sends a prompt under its own ID. Sending the same ID again returns the existing status.
-    public func sendPrompt(id: UUID, text: String, session: String) async throws -> PromptReceipt {
-        try await send("POST", ["v1", "sessions", session, "prompts"],
-                       body: .object(["id": .string(Self.wireID(id)), "text": .string(text)]))
-    }
-
-    public func interrupt(session: String) async throws {
-        let _: JSONValue = try await send("POST", ["v1", "sessions", session, "interrupt"], body: .object([:]))
-    }
-
-    /// The session's tmux pane, its last 200 lines.
-    public func terminal(session: String) async throws -> String {
-        let response: TerminalText = try await send("GET", ["v1", "sessions", session, "terminal"])
-        return response.text
-    }
-
     /// Moves every session to `plan`.
     public func transfer(to plan: String) async throws -> TransferProgress {
         let response: TransferResponse = try await send("POST", ["v1", "transfer"], body: .object(["plan": .string(plan)]))
         return response.transfer
-    }
-
-    /// Throws `APIError.conflict` when the request isn't open.
-    public func answer(request: String, with answer: RequestAnswer) async throws -> AnswerReceipt {
-        let body: JSONValue = switch answer {
-        case .allow: .object(["behavior": .string("allow")])
-        case .deny(let message?): .object(["behavior": .string("deny"), "message": .string(message)])
-        case .deny(nil): .object(["behavior": .string("deny")])
-        case .answers(let labels): .object(["answers": .array(labels.map(JSONValue.string))])
-        }
-        return try await send("POST", ["v1", "requests", request], body: body)
     }
 
     /// Adds a plan, under an ID the mini picks, and starts its sign-in. Open the returned URL, then send the code it
@@ -161,16 +113,12 @@ public struct APIClient: Sendable {
         try await transport.stream(eventsRequest(lastEventID: lastEventID))
     }
 
-    /// How prompt IDs go over the wire: lowercase, as the host's Python writes UUIDs.
-    public static func wireID(_ id: UUID) -> String { id.uuidString.lowercased() }
-
     // MARK: Plumbing
 
-    private func makeRequest(_ method: String, _ path: [String], query: [URLQueryItem] = [],
-                             body: JSONValue? = nil, timeout: TimeInterval = 20) -> URLRequest {
+    private func makeRequest(_ method: String, _ path: [String], body: JSONValue? = nil,
+                             timeout: TimeInterval = 20) -> URLRequest {
         var url = baseURL
         for component in path { url.append(component: component) }
-        if !query.isEmpty { url.append(queryItems: query) }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.httpMethod = method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -182,9 +130,9 @@ public struct APIClient: Sendable {
         return request
     }
 
-    private func send<Response: Decodable>(_ method: String, _ path: [String], query: [URLQueryItem] = [],
-                                           body: JSONValue? = nil, timeout: TimeInterval = 20) async throws -> Response {
-        let (data, response) = try await transport.send(makeRequest(method, path, query: query, body: body, timeout: timeout))
+    private func send<Response: Decodable>(_ method: String, _ path: [String], body: JSONValue? = nil,
+                                           timeout: TimeInterval = 20) async throws -> Response {
+        let (data, response) = try await transport.send(makeRequest(method, path, body: body, timeout: timeout))
         switch response.statusCode {
         case 200..<300:
             do {
@@ -204,11 +152,5 @@ public struct APIClient: Sendable {
     /// The plain sentence in an error body, `{"error": "…"}`.
     private static func errorMessage(in data: Data) -> String? {
         (try? JSONDecoder().decode(JSONValue.self, from: data))?["error"]?.stringValue
-    }
-}
-
-extension JSONValue {
-    static func optional(_ value: String?) -> JSONValue {
-        value.map(JSONValue.string) ?? .null
     }
 }

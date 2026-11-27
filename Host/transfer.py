@@ -241,7 +241,6 @@ class Transfer:
                         entry["failed"] = "Its program wouldn't stop."
                         self._save(tid, data)
                         continue
-                    self.sessions.settle_sent(entry["id"])
                 entry["stopped"] = True
                 self._save(tid, data)
 

@@ -18,6 +18,7 @@ public struct PlanStatus: RawRepresentable, Codable, Hashable, Sendable {
     public static let cooling = PlanStatus(rawValue: "cooling")
 }
 
+/// A chat's state, as `session.state` reports it.
 public struct SessionState: RawRepresentable, Codable, Hashable, Sendable {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
@@ -25,38 +26,7 @@ public struct SessionState: RawRepresentable, Codable, Hashable, Sendable {
     public static let idle = SessionState(rawValue: "idle")
     public static let running = SessionState(rawValue: "running")
     public static let needsYou = SessionState(rawValue: "needs_you")
-    public static let stopped = SessionState(rawValue: "stopped")
     public static let error = SessionState(rawValue: "error")
-    /// Saved with no program running; the next prompt starts it.
-    public static let parked = SessionState(rawValue: "parked")
-}
-
-public struct RequestKind: RawRepresentable, Codable, Hashable, Sendable {
-    public let rawValue: String
-    public init(rawValue: String) { self.rawValue = rawValue }
-    public static let permission = RequestKind(rawValue: "permission")
-    /// AskUserQuestion.
-    public static let question = RequestKind(rawValue: "question")
-    /// ExitPlanMode.
-    public static let plan = RequestKind(rawValue: "plan")
-}
-
-public struct RequestStatus: RawRepresentable, Codable, Hashable, Sendable {
-    public let rawValue: String
-    public init(rawValue: String) { self.rawValue = rawValue }
-    public static let open = RequestStatus(rawValue: "open")
-    public static let answered = RequestStatus(rawValue: "answered")
-    /// The hold ran out and Claude's own dialog is showing in the terminal.
-    public static let expired = RequestStatus(rawValue: "expired")
-}
-
-public struct PromptStatus: RawRepresentable, Codable, Hashable, Sendable {
-    public let rawValue: String
-    public init(rawValue: String) { self.rawValue = rawValue }
-    public static let queued = PromptStatus(rawValue: "queued")
-    public static let sent = PromptStatus(rawValue: "sent")
-    public static let delivered = PromptStatus(rawValue: "delivered")
-    public static let failed = PromptStatus(rawValue: "failed")
 }
 
 public struct TransferPhase: RawRepresentable, Codable, Hashable, Sendable {
@@ -143,116 +113,10 @@ public struct Plan: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
-public struct Session: Codable, Hashable, Sendable, Identifiable {
-    public var id: String
-    public var plan: String?
-    public var cwd: String
-    /// The folder it belongs to: the last component of `cwd`, a worktree's own project, or nil for the Claude
-    /// app's scratch folders.
-    public var project: String?
-    /// Null until Claude Code or the Claude app names the session, or the first prompt gives it a title.
-    public var title: String?
-    public var state: SessionState
-    public var created: Double
-    public var updated: Double
-    public var model: String?
-    public var permissionMode: String?
-    /// The ID of the scheduled task this conversation ran for, when it was one of its runs.
-    public var scheduledTask: String?
-    /// Archived in the Claude app: such a session leaves the list.
-    public var archived: Bool
-
-    public init(id: String, plan: String?, cwd: String, project: String?, title: String?, state: SessionState,
-                created: Double, updated: Double, model: String? = nil, permissionMode: String? = nil,
-                scheduledTask: String? = nil, archived: Bool = false) {
-        self.id = id
-        self.plan = plan
-        self.cwd = cwd
-        self.project = project
-        self.title = title
-        self.state = state
-        self.created = created
-        self.updated = updated
-        self.model = model
-        self.permissionMode = permissionMode
-        self.scheduledTask = scheduledTask
-        self.archived = archived
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case id, plan, cwd, project, title, state, created, updated, model, permissionMode, scheduledTask, archived
-    }
-
-    /// Fields a host added later may be missing.
-    public init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decode(String.self, forKey: .id)
-        plan = try container.decodeIfPresent(String.self, forKey: .plan)
-        cwd = try container.decodeIfPresent(String.self, forKey: .cwd) ?? ""
-        project = try container.decodeIfPresent(String.self, forKey: .project)
-        title = try container.decodeIfPresent(String.self, forKey: .title)
-        state = try container.decode(SessionState.self, forKey: .state)
-        created = try container.decode(Double.self, forKey: .created)
-        updated = try container.decode(Double.self, forKey: .updated)
-        model = try container.decodeIfPresent(String.self, forKey: .model)
-        permissionMode = try container.decodeIfPresent(String.self, forKey: .permissionMode)
-        scheduledTask = try container.decodeIfPresent(String.self, forKey: .scheduledTask)
-        archived = try container.decodeIfPresent(Bool.self, forKey: .archived) ?? false
-    }
-}
-
-/// Something waiting on you: a permission, a question (AskUserQuestion) or a plan (ExitPlanMode).
-public struct Request: Codable, Hashable, Sendable, Identifiable {
-    public var id: String
-    public var session: String
-    public var kind: RequestKind
-    public var tool: String?
-    /// Claude Code's own tool input.
-    public var input: JSONValue?
-    public var status: RequestStatus
-    public var opened: Double
-
-    public init(id: String, session: String, kind: RequestKind, tool: String?, input: JSONValue?,
-                status: RequestStatus, opened: Double) {
-        self.id = id
-        self.session = session
-        self.kind = kind
-        self.tool = tool
-        self.input = input
-        self.status = status
-        self.opened = opened
-    }
-
-    /// A question request's questions, in the order the answers must follow.
-    public var questions: [Question] {
-        guard let questions = input?["questions"],
-              let data = try? JSONEncoder().encode(questions) else { return [] }
-        return (try? JSONDecoder().decode([Question].self, from: data)) ?? []
-    }
-
-    /// A plan request's markdown.
-    public var planMarkdown: String? { input?["plan"]?.stringValue }
-}
-
-public struct Question: Codable, Hashable, Sendable {
-    public struct Option: Codable, Hashable, Sendable {
-        public var label: String
-        public var description: String?
-    }
-
-    public var question: String
-    public var header: String?
-    public var options: [Option]
-    public var multiSelect: Bool
-
-    private enum CodingKeys: String, CodingKey { case question, header, options, multiSelect }
-
-    public init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        question = try container.decode(String.self, forKey: .question)
-        header = try container.decodeIfPresent(String.self, forKey: .header)
-        options = try container.decodeIfPresent([Option].self, forKey: .options) ?? []
-        multiSelect = try container.decodeIfPresent(Bool.self, forKey: .multiSelect) ?? false
+extension Plan {
+    /// The plan's label, or "Plan B" for a plan without one.
+    public var displayName: String {
+        label.trimmingCharacters(in: .whitespaces).isEmpty ? "Plan \(id.uppercased())" : label
     }
 }
 
@@ -294,7 +158,7 @@ public struct ClaudeStatus: Codable, Hashable, Sendable {
 public struct Event: Codable, Hashable, Sendable, Identifiable {
     public var seq: Int
     public var t: Double
-    /// Null for host-wide events.
+    /// Null for host-wide events. An event of Relay Host's record of a chat carries the chat's ID.
     public var session: String?
     public var type: String
     public var data: EventData
@@ -330,20 +194,14 @@ public struct Event: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
-/// An event's `data`, typed by the event's `type`. Types this client doesn't know, and data that
-/// doesn't match its type's shape, stay `.unknown` so they are skipped rather than ending the stream.
+/// An event's `data`, typed by the event's `type`. Of the host's record of each chat, the panel reads only whether a
+/// chat runs or is archived, which ends its wait for Charles. Types this client doesn't know, the rest of that record
+/// among them, and data that doesn't match its type's shape, stay `.unknown` so they are skipped rather than ending
+/// the stream.
 public enum EventData: Hashable, Sendable {
     case sessionCreated(SessionCreated)
     case sessionUpdated(SessionCreated)
     case sessionState(SessionStateChange)
-    case sessionMoved(SessionMoved)
-    case userMessage(UserMessage)
-    case assistantMessage(AssistantMessage)
-    case toolStarted(ToolStarted)
-    case toolFinished(ToolFinished)
-    case requestOpened(RequestOpened)
-    case requestAnswered(RequestAnswered)
-    case promptStatus(PromptStatusChange)
     case planUsage(PlanUsageChange)
     case planStatus(PlanStatusChange)
     case transfer(TransferProgress)
@@ -358,14 +216,6 @@ public enum EventData: Hashable, Sendable {
         case .sessionCreated: "session.created"
         case .sessionUpdated: "session.updated"
         case .sessionState: "session.state"
-        case .sessionMoved: "session.moved"
-        case .userMessage: "message.user"
-        case .assistantMessage: "message.assistant"
-        case .toolStarted: "tool.started"
-        case .toolFinished: "tool.finished"
-        case .requestOpened: "request.opened"
-        case .requestAnswered: "request.answered"
-        case .promptStatus: "prompt.status"
         case .planUsage: "plan.usage"
         case .planStatus: "plan.status"
         case .transfer: "transfer"
@@ -385,14 +235,6 @@ public enum EventData: Hashable, Sendable {
         case "session.created": typed(SessionCreated.self).map(EventData.sessionCreated)
         case "session.updated": typed(SessionCreated.self).map(EventData.sessionUpdated)
         case "session.state": typed(SessionStateChange.self).map(EventData.sessionState)
-        case "session.moved": typed(SessionMoved.self).map(EventData.sessionMoved)
-        case "message.user": typed(UserMessage.self).map(EventData.userMessage)
-        case "message.assistant": typed(AssistantMessage.self).map(EventData.assistantMessage)
-        case "tool.started": typed(ToolStarted.self).map(EventData.toolStarted)
-        case "tool.finished": typed(ToolFinished.self).map(EventData.toolFinished)
-        case "request.opened": typed(RequestOpened.self).map(EventData.requestOpened)
-        case "request.answered": typed(RequestAnswered.self).map(EventData.requestAnswered)
-        case "prompt.status": typed(PromptStatusChange.self).map(EventData.promptStatus)
         case "plan.usage": typed(PlanUsageChange.self).map(EventData.planUsage)
         case "plan.status": typed(PlanStatusChange.self).map(EventData.planStatus)
         case "transfer": typed(TransferProgress.self).map(EventData.transfer)
@@ -414,14 +256,6 @@ public enum EventData: Hashable, Sendable {
         case .sessionCreated(let payload): value(payload)
         case .sessionUpdated(let payload): value(payload)
         case .sessionState(let payload): value(payload)
-        case .sessionMoved(let payload): value(payload)
-        case .userMessage(let payload): value(payload)
-        case .assistantMessage(let payload): value(payload)
-        case .toolStarted(let payload): value(payload)
-        case .toolFinished(let payload): value(payload)
-        case .requestOpened(let payload): value(payload)
-        case .requestAnswered(let payload): value(payload)
-        case .promptStatus(let payload): value(payload)
         case .planUsage(let payload): value(payload)
         case .planStatus(let payload): value(payload)
         case .transfer(let payload): value(payload)
@@ -433,8 +267,27 @@ public enum EventData: Hashable, Sendable {
     }
 }
 
-/// A session as it is now: `session.created` and `session.updated` carry one.
+/// A chat as `session.created` and `session.updated` carry it, as far as the panel reads it: which chat it is, and
+/// whether it's archived, which takes it off the chats that wait for Charles.
 public struct SessionCreated: Codable, Hashable, Sendable {
+    public struct Session: Codable, Hashable, Sendable, Identifiable {
+        public var id: String
+        public var archived: Bool
+
+        public init(id: String, archived: Bool = false) {
+            self.id = id
+            self.archived = archived
+        }
+
+        private enum CodingKeys: String, CodingKey { case id, archived }
+
+        public init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            id = try container.decode(String.self, forKey: .id)
+            archived = try container.decodeIfPresent(Bool.self, forKey: .archived) ?? false
+        }
+    }
+
     public var session: Session
     public init(session: Session) { self.session = session }
 }
@@ -446,84 +299,6 @@ public struct SessionStateChange: Codable, Hashable, Sendable {
     public init(state: SessionState, error: String? = nil) {
         self.state = state
         self.error = error
-    }
-}
-
-public struct SessionMoved: Codable, Hashable, Sendable {
-    public var from: String?
-    public var to: String
-    /// `transfer` or `limit`.
-    public var reason: String?
-    public init(from: String?, to: String, reason: String?) {
-        self.from = from
-        self.to = to
-        self.reason = reason
-    }
-}
-
-public struct UserMessage: Codable, Hashable, Sendable {
-    public var text: String
-    /// The ID of the prompt this message delivered, or null for one typed in the terminal.
-    public var promptId: String?
-    public init(text: String, promptId: String?) {
-        self.text = text
-        self.promptId = promptId
-    }
-}
-
-/// Claude's final reply for the turn.
-public struct AssistantMessage: Codable, Hashable, Sendable {
-    public var text: String
-    public init(text: String) { self.text = text }
-}
-
-public struct ToolStarted: Codable, Hashable, Sendable {
-    public var toolUseId: String
-    public var tool: String
-    public var summary: String
-    public init(toolUseId: String, tool: String, summary: String) {
-        self.toolUseId = toolUseId
-        self.tool = tool
-        self.summary = summary
-    }
-}
-
-public struct ToolFinished: Codable, Hashable, Sendable {
-    public var toolUseId: String
-    public var tool: String
-    public var ok: Bool
-    public var error: String?
-    public init(toolUseId: String, tool: String, ok: Bool, error: String?) {
-        self.toolUseId = toolUseId
-        self.tool = tool
-        self.ok = ok
-        self.error = error
-    }
-}
-
-public struct RequestOpened: Codable, Hashable, Sendable {
-    public var request: Request
-    public init(request: Request) { self.request = request }
-}
-
-public struct RequestAnswered: Codable, Hashable, Sendable {
-    public var id: String
-    /// `allow` or `deny`; null when the answer is a question's answers.
-    public var behavior: String?
-    public var answers: [String]?
-    public init(id: String, behavior: String?, answers: [String]?) {
-        self.id = id
-        self.behavior = behavior
-        self.answers = answers
-    }
-}
-
-public struct PromptStatusChange: Codable, Hashable, Sendable {
-    public var id: String
-    public var status: PromptStatus
-    public init(id: String, status: PromptStatus) {
-        self.id = id
-        self.status = status
     }
 }
 
@@ -616,8 +391,6 @@ public struct FolderResponse: Codable, Hashable, Sendable {
 /// `GET /v1/state`: everything a screen needs to draw, as of event `lastSeq`.
 public struct HostState: Codable, Hashable, Sendable {
     public var plans: [Plan]
-    public var sessions: [Session]
-    public var requests: [Request]
     public var lastSeq: Int
     public var host: HostInfo?
     /// Empty from a host that doesn't serve folders.
@@ -628,11 +401,9 @@ public struct HostState: Codable, Hashable, Sendable {
     /// screen that wasn't connected then still needs to hear.
     public var notices: [Event]
 
-    public init(plans: [Plan], sessions: [Session], requests: [Request], lastSeq: Int, host: HostInfo? = nil,
-                folders: [ServedFolder] = [], claude: ClaudeStatus? = nil, notices: [Event] = []) {
+    public init(plans: [Plan], lastSeq: Int, host: HostInfo? = nil, folders: [ServedFolder] = [],
+                claude: ClaudeStatus? = nil, notices: [Event] = []) {
         self.plans = plans
-        self.sessions = sessions
-        self.requests = requests
         self.lastSeq = lastSeq
         self.host = host
         self.folders = folders
@@ -643,8 +414,6 @@ public struct HostState: Codable, Hashable, Sendable {
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         plans = try container.decode([Plan].self, forKey: .plans)
-        sessions = try container.decode([Session].self, forKey: .sessions)
-        requests = try container.decode([Request].self, forKey: .requests)
         lastSeq = try container.decode(Int.self, forKey: .lastSeq)
         host = try container.decodeIfPresent(HostInfo.self, forKey: .host)
         folders = try container.decodeIfPresent([ServedFolder].self, forKey: .folders) ?? []
@@ -653,28 +422,8 @@ public struct HostState: Codable, Hashable, Sendable {
     }
 }
 
-/// `GET /v1/sessions/{id}/timeline`: a page of events, oldest first.
-public struct TimelinePage: Codable, Hashable, Sendable {
-    public var events: [Event]
-    public var more: Bool
-}
-
-public struct SessionResponse: Codable, Hashable, Sendable {
-    public var session: Session
-}
-
-public struct PromptReceipt: Codable, Hashable, Sendable {
-    public var id: String
-    public var status: PromptStatus
-}
-
 public struct TransferResponse: Codable, Hashable, Sendable {
     public var transfer: TransferProgress
-}
-
-public struct AnswerReceipt: Codable, Hashable, Sendable {
-    public var id: String
-    public var status: RequestStatus
 }
 
 public struct PlanSignIn: Codable, Hashable, Sendable {
@@ -707,8 +456,4 @@ public struct DoctorReport: Codable, Hashable, Sendable {
         public var detail: String?
     }
     public var checks: [Check]
-}
-
-public struct TerminalText: Codable, Hashable, Sendable {
-    public var text: String
 }

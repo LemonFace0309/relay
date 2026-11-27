@@ -19,7 +19,7 @@ actor MockTransport: HTTPTransport {
     private(set) var requests: [URLRequest] = []
     private(set) var streamRequests: [URLRequest] = []
 
-    /// `route` is "METHOD /path", such as "POST /v1/sessions/s1/prompts".
+    /// `route` is "METHOD /path", such as "DELETE /v1/folders/relay".
     func on(_ route: String, _ responder: @escaping Responder) {
         responders[route] = responder
     }
@@ -84,7 +84,7 @@ func body(of request: URLRequest) -> [String: JSONValue] {
 }
 
 /// One SSE message carrying an event, as the host sends it.
-func sseEvent(_ seq: Int, session: String? = "s1", type: String, data: String) -> String {
+func sseEvent(_ seq: Int, session: String? = nil, type: String, data: String) -> String {
     let sessionField = session.map { "\"\($0)\"" } ?? "null"
     return "id: \(seq)\nevent: \(type)\ndata: {\"seq\":\(seq),\"t\":\(1764020000 + seq),\"session\":\(sessionField),\"type\":\"\(type)\",\"data\":\(data)}\n\n"
 }

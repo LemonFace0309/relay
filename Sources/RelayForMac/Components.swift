@@ -21,29 +21,6 @@ final class Scrollers {
 }
 
 extension View {
-    /// Liquid Glass on macOS 26 and later; before that, a thin material with a hairline.
-    @ViewBuilder
-    func glassSurface(cornerRadius: CGFloat, tint: Color? = nil) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        if #available(macOS 26, *) {
-            glassEffect(tint.map { Glass.regular.tint($0) } ?? .regular, in: shape)
-        } else {
-            background(.regularMaterial, in: shape)
-                .overlay(shape.strokeBorder(tint ?? Theme.hairline))
-        }
-    }
-
-    /// A bar pinned to the bottom of a scroll view. On macOS 26 rows that scroll under it get the system's soft edge
-    /// blur; before that, the bar draws its own background so they can't show through.
-    @ViewBuilder
-    func bottomBar<Bar: View>(@ViewBuilder _ bar: () -> Bar) -> some View {
-        if #available(macOS 26, *) {
-            safeAreaBar(edge: .bottom, spacing: 0, content: bar)
-        } else {
-            safeAreaInset(edge: .bottom, spacing: 0) { bar().background(.bar) }
-        }
-    }
-
     /// Centres a mark on the cap height of `size`-point text it sits beside on a first-baseline row.
     func centeredOnCapHeight(of size: CGFloat) -> some View {
         alignmentGuide(.firstTextBaseline) { $0.height / 2 + size * 0.35 }
@@ -119,53 +96,6 @@ struct Spinner: View {
         }
         .accessibilityElement()
         .accessibilityLabel("Working")
-    }
-}
-
-/// The line that's live: muted text with a soft highlight passing along it while Claude works.
-struct LiveText: View {
-    let text: String
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        if reduceMotion {
-            Text(text).foregroundStyle(Theme.secondary)
-        } else {
-            TimelineView(.animation(minimumInterval: 1 / 30)) { context in
-                // One pass every 1.8 s, then a beat of rest.
-                let cycle = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.8) / 1.8
-                let progress = min(1, cycle / 0.75)
-                Text(text)
-                    .foregroundStyle(Theme.muted)
-                    .overlay {
-                        Text(text)
-                            .foregroundStyle(Theme.primary)
-                            .mask {
-                                GeometryReader { geometry in
-                                    let band = max(56, geometry.size.width * 0.4)
-                                    LinearGradient(colors: [.clear, .black, .clear], startPoint: .leading, endPoint: .trailing)
-                                        .frame(width: band)
-                                        .offset(x: -band + progress * (geometry.size.width + band))
-                                }
-                            }
-                    }
-            }
-        }
-    }
-}
-
-extension AnyTransition {
-    /// Text that changes rolls: the old line lifts away as the new one rises into its place.
-    /// The old line leaves faster than the new one arrives, so the two barely overlap.
-    static var roll: AnyTransition {
-        .asymmetric(insertion: .opacity.combined(with: .offset(y: 7)),
-                    removal: .opacity.combined(with: .offset(y: -7)).animation(.easeOut(duration: 0.14)))
-    }
-
-    /// A control that hands its place to another: in with a little scale, out quickly.
-    static func swap(anchor: UnitPoint) -> AnyTransition {
-        .asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.85, anchor: anchor)),
-                    removal: .opacity.animation(.easeOut(duration: 0.1)))
     }
 }
 

@@ -17,7 +17,7 @@ let package = Package(
         // The Relay Host API client: models, the HTTP client, the event stream and the store.
         .target(name: "RelayHostKit"),
         .testTarget(name: "RelayHostKitTests", dependencies: ["RelayHostKit"]),
-        // Relay for Mac: drives the sessions on the Mac mini through Relay Host.
+        // Relay for Mac: a menu bar panel for the Mac mini's accounts, folders and Claude Code, through Relay Host.
         .executableTarget(name: "RelayForMac", dependencies: ["RelayHostKit"],
                           swiftSettings: [.defaultIsolation(MainActor.self)])
     ]

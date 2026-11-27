@@ -12,7 +12,6 @@ import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
-import os
 from pathlib import Path
 import re
 import socket
@@ -21,14 +20,11 @@ import time
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from Host import VERSION, HostError
-from Host.db import request_object, session_object, set_state
-from Host.ingest import open_requests
 
 log = logging.getLogger("relay.host")
 
 MAX_BODY = 4 * 1024 * 1024
 LAST_SEEN_EVERY = 60.0
-TIMELINE_LIMIT = 200
 ID = r"([A-Za-z0-9._-]+)"
 NAME = r"([^/]+)"  # a folder's name: any letters but /, percent-encoded in the path ("My%20App", "caf%C3%A9")
 
@@ -67,28 +63,9 @@ def _text(body: dict, key: str, required: bool = False):
     return value
 
 
-def _int(query: dict, key: str, default=None):
-    values = query.get(key)
-    if not values or values[0] == "":
-        return default
-    try:
-        return int(values[0])
-    except ValueError:
-        raise HostError(f"{key} is a whole number.", 400) from None
-
-
 def frame(event: dict) -> bytes:
     data = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
     return f"id: {event['seq']}\nevent: {event['type']}\ndata: {data}\n\n".encode("utf-8")
-
-
-def write_decision(cfg, rid: str, decision: dict) -> None:
-    """The answer the held hook is polling for (Host/hook.py), written whole."""
-    control = Path(cfg.control)
-    control.mkdir(mode=0o700, parents=True, exist_ok=True)
-    tmp = control / f".{rid}.{os.getpid()}.{threading.get_ident()}.tmp"
-    tmp.write_text(json.dumps(decision, ensure_ascii=False))
-    os.replace(tmp, control / f"{rid}.decision.json")
 
 
 # Routes
@@ -97,12 +74,10 @@ def state(h, app, query, body):
     with app.db.snapshot():  # one moment: lastSeq matches what's drawn, and the stream resumes after it
         last = app.db.last_seq()
         plans = app.plans.objects()
-        sessions = [session_object(r) for r in app.db.rows("sessions", "archived = 0", order="created")]
-        requests = [request_object(r) for r in app.db.rows("requests", "status = 'open'", order="opened")]
         claude = app.updater.status()
         folders = app.servers.states()
         notices = app.sessions.waiting()  # what a screen that wasn't connected then still needs to hear
-    return 200, {"plans": plans, "sessions": sessions, "requests": requests, "folders": folders, "lastSeq": last,
+    return 200, {"plans": plans, "folders": folders, "lastSeq": last,
                  "host": {"version": VERSION, "claudeVersion": claude["version"]}, "claude": claude,
                  "notices": notices}
 
@@ -139,36 +114,6 @@ def events(h, app, query, body):
     return None
 
 
-def timeline(h, app, sid, query, body):
-    limit = max(1, min(1000, _int(query, "limit", TIMELINE_LIMIT)))
-    found, more = app.sessions.timeline(sid, _int(query, "before"), limit)
-    return 200, {"events": found, "more": more}
-
-
-def create_session(h, app, query, body):
-    sid = app.sessions.create(_text(body, "cwd", required=True), _text(body, "plan"), _text(body, "model"),
-                              _text(body, "permissionMode"))
-    return 201, {"session": session_object(app.db.get("sessions", sid))}
-
-
-def post_prompt(h, app, sid, query, body):
-    return 202, app.sessions.queue_prompt(sid, body.get("id"), body.get("text"))
-
-
-def interrupt(h, app, sid, query, body):
-    app.sessions.interrupt(sid)
-    return 202, {}
-
-
-def resume(h, app, sid, query, body):
-    app.sessions.resume(sid)
-    return 202, {"session": session_object(app.db.get("sessions", sid))}
-
-
-def terminal(h, app, sid, query, body):
-    return 200, {"text": app.sessions.terminal(sid)}
-
-
 def _finish_transfer(app, tid: str) -> None:
     try:
         app.transfer.finish(tid)
@@ -182,40 +127,6 @@ def post_transfer(h, app, query, body):
     started = app.transfer.begin(_text(body, "plan", required=True))
     threading.Thread(target=_finish_transfer, args=(app, started["id"]), name="relay-transfer", daemon=True).start()
     return 202, {"transfer": started}
-
-
-def answer_request(h, app, rid, query, body):
-    request = app.db.get("requests", rid)
-    if request is None:
-        raise HostError("There's no such request.", 404)
-    if request.get("status") != "open":
-        raise HostError("This request isn't open any more.", 409)
-    kind, answers, behavior = request.get("kind"), body.get("answers"), body.get("behavior")
-    if answers is not None:
-        if kind != "question" or not isinstance(answers, list) or not answers or \
-                not all(isinstance(a, str) for a in answers):
-            raise HostError("Only a question takes answers: the labels picked, one per question.", 400)
-        decision, shown = {"answers": answers}, "allow"
-    elif behavior in ("allow", "deny"):
-        if kind == "question" and behavior == "allow":
-            raise HostError("A question takes answers, or deny.", 400)
-        decision, shown = {"behavior": behavior}, behavior
-        message = body.get("message")
-        if behavior == "deny" and isinstance(message, str) and message.strip():
-            decision["message"] = message.strip()[:2000]
-    else:
-        raise HostError("Answer with behavior allow or deny, or with answers.", 400)
-    with app.db.transaction():
-        if app.db.get("requests", rid).get("status") != "open":
-            raise HostError("This request isn't open any more.", 409)
-        write_decision(app.cfg, rid, decision)
-        app.db.upsert("requests", {"id": rid, "status": "answered", "answer": decision, "answered": time.time()})
-        app.db.add_event(request.get("session"), "request.answered",
-                         {"id": rid, "behavior": shown, "answers": answers, "status": "answered"})
-        session = app.db.get("sessions", request.get("session"))
-        if session and session.get("state") == "needs_you" and not open_requests(app.db, session["id"]):
-            set_state(app.db, session["id"], "running")
-    return 200, {"id": rid, "status": "answered"}
 
 
 def add_plan(h, app, query, body):
@@ -276,14 +187,7 @@ def doctor(h, app, query, body):
 ROUTES = [(method, re.compile(pattern), handler) for method, pattern, handler in (
     ("GET", r"/v1/state", state),
     ("GET", r"/v1/events", events),
-    ("GET", rf"/v1/sessions/{ID}/timeline", timeline),
-    ("POST", r"/v1/sessions", create_session),
-    ("POST", rf"/v1/sessions/{ID}/prompts", post_prompt),
-    ("POST", rf"/v1/sessions/{ID}/interrupt", interrupt),
-    ("POST", rf"/v1/sessions/{ID}/resume", resume),
-    ("GET", rf"/v1/sessions/{ID}/terminal", terminal),
     ("POST", r"/v1/transfer", post_transfer),
-    ("POST", rf"/v1/requests/{ID}", answer_request),
     ("POST", r"/v1/plans", add_plan),
     ("POST", rf"/v1/plans/{ID}/code", plan_code),
     ("POST", r"/v1/folders", add_folder),

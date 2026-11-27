@@ -7,12 +7,11 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import threading
 import time
 from typing import Any, Iterator, Optional
-
-from Host.claude_app import folder_name
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, t REAL NOT NULL, session TEXT,
@@ -164,14 +163,6 @@ class HostDB:
                                    (int(seq), int(limit))).fetchall()
         return [self._event(row) for row in rows]
 
-    def session_events(self, session: str, before: Optional[int] = None, limit: int = 200) -> tuple:
-        """A page of one session's events, oldest first, and whether older ones remain."""
-        before = before if before is not None else self.last_seq() + 1
-        rows = self.conn().execute("SELECT * FROM events WHERE session = ? AND seq < ? ORDER BY seq DESC LIMIT ?",
-                                   (session, int(before), int(limit) + 1)).fetchall()
-        more = len(rows) > limit
-        return [self._event(row) for row in reversed(rows[:limit])], more
-
     def last_seq(self) -> int:
         row = self.conn().execute("SELECT MAX(seq) FROM events").fetchone()
         return int(row[0] or 0)
@@ -268,8 +259,27 @@ def update_session(db: HostDB, session_id: str, **fields) -> bool:
     return True
 
 
-# The objects the API sends (docs/superpowers/specs/2026-11-25-relay-host-api.md). Plans live in plans.py,
-# because a plan's status depends on the time and its sign-in.
+# Claude Code makes worktrees in the project's own .claude/worktrees; the Claude app's sessions with no folder picked run
+# in scratch folders of its own.
+WORKTREE = re.compile(r"\A(.+?)/\.claude/worktrees/[^/]+(?:/|\Z)")
+SCRATCH = re.compile(r"/scratch-workspaces/[^/]+/[^/]+/scratch-\d{4}-\d{2}-\d{2}-[0-9a-f]{6}(?:/|\Z)")
+
+
+def folder_name(cwd: Optional[str], origin: Optional[str] = None) -> Optional[str]:
+    """The folder a session belongs to, as Claude's sidebar groups it: a worktree belongs to the project it was made
+    from, and a session in one of the Claude app's scratch folders belongs to none. `origin` is the folder a worktree
+    came from, as an earlier Relay read it from the Claude app's own record."""
+    if origin:
+        return os.path.basename(origin.rstrip("/")) or None
+    cwd = (cwd or "").rstrip("/")
+    if not cwd or SCRATCH.search(cwd):
+        return None
+    worktree = WORKTREE.match(cwd)
+    return os.path.basename(worktree.group(1) if worktree else cwd) or None
+
+
+# A session as Relay Host records it in its events (session.created, session.updated) and lists it on the command line.
+# Plans live in plans.py, because a plan's status depends on the time and its sign-in.
 
 def session_object(row: dict) -> dict:
     cwd = row.get("cwd") or ""

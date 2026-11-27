@@ -144,7 +144,7 @@ Checks Claude Code, tmux, each plan's sign-in, expiry and shared-home links, dis
 
 Everything is in the contract (`docs/superpowers/specs/2026-11-25-relay-host-api.md`). A screen loads `GET /v1/state`, then follows `GET /v1/events` from its `lastSeq` with `Last-Event-ID` or `?after=`. Events are stored before they're sent, numbered, and each goes out once per connection; `: ping` comes every 15 seconds. A stream opened with no cursor starts with what happens next.
 
-Beyond the contract (it only grows): `POST /v1/sessions/{id}/resume`, and the events `session.updated` (a session's title, model or permission mode changed), `settings` (autoTransfer changed) and `request.answered` with `"status": "expired"` when a request stops waiting on screens (its hold ran out, or it was answered in the terminal).
+The stream also carries Relay Host's own record of each chat (`session.moved`, `message.*`, `tool.*`, `request.*` and `prompt.status`), which no screen reads: Claude's own apps show what a chat did.
 
 ## Tests
 

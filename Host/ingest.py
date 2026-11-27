@@ -2,8 +2,8 @@
 
 Each poll reads the spool lines written since the last one (byte offsets live in settings, in the same transaction
 as the events they produce, so no line is read twice even across a crash) and the request files the held hooks
-wrote. Content comes from the hooks only: the prompt, each tool call and its result, requests, notifications and
-Claude's final reply. A record that can't be handled is logged and skipped, so one bad line never stalls ingest.
+wrote. Content comes from the hooks only: the prompt, each tool call and its result, requests and Claude's final
+reply. A record that can't be handled is logged and skipped, so one bad line never stalls ingest.
 """
 from __future__ import annotations
 
@@ -56,12 +56,8 @@ def cut_title(text: str) -> str:
     return line if len(line) <= TITLE_CHARS else line[:TITLE_CHARS - 1].rstrip() + "…"
 
 
-# Claude Code's notifications that say what Relay's screens show by themselves.
-SHOWN_ELSEWHERE = {"permission_prompt", "idle_prompt"}
-
-
 def summary(tool, tool_input) -> str:
-    """tool.started's summary, from the tool's input, as the API contract lists it."""
+    """tool.started's summary, from the tool's input."""
     if not isinstance(tool_input, dict):
         return ""
     if tool == "Bash":
@@ -350,13 +346,6 @@ class Ingest:
 
     def _on_PostToolUseFailure(self, s, data, t, record, plan):
         self._on_PostToolUse(s, data, t, record, plan, ok=False)
-
-    def _on_Notification(self, s, data, t, record, plan):
-        # A screen already shows these two: the open request, and the session gone idle.
-        if data.get("notification_type") in SHOWN_ELSEWHERE:
-            return
-        if data.get("message"):
-            self.db.add_event(s["id"], "notice", {"text": str(data["message"])[:500], "level": "info"})
 
     def _on_Stop(self, s, data, t, record, plan):
         self.db.add_event(s["id"], "message.assistant", {"text": str(data.get("last_assistant_message") or "")})

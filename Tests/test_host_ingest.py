@@ -223,8 +223,9 @@ class IngestTests(unittest.TestCase):
         self.ingest.poll()
         self.assertEqual(self.db.get("sessions", C2)["effort"], "xhigh")
 
-    def test_notifications_relay_already_shows_are_not_notices(self):
-        # Claude Code tells the terminal it needs permission or is waiting; the request and the idle state say so.
+    def test_claude_codes_notifications_are_not_notices(self):
+        # Claude Code tells its terminal it needs permission, is waiting or needs attention. Only Relay's own sessions
+        # report them, and only the chat window showed one: the panel's notices are what Charles acts on.
         self.spool([self.record("Notification", 10.0, message="Claude needs your permission",
                                 notification_type="permission_prompt"),
                     self.record("Notification", 11.0, message="Claude is waiting for your input",
@@ -232,7 +233,7 @@ class IngestTests(unittest.TestCase):
                     self.record("Notification", 12.0, message="Claude Code needs your attention",
                                 notification_type="something_new")])
         self.ingest.poll()
-        self.assertEqual([e["data"]["text"] for e in self.events(C2, ("notice",))], ["Claude Code needs your attention"])
+        self.assertEqual(self.events(C2, ("notice",)), [])
 
     def test_poll_never_reads_a_line_twice(self):
         records = fixture(C2)

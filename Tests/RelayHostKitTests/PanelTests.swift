@@ -97,8 +97,8 @@ private func folder(_ state: String, url: String? = nil, detail: String? = nil) 
 }
 
 @Test @MainActor func aFolderOpensAtTheEnvironmentOfItsLatestServer() {
-    let store = HostStore(client: APIClient(baseURL: URL(string: "http://127.0.0.1:7788")!, token: "t"), outboxURL: nil)
-    store.load(HostState(plans: [], sessions: [], requests: [], lastSeq: 10,
+    let store = HostStore(client: APIClient(baseURL: URL(string: "http://127.0.0.1:7788")!, token: "t"))
+    store.load(HostState(plans: [], lastSeq: 10,
                          folders: [folder("serving", url: "https://claude.ai/code?environment=env_01")]))
     // Every start of a server gives its folder a new environment.
     for (seq, state, url) in [(11, "starting", nil), (12, "serving", "https://claude.ai/code?environment=env_02")] {
@@ -109,8 +109,8 @@ private func folder(_ state: String, url: String? = nil, detail: String? = nil) 
 }
 
 @Test @MainActor func onlyFoldersRelayDoesntServeYetCanBeAdded() {
-    let store = HostStore(client: APIClient(baseURL: URL(string: "http://127.0.0.1:7788")!, token: "t"), outboxURL: nil)
-    store.load(HostState(plans: [], sessions: [], requests: [], lastSeq: 1, folders: [folder("serving")]))
+    let store = HostStore(client: APIClient(baseURL: URL(string: "http://127.0.0.1:7788")!, token: "t"))
+    store.load(HostState(plans: [], lastSeq: 1, folders: [folder("serving")]))
     let list = ProjectList(root: "/Users/charles/Developer", projects: [
         Project(name: "claude-editing", path: "/Users/charles/Developer/claude-editing"),
         Project(name: "gleam", path: "/Users/charles/Developer/gleam"),
@@ -120,8 +120,8 @@ private func folder(_ state: String, url: String? = nil, detail: String? = nil) 
 }
 
 @Test @MainActor func changesWaitForTheMiniAndForAnyTransfer() {
-    let store = HostStore(client: APIClient(baseURL: URL(string: "http://127.0.0.1:7788")!, token: "t"), outboxURL: nil)
-    store.load(HostState(plans: [], sessions: [], requests: [], lastSeq: 1))
+    let store = HostStore(client: APIClient(baseURL: URL(string: "http://127.0.0.1:7788")!, token: "t"))
+    store.load(HostState(plans: [], lastSeq: 1))
     #expect(store.waitReason == "Not connected to the mini.")
     store.handle(.open)
     #expect(store.waitReason == nil)

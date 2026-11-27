@@ -254,11 +254,6 @@ class CLITests(unittest.TestCase):
         self.assertEqual(restarted.db.setting("claude_version"), "2.1.330")
         self.assertTrue(self.cfg.overlay.exists())
         self.assertIsNotNone(restarted.tmux.window("relay"))  # the server is back
-        # The parked one starts again on its next prompt; the stopped one waits for Resume.
-        restarted.sessions.settle = 0.2
-        restarted.sessions.queue_prompt(idle, "p2", "after the restart")
-        host_fakes.wait_until(lambda: restarted.tick() or restarted.db.get("prompts", "p2")["status"] == "delivered")
-        self.assertEqual(restarted.db.get("sessions", busy)["state"], "stopped")
         # A second daemon on the same root refuses to start.
         lock = daemon._single(self.cfg)
         try:

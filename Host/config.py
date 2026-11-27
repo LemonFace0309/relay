@@ -22,7 +22,7 @@ MINI_SUPPORT = Path.home() / "Library" / "Application Support" / "Claude Relay"
 
 class HostConfig:
     """Paths and knobs. `HostConfig(root)` is the development layout: `<root>/host`, `<root>/relay` (the store
-    with the plan folders), `<root>/home` (the shared Claude home) and `<root>/claude-app` (the Claude app's data)."""
+    with the plan folders) and `<root>/home` (the shared Claude home)."""
 
     def __init__(self, root: Optional[Path] = None, *, host: Optional[Path] = None,
                  store_root: Optional[Path] = None, shared_home: Optional[Path] = None,
@@ -30,16 +30,13 @@ class HostConfig:
                  tmux_bin: Optional[str] = None, projects_root: Optional[Path] = None,
                  hold_seconds: float = HOLD_SECONDS, heartbeat: float = HEARTBEAT_SECONDS,
                  poll_interval: float = POLL_SECONDS, python: str = PYTHON,
-                 launch_agents: Optional[Path] = None, claude_app: Optional[Path] = None):
+                 launch_agents: Optional[Path] = None):
         self.root = Path(root) if root is not None else None
         if self.root is None and (host is None or store_root is None or shared_home is None):
             raise ValueError("HostConfig needs a root, or host, store_root and shared_home")
         self.host = Path(host) if host is not None else self.root / "host"
         self.store_root = Path(store_root) if store_root is not None else self.root / "relay"
         self.shared_home = Path(shared_home) if shared_home is not None else self.root / "home"
-        # The Claude app's own data: its record of each conversation it runs.
-        self.claude_app = Path(claude_app) if claude_app is not None else (
-            self.root / "claude-app" if self.root is not None else Path.home() / "Library" / "Application Support" / "Claude")
         self.spool = self.host / "spool"
         self.requests = self.host / "requests"
         self.control = self.host / "control"

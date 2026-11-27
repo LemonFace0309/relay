@@ -90,10 +90,10 @@ private func opens(_ updates: [EventStream.Update]) -> Int {
 @Test func reconnectSendsLastEventID() async throws {
     let transport = MockTransport()
     await transport.queueStream(.chunks([
-        sseEvent(6, type: "message.assistant", data: #"{"text": "One"}"#),
+        sseEvent(6, type: "notice", data: #"{"text": "One", "level": "info"}"#),
         // The event is split across two network chunks.
-        String(sseEvent(7, type: "message.assistant", data: #"{"text": "Two"}"#).prefix(20)),
-        String(sseEvent(7, type: "message.assistant", data: #"{"text": "Two"}"#).dropFirst(20)),
+        String(sseEvent(7, type: "notice", data: #"{"text": "Two", "level": "info"}"#).prefix(20)),
+        String(sseEvent(7, type: "notice", data: #"{"text": "Two", "level": "info"}"#).dropFirst(20)),
         ": ping\n\n"
     ], finish: true))
     let stream = EventStream(client: APIClient(baseURL: base, token: "secret", transport: transport), configuration: quick)
@@ -126,7 +126,7 @@ private func opens(_ updates: [EventStream.Update]) -> Int {
 @Test func aSilentConnectionIsTreatedAsDead() async throws {
     let transport = MockTransport()
     // The first connection opens and then says nothing, not even a ping.
-    await transport.queueStream(.chunks([sseEvent(3, type: "message.assistant", data: #"{"text": "Hi"}"#)], finish: false))
+    await transport.queueStream(.chunks([sseEvent(3, type: "notice", data: #"{"text": "Hi", "level": "info"}"#)], finish: false))
     let configuration = EventStream.Configuration(silenceTimeout: .milliseconds(150), initialBackoff: .zero, maximumBackoff: .zero)
     let stream = EventStream(client: APIClient(baseURL: base, token: "secret", transport: transport), configuration: configuration)
 

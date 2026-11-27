@@ -18,23 +18,12 @@ private let planJSON = """
            "observedAt": 1764020000.5}}
 """
 
-private let sessionJSON = """
-{"id": "7f3c9a1e-…", "plan": "a", "cwd": "/Users/charles/Developer/gleam", "project": "gleam",
- "title": "Fix the lesson list", "state": "idle", "created": 1764020000.0, "updated": 1764020100.0,
- "model": "opus", "permissionMode": "default"}
-"""
-
-private let requestJSON = """
-{"id": "7f3c9a1e-toolu_01AB", "session": "7f3c9a1e-…", "kind": "permission", "tool": "Bash",
- "input": {"command": "npm test"}, "status": "open", "opened": 1764020050.0}
-"""
-
 private let claudeJSON = """
 {"version": "2.1.332", "candidate": "2.1.340", "checkedAt": 1764020000.0, "result": "failed", "step": "chat",
  "detail": "The chat didn't reply within 60 seconds."}
 """
 
-private func event(_ type: String, _ data: String, session: String? = "7f3c9a1e-…") throws -> Event {
+private func event(_ type: String, _ data: String, session: String? = nil) throws -> Event {
     let sessionField = session.map { "\"\($0)\"" } ?? "null"
     return try decode(Event.self, """
     {"seq": 43, "t": 1764020050.2, "session": \(sessionField), "type": "\(type)", "data": \(data)}
@@ -75,178 +64,48 @@ private func event(_ type: String, _ data: String, session: String? = "7f3c9a1e-
     #expect(unknown.status == .cooling)
 }
 
-@Test func sessionDecodesItsFolderTaskAndArchive() throws {
-    let run = try decode(Session.self, """
-    {"id": "s1", "plan": "a", "cwd": "/Users/charlesliu/Library/Application Support/Claude/scratch-workspaces/x/y/scratch-2026-10-23-66090f",
-     "project": null, "title": "Nightly reposts", "state": "parked", "created": 1764020000.0, "updated": 1764020100.0,
-     "model": null, "permissionMode": null, "scheduledTask": "nightly-reposts", "archived": true}
-    """)
-    #expect(run.project == nil)
-    #expect(run.scheduledTask == "nightly-reposts")
-    #expect(run.archived)
-    // A host from before these fields still reads: no task, not archived.
-    let older = try decode(Session.self, sessionJSON)
-    #expect(older.project == "gleam")
-    #expect(older.scheduledTask == nil)
-    #expect(!older.archived)
-}
-
-@Test func sessionDecodesTheContractExample() throws {
-    let session = try decode(Session.self, sessionJSON)
-    #expect(session.id == "7f3c9a1e-…")
-    #expect(session.plan == "a")
-    #expect(session.cwd == "/Users/charles/Developer/gleam")
-    #expect(session.project == "gleam")
-    #expect(session.title == "Fix the lesson list")
-    #expect(session.state == .idle)
-    #expect(session.created == 1764020000.0)
-    #expect(session.updated == 1764020100.0)
-    #expect(session.model == "opus")
-    #expect(session.permissionMode == "default")
-}
-
-@Test func sessionKeepsAStateItDoesNotKnow() throws {
-    let session = try decode(Session.self, sessionJSON.replacingOccurrences(of: #""idle""#, with: #""hibernating""#))
-    #expect(session.state.rawValue == "hibernating")
-}
-
-@Test func requestDecodesTheContractExample() throws {
-    let request = try decode(Request.self, requestJSON)
-    #expect(request.id == "7f3c9a1e-toolu_01AB")
-    #expect(request.session == "7f3c9a1e-…")
-    #expect(request.kind == .permission)
-    #expect(request.tool == "Bash")
-    #expect(request.input?["command"]?.stringValue == "npm test")
-    #expect(request.status == .open)
-    #expect(request.opened == 1764020050.0)
-}
-
-@Test func questionRequestExposesClaudesQuestions() throws {
-    let request = try decode(Request.self, """
-    {"id": "s-toolu_02", "session": "s", "kind": "question", "tool": "AskUserQuestion",
-     "input": {"questions": [{"question": "Which colour?", "header": "Colour", "multiSelect": false,
-       "options": [{"label": "Red", "description": "Warm"}, {"label": "Blue", "description": "Cool"}]}]},
-     "status": "open", "opened": 1764020050.0}
-    """)
-    #expect(request.kind == .question)
-    let question = try #require(request.questions.first)
-    #expect(question.question == "Which colour?")
-    #expect(question.header == "Colour")
-    #expect(!question.multiSelect)
-    #expect(question.options.map(\.label) == ["Red", "Blue"])
-    #expect(question.options.first?.description == "Warm")
-}
-
-@Test func planRequestExposesThePlansMarkdown() throws {
-    let request = try decode(Request.self, """
-    {"id": "s-toolu_03", "session": "s", "kind": "plan", "tool": "ExitPlanMode",
-     "input": {"plan": "# Plan\\n\\n1. Fix it"}, "status": "open", "opened": 1764020050.0}
-    """)
-    #expect(request.kind == .plan)
-    #expect(request.planMarkdown == "# Plan\n\n1. Fix it")
-}
-
 @Test func eventDecodesTheContractExample() throws {
-    let event = try event("tool.started", #"{"toolUseId": "toolu_01AB", "tool": "Bash", "summary": "npm test"}"#)
+    let event = try event("notice", #"{"text": "Moved to Plan B · A resets 3:40 PM", "level": "info"}"#)
     #expect(event.seq == 43)
     #expect(event.t == 1764020050.2)
-    #expect(event.session == "7f3c9a1e-…")
-    #expect(event.type == "tool.started")
+    #expect(event.session == nil)
+    #expect(event.type == "notice")
 }
 
-@Test func hostWideEventsHaveNoSession() throws {
-    let event = try event("notice", #"{"text": "Moved to Plan B · A resets 3:40 PM", "level": "info"}"#, session: nil)
-    #expect(event.session == nil)
+@Test func whatAChatDidIsLeftToClaudesApps() throws {
+    // The host still records each chat's turns as events with the chat's ID, which no screen reads now.
+    let record = try event("tool.started", #"{"toolUseId": "toolu_01AB", "tool": "Bash", "summary": "npm test"}"#,
+                           session: "7f3c9a1e-…")
+    #expect(record.session == "7f3c9a1e-…")
+    #expect(record.data == .unknown(.object(["toolUseId": .string("toolu_01AB"), "tool": .string("Bash"),
+                                             "summary": .string("npm test")])))
 }
 
 // MARK: Event data, one test per type in the contract's table
 
-@Test func sessionCreatedCarriesTheSession() throws {
-    guard case .sessionCreated(let data) = try event("session.created", "{\"session\": \(sessionJSON)}").data else {
-        Issue.record("session.created didn't decode"); return
-    }
-    #expect(data.session.title == "Fix the lesson list")
-}
-
 @Test func sessionStateCarriesTheStateAndError() throws {
-    guard case .sessionState(let running) = try event("session.state", #"{"state": "running", "error": null}"#).data,
-          case .sessionState(let failed) = try event("session.state", #"{"state": "error", "error": "rate_limit"}"#).data else {
+    guard case .sessionState(let running) = try event("session.state", #"{"state": "running", "error": null}"#,
+                                                      session: "7f3c9a1e-…").data,
+          case .sessionState(let failed) = try event("session.state", #"{"state": "error", "error": "rate_limit"}"#,
+                                                     session: "7f3c9a1e-…").data else {
         Issue.record("session.state didn't decode"); return
     }
     #expect(running.state == .running)
     #expect(running.error == nil)
     #expect(failed.state == .error)
     #expect(failed.error == "rate_limit")
+    #expect(try event("session.state", #"{"state": "hibernating", "error": null}"#).data
+            == .sessionState(SessionStateChange(state: SessionState(rawValue: "hibernating"))))
 }
 
-@Test func sessionMovedCarriesBothPlans() throws {
-    guard case .sessionMoved(let data) = try event("session.moved", #"{"from": "a", "to": "b", "reason": "transfer"}"#).data else {
-        Issue.record("session.moved didn't decode"); return
+@Test func sessionUpdatedSaysWhetherTheChatIsArchived() throws {
+    let session = #"{"id": "7f3c9a1e-…", "plan": "a", "cwd": "/Users/charles/Developer/gleam", "project": "gleam", "title": "Fix the lesson list", "state": "idle", "created": 1764020000.0, "updated": 1764020100.0, "model": "opus", "permissionMode": "default", "scheduledTask": null, "archived": true}"#
+    guard case .sessionUpdated(let archived) = try event("session.updated", "{\"session\": \(session)}").data,
+          case .sessionCreated(let older) = try event("session.created", #"{"session": {"id": "s2", "state": "starting"}}"#).data else {
+        Issue.record("session.updated didn't decode"); return
     }
-    #expect(data.from == "a")
-    #expect(data.to == "b")
-    #expect(data.reason == "transfer")
-}
-
-@Test func userMessageCarriesItsPromptID() throws {
-    guard case .userMessage(let sent) = try event("message.user", #"{"text": "Fix it", "promptId": "0f8fad5b-d9cb-469f-a165-70867728950e"}"#).data,
-          case .userMessage(let typed) = try event("message.user", #"{"text": "Typed in tmux", "promptId": null}"#).data else {
-        Issue.record("message.user didn't decode"); return
-    }
-    #expect(sent.text == "Fix it")
-    #expect(sent.promptId == "0f8fad5b-d9cb-469f-a165-70867728950e")
-    #expect(typed.promptId == nil)
-}
-
-@Test func assistantMessageCarriesTheReply() throws {
-    guard case .assistantMessage(let data) = try event("message.assistant", #"{"text": "Done. **48** tests pass."}"#).data else {
-        Issue.record("message.assistant didn't decode"); return
-    }
-    #expect(data.text == "Done. **48** tests pass.")
-}
-
-@Test func toolStartedCarriesTheSummary() throws {
-    guard case .toolStarted(let data) = try event("tool.started", #"{"toolUseId": "toolu_01AB", "tool": "Bash", "summary": "npm test"}"#).data else {
-        Issue.record("tool.started didn't decode"); return
-    }
-    #expect(data.toolUseId == "toolu_01AB")
-    #expect(data.tool == "Bash")
-    #expect(data.summary == "npm test")
-}
-
-@Test func toolFinishedCarriesTheOutcome() throws {
-    guard case .toolFinished(let data) = try event("tool.finished", #"{"toolUseId": "toolu_01AB", "tool": "Bash", "ok": false, "error": "Exit code 1"}"#).data else {
-        Issue.record("tool.finished didn't decode"); return
-    }
-    #expect(data.toolUseId == "toolu_01AB")
-    #expect(!data.ok)
-    #expect(data.error == "Exit code 1")
-}
-
-@Test func requestOpenedCarriesTheRequest() throws {
-    guard case .requestOpened(let data) = try event("request.opened", "{\"request\": \(requestJSON)}").data else {
-        Issue.record("request.opened didn't decode"); return
-    }
-    #expect(data.request.id == "7f3c9a1e-toolu_01AB")
-}
-
-@Test func requestAnsweredCarriesTheAnswer() throws {
-    guard case .requestAnswered(let allowed) = try event("request.answered", #"{"id": "7f3c9a1e-toolu_01AB", "behavior": "allow", "answers": null}"#).data,
-          case .requestAnswered(let answered) = try event("request.answered", #"{"id": "s-toolu_02", "behavior": null, "answers": ["Red"]}"#).data else {
-        Issue.record("request.answered didn't decode"); return
-    }
-    #expect(allowed.id == "7f3c9a1e-toolu_01AB")
-    #expect(allowed.behavior == "allow")
-    #expect(allowed.answers == nil)
-    #expect(answered.answers == ["Red"])
-}
-
-@Test func promptStatusCarriesTheStatus() throws {
-    guard case .promptStatus(let data) = try event("prompt.status", #"{"id": "0f8fad5b-d9cb-469f-a165-70867728950e", "status": "delivered"}"#).data else {
-        Issue.record("prompt.status didn't decode"); return
-    }
-    #expect(data.id == "0f8fad5b-d9cb-469f-a165-70867728950e")
-    #expect(data.status == .delivered)
+    #expect(archived.session == SessionCreated.Session(id: "7f3c9a1e-…", archived: true))
+    #expect(!older.session.archived)  // a host from before archiving says nothing of it
 }
 
 @Test func planUsageCarriesBothWindows() throws {
@@ -307,12 +166,12 @@ private func event(_ type: String, _ data: String, session: String? = "7f3c9a1e-
     let unknown = try event("host.health", #"{"ok": true}"#, session: nil)
     #expect(unknown.data == .unknown(.object(["ok": .bool(true)])))
     // A known type whose data has the wrong shape doesn't sink the whole stream either.
-    let malformed = try event("tool.started", #"{"tool": 3}"#)
-    #expect(malformed.data == .unknown(.object(["tool": .number(3)])))
+    let malformed = try event("notice", #"{"text": 3}"#)
+    #expect(malformed.data == .unknown(.object(["text": .number(3)])))
 }
 
 @Test func anEventSurvivesAnEncodingRoundTrip() throws {
-    let original = try event("tool.finished", #"{"toolUseId": "toolu_01AB", "tool": "Bash", "ok": true, "error": null}"#)
+    let original = try event("transfer", #"{"id": "t1", "target": "b", "phase": "done", "reason": "update", "relaunch": true}"#)
     let copy = try JSONDecoder().decode(Event.self, from: JSONEncoder().encode(original))
     #expect(copy == original)
 }
@@ -321,16 +180,20 @@ private func event(_ type: String, _ data: String, session: String? = "7f3c9a1e-
 
 @Test func stateDecodesTheContractExample() throws {
     let state = try decode(HostState.self, """
-    {"plans": [\(planJSON)], "sessions": [\(sessionJSON)], "requests": [\(requestJSON)],
-     "settings": {"autoTransfer": true}, "lastSeq": 42, "host": {"version": "1", "claudeVersion": "2.1.330"},
-     "someFieldFromV1Point1": {"ignored": true}}
+    {"plans": [\(planJSON)], "folders": [], "claude": \(claudeJSON), "lastSeq": 42,
+     "host": {"version": "1", "claudeVersion": "2.1.332"}, "someFieldFromV1Point1": {"ignored": true}}
     """)
     #expect(state.plans.map(\.id) == ["a"])
-    #expect(state.sessions.map(\.id) == ["7f3c9a1e-…"])
-    #expect(state.requests.map(\.id) == ["7f3c9a1e-toolu_01AB"])
+    #expect(state.folders == [])
+    #expect(state.claude?.version == "2.1.332")
     #expect(state.lastSeq == 42)
     #expect(state.host?.version == "1")
-    #expect(state.host?.claudeVersion == "2.1.330")
+    #expect(state.host?.claudeVersion == "2.1.332")
+    // A host from before the panel still lists its chats and their requests, which the panel doesn't read.
+    let older = try decode(HostState.self, """
+    {"plans": [\(planJSON)], "sessions": [{"id": "7f3c9a1e-…", "state": "idle"}], "requests": [], "lastSeq": 42}
+    """)
+    #expect(older.plans.map(\.id) == ["a"])
 }
 
 @Test func claudeCodeDecodesTheContractExample() throws {
@@ -354,20 +217,20 @@ private func event(_ type: String, _ data: String, session: String? = "7f3c9a1e-
 
 @Test func theStateSaysWhichClaudeCodeTheMiniRuns() throws {
     let state = try decode(HostState.self, """
-    {"plans": [], "sessions": [], "requests": [], "folders": [], "claude": \(claudeJSON), "lastSeq": 42,
+    {"plans": [], "folders": [], "claude": \(claudeJSON), "lastSeq": 42,
      "host": {"version": "1", "claudeVersion": "2.1.332"}}
     """)
     #expect(state.claude?.version == "2.1.332")
     #expect(state.claude?.result == .failed)
     // A host from before Relay pinned its own Claude Code reports only the version.
-    let older = try decode(HostState.self, #"{"plans": [], "sessions": [], "requests": [], "lastSeq": 1}"#)
+    let older = try decode(HostState.self, #"{"plans": [], "lastSeq": 1}"#)
     #expect(older.claude == nil)
     #expect(older.notices == [])
 }
 
 @Test func theStateCarriesTheNoticesOfChatsThatWaitForCharles() throws {
     let state = try decode(HostState.self, """
-    {"plans": [], "sessions": [], "requests": [], "folders": [], "lastSeq": 42,
+    {"plans": [], "folders": [], "lastSeq": 42,
      "notices": [{"seq": 40, "t": 1764020000.0, "session": null, "type": "notice",
                   "data": {"text": "Relay couldn't start gleam again. Try again on the mini with: python3 -m Host resume 7f3c9a1e",
                            "level": "warn", "chat": "7f3c9a1e-5b2d"}}]}
@@ -379,27 +242,10 @@ private func event(_ type: String, _ data: String, session: String? = "7f3c9a1e-
     #expect(notice.chat == "7f3c9a1e-5b2d")
 }
 
-@Test func timelinePageDecodes() throws {
-    let page = try decode(TimelinePage.self, """
-    {"events": [{"seq": 43, "t": 1764020050.2, "session": "s", "type": "message.assistant", "data": {"text": "Hi"}}], "more": false}
-    """)
-    #expect(page.events.map(\.seq) == [43])
-    #expect(!page.more)
-}
-
 @Test func routeResponsesDecode() throws {
-    let created = try decode(SessionResponse.self, "{\"session\": \(sessionJSON)}")
-    #expect(created.session.project == "gleam")
-
-    let prompt = try decode(PromptReceipt.self, #"{"id": "0f8fad5b-d9cb-469f-a165-70867728950e", "status": "queued"}"#)
-    #expect(prompt.status == .queued)
-
     let transfer = try decode(TransferResponse.self, #"{"transfer": {"id": "t1", "target": "b", "phase": "started"}}"#)
     #expect(transfer.transfer.target == "b")
     #expect(transfer.transfer.reason == nil)
-
-    let answer = try decode(AnswerReceipt.self, #"{"id": "7f3c9a1e-toolu_01AB", "status": "answered"}"#)
-    #expect(answer.status == .answered)
 
     let added = try decode(PlanSignIn.self, "{\"plan\": \(planJSON), \"signin\": {\"url\": \"https://claude.ai/oauth/authorize?code=true\"}}")
     #expect(added.signin.url == "https://claude.ai/oauth/authorize?code=true")
@@ -412,16 +258,13 @@ private func event(_ type: String, _ data: String, session: String? = "7f3c9a1e-
 
     let doctor = try decode(DoctorReport.self, #"{"checks": [{"name": "Plan b signed in", "ok": false, "detail": "Run Add plan again"}]}"#)
     #expect(doctor.checks.first?.detail == "Run Add plan again")
-
-    let terminal = try decode(TerminalText.self, #"{"text": "$ claude\n> "}"#)
-    #expect(terminal.text == "$ claude\n> ")
 }
 
 // MARK: Served folders
 
 @Test func foldersDecodeAndUpdateFromEvents() throws {
     let state = try decode(HostState.self, """
-    {"plans": [], "sessions": [], "requests": [], "lastSeq": 1,
+    {"plans": [], "lastSeq": 1,
      "folders": [{"name": "relay", "path": "/Users/charles/Developer/relay", "spawn": "worktree", "state": "serving",
                   "url": "https://claude.ai/code?environment=env_01", "detail": null}]}
     """)
@@ -431,7 +274,7 @@ private func event(_ type: String, _ data: String, session: String? = "7f3c9a1e-
     #expect(state.folders.first?.detail == nil)
 
     // An older host's state has no folders.
-    let older = try decode(HostState.self, #"{"plans": [], "sessions": [], "requests": [], "lastSeq": 1}"#)
+    let older = try decode(HostState.self, #"{"plans": [], "lastSeq": 1}"#)
     #expect(older.folders == [])
 
     guard case .folderState(let change) = try event("folder.state", """

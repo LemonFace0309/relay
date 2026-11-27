@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import Observation
 import RelayHostKit
 
@@ -8,28 +8,11 @@ final class AppModel {
     private(set) var store: HostStore?
     private(set) var hostURL: URL?
 
-    // MARK: The chat window's state, which nothing shows now
-
-    var selection: String? {
-        didSet { UserDefaults.standard.set(selection, forKey: Keys.selection) }
-    }
-    /// Unsent text in each session's composer.
-    var drafts: [String: String] = [:]
-    var showsPairing = false
-    var showsNewSession = false
-    var showsAddPlan = false
-    var showsChecks = false
-
-    @ObservationIgnored let notifier = Notifier()
-
     private enum Keys {
         static let host = "hostURL"
-        static let selection = "selectedSession"
     }
 
     init() {
-        selection = UserDefaults.standard.string(forKey: Keys.selection)
-        notifier.onOpen = { [weak self] session in self?.selection = session }
         if let saved = UserDefaults.standard.string(forKey: Keys.host).flatMap(URL.init(string:)),
            let token = Keychain.token(for: saved) {
             connect(to: saved, token: token)
@@ -84,16 +67,10 @@ final class AppModel {
 
     private func connect(to url: URL, token: String) {
         store?.stop()
-        let store = HostStore(client: APIClient(baseURL: url, token: token), outboxURL: HostStore.standardOutboxURL)
-        store.onRequestOpened = { [weak self, weak store] request in
-            guard let self, let store else { return }
-            notifier.requestOpened(request, in: store)
-        }
+        let store = HostStore(client: APIClient(baseURL: url, token: token))
         store.start()
         self.store = store
         hostURL = url
-        // macOS asks once; after that this returns the answer already given.
-        Task { await notifier.requestAuthorization() }
     }
 }
 
