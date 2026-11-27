@@ -48,8 +48,9 @@ log = logging.getLogger("relay.host")
 CHECK_SECONDS = 6 * 3600  # how often Relay looks for a newer Claude Code
 RETRY_SECONDS = 30 * 60   # how soon a check that couldn't run is tried again
 RETRIES = 3               # checks in a row that couldn't run, before the next is left to the next look
-# The settings: the pinned binary and its version, the version before it, the pin that still has to reach what runs,
-# how the last look went, and the releases held back, each with its verdict ({version: {result, step, detail}}).
+# The settings: the pinned binary and its version, the version before it, the pin that still has to reach what runs
+# ({binary, since}), how the last look went, and the releases held back, each with its verdict
+# ({version: {result, step, detail}}).
 BIN, VERSION, PREVIOUS = "claude_bin", "claude_version", "claude_previous"
 ROLLOUT, LOOK, HELD = "claude_rollout", "claude_check", "claude_held"
 WENT_BACK = "You went back from it by hand, so Relay waits for a newer release."
@@ -189,7 +190,7 @@ class Updater:
             self.db.set_setting(BIN, str(path))
             self.db.set_setting(VERSION, version)
             if roll_out:
-                self.db.set_setting(ROLLOUT, str(path))
+                self.db.set_setting(ROLLOUT, {"binary": str(path), "since": time.time()})
             # A hold on this release or an older one has done its work: no look tries those any more.
             self.db.set_setting(HELD, {held: verdict for held, verdict in (self.db.setting(HELD) or {}).items()
                                        if releases.newer(held, version)})
@@ -359,9 +360,15 @@ class Updater:
     # Rolling a pin out
 
     def rollout_pending(self) -> bool:
-        """Whether a pin still has to reach the servers and chat windows that run (roll_out). One a command made, in a
-        process of its own, is taken up here for every launch from now on."""
-        if not self.db.setting(ROLLOUT):
+        """Whether a pin still has to reach the servers and chat windows that run (roll_out). A move or relaunch that
+        began after it, and started everything on it, has done that already: each journal names the binary it started
+        them on. One a command pinned, in a process of its own, is taken up here for every launch from now on."""
+        pending = self.db.setting(ROLLOUT)
+        if not pending:
+            return False
+        if any((journal.get("data") or {}).get("binary") == pending["binary"]
+               for journal in self.db.rows("transfers", "finished IS NOT NULL AND started >= ?", (pending["since"],))):
+            self._rolled_out(pending["binary"])
             return False
         self.apply()
         return True
@@ -381,10 +388,15 @@ class Updater:
             if result["failed"]:
                 log.warning("%d sessions couldn't start again on Claude Code %s: %s", len(result["failed"]),
                             self.db.setting(VERSION), ", ".join(result["failed"]))
-        with self.db.transaction():
-            if pinned is None or self.db.setting(ROLLOUT) == pinned:  # not a pin made since, which still has to go out
-                self.db.set_setting(ROLLOUT, None)
+        self._rolled_out(pinned)
         return result
+
+    def _rolled_out(self, binary: Optional[str]) -> None:
+        """The pin of `binary` is out, or None, nothing could be: unless a pin made since still has to go out."""
+        with self.db.transaction():
+            pending = self.db.setting(ROLLOUT)
+            if pending and (binary is None or pending["binary"] == binary):
+                self.db.set_setting(ROLLOUT, None)
 
     @contextmanager
     def _alone(self, blocking: bool = True):

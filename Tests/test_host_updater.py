@@ -458,6 +458,42 @@ class DaemonTests(unittest.TestCase):
         relaunch.assert_called_once_with(reason="update")
         self.assertFalse(restarted.updater.rollout_pending())
 
+    def plan_b(self):
+        self.app.plans.add("b", "Plan B")
+        host_fakes.sign_in(self.cfg, "b")
+        self.app.plans.refresh()
+
+    def test_a_move_by_hand_during_the_wait_rolls_the_release_out_itself(self):
+        # Each relaunch is a gap in which the mini's own Claude app can take a folder: a move started everything on
+        # the new release already, so no relaunch follows it.
+        self.plan_b()
+        self.app.updater.tick()  # 2.1.340 is pinned, and waits to go out
+        self.assertEqual(self.app.transfer.run("b")["phase"], "done")  # Charles moves everything meanwhile
+        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch:
+            self.app.settle_restarts()
+        relaunch.assert_not_called()
+        self.assertFalse(self.app.updater.rollout_pending())
+
+    def test_only_a_move_that_started_everything_on_the_new_release_rolls_it_out(self):
+        self.plan_b()
+        self.assertEqual(self.app.transfer.run("b")["phase"], "done")  # before the pin: it ran the release before
+        self.app.updater.tick()
+        now = time.time()
+        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch:
+            self.app.settle_restarts(now)
+        relaunch.assert_called_once_with(reason="update")
+        # A command pins a newer one, and a move runs in the daemon before it has taken the pin up: on the old one.
+        cfg = HostConfig(self.cfg.root, socket=self.cfg.socket, claude_bin=self.cfg.claude_bin,
+                         projects_root=self.cfg.projects_root, launch_agents=self.cfg.launch_agents)
+        db = HostDB(cfg.db_path)
+        self.server.latest = "2.1.341"
+        command = Updater(db, cfg, Plans(db, cfg), mock.Mock(), host_fakes.FakeCheck(), fetch=self.server)
+        self.assertEqual(command.check_now()["version"], "2.1.341")
+        self.assertEqual(self.app.transfer.run("a")["phase"], "done")
+        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch:
+            self.app.settle_restarts(now + daemon.RESTART_RETRY)  # the restarts' spacing, from the first
+        relaunch.assert_called_once_with(reason="update")
+
     def test_a_pin_from_the_command_line_reaches_the_daemon_before_its_relaunch(self):
         # `python3 -m Host claude check` runs in a process of its own, with a config of its own.
         cfg = HostConfig(self.cfg.root, socket=self.cfg.socket, claude_bin=self.cfg.claude_bin,

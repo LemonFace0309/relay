@@ -2,7 +2,8 @@
 
 A target that's signed out, whose sign-in has expired, or that has no room is refused before anything stops. One
 journal row covers the whole transfer, and each step is written to it before it happens:
-1. the journal: the target, and each session's ID, state and plan, and whether it's a Remote Control chat;
+1. the journal: the target, the Claude Code it starts everything on, and each session's ID, state and plan, and
+   whether it's a Remote Control chat;
 2. the Remote Control servers stop, and the chats they started with them; then every other program is stopped, and
    each is confirmed gone by pid and start time;
 3. rc-settings.json is brought up to date, now that no server holds it, the current plan becomes the target, and the
@@ -145,13 +146,17 @@ class Transfer:
                     entry["carry"] = now - (row.get("last_activity") or 0) <= CARRY_SECONDS
                 entries.append(entry)
             tid = "tr_" + uuid.uuid4().hex[:12]
+            try:
+                binary = self.cfg.claude()  # which a pin waiting to go out reads, once this has finished (Host.updater)
+            except Exception:
+                binary = None
             with self.db.transaction():
                 if self.unfinished():
                     raise HostError("A transfer is already running.", 409)
                 self.db.upsert("transfers", {"id": tid, "target": target, "phase": "started", "started": time.time(),
                                              "finished": None,
                                              "data": {"from": source, "relaunch": relaunch, "reason": reason,
-                                                      "sessions": entries}})
+                                                      "binary": binary, "sessions": entries}})
                 self.db.add_event(None, "transfer", {"id": tid, "target": target, "phase": "started",
                                                      "reason": reason, "relaunch": relaunch})
         log.info("transfer %s: %s %s, %d sessions", tid, "relaunch on" if relaunch else "to", target, len(entries))
