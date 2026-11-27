@@ -447,6 +447,20 @@ class DaemonTests(unittest.TestCase):
         relaunch.assert_called_once_with(reason="update")  # the release's reason: it serves both
         self.assertFalse(self.app.updater.rollout_pending())
 
+    def test_a_release_that_cant_go_out_doesnt_hold_up_a_settings_restart(self):
+        # The pinned file has gone, so nothing starts again on it: the usage windows stay as they are, and the
+        # servers that refuse chats still start again for their settings, in the same round.
+        self.app.updater.tick()
+        os.unlink(self.pinned)
+        with mock.patch.object(self.app.servers, "refusing", return_value=["relay"]), \
+                mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch, \
+                mock.patch.object(self.app.usage, "close_windows") as close_windows, \
+                self.assertLogs("relay.host", "WARNING"):
+            self.app.settle_restarts()
+        relaunch.assert_called_once_with(reason="settings")
+        close_windows.assert_not_called()
+        self.assertFalse(self.app.updater.rollout_pending())
+
     def test_a_new_settings_file_at_the_hosts_start_and_a_release_share_one_relaunch(self):
         # The host starts again, after a deploy that changed rc-settings.json, before a pin had gone out.
         self.app.updater.tick()

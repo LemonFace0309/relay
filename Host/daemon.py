@@ -123,21 +123,22 @@ class HostApp:
           again. One that refuses with them back started on other bytes, and only starting again cures it: until
           then each folder says it takes no new chats. One whose server wouldn't stop can't cure it: that folder says
           so, and nothing starts every folder again for it until the host next starts (Servers.stuck).
-        When both are due, the one relaunch for the new Claude Code serves both. Skipped while another thread stops
-        or starts a server, which can take a minute: the next check comes round in seconds."""
+        When both are due, the one relaunch for the new Claude Code serves both, and when the pin can't go out after
+        all, its file gone, the settings still have theirs. Skipped while another thread stops or starts a server,
+        which can take a minute: the next check comes round in seconds."""
         if not self.servers.lock.acquire(blocking=False):
             return
         try:
-            reason = self._restart_now(time.time() if now is None else now)
+            causes = self._restart_now(time.time() if now is None else now)
         finally:
             self.servers.lock.release()  # a relaunch takes it as it needs it
-        if reason is None:
+        if not causes:
             return
         try:
-            result = self._relaunch(reason)
+            result = self._relaunch(causes)
         except HostError as error:
             log.warning("the folders couldn't start again %s: %s",
-                        "on the new Claude Code" if reason == "update" else "for their settings", error)
+                        "on the new Claude Code" if "update" in causes else "for their settings", error)
             return
         self._restart_due = None
         journal = self.db.get("transfers", result["id"]) if result else None
@@ -146,10 +147,10 @@ class HostApp:
             log.warning("the servers for %s wouldn't stop to take Relay's settings, so Relay leaves them until it "
                         "next starts", ", ".join(stuck))
 
-    def _restart_now(self, now: float) -> Optional[str]:
+    def _restart_now(self, now: float) -> set:
         """Why the folders start again now (settle_restarts): "update" for a Claude Code Relay pinned since they
-        started, or "settings" for servers that refuse chats once Relay's bytes are back. None while nothing needs it,
-        or it waits. Under Servers.lock."""
+        started, and "settings" for servers that refuse chats once Relay's bytes are back. Empty while nothing needs
+        it, or it waits. Under Servers.lock."""
         refusing = self.servers.refusing()
         if refusing and write_rc_settings(self.cfg):
             log.warning("the servers for %s refused chats: rc-settings.json had changed, so Relay put its own back",
@@ -159,7 +160,7 @@ class HostApp:
         update = self.updater.rollout_pending()
         if not refusing and not update:
             self._restart_due = None
-            return None
+            return set()
         if refusing:
             self.servers.restart_pending(refusing)
         if self._restart_due is None:
@@ -169,21 +170,27 @@ class HostApp:
                             "again once no turn is under way", ", ".join(refusing))
         busy = self.sessions.turns_under_way()
         if (busy and now - self._restart_due < RESTART_WAIT) or now < self._restart_next:
-            return None
+            return set()
         if busy:
             log.warning("%d turns were still under way after %.0f minutes, so the folders start again now",
                         len(busy), RESTART_WAIT / 60)
         self._restart_next = now + RESTART_RETRY
-        return "update" if update else "settings"
+        causes = {"settings"} if refusing else set()
+        if update:
+            causes.add("update")
+        return causes
 
-    def _relaunch(self, reason: str) -> Optional[dict]:
+    def _relaunch(self, causes: set) -> Optional[dict]:
         """Start every server and chat window again, their chats carried: on a newer Claude Code Relay pinned
-        ("update", Updater.roll_out), which takes rc-settings.json up as well, or for rc-settings.json ("settings")."""
-        if reason == "settings":
-            return self.transfer.relaunch(reason="settings")
-        result = self.updater.roll_out()
-        self.usage.close_windows()  # each plan's idle claude starts again on it with its next reading
-        return result
+        ("update", Updater.roll_out), which takes rc-settings.json up as well, else for rc-settings.json ("settings").
+        The relaunch's result, or None when nothing started again: the pin couldn't go out, and the settings didn't
+        need it."""
+        if "update" in causes:
+            result = self.updater.roll_out()
+            if result is not None:
+                self.usage.close_windows()  # each plan's idle claude starts again on it with its next reading
+                return result
+        return self.transfer.relaunch(reason="settings") if "settings" in causes else None
 
     def keep_settings(self) -> None:
         """rc-settings.json as this Relay writes it. A server keeps the file's hash from its start and starts no chat
@@ -197,7 +204,7 @@ class HostApp:
                 return
             if self.plans.current() is not None and self.servers.running():
                 log.info("rc-settings.json changed, so Relay starts the folders again with it")
-                self._relaunch("update" if self.updater.rollout_pending() else "settings")
+                self._relaunch({"settings", "update"} if self.updater.rollout_pending() else {"settings"})
             else:
                 write_rc_settings(self.cfg)
 
