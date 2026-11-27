@@ -334,7 +334,12 @@ class Servers:
         return True
 
     def _family(self, window: str) -> Optional[dict]:
-        """The server running in the window and the chats it started (family_of), known by the pinned binary."""
+        """The server running in the window and the chats it started (family_of), known by the binary the server was
+        started with, which tmux keeps: one started before the pinned Claude Code last changed runs the one before,
+        and starts its chats from it (Host.updater). By the pinned binary when that can't be read."""
+        words = self.tmux.started_with(window) or []
+        if "remote-control" in words[1:]:
+            return family_of(self.tmux, window, words[words.index("remote-control") - 1])
         try:
             binary = self.cfg.claude()
         except Exception:  # without the binary's name, only the server itself is known

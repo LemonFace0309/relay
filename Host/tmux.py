@@ -9,6 +9,7 @@ the folder it's given (start).
 from __future__ import annotations
 
 from pathlib import Path
+import shlex
 from typing import Optional
 
 from Contracts.tmux_session import Tmux, TmuxError
@@ -69,6 +70,20 @@ class HostTmux(Tmux):
         self._run("new-window", "-d", "-t", f"{self.session}:", "-n", name.replace("#", "##"),
                   "-c", str(cwd).replace("#", "##"), "/bin/sh", "-c", 'cd -- "$0" && exec "$@"', str(cwd), *argv)
         return self.pane_pid(name)
+
+    def started_with(self, name: str) -> Optional[list]:
+        """The words the window's program was started with, as tmux keeps them for as long as the window lasts,
+        whichever process started it. None when there's no such window, or tmux's answer can't be read."""
+        window_id = self.window(name)
+        if window_id is None:
+            return None
+        result = self._run("display-message", "-p", "-t", window_id, "#{pane_start_command}", check=False)
+        if result.returncode != 0:
+            return None
+        try:
+            return shlex.split(result.stdout.strip())
+        except ValueError:
+            return None
 
     def capture(self, name: str, lines: int = 200, join: bool = False) -> str:
         """The window's screen and the last `lines` lines above it; with lines=0, the screen as it is now."""

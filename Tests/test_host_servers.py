@@ -469,6 +469,20 @@ class ServersTests(unittest.TestCase):
         self.assertIn("so Relay ends them", logged.output[0])
         self.assertFalse(process_exists(chat))  # it was ended before the stop counted
 
+    def test_a_servers_chats_are_found_by_the_claude_it_started_with(self):
+        # A newer Claude Code was pinned since the server started (Host.updater): its chats run the one it started
+        # with, from Relay's own folder, whose path has a space in it.
+        timeline = host_fakes.serve_with_chats(self.cfg, linger=None, folder=self.cfg.test_tmp / "Application Support")
+        self.servers.stop_grace = 1.0
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        chat = host_fakes.chat_pid(timeline)
+        self.cfg.claude_bin = str(host_fakes.write_fake_claude(self.cfg.test_tmp / "pinned since"))
+        with self.assertLogs("relay.host", "WARNING") as logged:
+            self.assertTrue(self.servers.stop("pathlete"))
+        self.assertIn("so Relay ends them", logged.output[0])
+        self.assertFalse(process_exists(chat))  # it was ended before the stop counted
+
     def served_by_another_terminal(self, tool, script):
         """The folder's server exits as already served by a terminal, while `tool` runs the script: Relay can't tell
         whose server holds the folder, and never takes that for nobody's. It waits rather than starting over it."""
