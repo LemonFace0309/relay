@@ -17,9 +17,17 @@ TRANSCRIPT_TAIL = 4 * 1024 * 1024
 REMOTE_ACTIVE = "/remote-control is active"  # what Claude Code 2.1.330 says once a chat's Remote Control is on
 STOPPED_MARK = "[Request interrupted by user"  # how Claude Code 2.1.330 marks a turn stopped by hand, in its transcript
 SYNTHETIC = "<synthetic>"  # the model Claude Code names on an assistant record of its own, not Claude's
-# A user line that doesn't start a turn: one Claude Code wraps in a tag of its own (it skips the same ones), or a note
-# of its own in brackets, such as "[This turn ended before it finished.]".
-NOT_ASKED = re.compile(r"\s*(?:<[a-z][\w-]*[\s>]|\[[^\]\n]*\]\s*\Z)")
+# The tags Claude Code wraps around what it adds to a conversation that nobody asked, as 4,495 of its transcripts hold
+# them: its reminders and caveats, a command's name, arguments and output, a shell command's input and output, a
+# background task's notification, a scheduled task, another session's message, and an artifact someone else made. A
+# prompt of Charles's own can start with any other tag: the desktop app's <pasted_content> around what he pasted, or
+# "<div> is misaligned".
+WRAPPERS = ("system-reminder", "local-command-caveat", "local-command-stdout", "local-command-stderr",
+            "command-name", "command-message", "command-args", "bash-input", "bash-stdout", "bash-stderr",
+            "task-notification", "scheduled-task", "cross-session-message", "artifact-content-authored-by-others")
+# One of them and what it holds, to its end tag, or to the end of a text cut short.
+WRAPPED = re.compile(r"<(" + "|".join(WRAPPERS) + r")(?:\s[^>]*)?>.*?(?:</\1>|\Z)", re.S)
+NOTE = re.compile(r"\[[^\]\n]*\]")  # a note of Claude Code's own in brackets: "[This turn ended before it finished.]"
 
 
 def _text_of(content) -> str:
@@ -83,8 +91,9 @@ def _turn_mark(line: dict) -> Optional[str]:
         return None
     if any(b.get("type") in ("image", "document") for b in blocks):
         return "asked"
-    text = strip_wrapper("".join(str(b.get("text") or "") for b in blocks if b.get("type") == "text"))
-    return "asked" if text.strip() and not NOT_ASKED.match(text) else None
+    # What's left once Claude Code's own wrappers are gone was asked: a reminder can come before a prompt.
+    text = WRAPPED.sub("", strip_wrapper("".join(str(b.get("text") or "") for b in blocks if b.get("type") == "text")))
+    return "asked" if text.strip() and not NOTE.fullmatch(text.strip()) else None
 
 
 def reply_blocks(path: Optional[str], text: str, strict: bool = False) -> list:
