@@ -169,6 +169,24 @@ def by_hand(command: str, sid: str) -> str:
     return f"python3 -m Host {command} {sid[:8]}"
 
 
+def chat_args(conversation: str, settings: Path, effort: Optional[str] = None, new: bool = False,
+              name: Optional[str] = None, model: Optional[str] = None) -> list:
+    """claude's arguments for a Remote Control chat as Relay starts one (_launch): the conversation resumed, with Remote
+    Control on, in bypass with the settings, at the effort it last ran with, which Claude Code doesn't keep. A resumed
+    conversation keeps the model Claude Code saved with it. Relay's release check starts its own chats with these too
+    (Host.release_check), so what it tests is what Relay runs: one `new`, begun with that ID and `name`, and each on a
+    `model` of the check's."""
+    args = ["--session-id" if new else "--resume", conversation, "--remote-control"]
+    if name:
+        args += ["--name", name]
+    args += ["--permission-mode", REMOTE_PERMISSION, "--settings", str(settings)]
+    if model:
+        args += ["--model", model]
+    if effort:
+        args += ["--effort", effort]
+    return args
+
+
 def _sentence(text: str) -> str:
     """The text, ending as a sentence does."""
     return text if text.endswith((".", "!", "?", "…")) else text + "."
@@ -305,14 +323,9 @@ class Sessions:
         plan_dir = Path(self.plans.require(plan_id)["config"])
         self.tmux.ensure_server()  # refused for a command over SSH while Relay Host hasn't started it, before anything
         self.plans.trust(plan_dir, row["cwd"])
-        args = ["--resume", self.claude_id(row), "--remote-control",
-                "--permission-mode", REMOTE_PERMISSION, "--settings", str(self.cfg.rc_settings)]
+        args = chat_args(self.claude_id(row), self.cfg.rc_settings, effort=row.get("effort"))
         if not self.cfg.rc_settings.exists():
             write_rc_settings(self.cfg)
-        # A resumed conversation keeps the model Claude Code saved with it. Effort isn't kept, so a chat gets the one
-        # it last ran with.
-        if row.get("effort"):
-            args += ["--effort", row["effort"]]
         argv = claude_command(self.cfg, plan_dir, args, extra_env={"RELAY_SESSION": sid})
         # Starting, with this moment as `updated`, before the program runs: hooks from the program it replaces are
         # older than this, so ingest can tell them from the new program's.

@@ -2,11 +2,15 @@
 on, under the current plan, with Haiku, in the check folder (cfg.check_root). The steps, in order:
 1. server: a Remote Control server starts there and serves (Host.servers.serving), its "Enable Remote Control?"
    answered as Relay's servers answer it.
-2. chat: a chat with --remote-control, named "Relay release check", shows Claude's prompt box, its transcript records
-   Remote Control as active since it started, it replies to a prompt that gives it a code word, and its status line
-   reports usage. Then a turn is stopped with Escape, once its reply has begun and while the footer says it's under
-   way (an earlier Escape leaves no mark), and Claude Code's stop mark must reach the transcript and the footer go back
-   to idle.
+2. chat: a chat started with the arguments Relay starts its own with (Host.sessions.chat_args), --remote-control
+   and an effort among them, named "Relay release check", shows Claude's prompt box, and its transcript records Remote
+   Control as active since it started. Its hooks say what Relay follows a chat by: SessionStart its session, a
+   transcript that's there and its folder, as ingest adopts a server's chat by them; UserPromptSubmit the prompt that
+   gives it a code word, in bypass; Stop the end of that turn. It replies, and its status line reports usage. Then a
+   turn is stopped with Escape, once its reply has begun and while the footer says it's under way (an earlier Escape
+   leaves no mark), and Claude Code's stop mark must reach the transcript and the footer go back to idle. Last, its
+   program is stopped as Relay stops a chat window's (SIGTERM), and its SessionEnd hook must give the reason "other",
+   by which Relay tells a program told to end, as by a restart of the mini, from Charles ending his chat.
 3. move, only when another plan has room by the test a move by hand uses (Plans.no_room): once the chat's program has
    ended, the chat resumes under that plan as Relay moves one, with --remote-control and the name its transcript
    keeps, answering the "Enable Remote Control? (y/n)" an account asks before its first Remote Control, as Relay's
@@ -23,8 +27,8 @@ database or a read failed, a window wouldn't stop, or the plan is gone, which it
 says nothing of the release, so the check can be tried again. Only a file that isn't there yet reads as nothing
 written; any other read error is Relay's.
 
-The check's programs run with Relay's Remote Control settings less their hooks, so Relay never adopts its chats, and
-with the status line spooling under the check's folder, where ingest never reads. Each runs in a window named check-*,
+The check's programs run with Relay's Remote Control settings, their hooks and status line spooling under the check's
+own folder, where ingest never reads, so Relay never adopts its chats. Each runs in a window named check-*,
 stopped and closed, its programs gone, as soon as its step is over, and in any case before run returns. The chat's
 transcript is then deleted, and the check project's memory with it, so no "Relay release check" chat stays in the
 resume lists and the code word stays in no memory. One check runs at a time, and each starts by ending whatever a
@@ -51,11 +55,12 @@ import uuid
 from Contracts.tmux_session import TmuxError
 from Host import HostError, processes
 from Host.config import HostConfig
-from Host.ingest import number, usage_from
-from Host.overlay import hook_command, rc_settings, write_hook
+from Host.ingest import normalize, number, strip_wrapper, usage_from
+from Host.overlay import rc_settings, write_hook
 from Host.plans import Plans, claude_command
 from Host.screen import BYPASS_FOOTER, ENABLE_ASK, asking, prompt_up, turn_under_way
 from Host.servers import DEAD, ENABLE_PROMPT, STOP_GRACE, family_of, server_args, serving, wait_out
+from Host.sessions import REMOTE_PERMISSION, chat_args
 from Host.tmux import HostTmux
 from Host.transcripts import REMOTE_ACTIVE, remote_said, reply_blocks, turn_stopped
 from Host.usage_probe import SETTINGS as IDLE_SETTINGS, UsageProbe
@@ -73,6 +78,7 @@ CheckResult = NamedTuple("CheckResult", [("passed", bool), ("step", Optional[str
 STEPS = ("server", "chat", "move", "usage")
 NAME = "Relay release check"  # the check's chats, and any its server starts, as Claude's apps list them
 MODEL = "haiku"
+EFFORT = "low"  # Relay starts each chat again with the effort it last ran at (chat_args): so does the check its own
 PREFIX = "check-"
 SERVER, CHAT, MOVED, IDLE = "check-server", "check-chat", "check-move", "check-usage"
 SETTLE = 1.0        # once Claude's prompt box shows or comes back, for its input to be ready (contract C1)
@@ -143,8 +149,9 @@ class ReleaseCheck:
         self.plans = plans
         self.timeout = float(timeout)  # for each step
         self.settle = SETTLE
-        self.folder = cfg.check_root / "release-check"  # its settings, its status line's spool, its lock
+        self.folder = cfg.check_root / "release-check"  # its settings, its hooks' spool, its lock
         self.settings = self.folder / "settings.json"
+        self.records = self.folder / "hooks"  # where its chats' hooks and status lines spool, as Relay's do in its host
         self.chats = self.folder / "chats"  # the session ID of each chat it starts, so its transcript can go
 
     def run(self, binary: str, plan_id: str) -> CheckResult:
@@ -200,12 +207,9 @@ class ReleaseCheck:
             return False
 
     def _settings(self) -> dict:
-        """The settings Relay's Remote Control chats get (rc_settings), less Relay's hooks, so Relay never adopts the
-        check's chats, and with the status line spooling under the check's folder."""
-        settings = {key: value for key, value in rc_settings(self.cfg).items() if key != "hooks"}
-        settings["statusLine"] = dict(settings["statusLine"],
-                                      command=hook_command(self.cfg, "statusline", root=self.folder / "statusline"))
-        return settings
+        """The settings Relay's Remote Control chats get (rc_settings), their hooks and status line spooling under the
+        check's own folder (records), where ingest never reads, so Relay never adopts the check's chats."""
+        return rc_settings(self.cfg, root=self.records)
 
     def _other_plan(self, plan_id: str) -> Optional[dict]:
         """The first other plan a move by hand would take (Plans.no_room), or None."""
@@ -260,7 +264,8 @@ class ReleaseCheck:
     def _chat(self, run: _Run, deadline: float) -> Optional[str]:
         with open(self.chats, "a") as record:  # first, so a check that dies still knows to delete its transcript
             record.write(run.chat + "\n")
-        launched = self._open(run, CHAT, run.plan, self._chat_args("--session-id", run.chat))
+        args = chat_args(run.chat, self.settings, effort=EFFORT, new=True, name=NAME, model=MODEL)
+        launched = self._open(run, CHAT, run.plan, args)
         failed = self._ready(CHAT, deadline, "The chat")
         if failed:
             return failed
@@ -268,16 +273,24 @@ class ReleaseCheck:
         if not path:
             return (f"The chat didn't record Remote Control as active within {self._limit()}."
                     + self._recorded(run.plan, run.chat, launched))
+        failed = self._started(run, deadline)
+        if failed:
+            return failed
         remember = REMEMBER.format(word=run.word)
         if not self._type(CHAT, remember, deadline):
             return f"Claude's prompt box wasn't up for the chat's first prompt within {self._limit()}."
         if not self._until(lambda: _texts(reply_blocks(path, remember, strict=True)), deadline):
             return f"The chat didn't reply within {self._limit()}."
+        failed = self._asked(remember, deadline)
+        if failed:
+            return failed
         run.reported = self._until(lambda: self._status_usage(run.chat), deadline)
         if not run.reported:
             return f"The chat's status line didn't report usage within {self._limit()}."
         if not self._until(lambda: self._idle(CHAT), deadline):
             return f"Claude's footer still said the chat's first turn was under way after {self._limit()}."
+        if not self._until(lambda: self._hooked("Stop"), deadline):
+            return f"The chat ran no Stop hook for its first turn within {self._limit()}."
         self._settle(deadline)  # as Relay's own delivery waits once a session is idle again
         if not self._type(CHAT, STOP, deadline):
             return f"Claude's prompt box wasn't up for the chat's second prompt within {self._limit()}."
@@ -290,6 +303,50 @@ class ReleaseCheck:
             return f"Escape didn't leave Claude Code's stop mark in the transcript within {self._limit()}."
         if not self._until(lambda: self._idle(CHAT), deadline):
             return f"Claude's footer still said the stopped turn was under way after {self._limit()}."
+        return self._ended(run, deadline)
+
+    def _started(self, run: _Run, deadline: float) -> Optional[str]:
+        """What the chat's SessionStart hook didn't say of what ingest adopts a server's chat by, or None: its session,
+        a transcript that's there, and the folder it runs in."""
+        started = self._until(lambda: self._hooked("SessionStart"), deadline)
+        if not started:
+            return f"The chat ran no SessionStart hook within {self._limit()}."
+        data = started[0]
+        if data.get("session_id") != run.chat:
+            return "The chat's SessionStart hook didn't name its session."
+        transcript = data.get("transcript_path")
+        if not isinstance(transcript, str) or not os.path.isfile(transcript):
+            return "The chat's SessionStart hook didn't name a transcript that's there."
+        cwd = data.get("cwd")
+        if not isinstance(cwd, str) or Path(cwd).resolve() != self.cfg.check_root.resolve():
+            return "The chat's SessionStart hook didn't name the folder it runs in."
+        return None
+
+    def _asked(self, prompt: str, deadline: float) -> Optional[str]:
+        """What the chat's UserPromptSubmit hook didn't say of its first prompt, or None: the prompt, and that it ran in
+        bypass, as Relay's chats all do."""
+        asked = self._until(lambda: [data for data in self._hooked("UserPromptSubmit")
+                                     if normalize(strip_wrapper(str(data.get("prompt") or ""))) == normalize(prompt)],
+                            deadline)
+        if not asked:
+            return f"The chat's UserPromptSubmit hook didn't report its first prompt within {self._limit()}."
+        mode = asked[0].get("permission_mode")
+        if mode != REMOTE_PERMISSION:
+            return f"The chat's UserPromptSubmit hook said its permission mode was {mode}, not {REMOTE_PERMISSION}."
+        return None
+
+    def _ended(self, run: _Run, deadline: float) -> Optional[str]:
+        """Stop the chat's program as Relay stops a chat window's (SIGTERM to its window's programs, Tmux.stop), and
+        what its SessionEnd hook didn't say, or None: the reason "other", by which Relay tells a program told to end,
+        as by a restart of the mini, from Charles ending his chat."""
+        if not self._close(CHAT, run.binary):
+            raise _Unstoppable(f"what ran in {CHAT} wouldn't stop")
+        ended = self._until(lambda: self._hooked("SessionEnd"), deadline)
+        if not ended:
+            return f"Relay stopped the chat, and it ran no SessionEnd hook within {self._limit()}."
+        reason = ended[0].get("reason")
+        if reason != "other":
+            return f"Relay stopped the chat, and its SessionEnd hook gave the reason {reason}, not other."
         return None
 
     def _move(self, run: _Run, deadline: float) -> Optional[str]:
@@ -297,7 +354,7 @@ class ReleaseCheck:
         close, so the conversation never has two."""
         where = run.other.get("label") or run.other["id"]
         self._forget_memory(run.plan, run.chat)  # what it may have kept of the word in the chat step
-        launched = self._open(run, MOVED, run.other, self._chat_args("--resume", run.chat))
+        launched = self._open(run, MOVED, run.other, chat_args(run.chat, self.settings, effort=EFFORT, model=MODEL))
         failed = self._ready(MOVED, deadline, f"The chat resumed under {where}", enable=True)
         if failed:
             return failed
@@ -337,13 +394,6 @@ class ReleaseCheck:
         return None
 
     # Windows
-
-    def _chat_args(self, how: str, session: str) -> list:
-        """A chat of the check's own: Remote Control on, on Haiku, in bypass with the check's settings. A new one is
-        named for the check; a resumed one keeps the name its transcript holds, as a chat Relay moves does."""
-        named = ["--name", NAME] if how == "--session-id" else []
-        return [how, session, "--remote-control", *named, "--model", MODEL,
-                "--permission-mode", "bypassPermissions", "--settings", str(self.settings)]
 
     def _open(self, run: _Run, window: str, plan: dict, args: list) -> float:
         """Start the release on trial in the window, under the plan, in the check folder. When it started."""
@@ -443,7 +493,7 @@ class ReleaseCheck:
         except RELAYS_OWN as error:
             log.warning("release check: couldn't end what its chats left: %s", error)
             done = False
-        shutil.rmtree(self.folder / "statusline", ignore_errors=True)
+        shutil.rmtree(self.records, ignore_errors=True)
         return done
 
     def _delete_chats(self) -> None:
@@ -504,22 +554,37 @@ class ReleaseCheck:
         said = remote_said(self._transcript(plan, session), since, strict=True)
         return f" Claude Code recorded: {said[-1][:200]}" if said else ""
 
+    def _spooled(self) -> list:
+        """What the check's chats' hooks and status lines spooled under its folder (records), as hook.py appends it,
+        oldest first in each chat's file. A file that went is nothing yet; any other read error is Relay's. Lines end
+        at a newline alone: hook.py writes a U+2028 in a prompt as it is."""
+        found = []
+        for path in sorted((self.records / "spool").glob("*.jsonl")):
+            try:
+                lines = path.read_text().split("\n")
+            except FileNotFoundError:
+                continue
+            for raw in lines:
+                try:
+                    record = json.loads(raw)
+                except ValueError:
+                    continue
+                if isinstance(record, dict) and isinstance(record.get("data"), dict):
+                    found.append(record)
+        return found
+
+    def _hooked(self, event: str) -> list:
+        """What the chats' hooks reported for the event, as Claude Code passed it, oldest first."""
+        return [record["data"] for record in self._spooled() if record.get("event") == event]
+
     def _status_usage(self, session: str) -> Optional[dict]:
         """The usage the chat's status line last reported, read as ingest reads a status line, or None before it
         reports any."""
-        try:
-            lines = (self.folder / "statusline" / "spool" / f"{session}.jsonl").read_text().splitlines()
-        except FileNotFoundError:
-            return None
         usage = None
-        for raw in lines:
-            try:
-                record = json.loads(raw)
-            except ValueError:
-                continue
-            data = record.get("data") if isinstance(record, dict) else None
-            limits = data.get("rate_limits") if isinstance(data, dict) else None
-            if isinstance(limits, dict):
+        for record in self._spooled():
+            limits = record["data"].get("rate_limits")
+            if record.get("event") == "statusline" and record["data"].get("session_id") == session and \
+                    isinstance(limits, dict):
                 found = usage_from(limits, float(record["t"]) if number(record.get("t")) else time.time())
                 if found["fiveHour"] or found["sevenDay"]:
                     usage = found

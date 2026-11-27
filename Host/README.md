@@ -116,7 +116,7 @@ Every chat moves to plan b: replies in progress stop, each program is confirmed 
 
 ## Claude Code updates
 
-Every six hours the host looks for Claude Code's latest release, and tries one newer than the one in use with its release test, on the current plan: a Remote Control server, a chat that's stopped mid-turn, the chat resumed under another plan with room, and `/usage`. The test's chats are named "Relay release check" and deleted afterwards. A release that passes is pinned, every launch uses it from then on, and what already runs starts again on it once no reply is under way. One that fails is reported, and the host tries again only with a newer release. The host keeps the version in use and the one before it.
+Every six hours the host looks for Claude Code's latest release, and tries one newer than the one in use with its release test, on the current plan: a Remote Control server; a chat started as Relay starts its own, whose hooks must report what Relay follows a chat by, stopped mid-turn and then as Relay stops one; the chat resumed under another plan with room; and `/usage`. The test's chats are named "Relay release check" and deleted afterwards. A release that passes is pinned, every launch uses it from then on, and what already runs starts again on it once no reply is under way. One that fails is reported, and the host tries again only with a newer release. The host keeps the version in use and the one before it.
 
 ```sh
 /usr/bin/python3 -m Host claude check          # try the latest release now, and use it if it passes

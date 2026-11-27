@@ -66,6 +66,13 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   {"rc_served_by_app": [...]} is refused with exit status 69, as is one in {"rc_served_by_terminal": [...]} with the
   terminal's message.
 
+- What a session's hooks report, which a release could change and Relay's release check reads: each UserPromptSubmit
+  gives the permission mode the session runs in (--permission-mode), or {"permission_mode": mode};
+  {"no_hooks": true} runs no hook at all, or none for the events listed; {"hook_drops": {event: [keys]}} leaves those
+  keys out of an event's payload; {"end_on_term": reason} gives the SessionEnd a session told to end runs another
+  reason than 2.1.330's "other", and {"end_on_term": null} runs none; and {"refuse_flag": flag} says the flag is
+  unknown and exits 1, as a release that renamed it would.
+
 For the updater, Claude's release server (ReleaseServer) and the release test (FakeCheck) are fakes too, and a release's
 binary (release_build) is the fake claude, reporting its own version.
 """
@@ -329,6 +336,11 @@ def mark(text):
 
 def hook(name, **extra):
     payload = dict(session_id=session, transcript_path=transcript, cwd=os.getcwd(), hook_event_name=name, **extra)
+    m = mode()
+    if m.get("no_hooks") is True or name in (m.get("no_hooks") or []):  # a release that stopped running them
+        return
+    for key in (m.get("hook_drops") or {}).get(name, []):  # one whose hook says less
+        payload.pop(key, None)
     for group in settings.get("hooks", {}).get(name, []):
         for h in group["hooks"]:
             subprocess.run(h["command"], shell=True, input=json.dumps(payload), text=True,
@@ -337,10 +349,13 @@ def hook(name, **extra):
 
 def told_to_end(*_):
     """SIGTERM or SIGHUP, as 2.1.330 takes them: SessionEnd, with reason "other", then it exits
-    (Tests/fixtures/host-hooks-2.1.330.jsonl, lines 23-24 and 27-28)."""
+    (Tests/fixtures/host-hooks-2.1.330.jsonl, lines 23-24 and 27-28). {"end_on_term": reason} gives it another reason,
+    and {"end_on_term": null} runs no SessionEnd, as a release that changed either would."""
     if started.get("mark_on_term"):  # as a program told to stop might mark the turn it was in
         mark("[Request interrupted by user]")
-    hook("SessionEnd", reason="other")
+    reason = started.get("end_on_term", "other")
+    if reason is not None:
+        hook("SessionEnd", reason=reason)
     sys.exit(0)
 
 
@@ -351,6 +366,9 @@ signal.signal(signal.SIGTERM, signal.SIG_IGN if started.get("ignore_term") else 
 log("session", session=session)
 if mode().get("session_exits"):  # a release that refuses what it's asked to run says why and ends
     print(mode()["session_exits"], flush=True)
+    sys.exit(1)
+if mode().get("refuse_flag") in args:  # a release that doesn't know a flag Relay passes
+    print("error: unknown option '%%s'" %% mode()["refuse_flag"], flush=True)
     sys.exit(1)
 open(transcript, "a").close()
 # 2.1.332 keeps a session's name in its transcript, and a resumed one keeps the name it had.
@@ -502,7 +520,8 @@ def submit(raw):
                 + "\n")
     if m.get("drop_prompts"):
         return
-    hook("UserPromptSubmit", prompt=text, prompt_id="fake-%%d" %% turns, permission_mode=PERMISSION_MODE)
+    hook("UserPromptSubmit", prompt=text, prompt_id="fake-%%d" %% turns,
+         permission_mode=m.get("permission_mode") or PERMISSION_MODE)
     command = re.search(r"`([^`]+)`", text)
     turn = dict(text=text, earlier=earlier, began=bool(m.get("hold_turn")), at=time.time(),
                 tool=command.group(1) if command else None, think=bool(m.get("first_think")))

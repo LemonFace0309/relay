@@ -26,7 +26,7 @@ from Host.db import HostDB  # noqa: E402
 from Host.overlay import hook_command, rc_settings  # noqa: E402
 from Host.plans import Plans  # noqa: E402
 from Host.release_check import NAME, RECALL, REMEMBER, STOP, CheckResult, ReleaseCheck, unread  # noqa: E402
-from Host.sessions import Sessions  # noqa: E402
+from Host.sessions import Sessions, chat_args  # noqa: E402
 from Host.tmux import HostTmux  # noqa: E402
 from Host.transcripts import remote_said, reply_blocks, turn_stopped  # noqa: E402
 from Host.usage_probe import SETTINGS as IDLE_SETTINGS  # noqa: E402
@@ -120,6 +120,12 @@ class ReleaseCheckTests(unittest.TestCase):
         # instead of the release would fail.
         self.release = self.cfg.claude_bin
         self.cfg.claude_bin = str(self.cfg.test_tmp / "pinned" / "claude")
+        self.mode()
+
+    def mode(self, **mode):
+        """The fake's modes, with each chat told to end running SessionEnd with the reason "other", as Claude Code
+        2.1.330 does (Tests/fixtures/host-hooks-2.1.330.jsonl), unless `mode` says otherwise."""
+        host_fakes.set_mode(self.cfg, **dict({"end_on_term": "other"}, **mode))
 
     def second_plan(self, **auth):
         self.plans.add("b", "B")
@@ -157,11 +163,15 @@ class ReleaseCheckTests(unittest.TestCase):
         self.assertEqual((server["cwd"], server["env"]["CLAUDE_CONFIG_DIR"]), (check_root, plan_a))
         chat, moved = host_fakes.calls(self.cfg, "session")
         sid = chat["session"]
-        self.assertEqual(chat["argv"], ["--session-id", sid, "--remote-control", "--name", NAME, "--model", "haiku",
-                                        "--permission-mode", "bypassPermissions", "--settings", settings])
+        # Started as Relay starts its own chats, an effort among the arguments (Host.sessions.chat_args), on Haiku.
+        self.assertEqual(chat["argv"], ["--session-id", sid, "--remote-control", "--name", NAME, "--permission-mode",
+                                        "bypassPermissions", "--settings", settings, "--model", "haiku", "--effort",
+                                        "low"])
+        self.assertEqual(chat["argv"], chat_args(sid, Path(settings), effort="low", new=True, name=NAME,
+                                                 model="haiku"))
         # Resumed as Relay moves a chat: its name comes from its transcript, which its prompt box's top rule shows.
-        self.assertEqual(moved["argv"], ["--resume", sid, "--remote-control", "--model", "haiku",
-                                         "--permission-mode", "bypassPermissions", "--settings", settings])
+        self.assertEqual(moved["argv"], chat_args(sid, Path(settings), effort="low", model="haiku"))
+        self.assertEqual(moved["argv"][:2], ["--resume", sid])
         self.assertEqual([(c["cwd"], c["env"]["CLAUDE_CONFIG_DIR"]) for c in (chat, moved)],
                          [(check_root, plan_a), (check_root, plan_b)])
         (idle,) = host_fakes.calls(self.cfg, "idle")
@@ -175,19 +185,17 @@ class ReleaseCheckTests(unittest.TestCase):
         self.assertNotIn(word, recall)
         self.assertEqual([c["pid"] for c in host_fakes.calls(self.cfg, "escape")].count(chat["pid"]), 1)
         self.assertEqual(len(host_fakes.calls(self.cfg, "usage")), 1)
-        # Never Relay's: the check's settings are Relay's Remote Control ones without their hooks, and its status
-        # line spools in its own folder. Nothing reached Relay's spool.
-        expected = {key: value for key, value in rc_settings(self.cfg).items() if key != "hooks"}
-        expected["statusLine"] = dict(expected["statusLine"], command=hook_command(
-            self.cfg, "statusline", root=self.cfg.check_root / "release-check" / "statusline"))
-        self.assertEqual(json.loads(Path(settings).read_text()), expected)
+        # Never Relay's: the check's settings are Relay's Remote Control ones, hooks and all, spooling in the check's
+        # own folder. Nothing reached Relay's spool.
+        self.assertEqual(json.loads(Path(settings).read_text()),
+                         rc_settings(self.cfg, root=self.cfg.check_root / "release-check" / "hooks"))
         self.assertEqual(list(self.cfg.spool.iterdir()), [])
         # No chat of the check's stays in the resume lists, and no window of its stays open.
         self.assertEqual(self.transcripts(), [])
         self.assertEqual(self.check_windows(), [])
 
     def test_a_server_that_never_connects_fails_at_server(self):
-        host_fakes.set_mode(self.cfg, rc_never_connects=True)
+        self.mode(rc_never_connects=True)
         started = time.monotonic()
         self.assertEqual(self.run_check(timeout=2.0),
                          CheckResult(False, "server", "The server didn't connect within 2 seconds."))
@@ -196,13 +204,13 @@ class ReleaseCheckTests(unittest.TestCase):
         self.assertEqual(host_fakes.calls(self.cfg, "session"), [])  # no step after it was tried
 
     def test_a_server_that_exits_is_quoted(self):
-        host_fakes.set_mode(self.cfg, rc_served_by_app=["check"])
+        self.mode(rc_served_by_app=["check"])
         self.assertEqual(self.run_check(timeout=SHORT), CheckResult(False, "server", (
             "The server stopped before it served. Its screen ended: Error: This folder is already served by the "
             "Claude app on this device. Turn Remote Control off for it there first.")))
 
     def test_a_chat_without_usage_fails_at_chat(self):
-        host_fakes.set_mode(self.cfg, no_statusline=True)
+        self.mode(no_statusline=True)
         self.assertEqual(self.run_check(timeout=SHORT),
                          CheckResult(False, "chat", "The chat's status line didn't report usage within 3 seconds."))
 
@@ -211,15 +219,64 @@ class ReleaseCheckTests(unittest.TestCase):
             "The server, chat and usage steps passed. The move wasn't tried: no other plan is signed in with room.")))
         self.assertEqual([c for c in host_fakes.calls(self.cfg, "session") if "--resume" in c["argv"]], [])
 
-    def test_the_checks_settings_follow_relays_remote_control_settings_without_their_hooks(self):
+    def test_the_checks_settings_are_relays_own_spooling_in_its_own_folder(self):   # final review I1
+        # Its hooks run as Relay's chats' do, so a release that changes what they report fails the check, but they
+        # spool where ingest never reads, so Relay never adopts the check's chats.
         check = ReleaseCheck(self.cfg, self.tmux, self.plans)
-        later = lambda cfg: dict(rc_settings(cfg), spinnerTipsEnabled=False)  # a setting Relay's chats get one day
+        later = lambda cfg, root=None: dict(rc_settings(cfg, root), spinnerTipsEnabled=False)  # one day's setting
         with mock.patch.object(release_check, "rc_settings", later):
             settings = check._settings()
-        self.assertEqual(settings["spinnerTipsEnabled"], False)
-        self.assertNotIn("hooks", settings)
-        self.assertEqual(settings["statusLine"], dict(later(self.cfg)["statusLine"], command=hook_command(
-            self.cfg, "statusline", root=check.folder / "statusline")))
+        self.assertEqual(settings, later(self.cfg, check.folder / "hooks"))
+        self.assertEqual(set(settings["hooks"]), {"SessionStart", "UserPromptSubmit", "Stop", "StopFailure",
+                                                  "SessionEnd"})
+        self.assertTrue(all(hook_command(self.cfg, "hook", root=check.folder / "hooks") == group["hooks"][0]["command"]
+                            for groups in settings["hooks"].values() for group in groups))
+
+    # What Relay reads of a chat's hooks, which a release could change (final review I1)
+
+    def test_a_release_whose_chats_run_no_hooks_fails_at_chat(self):
+        # Relay knows a server's chat only by its SessionStart hook, and its turns only by the others.
+        self.mode(no_hooks=True)
+        self.assertEqual(self.run_check(timeout=SHORT), CheckResult(False, "chat", (
+            "The chat ran no SessionStart hook within 3 seconds.")))
+
+    def test_a_session_start_that_doesnt_say_what_relay_adopts_a_chat_by_fails_at_chat(self):
+        for dropped, said in (("session_id", "didn't name its session"),
+                              ("transcript_path", "didn't name a transcript that's there"),
+                              ("cwd", "didn't name the folder it runs in")):
+            with self.subTest(dropped=dropped):
+                self.mode(hook_drops={"SessionStart": [dropped]})
+                self.assertEqual(self.run_check(timeout=SHORT),
+                                 CheckResult(False, "chat", f"The chat's SessionStart hook {said}."))
+
+    def test_a_prompt_its_hook_doesnt_report_in_bypass_fails_at_chat(self):
+        self.mode(hook_drops={"UserPromptSubmit": ["prompt"]})
+        self.assertEqual(self.run_check(timeout=SHORT), CheckResult(False, "chat", (
+            "The chat's UserPromptSubmit hook didn't report its first prompt within 3 seconds.")))
+        self.mode(permission_mode="default")
+        self.assertEqual(self.run_check(timeout=SHORT), CheckResult(False, "chat", (
+            "The chat's UserPromptSubmit hook said its permission mode was default, not bypassPermissions.")))
+
+    def test_a_turn_its_stop_hook_doesnt_end_fails_at_chat(self):
+        self.mode(no_hooks=["Stop"])
+        self.assertEqual(self.run_check(timeout=SHORT), CheckResult(False, "chat", (
+            "The chat ran no Stop hook for its first turn within 3 seconds.")))
+
+    def test_a_chat_stopped_as_relay_stops_one_must_say_other(self):
+        # A restart of the mini, or Relay's own stop, tells a chat to end: SessionEnd's reason "other" is how Relay
+        # tells that from Charles ending his chat, so that a restart brings the chat back.
+        self.mode(end_on_term="prompt_input_exit")
+        self.assertEqual(self.run_check(timeout=SHORT), CheckResult(False, "chat", (
+            "Relay stopped the chat, and its SessionEnd hook gave the reason prompt_input_exit, not other.")))
+        self.mode(end_on_term=None)
+        self.assertEqual(self.run_check(timeout=SHORT), CheckResult(False, "chat", (
+            "Relay stopped the chat, and it ran no SessionEnd hook within 3 seconds.")))
+
+    def test_a_release_that_refuses_the_effort_relay_starts_its_chats_with_fails_at_chat(self):
+        self.mode(refuse_flag="--effort")
+        self.assertEqual(self.run_check(timeout=SHORT), CheckResult(False, "chat", (
+            "The chat stopped before it showed Claude's prompt box. Its screen ended: error: unknown option "
+            "'--effort'")))
 
     def test_the_move_goes_only_to_a_plan_a_move_would_take(self):
         check = ReleaseCheck(self.cfg, self.tmux, self.plans)
@@ -256,13 +313,13 @@ class ReleaseCheckTests(unittest.TestCase):
     def test_the_moved_chat_answers_its_plans_first_enable_question(self):
         # Plan b has never had a server of Relay's: its first Remote Control chat asks, as the server does.
         self.second_plan()
-        host_fakes.set_mode(self.cfg, chat_asks_enable=True)
+        self.mode(chat_asks_enable=True)
         self.assertEqual(self.run_check(), CheckResult(True, None, "The server, chat, move and usage steps passed."))
         self.assertTrue((self.cfg.plan_dir("b") / "rc-enabled").exists())
 
     def test_a_chat_that_asks_to_enable_remote_control_again_fails_at_chat(self):
         # The step before enabled the account. A release whose chats ask all the same would hold every chat of Relay's.
-        host_fakes.set_mode(self.cfg, chat_asks_enable="always")
+        self.mode(chat_asks_enable="always")
         self.assertEqual(self.run_check(timeout=SHORT), CheckResult(False, "chat", (
             "The chat didn't show Claude's prompt box within 3 seconds. Its screen ended: Enable Remote Control? "
             "(y/n)")))
@@ -270,12 +327,12 @@ class ReleaseCheckTests(unittest.TestCase):
 
     def test_the_enable_answer_is_never_typed_above_a_live_box(self):
         self.second_plan()
-        host_fakes.set_mode(self.cfg, say="Enable Remote Control? (y/n)\r\n")  # a reply quoting it, above the box
+        self.mode(say="Enable Remote Control? (y/n)\r\n")  # a reply quoting it, above the box
         self.assertTrue(self.run_check().passed)
         self.assertEqual([c["text"] for c in host_fakes.calls(self.cfg, "prompt")][1:], [STOP, RECALL])
 
     def test_a_step_ends_within_its_limit_whatever_its_settle(self):
-        host_fakes.set_mode(self.cfg, no_statusline=True)
+        self.mode(no_statusline=True)
         started = time.monotonic()
         result = self.run_check(timeout=SHORT, settle=15.0)
         self.assertEqual((result.passed, result.step), (False, "chat"))
@@ -299,7 +356,7 @@ class ReleaseCheckTests(unittest.TestCase):
 
     def test_the_second_prompt_waits_for_the_box_to_settle(self):
         # Claude's input takes a moment after a turn ends, as Relay's own delivery allows (contract C1).
-        host_fakes.set_mode(self.cfg, deaf_after_turn=0.2)
+        self.mode(deaf_after_turn=0.2)
         self.assertEqual(self.run_check(timeout=SHORT, settle=0.3),
                          CheckResult(True, None, "The server, chat and usage steps passed. The move wasn't tried: no "
                                                  "other plan is signed in with room."))
@@ -416,7 +473,7 @@ class ReleaseCheckTests(unittest.TestCase):
         self.assertTrue((projects / "-Users-charles-Developer-gleam" / "memory" / "MEMORY.md").exists())
 
     def test_a_chat_that_exits_at_once_is_said_to_have_stopped(self):
-        host_fakes.set_mode(self.cfg, session_exits="error: unknown option '--name'")
+        self.mode(session_exits="error: unknown option '--name'")
         self.assertEqual(self.run_check(timeout=SHORT), CheckResult(False, "chat", (
             "The chat stopped before it showed Claude's prompt box. Its screen ended: error: unknown option "
             "'--name'")))
@@ -428,7 +485,7 @@ class ReleaseCheckTests(unittest.TestCase):
         left = self.tmux.pane_pid("check-chat")
         self.second_plan()
         self.assertTrue(self.run_check().passed)
-        host_fakes.set_mode(self.cfg, no_statusline=True)
+        self.mode(no_statusline=True)
         self.assertEqual(self.run_check(timeout=SHORT).step, "chat")  # and one that fails partway
         self.assertEqual(self.check_windows(), [])
         started = [c["pid"] for c in host_fakes.calls(self.cfg) if c["kind"] in ("rc-start", "session", "idle")]
@@ -439,27 +496,27 @@ class ReleaseCheckTests(unittest.TestCase):
     # What Relay reads of Claude Code 2.1.330, which a release could change
 
     def test_nothing_is_typed_into_a_chat_whose_prompt_box_never_shows(self):
-        host_fakes.set_mode(self.cfg, no_prompt_box=True)
+        self.mode(no_prompt_box=True)
         result = self.run_check(timeout=SHORT)
         self.assertEqual((result.passed, result.step), (False, "chat"))
         self.assertTrue(result.detail.startswith("The chat didn't show Claude's prompt box within 3 seconds."))
         self.assertEqual(host_fakes.calls(self.cfg, "prompt"), [])
 
     def test_a_chat_counts_as_remote_only_once_its_transcript_says_it_is_active(self):
-        host_fakes.set_mode(self.cfg, rc_said="Remote Control failed to connect")
+        self.mode(rc_said="Remote Control failed to connect")
         self.assertEqual(self.run_check(timeout=SHORT), CheckResult(False, "chat", (
             "The chat didn't record Remote Control as active within 3 seconds. Claude Code recorded: Remote Control "
             "failed to connect")))
         self.assertEqual(host_fakes.calls(self.cfg, "prompt"), [])
 
     def test_a_stop_mark_in_another_form_fails_at_chat(self):
-        host_fakes.set_mode(self.cfg, stop_mark="[Turn stopped]")
+        self.mode(stop_mark="[Turn stopped]")
         self.assertEqual(self.run_check(timeout=SHORT), CheckResult(False, "chat", (
             "Escape didn't leave Claude Code's stop mark in the transcript within 3 seconds.")))
         self.assertEqual(len(host_fakes.calls(self.cfg, "escape")), 1)  # once, after its reply began
 
     def test_a_turn_is_stopped_only_while_the_footer_says_it_runs(self):
-        host_fakes.set_mode(self.cfg, quiet_footer=True)
+        self.mode(quiet_footer=True)
         self.assertEqual(self.run_check(timeout=SHORT), CheckResult(False, "chat", (
             "Claude's footer didn't say the chat's second turn was under way, so it wasn't stopped.")))
         self.assertEqual(host_fakes.calls(self.cfg, "escape"), [])
@@ -467,7 +524,7 @@ class ReleaseCheckTests(unittest.TestCase):
     def test_a_resumed_chat_needs_its_own_remote_control_record(self):
         # The transcript it resumes already records Remote Control as active, from the chat before the move.
         self.second_plan()
-        host_fakes.set_mode(self.cfg, rc_inactive_on_resume=True)
+        self.mode(rc_inactive_on_resume=True)
         self.assertEqual(self.run_check(timeout=SHORT), CheckResult(False, "move", (
             "The chat resumed under B didn't record Remote Control as active within 3 seconds.")))
 
@@ -485,7 +542,7 @@ class ReleaseCheckTests(unittest.TestCase):
         self.assertEqual(glob.glob(str(projects / "*" / "*.jsonl")), [])  # its transcript there goes too
 
     def test_a_usage_panel_that_cant_refresh_fails_at_usage(self):
-        host_fakes.set_mode(self.cfg, usage_stale=True)
+        self.mode(usage_stale=True)
         self.assertEqual(self.run_check(timeout=SHORT), CheckResult(False, "usage", (
             "/usage didn't show fresh numbers for the plan within 3 seconds.")))
 
