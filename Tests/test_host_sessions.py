@@ -122,10 +122,9 @@ class TranscriptTests(unittest.TestCase):
                 "message": {"model": "<synthetic>", "content": [{"type": "text", "text": text}]}}
 
     @staticmethod
-    def ended(subtype, at=None):
+    def ended(subtype):
         """What Claude Code records as a turn ends: its stop_hook_summary, then its turn_duration."""
-        line = {"type": "system", "subtype": subtype, "isMeta": False}
-        return dict(line, timestamp=TranscriptTests.at(at)) if at is not None else line
+        return {"type": "system", "subtype": subtype, "isMeta": False}
 
     def test_a_turn_claude_code_recorded_as_over_is_finished(self):   # E2 (hunt 2B I1)
         reply = self.assistant({"type": "text", "text": "Renamed all 12 lesson files."})
@@ -147,14 +146,6 @@ class TranscriptTests(unittest.TestCase):
                 self.write(self.user("Rename the lesson files"), *lines)
                 self.assertEqual(turn_finished(str(self.path)), finished)
         self.assertFalse(turn_finished(None))
-        # With the moment Relay began stopping the chat's program, only what Claude Code recorded before then counts:
-        # a turn Relay's stop ended was cut, not finished.
-        start = time.time()
-        self.path.unlink()
-        self.write(self.user("Rename the lesson files"), reply, self.ended("stop_hook_summary", start + 1),
-                   self.ended("turn_duration", start + 1))
-        self.assertEqual((turn_finished(str(self.path), start), turn_finished(str(self.path), start + 2)),
-                         (False, True))
 
     @staticmethod
     def calls(name, tool_id="toolu_1"):

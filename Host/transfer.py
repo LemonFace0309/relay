@@ -18,10 +18,10 @@ journal row covers the whole transfer, and each step is written to it before it 
    also kept: a mark from that stop, or from the program after it, isn't his. A turn stopped before Claude's first
    reply leaves no mark, so one that shows neither isn't sent on, and Charles is told. One that had ended in an API
    error isn't either, and nothing is said, unless a usage limit stopped it (Ruling 28, Sessions.carry_on). Nor is
-   one that had finished, though its Stop hook never reached Relay: Claude Code recorded it ending, or its window
-   showed Claude idle at its prompt just before the stop. Nor one that was waiting for Charles, for an approval, a
-   question or a plan to approve, or that ran outside bypass mode, which carrying on in bypass would go past: he's
-   told instead (Ruling 34, Sessions.kept_from_carrying);
+   one that had finished, though its Stop hook never reached Relay: Claude Code recorded it ending, even as Relay
+   stopped it, or its window showed Claude idle at its prompt just before the stop. Nor one that was waiting for
+   Charles, for an approval, a question or a plan to approve, or that ran outside bypass mode, which carrying on in
+   bypass would go past: he's told instead (Ruling 34, Sessions.kept_from_carrying);
 6. session.moved for each session, then one notice.
 
 A relaunch runs the same journal with the current plan as the target, so that a new Claude Code release, or a change
@@ -306,10 +306,11 @@ class Transfer:
                 if not (entry.get("resumed") and entry.get("midTurn")):
                     continue
                 row = self.db.get("sessions", entry["id"]) or {"id": entry["id"]}  # a notice names it at least
-                # Charles stopped it, or its turn ended, after the journal was written and before Relay stopped it:
-                # it stays as it is. What that stop, or the program after it, wrote doesn't count.
+                # Charles stopped it after the journal was written and before Relay stopped it, or its turn ended
+                # before its program did: it stays as it is. A stop mark that stop, or the program after it, wrote
+                # isn't his; a turn's own records of ending count whenever they came (turn_finished).
                 stopping = entry.get("stoppingAt", data.get("stoppingAt"))
-                if turn_stopped(row.get("transcript"), stopping) or turn_finished(row.get("transcript"), stopping):
+                if turn_stopped(row.get("transcript"), stopping) or turn_finished(row.get("transcript")):
                     entry["midTurn"] = False
                     self._save(tid, data)
                     continue

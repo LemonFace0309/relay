@@ -609,6 +609,35 @@ class TransferTests(unittest.TestCase):
         self.assertEqual((self.prompts(), self.db.rows("prompts")), ([], []))
         self.assertEqual(self.host_notices(), ["Moved to Plan B"])
 
+    def test_a_turn_that_finishes_as_relay_stops_it_doesnt_carry_on(self):   # fix wave E review, minor 4
+        # SIGTERM writes nothing to a transcript (2.1.332), so what Claude Code records of a turn ending once Relay
+        # began stopping it is the turn's own: it finished in the moment before its program was told to end, or as
+        # its server let it finish.
+        folder = self.serve("gleam")
+        host_fakes.set_mode(self.cfg, hold_turn=True)
+        self.window_mid_turn("windowed", folder, "Rename the lesson files")
+        self.adopt("served", folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Run the migration"}))
+        stop, stop_all = self.sessions.stop, self.servers.stop_all
+
+        def stop_finishing(sid, **kwargs):  # the turn ends between the screen's read and the SIGTERM
+            time.sleep(0.01)  # a moment after Relay began stopping it: Claude Code's times are to the millisecond
+            host_fakes.finish_turn(self.transcript(sid), "Renamed all 12 lesson files.")
+            return stop(sid, **kwargs)
+
+        def stop_all_finishing():  # the server's chat finishes its turn as its server stops
+            stuck = stop_all()
+            host_fakes.finish_turn(self.transcript("served"), "Ran it.")
+            return stuck
+        with mock.patch.object(self.sessions, "stop", side_effect=stop_finishing), \
+                mock.patch.object(self.servers, "stop_all", side_effect=stop_all_finishing):
+            self.assertEqual(sorted(self.transfer.run("b")["moved"]), ["served", "windowed"])
+        self.wait(lambda: {self.state(sid) for sid in ("windowed", "served")} == {"idle"}, "the chats never came back")
+        for _ in range(10):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual(self.prompts(), [("windowed", "Rename the lesson files")])
+        self.assertEqual(self.host_notices(), ["Moved to Plan B"])
+
     def test_a_window_idle_on_its_screen_before_the_stop_carries_nothing_on(self):   # E2 (hunt 2B I1)
         folder = self.serve("gleam")
         self.window_mid_turn("answered", folder, "Rename the lesson files")
