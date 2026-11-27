@@ -498,12 +498,13 @@ class Sessions:
 
     def _rest(self, row: dict, state: Optional[str] = None, error: Optional[str] = None, tell: bool = True) -> None:
         """A session whose program ended without a hook saying so: parked if it was idle, or stopped mid-turn, unless
-        `state` says otherwise, and you're told when it's stopped, unless the caller tells you why itself."""
+        `state` says otherwise, and you're told when it's stopped, and of a continue message that won't go in
+        (_end_continues), unless the caller tells you why itself."""
         state = state or rest_state(row.get("state"))
         self.db.upsert("sessions", {"id": row["id"], "pid": None, "pid_start": None})
         for request in open_requests(self.db, row["id"]):
             close_request(self.db, self.cfg, request)
-        self._end_continues(row["id"])
+        self._end_continues(row["id"], tell)
         set_state(self.db, row["id"], state, error=error)
         if state == "stopped" and tell:
             text = (f"Relay couldn't start {chat_name(row)} again. Choose Resume to try again." if error
@@ -617,18 +618,20 @@ class Sessions:
             self._rest(row, "stopped")
             return False
         holder = self.holder(self.claude_id(row))
-        if holder == UNLISTED:  # the mini's programs couldn't be listed: another may have it open
-            self._rest(row, error="unlisted", tell=False)
-            self.db.add_event(None, "notice", {"level": "warn", "text": (
-                f"Relay couldn't check whether another program on the mini has {chat_name(row)} open, so it didn't "
-                "start it again. Choose Resume to try again.")})
-            return False
-        if holder:
-            log.warning("%s is open in another program on the mini (pid %s), so it waits for Resume", sid, holder)
-            self._rest(row, error="held_elsewhere", tell=False)
-            self.db.add_event(None, "notice", {"level": "warn", "text": (
-                f"{chat_name(row)} is open in another program on the mini, so Relay didn't start it again. Choose "
-                "Resume once it's closed there.")})
+        if holder:  # one notice says why it waits, and of its cut-off turn
+            continuing = self.db.rows("prompts", "session = ? AND status IN ('queued', 'sent') AND text = ?",
+                                      (sid, CONTINUE))
+            turn = ", and its cut-off turn won't carry on" if continuing else ""
+            if holder == UNLISTED:  # the mini's programs couldn't be listed: another may have it open
+                self._rest(row, error="unlisted", tell=False)
+                text = (f"Relay couldn't check whether another program on the mini has {chat_name(row)} open, so it "
+                        f"didn't start it again{turn}. Choose Resume to try again.")
+            else:
+                log.warning("%s is open in another program on the mini (pid %s), so it waits for Resume", sid, holder)
+                self._rest(row, error="held_elsewhere", tell=False)
+                text = (f"{chat_name(row)} is open in another program on the mini, so Relay didn't start it "
+                        f"again{turn}. Choose Resume once it's closed there.")
+            self.db.add_event(None, "notice", {"level": "warn", "text": text})
             return False
         try:
             self.db.upsert("sessions", {"id": sid, "revived": now})  # first, so a start that fails isn't retried

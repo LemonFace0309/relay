@@ -592,6 +592,8 @@ class SessionsTests(unittest.TestCase):
 
     def test_a_chat_relay_cant_check_waits_for_resume_and_says_why(self):
         self.window_chat("unchecked")
+        self.sessions.settle = 30.0  # a move's continue message is still waiting when its program ends
+        self.sessions.queue_prompt("unchecked", "p-continue", CONTINUE)
         self.end_program("unchecked")
         # ps answers for one program, but its listing of them all times out, as on a loaded Mac.
         listing_fails = host_fakes.tool(self, "ps", 'case "$1" in -axo) echo "ps: sysctl: Operation timed out" >&2; '
@@ -600,9 +602,11 @@ class SessionsTests(unittest.TestCase):
                 self.assertLogs("relay.host", "WARNING"):
             self.assertEqual(self.sessions.reap(), ["unchecked"])  # it rests instead of coming back
         self.assertEqual((self.state("unchecked"), len(self.launches("unchecked"))), ("parked", 1))
+        self.assertEqual(self.db.get("prompts", "p-continue")["status"], "failed")
+        # One notice says it all, its cut-off turn too.
         self.assertEqual(self.host_notices(), [
-            "Relay couldn't check whether another program on the mini has gleam open, so it didn't start it again. "
-            "Choose Resume to try again."])
+            "Relay couldn't check whether another program on the mini has gleam open, so it didn't start it again, "
+            "and its cut-off turn won't carry on. Choose Resume to try again."])
         self.sessions.resume("unchecked")  # once ps answers again
         self.assertEqual(len(self.launches("unchecked", 2)), 2)
 
@@ -657,6 +661,21 @@ class SessionsTests(unittest.TestCase):
         notices = [(e["session"], e["data"]["text"]) for e in self.db.events_after(0, 10000) if e["type"] == "notice"]
         self.assertEqual(notices, [(None, "gleam: Run the long migration is open in another program on the mini, so "
                                           "Relay didn't start it again. Choose Resume once it's closed there.")])
+
+    def test_a_chat_held_elsewhere_with_a_continue_message_waiting_gets_one_notice(self):
+        sid = "8c3f1a27-held"
+        self.window_chat(sid)
+        self.sessions.settle = 30.0  # a move's continue message is still waiting when its program ends
+        self.sessions.queue_prompt(sid, "p-continue", CONTINUE)
+        self.end_program(sid)  # and meanwhile Charles has the conversation open in a terminal
+        host_fakes.hold_conversation(self, sid)
+        with self.assertLogs("relay.host", "WARNING"):
+            self.assertEqual(self.sessions.reap(), [sid])
+        self.assertEqual(self.db.get("prompts", "p-continue")["status"], "failed")
+        notices = [(e["session"], e["data"]["text"]) for e in self.db.events_after(0, 10000) if e["type"] == "notice"]
+        self.assertEqual(notices, [(None, "gleam is open in another program on the mini, so Relay didn't start it "
+                                          "again, and its cut-off turn won't carry on. Choose Resume once it's closed "
+                                          "there.")])
 
     def test_a_chat_with_no_folder_says_relay_doesnt_know_it(self):
         self.remote_chat("nowhere", state="parked", cwd=None)
