@@ -28,7 +28,7 @@ from Host.plans import Plans  # noqa: E402
 from Host.release_check import NAME, RECALL, REMEMBER, STOP, CheckResult, ReleaseCheck, unread  # noqa: E402
 from Host.sessions import Sessions, chat_args  # noqa: E402
 from Host.tmux import HostTmux  # noqa: E402
-from Host.transcripts import remote_said, reply_blocks, turn_stopped  # noqa: E402
+from Host.transcripts import remote_said, reply_blocks, turn_ends, turn_stopped  # noqa: E402
 from Host.usage_probe import SETTINGS as IDLE_SETTINGS  # noqa: E402
 
 SHORT = 3.0  # the step limit for a check meant to fail partway
@@ -61,6 +61,23 @@ class ReadingTests(unittest.TestCase):
         # A tool's result is part of the reply; the stop mark ends it.
         self.assertEqual([b["type"] for b in reply_blocks(str(path), "What was the word?")], ["tool_use"])
         self.assertEqual(reply_blocks(str(path), "Never asked"), [])
+
+    def test_a_turns_end_is_what_claude_code_records_after_the_reply(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        path = folder / "transcript.jsonl"
+        asked = lambda text: {"type": "user", "message": {"role": "user", "content": text}}
+        said = lambda text: {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
+        noted = lambda subtype: {"type": "system", "subtype": subtype, "isMeta": False}
+        write = lambda *lines: path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+        write(asked("Remember plum"), noted("api_retry"), said("OK"), noted("stop_hook_summary"),
+              noted("turn_duration"), asked("What was it?"), noted("turn_duration"))
+        self.assertEqual(turn_ends(str(path), "Remember plum"), ["stop_hook_summary", "turn_duration"])
+        self.assertEqual(turn_ends(str(path), "What was it?"), [])  # nothing of Claude's yet: no reply to end
+        self.assertEqual(turn_ends(str(path), "Never asked"), [])
+        # A block of Claude's after them carries the turn on: only what follows the reply's last block counts.
+        write(asked("Remember plum"), said("OK"), noted("stop_hook_summary"), said("One more thing"))
+        self.assertEqual(turn_ends(str(path), "Remember plum"), [])
 
     def test_a_transcript_that_cant_be_read_is_nothing_to_sessions_and_an_error_to_the_check(self):
         folder = Path(tempfile.mkdtemp())
@@ -262,6 +279,18 @@ class ReleaseCheckTests(unittest.TestCase):
         self.mode(no_hooks=["Stop"])
         self.assertEqual(self.run_check(timeout=SHORT), CheckResult(False, "chat", (
             "The chat ran no Stop hook for its first turn within 3 seconds.")))
+
+    def test_a_turn_whose_end_claude_code_doesnt_record_fails_at_chat(self):   # re-review, out-of-scope 1
+        # Relay knows a turn finished, though its Stop hook never reached it, by what Claude Code records as it ends:
+        # stop_hook_summary, then turn_duration. A release that stops writing them would have Relay carry on a turn
+        # that had finished.
+        for written, missing in (([], "stop_hook_summary or turn_duration"), (["stop_hook_summary"], "turn_duration"),
+                                 (["turn_duration"], "stop_hook_summary")):
+            with self.subTest(written=written):
+                self.mode(turn_ends=written)
+                self.assertEqual(self.run_check(timeout=SHORT), CheckResult(False, "chat", (
+                    f"The chat's transcript didn't record its first turn ending within 3 seconds: no {missing} after "
+                    "its reply.")))
 
     def test_a_chat_stopped_as_relay_stops_one_must_say_other(self):
         # A restart of the mini, or Relay's own stop, tells a chat to end: SessionEnd's reason "other" is how Relay

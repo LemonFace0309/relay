@@ -6,7 +6,9 @@ on, under the current plan, with Haiku, in the check folder (cfg.check_root). Th
    and an effort among them, named "Relay release check", shows Claude's prompt box, and its transcript records Remote
    Control as active since it started. Its hooks say what Relay follows a chat by: SessionStart its session, a
    transcript that's there and its folder, as ingest adopts a server's chat by them; UserPromptSubmit the prompt that
-   gives it a code word, in bypass; Stop the end of that turn. It replies, and its status line reports usage. Then a
+   gives it a code word, in bypass; Stop the end of that turn. It replies, and its status line reports usage, and its
+   transcript records the turn ending after the reply, stop_hook_summary and turn_duration, by which Relay knows a
+   turn finished though its Stop hook never reached it. Then a
    turn is stopped with Escape, once its reply has begun and while the footer says it's under way (an earlier Escape
    leaves no mark), and Claude Code's stop mark must reach the transcript and the footer go back to idle. Last, its
    program is stopped as Relay stops a chat window's (SIGTERM), and its SessionEnd hook must give the reason "other",
@@ -64,7 +66,7 @@ from Host.screen import BYPASS_FOOTER, ENABLE_ASK, asking, prompt_up, turn_under
 from Host.servers import DEAD, ENABLE_PROMPT, STOP_GRACE, family_of, server_args, serving, wait_out
 from Host.sessions import REMOTE_PERMISSION, chat_args
 from Host.tmux import HostTmux
-from Host.transcripts import REMOTE_ACTIVE, remote_said, reply_blocks, turn_stopped
+from Host.transcripts import FINISHED, REMOTE_ACTIVE, remote_said, reply_blocks, turn_ends, turn_stopped
 from Host.usage_probe import SETTINGS as IDLE_SETTINGS, UsageProbe
 from storage import atomic_json  # Engine/storage.py
 
@@ -295,6 +297,11 @@ class ReleaseCheck:
             return f"Claude's footer still said the chat's first turn was under way after {self._limit()}."
         if not self._until(lambda: self._hooked("Stop"), deadline):
             return f"The chat ran no Stop hook for its first turn within {self._limit()}."
+        # Both of what Claude Code records as a turn ends (FINISHED), which Relay reads a finished turn by.
+        if not self._until(lambda: set(FINISHED) <= set(turn_ends(path, remember, strict=True)), deadline):
+            missing = [kind for kind in FINISHED if kind not in turn_ends(path, remember, strict=True)]
+            return (f"The chat's transcript didn't record its first turn ending within {self._limit()}: no "
+                    f"{' or '.join(missing)} after its reply.")
         self._settle(deadline)  # as Relay's own delivery waits once a session is idle again
         if not self._type(CHAT, STOP, deadline):
             return f"Claude's prompt box wasn't up for the chat's second prompt within {self._limit()}."

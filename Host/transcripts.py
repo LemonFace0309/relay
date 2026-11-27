@@ -124,6 +124,32 @@ def reply_blocks(path: Optional[str], text: str, strict: bool = False) -> list:
     return found
 
 
+def turn_ends(path: Optional[str], text: str, strict: bool = False) -> list:
+    """What Claude Code recorded of its own after Claude's reply to the prompt's last line in the transcript, until
+    something else was asked: the subtype of each `system` record, in order, as stop_hook_summary and turn_duration
+    once the turn has ended. A block of Claude's after them carries the turn on, so only what follows the reply's last
+    block counts. Empty while the reply hasn't begun (Host.release_check)."""
+    target, found, after, answered = normalize(text), [], False, False
+    for raw in _tail(path, strict):
+        try:
+            line = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(line, dict):
+            continue
+        kind = line.get("type")
+        if kind == "user" and isinstance(line.get("message"), dict):
+            if normalize(strip_wrapper(_text_of(line["message"].get("content")))) == target:
+                found, after, answered = [], True, False
+            elif _turn_mark(line) is not None:
+                after = False
+        elif after and kind == "assistant":
+            found, answered = [], True
+        elif after and answered and kind == "system":
+            found.append(line.get("subtype"))
+    return found
+
+
 def _answer(path: Optional[str], strict: bool = False) -> Optional[dict]:
     """The record that answers the transcript's last prompt, read back from its end: the last block of Claude's reply
     after it, or Claude Code's record of the API error that ended its turn (isApiErrorMessage, with the error's kind).

@@ -71,7 +71,8 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   {"no_hooks": true} runs no hook at all, or none for the events listed; {"hook_drops": {event: [keys]}} leaves those
   keys out of an event's payload; {"end_on_term": reason} gives the SessionEnd a session told to end runs another
   reason than 2.1.330's "other", and {"end_on_term": null} runs none; and {"refuse_flag": flag} says the flag is
-  unknown and exits 1, as a release that renamed it would.
+  unknown and exits 1, as a release that renamed it would. What it records after each reply as the turn ends, as
+  above, can be fewer: only the subtypes {"turn_ends": [...]} lists.
 
 For the updater, Claude's release server (ReleaseServer) and the release test (FakeCheck) are fakes too, and a release's
 binary (release_build) is the fake claude, reporting its own version.
@@ -542,7 +543,7 @@ def reply():
     statusline()
     hook("Stop", last_assistant_message=text, stop_hook_active=False)
     with open(transcript, "a") as f:  # what its Stop hooks did, then how long the turn took, as 2.1.330 writes them
-        for subtype in ("stop_hook_summary", "turn_duration"):
+        for subtype in mode().get("turn_ends", ("stop_hook_summary", "turn_duration")):
             f.write(json.dumps({"type": "system", "subtype": subtype, "isMeta": False, "timestamp": now_iso()})
                     + "\n")
     redraw()
