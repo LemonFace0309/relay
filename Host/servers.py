@@ -40,8 +40,8 @@ SERVED_BY_TERMINAL = "already served by a terminal"
 # session did not start."
 SETTINGS_CHANGED = "has changed since Remote Control started"
 REFUSING = "Its settings changed, so new chats here fail until Relay starts it again, once no reply is under way."
-STUCK = ("Its server wouldn't stop to take Relay's settings, so new chats here fail. Relay tries again when it next "
-         "starts.")
+STUCK = ("Its server wouldn't stop to take Relay's settings, so new chats here fail. Restart Relay Host on the mini to "
+         "try again: python3 -m Host install")
 URL = re.compile(r"https://claude\.ai/code\?environment=\S+")
 DEAD = re.compile(r"Pane is dead \(status (\d+)")
 
@@ -463,8 +463,10 @@ class Servers:
         self._down(name, record, now)
         if SERVED_BY_APP in screen:
             record["next"] = now + BLOCKED_RETRY
-            self._set(folder, record, "blocked", "",
-                      f"Turn Remote Control off for {name} in the Claude app. Relay will try again.", now, changed)
+            # The mini's own Claude app: Charles has one on his MacBook and his phone too.
+            self._set(folder, record, "blocked", "", f"The Claude app on the mini serves {name}. Turn Remote Control "
+                      f"off for it there, and Relay serves it again within {BLOCKED_RETRY / 60:g} minutes.", now,
+                      changed)
             return
         if SERVED_BY_TERMINAL in screen and self._wait_for_holder(folder, record, now, changed):
             return
@@ -497,8 +499,8 @@ class Servers:
             self._set(folder, record, "blocked", "", f"Another claude remote-control on the mini serves "
                       f"{folder['name']}, and Relay couldn't tell whose. Relay will try again.", now, changed)
         else:
-            self._set(folder, record, "blocked", "",
-                      f"Another claude remote-control on the mini serves {folder['name']}. Stop it first.",
+            self._set(folder, record, "blocked", "", f"Another claude remote-control on the mini serves "
+                      f"{folder['name']}. Stop it, and Relay serves it again within {BLOCKED_RETRY / 60:g} minutes.",
                       now, changed)
         return True
 

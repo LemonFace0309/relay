@@ -109,7 +109,9 @@ class ServersTests(unittest.TestCase):
         host_fakes.set_mode(self.cfg, rc_served_by_app=["pathlete"])
         self.servers.start_all("a")
         self.wait(lambda: self.state("pathlete") == "blocked")
-        self.assertIn("Turn Remote Control off for pathlete in the Claude app", self.detail("pathlete"))
+        # The mini's own Claude app, not the one on the MacBook or the phone, and what happens once it lets go.
+        self.assertEqual(self.detail("pathlete"), "The Claude app on the mini serves pathlete. Turn Remote Control off "
+                                                  "for it there, and Relay serves it again within 5 minutes.")
         starts = len(host_fakes.calls(self.cfg, "rc-start"))
         self.servers.check(now=time.time() + 60)
         self.assertEqual(len(host_fakes.calls(self.cfg, "rc-start")), starts)
@@ -301,8 +303,8 @@ class ServersTests(unittest.TestCase):
         host_fakes.set_mode(self.cfg, rc_served_by_terminal=["pathlete"])
         self.servers.start_all("a")
         self.wait(lambda: self.state("pathlete") == "blocked")
-        self.assertEqual(self.detail("pathlete"),
-                         "Another claude remote-control on the mini serves pathlete. Stop it first.")
+        self.assertEqual(self.detail("pathlete"), "Another claude remote-control on the mini serves pathlete. Stop "
+                                                  "it, and Relay serves it again within 5 minutes.")
         starts = len(host_fakes.calls(self.cfg, "rc-start"))
         self.servers.check(now=time.time() + 60)
         self.assertEqual(len(host_fakes.calls(self.cfg, "rc-start")), starts)

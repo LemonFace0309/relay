@@ -227,7 +227,7 @@ MID_TURN = ("running", "needs_you")
 
 def rest_state(state: Optional[str]) -> str:
     """Where a session goes when its program ends: stopped mid-turn, or before it ever started (nothing is resent
-    until you choose Resume), else parked (the next prompt starts it again)."""
+    until it's brought back by hand), else parked (the next prompt starts it again)."""
     return "stopped" if state in MID_TURN or state == "starting" else "parked"
 
 

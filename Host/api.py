@@ -247,7 +247,7 @@ def remove_folder(h, app, name, query, body):
             raise HostError(f"The server for {name} wouldn't stop. Try again.", 409)
         served = [row["path"] for row in app.folders.rows()]
         app.folders.remove(name)
-    app.sessions.rest_folder(folder["path"], served)  # its chats ended with its server: Resume brings each back
+    app.sessions.rest_folder(folder["path"], served)  # its chats ended with its server: each comes back by hand
     return 200, {}
 
 

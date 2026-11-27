@@ -410,14 +410,28 @@ class SessionsTests(unittest.TestCase):
         host_fakes.wait_until(lambda: not self.tmux.alive(idle) and not self.tmux.alive(busy))
         self.sessions.reap()
         self.assertEqual((self.state(idle), self.state(busy)), ("parked", "stopped"))
-        notices = [e["data"] for e in self.db.events_after(0, 10000) if e["type"] == "notice" and e["session"] == busy]
-        self.assertEqual(notices[-1]["level"], "warn")
-        # Nothing is resent on its own: a stopped session waits for Resume, even with a prompt queued.
+        # Every screen hears of it, with how to bring it back.
+        notices = [(e["session"], e["data"]) for e in self.db.events_after(0, 10000) if e["type"] == "notice"]
+        self.assertEqual(notices, [(None, {"level": "warn", "text": (
+            f"Claude Code stopped mid-turn in gleam: long job. Bring it back on the mini with: python3 -m Host resume "
+            f"{busy[:8]}")})])
+        # Nothing is resent on its own: a stopped session waits to be brought back by hand, even with a prompt queued.
         self.sessions.queue_prompt(busy, "p2", "after the crash")
         for _ in range(10):
             self.pump()
             time.sleep(0.05)
         self.assertEqual((self.state(busy), self.db.get("prompts", "p2")["status"]), ("stopped", "queued"))
+
+    def test_a_continue_message_that_never_reaches_claude_code_is_told_on_every_screen(self):
+        self.sessions.confirm_seconds = 0.5
+        self.window_chat("lost")
+        host_fakes.set_mode(self.cfg, lose_prompts=True)  # it never arrives at all
+        self.sessions.queue_prompt("lost", "p-continue", CONTINUE)
+        self.wait_prompt("p-continue", "failed")
+        self.assertEqual(self.host_notices(), [
+            "Claude's reply in gleam was cut off and didn't carry on: Relay's continue message didn't reach Claude "
+            "Code. Ask Claude to continue if you still want it."])
+        self.assertEqual(len(host_fakes.calls(self.cfg, "lost")), 1)  # never pasted again
 
     def test_a_lost_prompt_is_checked_against_the_transcript(self):
         self.sessions.confirm_seconds = 0.5
@@ -621,7 +635,7 @@ class SessionsTests(unittest.TestCase):
                              "Relay couldn't check whether another program has it open.")
         self.assertEqual(host_fakes.calls(self.cfg, "session"), [])
 
-    def test_a_chat_relay_cant_check_waits_for_resume_and_says_why(self):
+    def test_a_chat_relay_cant_check_waits_to_be_brought_back_by_hand_and_says_why(self):
         self.window_chat("unchecked")
         self.sessions.settle = 30.0  # a move's continue message is still waiting when its program ends
         self.sessions.queue_prompt("unchecked", "p-continue", CONTINUE)
@@ -637,7 +651,7 @@ class SessionsTests(unittest.TestCase):
         # One notice says it all, its cut-off turn too.
         self.assertEqual(self.host_notices(), [
             "Relay couldn't check whether another program on the mini has gleam open, so it didn't start it again, "
-            "and its cut-off turn won't carry on. Choose Resume to try again."])
+            "and its cut-off turn won't carry on. Try again on the mini with: python3 -m Host resume unchecke"])
         self.sessions.resume("unchecked")  # once ps answers again
         self.assertEqual(len(self.launches("unchecked", 2)), 2)
 
@@ -674,7 +688,7 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(len(self.launches(sid)), 1)
         holder.kill()
         holder.wait()
-        self.sessions.resume(sid)  # closed there: Resume brings it back
+        self.sessions.resume(sid)  # closed there: a resume by hand brings it back
         self.assertEqual(len(self.launches(sid, 2)), 2)
 
     def test_a_chat_held_elsewhere_mid_turn_gets_one_notice(self):
@@ -691,7 +705,8 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(self.state(sid), "stopped")
         notices = [(e["session"], e["data"]["text"]) for e in self.db.events_after(0, 10000) if e["type"] == "notice"]
         self.assertEqual(notices, [(None, "gleam: Run the long migration is open in another program on the mini, so "
-                                          "Relay didn't start it again. Choose Resume once it's closed there.")])
+                                          "Relay didn't start it again. Once it's closed there, bring it back with: "
+                                          "python3 -m Host resume 7d2e8f10")])
 
     def test_a_chat_held_elsewhere_with_a_continue_message_waiting_gets_one_notice(self):
         sid = "8c3f1a27-held"
@@ -705,8 +720,8 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(self.db.get("prompts", "p-continue")["status"], "failed")
         notices = [(e["session"], e["data"]["text"]) for e in self.db.events_after(0, 10000) if e["type"] == "notice"]
         self.assertEqual(notices, [(None, "gleam is open in another program on the mini, so Relay didn't start it "
-                                          "again, and its cut-off turn won't carry on. Choose Resume once it's closed "
-                                          "there.")])
+                                          "again, and its cut-off turn won't carry on. Once it's closed there, bring "
+                                          "it back with: python3 -m Host resume 8c3f1a27")])
 
     def test_a_chat_with_no_folder_says_relay_doesnt_know_it(self):
         self.remote_chat("nowhere", state="parked", cwd=None)
@@ -803,15 +818,15 @@ class SessionsTests(unittest.TestCase):
         with self.assertLogs("relay.host", "WARNING"):
             self.assertEqual(self.sessions.watch_remote(now=launched + RC_WAIT + 1), ["unseen"])
         self.assertEqual((self.state("unseen"), self.tmux.window("unseen")), ("stopped", None))
-        (notice,) = self.host_notices()
-        self.assertTrue(notice.startswith("Remote Control didn't start for gleam, so Relay stopped it there, and its "
-                                          "cut-off turn won't carry on."), notice)
-        self.assertIn("Remote Control not started here", notice)  # what Claude Code said
+        self.assertEqual(self.host_notices(), [
+            "Remote Control didn't start for gleam, so Relay stopped it there, and its cut-off turn won't carry on. "
+            "Claude Code said: Remote Control not started here · another Claude Code on this machine already has "
+            "Remote Control for this conversation. Try again on the mini with: python3 -m Host resume unseen"])
         # Its continue message belonged to the program that's gone: it fails, and nothing pastes it later.
         self.assertEqual(self.db.get("prompts", "p-continue")["status"], "failed")
         self.assertEqual(self.prompt_states("p-continue"), ["queued", "failed"])
         host_fakes.set_mode(self.cfg)
-        self.sessions.resume("unseen")  # with Remote Control on, Resume brings it back
+        self.sessions.resume("unseen")  # with Remote Control on, a resume by hand brings it back
         self.wait_state("unseen", "idle")
         for _ in range(20):
             self.pump()
@@ -845,8 +860,9 @@ class SessionsTests(unittest.TestCase):
         launched = self.db.get("sessions", "again")["rc_pending"]
         with self.assertLogs("relay.host", "WARNING"):
             self.assertEqual(self.sessions.watch_remote(now=launched + RC_WAIT + 1), ["again"])
-        (notice,) = self.host_notices()
-        self.assertTrue(notice.endswith("Claude Code said: Couldn't reconnect to your Remote Control session"), notice)
+        self.assertEqual(self.host_notices(), [
+            "Remote Control didn't start for gleam, so Relay stopped it there. Claude Code said: Couldn't reconnect to "
+            "your Remote Control session. Try again on the mini with: python3 -m Host resume again"])
 
     def prompt_states(self, prompt_id):
         return [e["data"]["status"] for e in self.db.events_after(0, 10000)
@@ -869,6 +885,10 @@ class SessionsTests(unittest.TestCase):
             with self.subTest(sid=sid):
                 self.assertEqual(self.prompt_states(f"p-{sid}"), ["queued", "failed"])
                 self.assertEqual(self.prompts_to(sid), [])  # never pasted into the program that came after
+        # Each cut-off turn that didn't carry on is told, the one back in a window and the one at rest alike.
+        self.assertEqual(self.host_notices(), 2 * [
+            "Claude's reply in gleam was cut off and didn't carry on: Claude Code ended there again before Relay "
+            "could continue it. Ask Claude to continue if you still want it."])
 
     def test_a_continue_message_from_before_the_window_started_is_never_pasted(self):
         self.window_chat("restarted")
@@ -911,7 +931,7 @@ class SessionsTests(unittest.TestCase):
         self.wait_state("flaky", "idle")
         self.end_program("flaky")
         with self.assertLogs("relay.host", "WARNING"):
-            self.assertEqual(self.sessions.reap(), ["flaky"])  # within minutes of coming back: it waits for Resume
+            self.assertEqual(self.sessions.reap(), ["flaky"])  # within minutes of coming back: it waits, at rest
         self.assertEqual([(p["text"], p["status"]) for p in self.db.rows("prompts", order="created")],
                          [("Run the long migration", "delivered"), (CONTINUE, "failed")])
         self.assertEqual(self.host_notices(), [
@@ -1146,7 +1166,7 @@ class SessionsTests(unittest.TestCase):
             with self.subTest(sid=sid):
                 self.assertEqual((self.state(sid), len(self.launches(sid))), ("parked", 1))
 
-    def test_a_chat_window_that_keeps_ending_waits_for_resume(self):
+    def test_a_chat_window_that_keeps_ending_waits_to_be_brought_back_by_hand(self):
         self.window_chat("flaky")
         self.end_program("flaky")
         self.assertEqual(self.sessions.reap(), [])  # it crashed, so it comes back
@@ -1161,7 +1181,7 @@ class SessionsTests(unittest.TestCase):
             self.pump()
             time.sleep(0.05)
         self.assertEqual((self.state("flaky"), len(self.launches("flaky"))), ("parked", 2))
-        # Resume starts it, and a crash a few minutes after its last return brings it back again.
+        # A resume by hand starts it, and a crash a few minutes after its last return brings it back again.
         self.sessions.resume("flaky")
         self.wait_prompt("p1", "delivered")
         self.wait_state("flaky", "idle")
@@ -1179,16 +1199,15 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(self.sessions.reap(), [])  # cut off mid-turn: it comes back and carries on
         self.wait(lambda: self.prompts_to("looping") == ["Run the long migration", CONTINUE]
                   and self.state("looping") == "running", "the turn never carried on")
-        # Minutes later the turn ends its program again, with nothing typed since it came back: it waits for Resume.
+        # Minutes later the turn ends its program again, with nothing typed since it came back: it waits, stopped.
         self.db.upsert("sessions", {"id": "looping", "last_activity": time.time() - 600,
                                     "revived": time.time() - REVIVE_AGAIN_SECONDS - 1})
         self.end_program("looping")
         with self.assertLogs("relay.host", "WARNING"):
             self.assertEqual(self.sessions.reap(), ["looping"])
         self.assertEqual((self.state("looping"), len(self.launches("looping"))), ("stopped", 2))
-        notices = [e["data"]["text"] for e in self.db.events_after(0, 10000)
-                   if e["type"] == "notice" and e["session"] == "looping"]
-        self.assertIn("Choose Resume", notices[-1])
+        self.assertEqual(self.host_notices()[-1], "Claude Code stopped mid-turn in gleam: Run the long migration. "
+                                                  "Bring it back on the mini with: python3 -m Host resume looping")
         self.assertEqual([p["text"] for p in self.db.rows("prompts") if p["text"] == CONTINUE], [CONTINUE])
         # Once Charles types in it again, a turn cut off carries on again.
         self.sessions.resume("looping")
@@ -1255,9 +1274,8 @@ class SessionsTests(unittest.TestCase):
         states = [e["data"] for e in self.db.events_after(0, 10000)
                   if e["session"] == "broken" and e["type"] == "session.state"]
         self.assertEqual(states[-1], {"state": "stopped", "error": "start_failed"})
-        notices = [e["data"]["text"] for e in self.db.events_after(0, 10000)
-                   if e["type"] == "notice" and e["session"] == "broken"]
-        self.assertIn("couldn't start", notices[-1])
+        self.assertEqual(self.host_notices(), [
+            "Relay couldn't start gleam again. Try again on the mini with: python3 -m Host resume broken"])
         self.assertEqual(len(self.launches("fine", 2)), 2)
         # At startup too: a chat that can't start again rests, and the host carries on.
         self.window_chat("unwritable")
@@ -1267,6 +1285,21 @@ class SessionsTests(unittest.TestCase):
             self.assertEqual(self.sessions.revive(), [])
         self.assertIn("couldn't bring unwritable back", logged.output[0])
         self.assertEqual(self.state("unwritable"), "stopped")
+
+    def test_a_chat_that_cant_start_again_with_a_continue_message_waiting_gets_one_notice(self):
+        self.window_chat("broken")
+        self.sessions.settle = 30.0  # a move's continue message is still waiting when its program ends
+        self.sessions.queue_prompt("broken", "p-continue", CONTINUE)
+        self.end_program("broken")
+        failed = TmuxError("tmux new-window failed (exit 1): server exited unexpectedly")
+        with mock.patch.object(self.sessions, "resume_remote", side_effect=failed), \
+                self.assertLogs("relay.host", "WARNING"):
+            self.assertEqual(self.sessions.reap(), ["broken"])
+        self.assertEqual((self.state("broken"), self.db.get("prompts", "p-continue")["status"]), ("stopped", "failed"))
+        # One notice says it all, its cut-off turn too, and how to bring the chat back.
+        notices = [(e["session"], e["data"]["text"]) for e in self.db.events_after(0, 10000) if e["type"] == "notice"]
+        self.assertEqual(notices, [(None, "Relay couldn't start gleam again, and its cut-off turn won't carry on. Try "
+                                          "again on the mini with: python3 -m Host resume broken")])
 
 
 if __name__ == "__main__":

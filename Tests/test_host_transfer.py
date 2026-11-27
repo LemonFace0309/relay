@@ -684,25 +684,27 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(len(self.launches(finishing, 1)), 1)
         time.sleep(0.5)  # a chat started on top of the other program would have logged its launch by now
         self.assertEqual(self.launches(still_open), [])
-        self.assertEqual(self.state(still_open), "parked")  # for Resume once it's closed there
+        self.assertEqual(self.state(still_open), "parked")  # to bring back by hand once it's closed there
+        # The chat is named: no screen lists the chats any more.
         notice = [e["data"] for e in self.events("notice") if e["session"] is None][-1]
-        self.assertEqual(notice, {"text": "Moved to Plan B · 1 session couldn't move: Its old program is still running.",
+        self.assertEqual(notice, {"text": "Moved to Plan B · relay couldn't move: Its old program is still running.",
                                   "level": "warn"})
 
     def test_a_chat_whose_server_wouldnt_stop_is_left_where_it_runs(self):
         folder = self.serve()
         self.adopt("recent", folder, time.time() - 60)
+        self.adopt("titled", folder, time.time() - 30, ("UserPromptSubmit", {"prompt": "Fix the coupon bug"}))
         with mock.patch.object(self.servers, "stop_all", return_value=["relay"]), \
                 self.assertLogs("relay.host", "WARNING") as logged:
             result = self.transfer.run("b")
-        self.assertEqual((result["phase"], result["failed"]), ("failed", ["recent"]))
+        self.assertEqual((result["phase"], result["failed"]), ("failed", ["recent", "titled"]))
         self.assertIn("the servers for relay wouldn't stop", logged.output[0])
         time.sleep(0.5)  # a chat started on top of its old program would have logged its launch by now
         self.assertEqual(host_fakes.calls(self.cfg, "session"), [])
         recent = self.db.get("sessions", "recent")
         self.assertEqual((recent["state"], recent["remote"], recent["plan"]), ("idle", "server", "a"))
         notice = [e["data"] for e in self.events("notice") if e["session"] is None][-1]
-        self.assertEqual(notice, {"text": "Moved to Plan B · 1 session couldn't move: Its server wouldn't stop.",
+        self.assertEqual(notice, {"text": "Moved to Plan B · relay and 1 other couldn't move: Its server wouldn't stop.",
                                   "level": "warn"})
 
     def test_chat_windows_stop_and_only_the_last_days_come_back(self):
@@ -1110,8 +1112,8 @@ class DaemonMoveTests(unittest.TestCase):
         self.assertEqual([j["data"]["stuckServers"] for j in self.daemon.db.rows("transfers")], [["relay"]])
         folder = self.daemon.servers.states()[0]
         self.assertEqual((folder["state"], folder["url"], folder["detail"]), (
-            "error", None, "Its server wouldn't stop to take Relay's settings, so new chats here fail. Relay tries "
-                           "again when it next starts."))
+            "error", None, "Its server wouldn't stop to take Relay's settings, so new chats here fail. Restart Relay "
+                           "Host on the mini to try again: python3 -m Host install"))
         self.check()
         self.assertEqual(self.daemon.servers.states()[0]["state"], "error")
         self.assertEqual((len(self.starts()), self.daemon.servers.refusing()), (2, []))

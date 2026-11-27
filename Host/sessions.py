@@ -54,7 +54,7 @@ PROMPT_LIMIT = 500_000
 TERMINAL_LINES = 200
 IDLE_CLOSE_SECONDS = 3 * 86400  # a chat window with no prompt or reply for this long is closed
 REVIVE_SECONDS = 24 * 3600      # a Remote Control chat active this recently comes back when its program ends
-REVIVE_AGAIN_SECONDS = 5 * 60   # one that ends again this soon after coming back waits for Resume, so it can't loop
+REVIVE_AGAIN_SECONDS = 5 * 60   # one that ends again this soon after coming back waits, so it can't loop
 REVIVE_GRACE = 90.0             # how long a server started again has to bring back its own chats before Relay does
 REVIVE_UNSERVED = 300.0         # how long a folder's chats wait for a server that serves before they come back
 HELD = "This conversation is open in another program on the mini. Close it there first."
@@ -139,6 +139,18 @@ def chat_name(row: dict) -> str:
     its id. Every caller passes at least {"id": …}, a session's row that's gone among them."""
     folder, title = os.path.basename(row.get("cwd") or ""), row.get("title")
     return f"{folder}: {title}" if folder and title else title or folder or row["id"]
+
+
+def by_hand(command: str, sid: str) -> str:
+    """A command to run on the mini for a chat, with the short ID the command line takes: "python3 -m Host resume
+    7f3c9a1e" brings it back, as no screen of Relay's has a Resume (Ruling 27), and "attach" shows its window. A
+    notice ends with it, whole, to copy."""
+    return f"python3 -m Host {command} {sid[:8]}"
+
+
+def _sentence(text: str) -> str:
+    """The text, ending as a sentence does."""
+    return text if text.endswith((".", "!", "?", "…")) else text + "."
 
 
 def _folder_of(path: Optional[str], folders: list) -> Optional[Path]:
@@ -287,9 +299,9 @@ class Sessions:
 
     def resume_remote(self, sid: str, plan_id: str) -> None:
         """Bring a Remote Control chat back in a window of its own under the plan, so it carries on in that account's
-        Claude apps. The caller has made sure its old program is gone: Resume, or a move once the servers stop. Any
-        other program with the conversation open refuses it, so it never has two, and so does a listing of the mini's
-        programs that fails, as Relay can't tell then."""
+        Claude apps. The caller has made sure its old program is gone: a resume by hand, or a move once the servers
+        stop. Any other program with the conversation open refuses it, so it never has two, and so does a listing of
+        the mini's programs that fails, as Relay can't tell then."""
         with exclusive(self.cfg):
             holder = self.holder(self.claude_id(self.require(sid)))
             if holder == UNLISTED:
@@ -473,8 +485,8 @@ class Sessions:
                     self._unyielded.add(sid)
                     self.db.add_event(None, "notice", {"level": "warn", "text": (
                         f"{chat_name(row)} was opened in another program on the mini, but Relay's own window for it "
-                        f"won't close, so both have it open. Relay keeps trying. See it with: python3 -m Host attach "
-                        f"{sid}")})
+                        f"won't close, so both have it open. Relay keeps trying. See it with: "
+                        f"{by_hand('attach', sid)}")})
                 return False
             self.tmux.kill_window(sid)
             self.db.upsert("sessions", {"id": sid, "pid": None, "pid_start": None})
@@ -499,8 +511,8 @@ class Sessions:
 
     def _rest(self, row: dict, state: Optional[str] = None, error: Optional[str] = None, tell: bool = True) -> None:
         """A session whose program ended without a hook saying so: parked if it was idle, or stopped mid-turn, unless
-        `state` says otherwise, and you're told when it's stopped, and of a continue message that won't go in
-        (_end_continues), unless the caller tells you why itself."""
+        `state` says otherwise, and Charles is told, on every screen, when it's stopped, with how to bring it back, and
+        of a continue message that won't go in (_end_continues), unless the caller tells him why itself."""
         state = state or rest_state(row.get("state"))
         self.db.upsert("sessions", {"id": row["id"], "pid": None, "pid_start": None})
         for request in open_requests(self.db, row["id"]):
@@ -508,9 +520,9 @@ class Sessions:
         self._end_continues(row["id"], tell)
         set_state(self.db, row["id"], state, error=error)
         if state == "stopped" and tell:
-            text = (f"Relay couldn't start {chat_name(row)} again. Choose Resume to try again." if error
-                    else f"Claude Code stopped mid-turn in {chat_name(row)}. Choose Resume to start it again.")
-            self.db.add_event(row["id"], "notice", {"text": text, "level": "warn"})
+            self.db.add_event(None, "notice", {"level": "warn", "text": (
+                f"Claude Code stopped mid-turn in {chat_name(row)}. Bring it back on the mini with: "
+                f"{by_hand('resume', row['id'])}")})
 
     def mid_turn(self, row: dict) -> bool:
         """Whether the session is in the middle of a turn: running, waiting on you or failed partway by its hooks, or
@@ -587,17 +599,18 @@ class Sessions:
 
     def _bring_back(self, row: dict, now: float) -> bool:
         """Start again, in a window of its own under the current plan, a Remote Control chat whose program ended
-        without a SessionEnd, if it had a prompt or a reply in the last day. Otherwise it rests, and Resume brings it
-        back by hand. True once it has started.
+        without a SessionEnd, if it had a prompt or a reply in the last day. Otherwise it rests, and Charles brings it
+        back by hand (by_hand). True once it has started.
 
         One cut off mid-turn gets the continue message, as after a move, once Claude had begun to answer: with no
         screen left to read, only an answer in the transcript shows the turn was running, and not stopped by Charles
         before Claude's first reply, which leaves no mark. One that hadn't comes back without it, and Charles is
         told (Ruling 21). One that had ended in an API error comes back without it too, unless a usage limit stopped
         it (carry_on, Ruling 28). Nor does one that already came back on its own with nothing typed in it since: a
-        turn that keeps ending its program waits for Resume, stopped. One that ends again within minutes of coming
-        back waits too. Nothing comes back on its own while a transfer runs, which carries what it moves. A turn
-        Charles stopped himself is over, and nothing carries it on."""
+        turn that keeps ending its program waits, stopped, to be brought back by hand. One that ends again within
+        minutes of coming back waits too. Nothing comes back on its own while a transfer runs, which carries what it
+        moves. A turn Charles stopped himself is over, and nothing carries it on. Whatever keeps it from coming back,
+        Charles gets one notice for it, its cut-off turn included."""
         sid, plan_id = row["id"], self.plans.current()
         in_turn = self.turn_open(row)
         row = self.db.get("sessions", sid) or row  # a turn found stopped has just been set idle
@@ -610,12 +623,13 @@ class Sessions:
             self._rest(row)
             return False
         if revived and now - revived < REVIVE_AGAIN_SECONDS:
-            log.warning("%s ended again %.0f seconds after it came back, so it waits for Resume", sid, now - revived)
+            log.warning("%s ended again %.0f seconds after it came back, so it waits to be brought back by hand", sid,
+                        now - revived)
             self._rest(row)
             return False
         if cut_off and revived and active <= revived:
-            log.warning("%s was cut off mid-turn again, with nothing typed since it came back, so it waits for "
-                        "Resume", sid)
+            log.warning("%s was cut off mid-turn again, with nothing typed since it came back, so it waits to be "
+                        "brought back by hand", sid)
             self._rest(row, "stopped")
             return False
         holder = self.holder(self.claude_id(row))
@@ -626,22 +640,30 @@ class Sessions:
             if holder == UNLISTED:  # the mini's programs couldn't be listed: another may have it open
                 self._rest(row, error="unlisted", tell=False)
                 text = (f"Relay couldn't check whether another program on the mini has {chat_name(row)} open, so it "
-                        f"didn't start it again{turn}. Choose Resume to try again.")
+                        f"didn't start it again{turn}. Try again on the mini with: {by_hand('resume', sid)}")
             else:
-                log.warning("%s is open in another program on the mini (pid %s), so it waits for Resume", sid, holder)
+                log.warning("%s is open in another program on the mini (pid %s), so it waits to be brought back by "
+                            "hand", sid, holder)
                 self._rest(row, error="held_elsewhere", tell=False)
                 text = (f"{chat_name(row)} is open in another program on the mini, so Relay didn't start it "
-                        f"again{turn}. Choose Resume once it's closed there.")
+                        f"again{turn}. Once it's closed there, bring it back with: {by_hand('resume', sid)}")
             self.db.add_event(None, "notice", {"level": "warn", "text": text})
             return False
+        unsent = None  # the continue message its program never took, told of once Relay knows how this ends
         try:
             self.db.upsert("sessions", {"id": sid, "revived": now})  # first, so a start that fails isn't retried
-            self.settle_sent(sid)  # its program is gone: what it never got is settled, its continue message failed
+            unsent = self.settle_sent(sid, tell=False)  # its program is gone: what it never got is settled
             self.resume_remote(sid, plan_id)
         except (HostError, TmuxError, OSError, subprocess.SubprocessError, sqlite3.Error) as error:
             log.warning("couldn't bring %s back: %s", sid, error)
-            self._rest(row, "stopped", error="start_failed")
+            self._rest(row, "stopped", error="start_failed", tell=False)
+            turn = ", and its cut-off turn won't carry on" if unsent else ""
+            self.db.add_event(None, "notice", {"level": "warn", "text": (
+                f"Relay couldn't start {chat_name(row)} again{turn}. Try again on the mini with: "
+                f"{by_hand('resume', sid)}")})
             return False
+        if unsent:
+            self._cut_short(self.db.get("sessions", sid) or row, unsent)
         if cut_off:
             self.queue_prompt(sid, str(uuid.uuid4()), CONTINUE)
         elif carry is False:
@@ -652,8 +674,8 @@ class Sessions:
     def close_idle(self, now: Optional[float] = None) -> list:
         """Close each chat window that has had no prompt or reply in Claude's apps for three days. Ending or
         archiving a chat there only disconnects it, so its program would run on. The program stops and the row
-        rests, parked unless it never got going, and Resume brings the conversation back. A turn under way is left
-        alone, unless Charles stopped it in Claude's apps: by its mark, or, before Claude's first reply, which
+        rests, parked unless it never got going, and a resume by hand brings the conversation back. A turn under way
+        is left alone, unless Charles stopped it in Claude's apps: by its mark, or, before Claude's first reply, which
         leaves none, by a screen showing Claude idle at its prompt. So is a chat a server runs, which ends with its
         server. Nothing closes while a transfer runs."""
         now = time.time() if now is None else now
@@ -712,7 +734,7 @@ class Sessions:
 
     def rest_folder(self, path: str, served: list) -> list:
         """The chats a folder's server ran, once that server has stopped for good, as when the folder is removed:
-        each rests, and Resume brings it back by hand. `served` is every served folder, this one among them, so a
+        each rests, and a resume by hand brings it back. `served` is every served folder, this one among them, so a
         chat of a folder served inside it stays its own. The chats that rested."""
         folder, served = Path(path).resolve(), [Path(p).resolve() for p in served]
         rested = []
@@ -770,7 +792,7 @@ class Sessions:
                 self._moved_on(row)
                 if row.get("state") == "parked":
                     if row.get("remote"):
-                        continue  # a Remote Control chat at rest starts again by Resume, not on a waiting prompt
+                        continue  # a Remote Control chat at rest starts again by hand, not on a waiting prompt
                     if time.time() - self._held_elsewhere.get(sid, 0.0) < HELD_RETRY_SECONDS:
                         continue
                     try:
@@ -855,8 +877,8 @@ class Sessions:
         state = (f'Claude Code is asking "{why}" in its window' if why != "prompt"
                  else "its window isn't at Claude's prompt")
         self.db.add_event(None, "notice", {"level": "warn", "text": (
-            f"Relay didn't carry on the cut-off turn in {chat_name(row)}: {state}. See it with: python3 -m Host "
-            f"attach {sid}")})
+            f"Relay didn't carry on the cut-off turn in {chat_name(row)}: {state}. See it with: "
+            f"{by_hand('attach', sid)}")})
 
     def _remote_on(self, row: dict) -> bool:
         """Whether the chat window's Remote Control has come on since Relay started it, which it then notes (clearing
@@ -872,8 +894,8 @@ class Sessions:
     def watch_remote(self, now: Optional[float] = None) -> list:
         """Each chat window Relay started that hasn't yet shown Remote Control active. Once it does, it's watched no
         more. One that doesn't within rc_wait runs where no app can reach it, or beside another program that has
-        Remote Control for its conversation: it's stopped, with what Claude Code said, for Resume to try again. The
-        chats stopped."""
+        Remote Control for its conversation: it's stopped, with what Claude Code said, for a resume by hand to try
+        again. The chats stopped."""
         now = time.time() if now is None else now
         stopped = []
         with exclusive(self.cfg, blocking=False) as held:
@@ -900,10 +922,10 @@ class Sessions:
                 self.db.upsert("sessions", {"id": sid, "rc_pending": None})
                 set_state(self.db, sid, "stopped", error="remote_control")
                 text = (f"Remote Control didn't start for {chat_name(row)}, so Relay stopped it there"
-                        + (", and its cut-off turn won't carry on." if continuing else ".")
-                        + " Choose Resume to try again.")
+                        + (", and its cut-off turn won't carry on." if continuing else "."))
                 if said:
-                    text += f" Claude Code said: {said[:200]}"
+                    text += f" Claude Code said: {_sentence(said[:200])}"
+                text += f" Try again on the mini with: {by_hand('resume', sid)}"
                 self.db.add_event(None, "notice", {"level": "warn", "text": text})
                 stopped.append(sid)
         return stopped
@@ -917,31 +939,37 @@ class Sessions:
 
     def _confirm_sent(self, now: float) -> None:
         """A pasted prompt Claude Code hasn't reported: delivered if the transcript has it, else failed, and you're
-        told. It is never pasted again on its own."""
+        told: of a continue message on every screen, as a cut-off turn that didn't carry on. It is never pasted again
+        on its own."""
         for prompt in self.db.rows("prompts", "status = 'sent' AND sent < ?", (now - self.confirm_seconds,)):
             session = self.db.get("sessions", prompt["session"]) or {"id": prompt["session"]}
             if transcript_has(session.get("transcript"), prompt["text"]):
                 self._mark(prompt, "delivered")
                 continue
             self._mark(prompt, "failed")
+            if prompt["text"] == CONTINUE:
+                self._cut_short(session, prompt, lost=True)
+                continue
             self.db.add_event(prompt["session"], "notice", {
                 "text": f"A prompt to {chat_name(session)} didn't reach Claude Code. Check the terminal, then send it "
                         "again.", "level": "warn"})
 
-    def settle_sent(self, sid: str) -> None:
+    def settle_sent(self, sid: str, tell: bool = True) -> Optional[dict]:
         """After the session's program is confirmed gone: a sent prompt the transcript has was delivered; one of
         Charles's it doesn't have never reached Claude, so it goes back in the queue for the next program. A continue
-        message belonged to the program that's gone, and fails (_end_continues)."""
-        self._end_continues(sid)
+        message belonged to the program that's gone, and fails (_end_continues), which is returned for a caller that
+        tells Charles itself."""
+        unsent = self._end_continues(sid, tell)
         for prompt in self.db.rows("prompts", "session = ? AND status = 'sent'", (sid,)):
             session = self.db.get("sessions", sid) or {"id": sid}
             self._mark(prompt, "delivered" if transcript_has(session.get("transcript"), prompt["text"]) else "queued")
+        return unsent
 
-    def _end_continues(self, sid: str, tell: bool = True, stopped: Optional[str] = None) -> None:
+    def _end_continues(self, sid: str, tell: bool = True, stopped: Optional[str] = None) -> Optional[dict]:
         """The program a continue message was queued for has ended, been stopped (why Relay stopped it: `stopped`),
         or rested before the message was pasted: it fails, so nothing pastes it into a later program, long after the
         turn it was for, and Charles is told (_cut_short) unless the caller tells him itself. One pasted that the
-        transcript has was delivered."""
+        transcript has was delivered. The one that failed, if one did."""
         session = self.db.get("sessions", sid) or {"id": sid}  # a notice names it by its id at least
         failed = None
         for prompt in self.db.rows("prompts", "session = ? AND status IN ('queued', 'sent') AND text = ?",
@@ -953,13 +981,17 @@ class Sessions:
             failed = prompt
         if failed is not None and tell:
             self._cut_short(session, failed, stopped)
+        return failed
 
-    def _cut_short(self, row: dict, prompt: dict, stopped: Optional[str] = None) -> None:
+    def _cut_short(self, row: dict, prompt: dict, stopped: Optional[str] = None, lost: bool = False) -> None:
         """Tell Charles that a cut-off turn didn't carry on: the program its continue message waited for ended first,
-        on its own, or as Relay stopped it, which `stopped` says why ("move", "restart" or "stop"). No second one is
-        sent, as he may have moved on in that chat (Ruling 18); he can ask Claude himself."""
+        on its own, or as Relay stopped it, which `stopped` says why ("move", "restart" or "stop"), or the message was
+        `lost` on its way to Claude Code. No second one is sent, as he may have moved on in that chat (Ruling 18); he
+        can ask Claude himself."""
         cut = self._cut_by(prompt)
-        if stopped is None:
+        if lost:
+            ended = "Relay's continue message didn't reach Claude Code"
+        elif stopped is None:
             ended = "Claude Code ended there" + (" again" if cut == "end" else "") + " before Relay could continue it"
         else:
             ended = ("Relay " + {"move": "moved", "restart": "restarted", "stop": "stopped"}[stopped] + " it"
