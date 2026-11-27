@@ -4,12 +4,18 @@ Each plan is a folder under <store>/profiles used as its CLAUDE_CONFIG_DIR, whos
 Claude home (Engine/storage.py's Store.prepare_profile). Sign-in is Claude Code's own `claude auth login
 --claudeai`, run in a tmux window; Relay reads the link it prints and pastes back the code, and never reads, copies
 or moves a sign-in token.
+
+Only Relay Host's own process records who each plan is signed in as (refresh): it runs in Charles's login session,
+where Claude Code can read the login keychain. A command may run in a plain SSH session, where macOS keeps that
+keychain from Claude Code, which then says every plan is signed out (Ruling 30). So a command shows Relay Host's
+record, reads a sign-in itself only outside SSH, and records nothing.
 """
 from __future__ import annotations
 
 from datetime import datetime
 import itertools
 import json
+import os
 from pathlib import Path
 import re
 import string
@@ -58,6 +64,24 @@ def expires_at(value) -> Optional[float]:
     return None
 
 
+def over_ssh() -> bool:
+    """Whether this process runs in a plain SSH session, where macOS keeps the login keychain from Claude Code."""
+    return bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"))
+
+
+def checked_by_host(auth, now: Optional[float] = None) -> str:
+    """When Relay Host last read the sign-in it recorded: checked by Relay Host 4 minutes ago."""
+    at = auth.get("checkedAt") if isinstance(auth, dict) else None
+    if not number(at):
+        return "not checked by Relay Host yet"
+    ago = max(0.0, (time.time() if now is None else now) - at)
+    for unit, seconds in (("day", 86400), ("hour", 3600), ("minute", 60)):
+        if ago >= seconds:
+            count = int(ago // seconds)
+            return f"checked by Relay Host {count} {unit}{'' if count == 1 else 's'} ago"
+    return "checked by Relay Host just now"
+
+
 def signed_in(auth) -> bool:
     """Signed in with a Claude subscription. Another kind of login can't report usage, so it doesn't count."""
     return (isinstance(auth, dict) and auth.get("loggedIn") is True
@@ -85,10 +109,11 @@ def pick_url(text: str) -> Optional[str]:
 
 
 class Plans:
-    def __init__(self, db: HostDB, cfg: HostConfig, tmux: Optional[HostTmux] = None):
+    def __init__(self, db: HostDB, cfg: HostConfig, tmux: Optional[HostTmux] = None, records_auth: bool = True):
         self.db = db
         self.cfg = cfg
         self.tmux = tmux or HostTmux(cfg)
+        self.records_auth = records_auth  # Relay Host's own process: a command's is False
         self.store = Store(root=cfg.store_root, default=cfg.shared_home)
         self._creating = threading.Lock()  # two adds at once never pick the same ID
 
@@ -158,15 +183,24 @@ class Plans:
             return {"loggedIn": False, "error": f"{type(error).__name__}: {error}"[:300]}
 
     def refresh(self, plan_id: Optional[str] = None) -> None:
-        """Ask Claude Code who each plan is signed in as. Only the fields Relay shows are kept."""
+        """Ask Claude Code who each plan is signed in as, and record it. Only the fields Relay shows are kept. Only
+        Relay Host's own process records: in a command this does nothing, as one over SSH would read every plan as
+        signed out."""
+        if not self.records_auth:
+            return
         for row in ([self.require(plan_id)] if plan_id else self.rows()):
-            raw = self.auth_status(Path(row["config"]))
-            auth = {k: raw.get(k) for k in AUTH_FIELDS if k in raw}
+            auth = self.read_signin(row)
             old = row.get("auth") or {}
             self.db.upsert("plans", {"id": row["id"], "auth": dict(auth, checkedAt=time.time())})
             if any(old.get(k) != auth.get(k) for k in AUTH_FIELDS):
                 self.emit(row["id"])
         self.check_statuses()
+
+    def read_signin(self, row: dict) -> dict:
+        """The plan's sign-in as Claude Code reports it to this process now, the fields Relay shows. Over SSH, macOS
+        keeps the login keychain from it, and it says the plan is signed out whatever the truth."""
+        raw = self.auth_status(Path(row["config"]))
+        return {k: raw.get(k) for k in AUTH_FIELDS if k in raw}
 
     def list(self, refresh: bool = True) -> list:
         """Each plan with its sign-in from `claude auth status --json`."""
@@ -337,13 +371,21 @@ class Plans:
         while self.tmux.alive(window) and time.monotonic() < deadline:
             time.sleep(0.1)
         status = self.signin_status(plan_id)
-        if status["signedIn"] and not status["running"]:
+        if (status["signedIn"] or not status["confirmed"]) and not status["running"]:
             self.tmux.kill_window(window)  # its screen still shows the pasted code
         return status
 
     def signin_status(self, plan_id: str) -> dict:
-        self.refresh(plan_id)
-        plan = self.plan_object(self.require(plan_id))
+        """How the plan's sign-in stands, read afresh: by Relay Host, which records it, or by a command, which only
+        shows it. Over SSH a command can't read it: `confirmed` is False, and the plan is as Relay Host recorded it."""
+        row = self.require(plan_id)
+        confirmed = self.records_auth or not over_ssh()
+        if self.records_auth:
+            self.refresh(plan_id)
+            row = self.require(plan_id)
+        elif confirmed:
+            row = dict(row, auth=self.read_signin(row))
+        plan = self.plan_object(row)
         window = f"login-{plan_id}"
         screen = None
         if self.tmux.window(window) is not None:
@@ -351,4 +393,5 @@ class Plans:
                 screen = self.tmux.capture(window, lines=40).strip()[-600:]
             except Exception:
                 screen = None
-        return {"plan": plan, "signedIn": plan["signedIn"], "running": self.tmux.alive(window), "screen": screen}
+        return {"plan": plan, "signedIn": plan["signedIn"], "confirmed": confirmed, "running": self.tmux.alive(window),
+                "screen": screen}

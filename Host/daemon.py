@@ -34,7 +34,7 @@ from Host.folders import Folders
 from Host.imports import Importer
 from Host.ingest import Ingest
 from Host.overlay import rc_settings_current, write_overlay, write_rc_settings
-from Host.plans import Plans, expires_at, mask_email, signed_in
+from Host.plans import Plans, checked_by_host, expires_at, mask_email, over_ssh, signed_in
 from Host.release_check import ReleaseCheck
 from Host.servers import Servers
 from Host.sessions import REVIVE_GRACE, REVIVE_UNSERVED, Sessions, exclusive
@@ -55,17 +55,21 @@ DISK_FLOOR = 5 * 1024 ** 3
 RESTART_WAIT = 30 * 60.0  # how long a restart for refused chats or a new Claude Code waits for turns under way to end
 RESTART_RETRY = 300.0     # how soon such a restart that failed is tried again
 TAILSCALE_APP = Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale")
+CANT_CONFIRM = ("Relay can't confirm it from an SSH session, as macOS keeps the login keychain from it there, and "
+                "Relay Host hasn't checked it yet. Run doctor in Terminal on the mini, or look at the panel once Relay "
+                "Host runs.")
 
 
 class HostApp:
     """Every part of Relay Host, wired together once: the store, tmux, plans, sessions, ingest, transfer and updates.
-    Every launch uses the Claude Code Relay pinned from here on, a command's as much as the daemon's."""
+    Every launch uses the Claude Code Relay pinned from here on, a command's as much as the daemon's. A `command`, run
+    from a terminal that may be an SSH session, records no plan's sign-in (Plans.refresh)."""
 
-    def __init__(self, cfg: HostConfig):
+    def __init__(self, cfg: HostConfig, command: bool = False):
         self.cfg = cfg.ensure()
         self.db = HostDB(cfg.db_path)
         self.tmux = HostTmux(cfg)
-        self.plans = Plans(self.db, cfg, self.tmux)
+        self.plans = Plans(self.db, cfg, self.tmux, records_auth=not command)
         self.ingest = Ingest(self.db, cfg)
         self.sessions = Sessions(self.db, cfg, self.tmux, self.plans, sync=self.ingest.poll)
         self.folders = Folders(self.db, cfg)
@@ -332,16 +336,25 @@ def doctor(app: HostApp) -> list:
             "" if found >= TMUX_FLOOR else f": too old, Relay needs {TMUX_FLOOR[0]}.{TMUX_FLOOR[1]} or newer"))
     except Exception:
         check("tmux", False, "Install tmux 3.3 or newer: brew install tmux")
-    rows = app.plans.list(refresh=True)
+    rows = app.plans.list(refresh=True)  # Relay Host reads each sign-in afresh: a command records nothing
     if not rows:
         check("Plans", False, "Add a plan: python3 -m Host plans add <id> <label>")
     for listed in rows:
         plan_id = listed["id"]
         row = app.plans.get(plan_id)
-        auth = row.get("auth") or {}
-        if signed_in(auth):
+        auth, read = row.get("auth") or {}, ""
+        if not app.plans.records_auth:  # a command goes by Relay Host's record, else by what it can read itself
+            if row.get("auth"):
+                read = " · " + checked_by_host(row["auth"])
+            elif over_ssh():
+                auth = None
+            else:
+                auth, read = app.plans.read_signin(row), " · " + checked_by_host(None)
+        if auth is None:
+            check(f"Plan {plan_id} signed in", False, CANT_CONFIRM)
+        elif signed_in(auth):
             who = ", ".join(x for x in (mask_email(auth.get("email")), auth.get("subscriptionType")) if x)
-            check(f"Plan {plan_id} signed in", True, who or "signed in")
+            check(f"Plan {plan_id} signed in", True, (who or "signed in") + read)
             expires = expires_at(auth.get("loginExpiresAt"))
             if expires is not None:
                 days = (expires - time.time()) / 86400
@@ -349,7 +362,7 @@ def doctor(app: HostApp) -> list:
                       f"in {days:.0f} days" if days > EXPIRY_WARNING_DAYS
                       else f"expires in {max(days, 0):.1f} days: run Add plan again to renew it")
         else:
-            check(f"Plan {plan_id} signed in", False, "Run Add plan again")
+            check(f"Plan {plan_id} signed in", False, "Run Add plan again" + read)
         conflicts = app.plans.store.portable_conflicts(Path(row["config"]))
         check(f"Plan {plan_id} shared-home links", not conflicts,
               "all linked" if not conflicts else "not linked: " + ", ".join(conflicts))

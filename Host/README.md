@@ -69,7 +69,7 @@ tailscale serve --bg --https=443 http://127.0.0.1:7788
 
 Screens then reach it at `https://<mini>.<tailnet>.ts.net`.
 
-Run commands in the GUI session until the host is running: a command that has to start the tmux server itself would otherwise start it in an SSH login, where Claude Code can't reliably reach the Keychain. Once the LaunchAgent is up, `ls`, `attach` and `doctor` are fine over SSH.
+Run commands in the GUI session until the host is running: a command that has to start the tmux server itself would otherwise start it in an SSH login, where Claude Code can't reliably reach the Keychain. Once the LaunchAgent is up, every command is fine over SSH. An SSH session can't read a plan's sign-in, as macOS keeps the login keychain from it, so only the host itself records sign-ins: `plans` and `doctor` show each one as the host last checked it.
 
 ## Pair a device
 
@@ -87,7 +87,7 @@ It prints a token once. In Relay for Mac, enter the host's address and the token
 /usr/bin/python3 -m Host plans                  # each plan: current (*), status, who, 5h and 7d usage
 ```
 
-`plans login` runs `claude auth login --claudeai` in tmux window `login-<plan>` and reads its link from the screen. Relay for Mac does the same through `POST /v1/plans` and `POST /v1/plans/{id}/code`. A plan's status is `ok`, `limited` (a window at 100% that hasn't reset), `signed_out`, or `cooling` for two minutes after a transfer to it failed. `doctor` warns three days before a sign-in expires; run `plans login` again to renew it.
+`plans login` runs `claude auth login --claudeai` in tmux window `login-<plan>` and reads its link from the screen. Relay for Mac does the same through `POST /v1/plans` and `POST /v1/plans/{id}/code`, and the host records the sign-in at once. After `plans login`, the host records it at its next check, within 10 minutes, and over SSH `plans login` can't confirm it itself and says so. A plan's status is `ok`, `limited` (a window at 100% that hasn't reset), `signed_out`, or `cooling` for two minutes after a transfer to it failed. `doctor` warns three days before a sign-in expires; run `plans login` again to renew it.
 
 ## Start sessions
 

@@ -3,7 +3,8 @@
 Commands work on the host's store and tmux server directly, so they work with the daemon up or down. Run them in
 the mini's GUI session (Terminal, or Screen Sharing): a command that has to start the tmux server would otherwise
 start it in an SSH login, where Claude Code can't reliably reach the Keychain. Once the LaunchAgent runs, tmux is
-already up and `attach`, `ls` and `doctor` are fine over SSH.
+already up, and every command is fine over SSH: none records a plan's sign-in, which an SSH session reads as signed
+out. They show Relay Host's record, with when it last checked (Plans.refresh, Ruling 30).
 """
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ import uuid
 from Host import HostError, launchagent
 from Host.config import HostConfig, load
 from Host.db import session_object
+from Host.plans import checked_by_host
 
 USAGE = """usage: python3 -m Host <command>
 
@@ -43,7 +45,14 @@ USAGE = """usage: python3 -m Host <command>
 
 def _app(cfg: HostConfig):
     from Host.daemon import HostApp
-    return HostApp(cfg)
+    return HostApp(cfg, command=True)
+
+
+def _last_said(screen: Optional[str]) -> str:
+    """The last line a login window's program wrote, not tmux's note that it ended: never the pasted code above it."""
+    from Host.servers import DEAD
+    lines = [line.strip() for line in (screen or "").splitlines() if line.strip() and not DEAD.match(line.strip())]
+    return lines[-1] if lines else ""
 
 
 def _usage(limits) -> str:
@@ -73,15 +82,16 @@ def serve(cfg, args, out, stdin) -> int:
 def plans(cfg, args, out, stdin) -> int:
     app = _app(cfg)
     if not args:
-        rows = app.plans.list(refresh=True)
+        rows = app.plans.list(refresh=False)  # as Relay Host recorded them
         if not rows:
             out.write("No plans yet. Add one with: python3 -m Host plans add <id> <label>\n")
             return 0
         for row in rows:
-            plan = app.plans.plan_object(app.plans.get(row["id"]))
+            recorded = app.plans.get(row["id"])
+            plan = app.plans.plan_object(recorded)
             who = plan["emailMasked"] or "-"
             out.write(f"{'*' if row['current'] else ' '} {row['id']:<10} {row['label'] or '':<20} "
-                      f"{plan['status']:<11} {who:<24} {_usage(row['usage'])}\n")
+                      f"{plan['status']:<11} {who:<24} {_usage(row['usage'])} · {checked_by_host(recorded['auth'])}\n")
         return 0
     if args[0] == "add" and len(args) >= 2:
         path = app.plans.add(args[1], " ".join(args[2:]) or args[1])
@@ -97,9 +107,15 @@ def plans(cfg, args, out, stdin) -> int:
         out.flush()
         code = stdin.readline().strip()
         status = app.plans.signin_code(plan_id, code) if code else app.plans.signin_status(plan_id)
+        later = "Relay Host checks it within 10 minutes, and the panel and python3 -m Host plans show it then.\n"
+        if not status["confirmed"]:
+            said = _last_said(status["screen"])
+            out.write("Relay can't confirm the sign-in from an SSH session, as macOS keeps the login keychain from it "
+                      "there." + (f" Claude Code said: {said}" if said else "") + "\n" + later)
+            return 1
         if status["signedIn"]:
             plan = status["plan"]
-            out.write(f"Plan {plan_id} is signed in as {plan['emailMasked']} ({plan['subscription']}).\n")
+            out.write(f"Plan {plan_id} is signed in as {plan['emailMasked']} ({plan['subscription']}). " + later)
             return 0
         out.write(f"Plan {plan_id} isn't signed in yet.\n" + (f"{status['screen']}\n" if status["screen"] else ""))
         return 1

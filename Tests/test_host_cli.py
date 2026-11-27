@@ -18,10 +18,21 @@ from Host import HostError, cli, launchagent  # noqa: E402
 from Host.db import HostDB  # noqa: E402
 
 
+def session(over_ssh: bool):
+    """The terminal a command runs in: a plain SSH session, or Terminal on the mini, as its environment says."""
+    environ = {key: value for key, value in os.environ.items() if key not in ("SSH_CONNECTION", "SSH_TTY")}
+    if over_ssh:
+        environ.update(SSH_CONNECTION="100.101.102.103 52344 100.64.0.7 22", SSH_TTY="/dev/ttys004")
+    return mock.patch.dict(os.environ, environ, clear=True)
+
+
 class CLITests(unittest.TestCase):
     def setUp(self):
         self.cfg = host_fakes.make_host(self)
         self.db = HostDB(self.cfg.db_path)
+        terminal = session(over_ssh=False)
+        terminal.start()
+        self.addCleanup(terminal.stop)
 
     def run_cli(self, *argv, stdin=""):
         out = io.StringIO()
@@ -94,8 +105,10 @@ class CLITests(unittest.TestCase):
         code, out = self.run_cli("doctor")
         self.assertEqual(code, 1)
         checks = {name: status for status, name in re.findall(r"^(ok|FAIL)\s+(.+)$", out, re.M)}
-        self.assertEqual(checks["Plan a signed in · ch•••@example.com, max"], "ok")
-        self.assertEqual(checks["Plan b signed in · Run Add plan again"], "FAIL")
+        # Relay Host hasn't checked them yet, so doctor reads them itself, in Terminal on the mini.
+        signed_in = "Plan a signed in · ch•••@example.com, max · not checked by Relay Host yet"
+        self.assertEqual(checks[signed_in], "ok")
+        self.assertEqual(checks["Plan b signed in · Run Add plan again · not checked by Relay Host yet"], "FAIL")
         self.assertIn("Plan a shared-home links · all linked", out)
         self.assertRegex(out, r"(?m)^ok\s+Claude Code · 2\.1\.330")
 
@@ -108,6 +121,8 @@ class CLITests(unittest.TestCase):
         self.assertIn("https://claude.ai/oauth/authorize?code=true&client_id=fake&state=a", out)
         self.assertIn("Plan a is signed in", out)
         host_fakes.sign_in(self.cfg, "b")
+        from Host import daemon
+        daemon.HostApp(self.cfg).plans.refresh()  # Relay Host checks them: a command records no sign-in
         code, out = self.run_cli("plans")
         self.assertRegex(out, r"(?m)^\* a\s+Plan A\s+ok\b")
         self.assertRegex(out, r"(?m)^  b\s+Plan B\s+ok\b")
@@ -231,6 +246,102 @@ class CLITests(unittest.TestCase):
                 daemon._single(self.cfg)
         finally:
             os.close(lock)
+
+
+@unittest.skipIf(shutil.which("tmux") is None, "tmux not installed")
+class OverSSHTests(unittest.TestCase):
+    """Commands over plain SSH, where macOS keeps the login keychain from Claude Code, so it says every plan is
+    signed out (the fake's over_ssh mode). Only Relay Host's own process, in Charles's login session, records a
+    sign-in (Ruling 30): a command shows Relay Host's record, and never reads one over SSH."""
+
+    def setUp(self):
+        self.cfg = host_fakes.make_host(self)
+        self.db = HostDB(self.cfg.db_path)
+        from Host import daemon
+        host = daemon.HostApp(self.cfg)  # Relay Host, which records each plan's sign-in
+        for plan_id in ("a", "b"):
+            host.plans.add(plan_id, f"Plan {plan_id.upper()}")
+            host_fakes.sign_in(self.cfg, plan_id, email=f"{plan_id}{plan_id}@example.com")
+        host.plans.refresh()
+        self.recorded = self.record()
+        host_fakes.set_mode(self.cfg, over_ssh=True)
+        ssh = session(over_ssh=True)
+        ssh.start()
+        self.addCleanup(ssh.stop)
+        self.read = len(host_fakes.calls(self.cfg, "auth-status"))
+
+    def record(self):
+        return {row["id"]: row["auth"] for row in self.db.rows("plans")}
+
+    def run_cli(self, *argv, stdin=""):
+        out = io.StringIO()
+        code = cli.main(list(argv), cfg=self.cfg, out=out, stdin=io.StringIO(stdin))
+        return code, out.getvalue()
+
+    def assertNothingRead(self):
+        """No sign-in was read over SSH, Relay Host's record stands, and a plan it hasn't checked has none."""
+        self.assertEqual(len(host_fakes.calls(self.cfg, "auth-status")), self.read)
+        self.assertEqual(self.record(), dict(dict.fromkeys(self.record()), **self.recorded))
+
+    def test_plans_over_ssh_shows_relay_hosts_record_and_records_nothing(self):
+        code, out = self.run_cli("plans")
+        self.assertEqual(code, 0)
+        for line in (r"\* a\s+Plan A\s+ok\s+aa•••@example\.com", r"  b\s+Plan B\s+ok\s+bb•••@example\.com"):
+            self.assertRegex(out, rf"(?m)^{line}\s.*· checked by Relay Host just now$")
+        self.assertNothingRead()
+
+    def test_doctor_over_ssh_shows_relay_hosts_record_and_records_nothing(self):
+        code, out = self.run_cli("doctor")
+        self.assertIn("ok   Plan a signed in · aa•••@example.com, max · checked by Relay Host just now", out)
+        self.assertIn("ok   Plan b signed in · bb•••@example.com, max · checked by Relay Host just now", out)
+        self.assertNotIn("Run Add plan again", out)
+        self.assertNothingRead()
+
+    def test_doctor_over_ssh_says_it_cant_confirm_a_plan_relay_host_hasnt_checked(self):
+        self.run_cli("plans", "add", "c", "Plan C")  # added from the terminal: Relay Host hasn't checked it yet
+        host_fakes.sign_in(self.cfg, "c")
+        code, out = self.run_cli("doctor")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL Plan c signed in · Relay can't confirm it from an SSH session, as macOS keeps the login "
+                      "keychain from it there, and Relay Host hasn't checked it yet. Run doctor in Terminal on the "
+                      "mini, or look at the panel once Relay Host runs.", out)
+        self.assertNotIn("Run Add plan again", out)
+        self.assertNothingRead()
+
+    def test_signing_in_over_ssh_says_it_cant_confirm_and_records_nothing(self):
+        # Claude Code's sign-in runs in Relay's tmux, in the login session, so it works over SSH. Only the answer
+        # can't be read back from here.
+        self.run_cli("plans", "add", "c", "Plan C")
+        code, out = self.run_cli("plans", "login", "c", stdin="good-code\n")
+        self.assertEqual(code, 1)
+        self.assertTrue(out.endswith(
+            "Relay can't confirm the sign-in from an SSH session, as macOS keeps the login keychain from it there. "
+            "Claude Code said: Login successful.\n"
+            "Relay Host checks it within 10 minutes, and the panel and python3 -m Host plans show it then.\n"), out)
+        self.assertNotIn("good-code", out)  # the code pasted into Claude Code's window stays there
+        self.assertNothingRead()
+
+    def test_a_move_over_ssh_goes_by_relay_hosts_record(self):
+        code, out = self.run_cli("transfer", "b")
+        self.assertEqual(code, 0)
+        self.assertIn("Moved to Plan B", out)
+        self.assertNothingRead()
+
+    def test_resume_and_claude_over_ssh_never_read_a_sign_in(self):
+        self.db.upsert("sessions", {"id": "7f3c9a1e-resumed", "plan": "a", "state": "parked",
+                                    "cwd": str(self.cfg.test_tmp), "created": 1.0, "updated": 1.0})
+        self.assertEqual(self.run_cli("resume", "7f3c9a1e")[0], 0)
+        host_fakes.wait_until(lambda: host_fakes.calls(self.cfg, "session"), message="the session never started")
+        from Host import daemon
+        app = daemon.HostApp(self.cfg, command=True)
+        app.updater.fetch = host_fakes.ReleaseServer(self.cfg, "2.1.340")
+        app.updater.check = host_fakes.FakeCheck()
+        self.cfg.claude_bin = str(host_fakes.install_claude(self.cfg, "2.1.332"))
+        app.updater.adopt()
+        with mock.patch.object(cli, "_app", return_value=app):
+            self.assertEqual(self.run_cli("claude", "check")[0], 0)
+            self.assertEqual(self.run_cli("claude", "use", "2.1.332")[0], 0)
+        self.assertNothingRead()
 
 
 if __name__ == "__main__":
