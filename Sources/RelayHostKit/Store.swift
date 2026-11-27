@@ -407,7 +407,7 @@ public final class HostStore {
         let removed = folders.remove(at: index)
         do {
             try await client.removeFolder(name: name)
-            // The host reports the server stopping while it answers, and that event brings the folder back.
+            // Anything the stream brought for it while the host answered goes with it.
             folders.removeAll { $0.name == name }
         } catch {
             if case APIError.unauthorized = error { connection = .unauthorized }
@@ -580,7 +580,9 @@ public final class HostStore {
     private func upsert(_ folder: ServedFolder) {
         if let index = folders.firstIndex(where: { $0.name == folder.name }) {
             folders[index] = folder
-        } else {
+        } else if folder.state != "stopped" {
+            // A new folder arrives starting. A "stopped" for one this store doesn't list is a removal's server
+            // stopping, which the stream can bring after the host has answered the removal: it doesn't come back.
             folders.append(folder)
         }
     }

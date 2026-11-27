@@ -693,10 +693,31 @@ private func folderJSON(_ name: String, state: String = "serving", url: String? 
         await removal.value
 
         if refused {
+            // Refused, as when the server won't stop: the folder comes back as it was. A "stopped" for a folder the
+            // panel doesn't list isn't taken up, as only a removal makes one.
             #expect(store.folders.map(\.name) == ["relay"])
-            #expect(store.folders.first?.state == "stopped")
+            #expect(store.folders.first?.state == "serving")
         } else {
             #expect(store.folders.isEmpty)
         }
     }
+}
+
+@Test @MainActor func aRemovedFolderStaysGoneWhenItsServerSaysItStoppedAfterTheHostAnswered() async {
+    let (store, transport) = offlineStore()
+    var loaded = state(lastSeq: 10)
+    loaded.folders = [ServedFolder(name: "relay", path: "/Users/charles/Developer/relay", spawn: "same-dir", state: "serving",
+                                   url: nil, detail: nil)]
+    store.load(loaded)
+    await transport.on("DELETE /v1/folders/relay") { _, _ in (200, "{}") }
+
+    await store.removeFolder(name: "relay")
+    // The stream brings the server's stopping a moment after the host's answer, as the mini's quarter-second poll
+    // does every time.
+    store.apply(event(11, "folder.state", "{\"folder\": \(folderJSON("relay", state: "stopped", url: nil))}", session: nil))
+    #expect(store.folders.isEmpty)
+    #expect(store.problem == nil)
+    // A folder added on another screen arrives starting, and shows.
+    store.apply(event(12, "folder.state", "{\"folder\": \(folderJSON("site", state: "starting", url: nil))}", session: nil))
+    #expect(store.folders.map(\.name) == ["site"])
 }
