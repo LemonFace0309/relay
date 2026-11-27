@@ -306,7 +306,9 @@ class Ingest:
         2.1.330 says "other" when its program was told to end, by SIGTERM or SIGHUP, as a restart of the mini or tmux
         going does: then a Remote Control chat is left as it was, and Sessions.reap and revive find its program gone
         and bring it back, as after a crash. Relay's own stops set the state themselves. A server's chat its server
-        ends while it serves on, as one archived in Claude's apps, rests too: that server was its program's."""
+        ends while it serves on, as one archived in Claude's apps, rests too: that server was its program's. Not one
+        an earlier server left running, which Relay ends once the folder's next server serves (Servers.left_over):
+        its own server has gone (_server_runs)."""
         if self._stale(s, t):
             return
         if data.get("reason") == "other":
@@ -316,10 +318,16 @@ class Ingest:
         set_state(self.db, s["id"], rest_state(s.get("state")))
 
     def _server_runs(self, s: dict) -> bool:
-        """Whether the server of the folder a server's chat ran in still runs."""
-        served = {Path(row["path"]).resolve(): row for row in Folders(self.db, self.cfg).rows()}
+        """Whether the server that ran a server's chat still runs: the server of the folder it ran in, unless that
+        server started after the chat last did, as Sessions.revive tells them apart. A chat that started first was an
+        earlier server's. When Relay can't tell when the server started, the folder's server running counts."""
+        folders = Folders(self.db, self.cfg)
+        served = {Path(row["path"]).resolve(): row for row in folders.rows()}
         folder = folder_of(s.get("cwd"), list(served))
-        return folder is not None and HostTmux(self.cfg).alive(server_window(served[folder]))
+        if folder is None or not HostTmux(self.cfg).alive(server_window(served[folder])):
+            return False
+        started = folders.server_started(served[folder]["name"])
+        return started is None or (s.get("last_start") or 0) >= started
 
     # Status line
 

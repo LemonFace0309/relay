@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
 from Contracts.tmux_session import Tmux  # noqa: E402
 from Host import HostError, daemon, hook, overlay, processes, servers  # noqa: E402
-from Host.db import HostDB, set_state  # noqa: E402
+from Host.db import HostDB, LIVE_STATES, set_state  # noqa: E402
 from Host.folders import Folders  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
 from Host.plans import Plans, claude_command  # noqa: E402
@@ -1679,6 +1679,56 @@ class DaemonMoveTests(unittest.TestCase):
                            if c["env"]["RELAY_SESSION"] == "busy"]
         host_fakes.wait_until(lambda: (self.check(), prompts() == [CONTINUE])[1], timeout=20,
                               message="the cut-off turn never carried on")
+
+    def test_what_a_server_that_died_left_running_comes_back_though_it_says_it_was_told_to_end(self):   # review I1
+        # A real chat runs its hooks: SessionStart as its server starts it, and SessionEnd "other" when Relay ends what
+        # a crashed server left running (SIGTERM), as 2.1.330 does, while the folder's next server serves. That server
+        # never ran them, so each comes back as its turn has it: one Claude had begun to answer carries on, one Claude
+        # hadn't begun to answer comes back without it and Charles is told, and one at rest comes back as it was.
+        sessions = ("busy", "asked", "calm")
+        timeline = host_fakes.serve_with_chats(self.cfg, linger=None, sessions=sessions)
+        self.addCleanup(host_fakes.end_chats, timeline)
+        self.daemon.revive_grace = 1.0
+        (first,) = host_fakes.calls(self.cfg, "rc-server")
+        os.kill(first["pid"], signal.SIGKILL)  # the next server Relay starts runs the three
+        host_fakes.wait_until(lambda: (self.check(), all(self.daemon.db.get("sessions", sid) for sid in sessions))[1],
+                              timeout=20, message="the server's chats never started")
+        for sid, prompt in (("busy", "Ship it"), ("asked", "Fix the login screen"), ("calm", "Check the build")):
+            transcript = self.cfg.plan_dir("a") / "projects" / "fake-project" / f"{sid}.jsonl"
+            spool_chat_hook(self.cfg, sid, "UserPromptSubmit", prompt=prompt)
+            host_fakes.begin_turn(transcript, prompt, replied=sid != "asked")
+            if sid == "calm":
+                host_fakes.finish_turn(transcript, "The build is green")
+                spool_chat_hook(self.cfg, sid, "Stop", last_assistant_message="The build is green")
+        for _ in range(3):
+            self.check()  # each look notes what the server runs
+        self.assertEqual([self.state(sid) for sid in sessions], ["running", "running", "idle"])
+        noted = lambda kind: [row for row in map(json.loads, timeline.read_text().splitlines()) if row["kind"] == kind]
+        orphans = [row["pid"] for row in noted("chat") if row.get("session")]
+        (_, second) = host_fakes.calls(self.cfg, "rc-server")
+        resume, seen = self.daemon.sessions.resume_remote, []
+
+        def watched(sid, plan_id):
+            seen.append((sid, any(map(alive, orphans))))
+            return resume(sid, plan_id)
+        with mock.patch.object(self.daemon.sessions, "resume_remote", side_effect=watched), \
+                self.assertLogs("relay.host", "INFO") as logged:
+            os.kill(second["pid"], signal.SIGKILL)  # it crashes too, and its chats run on without it
+            host_fakes.wait_until(lambda: (self.check(), len(seen) == len(sessions) or
+                                           not any(self.state(sid) in LIVE_STATES for sid in sessions))[1],
+                                  timeout=30, message="the chats neither came back nor rested")
+        self.assertEqual(sorted(seen), [("asked", False), ("busy", False), ("calm", False)],
+                         {sid: self.state(sid) for sid in sessions})
+        self.assertTrue(any("left 3 programs running, so Relay ends them" in line for line in logged.output),
+                        logged.output)
+        self.assertEqual(sorted(row["session"] for row in noted("chat-ended")), sorted(sessions))  # each said "other"
+        prompts = lambda sid: [c["text"] for c in host_fakes.calls(self.cfg, "prompt")
+                               if c["env"]["RELAY_SESSION"] == sid]
+        host_fakes.wait_until(lambda: (self.check(), prompts("busy") == [CONTINUE])[1], timeout=20,
+                              message="the cut-off turn never carried on")
+        self.assertEqual((prompts("asked"), prompts("calm")), ([], []))
+        (told,) = self.host_notices()
+        self.assertIn("ended before Claude answered its last prompt, so Relay didn't send it on", told)
 
     def test_a_host_started_twice_after_a_reboot_still_brings_back_a_cut_off_chat(self):
         spool_chat(self.cfg, "cut-off", self.folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Ship it"}))

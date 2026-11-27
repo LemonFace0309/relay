@@ -483,25 +483,33 @@ class Servers:
             self._down(name, record, now)
             self._set(folder, record, "error", "", f"Folder not found: {folder['path']}", now, changed)
         elif self.tmux.alive(window):
-            record.update(started=_started(self.tmux.pane_pid(window)), taken_over=True, pane=None)
+            self._note_start(name, record, _started(self.tmux.pane_pid(window)))
+            record.update(taken_over=True, pane=None)
             self._set(folder, record, "starting", "", "", now, changed)
         else:
             self._lost(name, record)  # its window has gone, and its server with it
             self._down(name, record, now)
             try:
                 self.plans.trust(Path(self.plans.require(self.plan_id)["config"]), folder["path"])
-                record["started"] = time.time()  # the server's chats can only start after this
+                self._note_start(name, record, time.time())  # the server's chats can only start after this
                 # What its chats are held to: Relay's own bytes, or a file someone changed (HostApp.settle_restarts).
                 # Unknown for one taken over.
                 record["relays_bytes"] = rc_settings_current(self.cfg)
                 self.tmux.open(window, self.argv(folder, self.plan_id), Path(folder["path"]))
             except (TmuxError, OSError, HostError) as error:
-                record["started"] = None
+                self._note_start(name, record, None)
                 self._set(folder, record, "error", "", f"Couldn't start Remote Control: {error}", now, changed)
                 self._later(record, now)
                 return
             record.update(answered=False, next=None, taken_over=False, refusals=0, refusing=None, pane=None)
             self._set(folder, record, "starting", "", "", now, changed)
+
+    def _note_start(self, name: str, record: dict, started: Optional[float]) -> None:
+        """When the folder's server now running started, or None when Relay can't tell: its chats start after this.
+        The store keeps it too (Folders.server_started), for ingest to tell this server's chats from those an earlier
+        server left running."""
+        record["started"] = started
+        self.folders.set_server_started(name, started)
 
     def _look(self, folder: dict, record: dict, now: float, changed: list) -> None:
         window = self.window(folder)

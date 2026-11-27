@@ -18,6 +18,7 @@ from Host import overlay, processes, servers  # noqa: E402
 from Host.db import HostDB  # noqa: E402
 from Contracts.tmux_session import Tmux, TmuxError  # noqa: E402
 from Host.folders import Folders, window_name  # noqa: E402
+from Host.ingest import Ingest  # noqa: E402
 from Host.plans import Plans  # noqa: E402
 from Host.servers import BLOCKED_RETRY, RESTART_BACKOFF, STOP_GRACE, Servers  # noqa: E402
 from Host.tmux import HostTmux  # noqa: E402
@@ -558,6 +559,30 @@ class ServersTests(unittest.TestCase):
             self.assertEqual(again.stop_all(), [])
         self.assertTrue(any("ended unseen and left" in line for line in logged.output), logged.output)
         self.assertEqual([pid for pid in chats() if process_exists(pid)], [])
+
+    def test_a_chat_an_earlier_server_left_running_is_left_to_come_back_once_its_told_to_end(self):   # review I1
+        # Told to end, Claude Code says "other" (E1). While the folder's server serves on, a chat of its own that says
+        # so was ended by it, as one archived in Claude's apps is, and rests. A chat that started before that server
+        # did was an earlier server's, which a crash left running and Relay ends (left_over): it stays as it was, for
+        # its folder's chats to come back (Sessions.revive).
+        ingest, config = Ingest(self.db, self.cfg), str(self.cfg.plan_dir("a"))
+
+        def hook(sid, event, t, **data):
+            record = {"t": t, "event": event, "relay": None, "config": config,
+                      "data": dict(session_id=sid, hook_event_name=event, **data)}
+            with open(self.cfg.spool / f"{sid}.jsonl", "a") as stream:
+                stream.write(json.dumps(record) + "\n")
+        hook("left-behind", "SessionStart", time.time() - 60, cwd=str(self.path), source="startup")
+        hook("left-behind", "UserPromptSubmit", time.time() - 50, prompt="Ship it")
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        hook("archived", "SessionStart", time.time(), cwd=str(self.path), source="startup")
+        ingest.poll()
+        for sid in ("left-behind", "archived"):
+            hook(sid, "SessionEnd", time.time(), reason="other")
+        ingest.poll()
+        self.assertEqual([self.db.get("sessions", sid)["state"] for sid in ("left-behind", "archived")],
+                         ["running", "parked"])
 
     def served_by_another_terminal(self, tool, script):
         """The folder's server exits as already served by a terminal, while `tool` runs the script: Relay can't tell

@@ -758,23 +758,75 @@ SDK_CHAT = "claude --print --sdk-url wss://bridge.claude.ai/v1/sessions/cse_fake
 
 
 def serve_with_chats(cfg: HostConfig, linger: Optional[float], folder: Optional[Path] = None,
-                     name: Optional[str] = None) -> Path:
+                     name: Optional[str] = None, sessions: tuple = ()) -> Path:
     """Put a claude in front of the fake whose Remote Control server starts a chat, as a real server does: a process
     of its own under the server, which takes `linger` seconds to end once it's told to stop. With None it ignores
     being told and runs on, as a native claude would: its arguments are the claude binary's path, or `name`
     (SDK_CHAT, say). The claude goes in `folder`, or beside the fake. The file returned notes the chat's pid, each
     write it makes, and each claude started. A chat that ignores being told outlives its server: end_chats ends
-    it."""
+    it.
+
+    With `sessions`, the next server started has a chat for each of those conversations instead, which runs the
+    server's hooks for it as a real chat runs its own: SessionStart as it starts, with its transcript where the fake
+    keeps a session's, and SessionEnd with reason "other" once it's told to end (SIGTERM), as 2.1.330 does, before it
+    exits. Through SIGINT and SIGHUP it runs on, so it outlives its server until it's told. Later servers' chats are
+    as above."""
     timeline = cfg.fake_dir / "timeline.jsonl"
+    claim = cfg.fake_dir / "chat-sessions.json"  # the conversations named, until a server's chat takes them
+    if sessions:
+        claim.write_text(json.dumps(list(sessions)))
     wrapper = Path(folder or cfg.fake_dir) / "claude-with-chats"
     wrapper.parent.mkdir(parents=True, exist_ok=True)
     wrapper.write_text(f'''#!/usr/bin/python3
-import json, os, signal, sys, time
+import json, os, signal, subprocess, sys, time
 def note(**fields):
     with open({str(timeline)!r}, "a") as f:
         f.write(json.dumps(dict(t=time.time(), pid=os.getpid(), **fields)) + "\\n")
 args = sys.argv[1:]
+
+
+def session_chat(session):
+    """The conversation's chat, running the server's hooks for it until it's told to end."""
+    settings = json.load(open(args[args.index("--settings") + 1]))
+    transcript = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR", ""), "projects", "fake-project", session + ".jsonl")
+    os.makedirs(os.path.dirname(transcript), exist_ok=True)
+    open(transcript, "a").close()
+
+    def hook(name, **extra):
+        payload = dict(session_id=session, transcript_path=transcript, cwd=os.getcwd(), hook_event_name=name, **extra)
+        for group in settings.get("hooks", {{}}).get(name, []):
+            for each in group["hooks"]:
+                subprocess.run(each["command"], shell=True, input=json.dumps(payload), text=True,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def told_to_end(*_):
+        hook("SessionEnd", reason="other")
+        note(kind="chat-ended", session=session)
+        os._exit(0)
+
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    signal.signal(signal.SIGTERM, told_to_end)
+    hook("SessionStart", source="startup")
+    note(kind="chat", session=session)
+    born = time.time()
+    while time.time() - born < 120:
+        time.sleep(0.2)
+    os._exit(0)
+
+
 if args[:1] == ["remote-control"] and os.fork() == 0:
+    try:  # the conversations named are this server's chats, and no later server's
+        os.rename({str(claim)!r}, {str(claim) + ".taken"!r})
+        with open({str(claim) + ".taken"!r}) as f:
+            sessions = json.load(f)
+    except OSError:
+        sessions = []
+    for session in sessions[1:]:
+        if os.fork() == 0:
+            session_chat(session)
+    if sessions:
+        session_chat(sessions[0])
     linger, stopping, born = {linger!r}, [], time.time()
     note(kind="chat")
     if linger is None:
@@ -795,14 +847,20 @@ os.execv({str(cfg.claude_bin)!r}, [{str(cfg.claude_bin)!r}] + args)
 
 
 def end_chats(timeline: Path) -> None:
-    """End each chat serve_with_chats started that ignores being told to stop and still runs, as a test's cleanup: it
-    outlives its server. Only a process that still runs as such a chat, its sleep, is ended."""
+    """End each chat serve_with_chats started that still runs, as a test's cleanup: one that ignores being told to
+    stop, or a conversation's that hasn't been told yet, outlives its server. Only a process that still runs as such a
+    chat, its sleep or the conversation's chat, is ended, with no hook run."""
     if not timeline.exists():
         return
     for row in map(json.loads, timeline.read_text().splitlines()):
+        if row["kind"] != "chat":
+            continue
         args = subprocess.run(["ps", "-o", "args=", "-p", str(row["pid"])], capture_output=True, text=True).stdout
-        if row["kind"] == "chat" and args.rstrip().endswith(" 120"):
-            os.kill(row["pid"], signal.SIGKILL)
+        if args.rstrip().endswith(" 120") or (row.get("session") and "claude-with-chats" in args):
+            try:
+                os.kill(row["pid"], signal.SIGKILL)
+            except ProcessLookupError:
+                pass  # it ended meanwhile
 
 
 def ask_for_chat(cfg: HostConfig, folder: str) -> None:

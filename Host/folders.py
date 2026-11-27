@@ -16,6 +16,7 @@ from Host.db import HostDB
 SPAWN_MODES = ("same-dir", "worktree")
 DEFAULT_FOLDERS = ("pathlete", "humanpost", "gleam", "claude-editing", "relay")
 PREFIX = "rc-"  # every window named so is a server
+STARTED = "server_started:"  # the setting, per folder, for when its server now running started (Folders.server_started)
 
 
 def window_name(name: str, path: str) -> str:
@@ -73,6 +74,15 @@ class Folders:
     def remove(self, name: str) -> None:
         with self.db.transaction() as conn:
             conn.execute("DELETE FROM folders WHERE name = ?", (name,))
+
+    def server_started(self, name: str) -> Optional[float]:
+        """When the folder's server now running started, as Relay started it or took it over (Servers._begin): its
+        chats start after this, so one that started before was an earlier server's. None when Relay can't tell."""
+        started = self.db.setting(STARTED + name)
+        return float(started) if isinstance(started, (int, float)) else None
+
+    def set_server_started(self, name: str, started: Optional[float]) -> None:
+        self.db.set_setting(STARTED + name, started)
 
     def seed(self) -> list:
         """On the first run, serve the default folders that exist. Later runs add nothing, so a removed folder stays gone."""
