@@ -15,7 +15,8 @@ on only to a release that passed the release test (Host.release_check).
   a row at most, then with the next look. `python3 -m Host claude check` tries the latest release at once,
   whatever the last look found (check_now).
 - Rolling out: a pin is what every launch uses from then on. What already runs starts again on it once no turn is
-  under way, in the daemon's restart that a changed rc-settings.json shares (HostApp.settle_restarts, roll_out). Only
+  under way, in the daemon's restart that a changed rc-settings.json shares (HostApp.settle_restarts, roll_out), unless
+  a move since started everything on it and left nothing as it was (moved_out). Only
   the version in use and the one before it stay on disk, with any version a program still runs.
 - Reporting: status() is GET /v1/state's `claude`, and a claude.status event says when it changes.
 
@@ -360,18 +361,28 @@ class Updater:
     # Rolling a pin out
 
     def rollout_pending(self) -> bool:
-        """Whether a pin still has to reach the servers and chat windows that run (roll_out). A move or relaunch that
-        began after it, and started everything on it, has done that already: each journal names the binary it started
-        them on. One a command pinned, in a process of its own, is taken up here for every launch from now on."""
+        """Whether a pin still has to reach the servers and chat windows that run (roll_out). One a command pinned, in
+        a process of its own, is taken up here for every launch from now on."""
+        if not self.db.setting(ROLLOUT):
+            return False
+        self.apply()
+        return True
+
+    def moved_out(self) -> bool:
+        """Whether a move or relaunch that began after the pin waiting to go out has rolled it out: it started
+        everything on it, as its journal names the binary, and left no session as it was, on the one before. Nothing
+        waits to go out then, and the pin is taken up here for every launch. The usage windows, which a move doesn't
+        start again, are the caller's."""
         pending = self.db.setting(ROLLOUT)
         if not pending:
             return False
-        self.apply()  # whoever pinned it, and whatever has rolled it out since
-        if any((journal.get("data") or {}).get("binary") == pending["binary"]
-               for journal in self.db.rows("transfers", "finished IS NOT NULL AND started >= ?", (pending["since"],))):
-            self._rolled_out(pending["binary"])
-            return False
-        return True
+        for journal in self.db.rows("transfers", "finished IS NOT NULL AND started >= ?", (pending["since"],)):
+            data = journal.get("data") or {}
+            if data.get("binary") == pending["binary"] and not any(entry.get("stay") for entry in data["sessions"]):
+                self.apply()
+                self._rolled_out(pending["binary"])
+                return True
+        return False
 
     def roll_out(self) -> Optional[dict]:
         """Start every server and chat window again on the pinned Claude Code: a relaunch, the journal of a move with

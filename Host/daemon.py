@@ -161,6 +161,8 @@ class HostApp:
                         ", ".join(refusing))
             self.servers.written_back()
             refusing = self.servers.refusing()  # those started on other bytes, which only starting again cures
+        if self.updater.moved_out():  # a move started everything on the new Claude Code, but for these
+            self.usage.close_windows()  # each plan's idle claude starts again on it with its next reading
         update = self.updater.rollout_pending()
         if not refusing and not update:
             self._restart_due = None

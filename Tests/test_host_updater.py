@@ -483,10 +483,25 @@ class DaemonTests(unittest.TestCase):
         self.plan_b()
         self.app.updater.tick()  # 2.1.340 is pinned, and waits to go out
         self.assertEqual(self.app.transfer.run("b")["phase"], "done")  # Charles moves everything meanwhile
-        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch:
+        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch, \
+                mock.patch.object(self.app.usage, "close_windows") as close_windows:
             self.app.settle_restarts()
         relaunch.assert_not_called()
+        close_windows.assert_called_once_with()  # a move doesn't start the idle /usage claudes again
         self.assertFalse(self.app.updater.rollout_pending())
+
+    def test_a_move_that_left_a_session_as_it_was_leaves_the_release_to_a_relaunch(self):
+        # A chat already on the plan the move goes to stays as it is, on the release before: the move didn't roll the
+        # new one out to it, so the relaunch still comes once nothing is under way.
+        self.plan_b()
+        self.app.updater.tick()
+        self.app.db.upsert("sessions", {"id": "on-b", "plan": "b", "state": "idle", "remote": "server",
+                                        "cwd": str(self.cfg.projects_root), "created": time.time(),
+                                        "updated": time.time(), "last_activity": time.time() - 2 * 86400})
+        self.assertEqual(self.app.transfer.run("b")["phase"], "done")
+        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch:
+            self.app.settle_restarts()
+        relaunch.assert_called_once_with(reason="update")
 
     def test_only_a_move_that_started_everything_on_the_new_release_rolls_it_out(self):
         self.plan_b()
