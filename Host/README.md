@@ -69,7 +69,7 @@ tailscale serve --bg --https=443 http://127.0.0.1:7788
 
 Screens then reach it at `https://<mini>.<tailnet>.ts.net`.
 
-Run commands in the GUI session until the host is running: a command that has to start the tmux server itself would otherwise start it in an SSH login, where Claude Code can't reliably reach the Keychain. Once the LaunchAgent is up, every command is fine over SSH. An SSH session can't read a plan's sign-in, as macOS keeps the login keychain from it, so only the host itself records sign-ins: `plans` and `doctor` show each one as the host last checked it.
+Run commands in the GUI session until the host is running: a command that has to start the tmux server itself would otherwise start it in an SSH login, where Claude Code can't reliably reach the Keychain. Once the LaunchAgent is up, every command is fine over SSH. An SSH session can't read a plan's sign-in, as macOS keeps the login keychain from it, so only the host itself, run by its LaunchAgent, records sign-ins: `plans` and `doctor` show each one as the host last checked it. A host started by hand with `serve` over SSH records none either, so start it with its LaunchAgent (`install`).
 
 ## Pair a device
 

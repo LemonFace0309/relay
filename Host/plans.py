@@ -69,17 +69,20 @@ def over_ssh() -> bool:
     return bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_TTY"))
 
 
+def ago(at: float, now: Optional[float] = None) -> str:
+    """How long ago it was: just now, 1 minute ago, 4 minutes ago, 2 hours ago, 3 days ago."""
+    elapsed = max(0.0, (time.time() if now is None else now) - at)
+    for unit, seconds in (("day", 86400), ("hour", 3600), ("minute", 60)):
+        if elapsed >= seconds:
+            count = int(elapsed // seconds)
+            return f"{count} {unit}{'' if count == 1 else 's'} ago"
+    return "just now"
+
+
 def checked_by_host(auth, now: Optional[float] = None) -> str:
     """When Relay Host last read the sign-in it recorded: checked by Relay Host 4 minutes ago."""
     at = auth.get("checkedAt") if isinstance(auth, dict) else None
-    if not number(at):
-        return "not checked by Relay Host yet"
-    ago = max(0.0, (time.time() if now is None else now) - at)
-    for unit, seconds in (("day", 86400), ("hour", 3600), ("minute", 60)):
-        if ago >= seconds:
-            count = int(ago // seconds)
-            return f"checked by Relay Host {count} {unit}{'' if count == 1 else 's'} ago"
-    return "checked by Relay Host just now"
+    return f"checked by Relay Host {ago(at, now)}" if number(at) else "not checked by Relay Host yet"
 
 
 def signed_in(auth) -> bool:

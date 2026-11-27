@@ -19,8 +19,9 @@ Each step has `timeout` seconds, its waits and settles included. Nothing is type
 box is up there. The first chat and the idle claude never answer the Enable question: their account was enabled the
 step before, so a release that asks again fails there. run always returns a result. It names the first step that
 failed, with what didn't happen. When Relay couldn't run the check itself, it names no step: tmux, the disk, Relay's
-database or a read failed, a window wouldn't stop, or the plan is gone. That says nothing of the release, so the check
-can be tried again. Only a file that isn't there yet reads as nothing written; any other read error is Relay's.
+database or a read failed, a window wouldn't stop, or the plan is gone, which it says in plain English (couldnt). That
+says nothing of the release, so the check can be tried again. Only a file that isn't there yet reads as nothing
+written; any other read error is Relay's.
 
 The check's programs run with Relay's Remote Control settings less their hooks, so Relay never adopts its chats, and
 with the status line spooling under the check's folder, where ingest never reads. Each runs in a window named check-*,
@@ -102,6 +103,27 @@ class _Unstoppable(Exception):
     """A check window whose programs wouldn't end."""
 
 
+# Why Relay couldn't run the check, in plain English for the panel, for each fault of Relay's own (RELAYS_OWN) but a
+# HostError, which says it itself. The error as it was goes to the log.
+FAULTS = ((TmuxError, "its tmux server didn't answer"),
+          (processes.Unlisted, "it couldn't list the mini's programs"),
+          (sqlite3.Error, "its database was busy or couldn't be read"),
+          (subprocess.SubprocessError, "a program it ran didn't finish"),
+          (_Unstoppable, "a program it started wouldn't stop"),
+          (OSError, "it couldn't read or write a file of its own"))
+
+
+def couldnt(error: BaseException) -> str:
+    """The detail of a check Relay couldn't run, in plain English: a HostError's own words, or a sentence for the
+    kind of fault, or, for one Relay didn't foresee, where to look."""
+    if isinstance(error, HostError):
+        return f"Relay couldn't run the check: {error}"
+    why = next((why for kind, why in FAULTS if isinstance(error, kind)), None)
+    if why is None:
+        return "Relay couldn't run the check. Relay Host's log says why."
+    return f"Relay couldn't run the check, as {why}."
+
+
 class _Run:
     """One check's own: the release on trial, the plans, the chat it starts and what the chat's status line said."""
 
@@ -148,11 +170,11 @@ class ReleaseCheck:
                 finally:
                     self._end_all(binary)
         except RELAYS_OWN + (_Unstoppable,) as error:
-            log.info("release check of %s couldn't run: %s", binary, error)
-            return CheckResult(False, None, f"Relay couldn't run the check: {error}")
+            log.info("release check of %s couldn't run: %s: %s", binary, type(error).__name__, error)
+            return CheckResult(False, None, couldnt(error))
         except Exception as error:  # a fault of Relay's own, whatever it is: the caller always gets a result
             log.exception("release check of %s couldn't run", binary)
-            return CheckResult(False, None, f"Relay couldn't run the check: {error}")
+            return CheckResult(False, None, couldnt(error))
         log.info("release check of %s passed", binary)
         if other is None:
             return CheckResult(True, None, "The server, chat and usage steps passed. The move wasn't tried: no "

@@ -5,7 +5,8 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
 - `auth status --json` prints <plan>/fake-auth.json, or signed out. With fake-mode.json's {"over_ssh": true} it
   prints signed out whatever the plan's sign-in, as Claude Code does in a plain SSH session, where macOS keeps the
   login keychain from it.
-- `auth login --claudeai` prints a sign-in link, reads a code, and signs the plan in for "good-code".
+- `auth login --claudeai` prints a sign-in link, reads a code, and signs the plan in for "good-code". With
+  {"login_stays": true} it's still at work a minute after the code, its prompt and the code the last thing on screen.
 - Without --session-id or --resume it is a plain interactive claude. It draws in the alternate screen, as Claude
   Code's own does, Claude's prompt box as 2.1.330 draws it at idle in the default mode, and answers a typed `/usage`
   as 2.1.330 does: at once with the numbers it last knew (17% where Tests/fixtures/usage-2.1.330.txt has 42%) under
@@ -79,6 +80,7 @@ import sys
 import tempfile
 import time
 from typing import Optional
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -133,6 +135,8 @@ if args[:2] == ["auth", "login"]:
     sys.stdout.flush()
     code = sys.stdin.readline().strip()
     log("auth-code", code=code)
+    if mode().get("login_stays"):
+        time.sleep(60)
     if code != "good-code":
         print("Invalid code.")
         sys.exit(1)
@@ -612,7 +616,14 @@ def write_fake_claude(directory: Path) -> Path:
 
 
 def make_host(test, **overrides) -> HostConfig:
-    """A host layout in a temp folder with the fake claude, and a tmux socket of its own that's killed afterwards."""
+    """A host layout in a temp folder with the fake claude, and a tmux socket of its own that's killed afterwards. The
+    test runs as Relay Host does from its LaunchAgent, in the login session, whatever terminal runs the suite: with no
+    SSH variables, which would keep Relay Host from recording sign-ins. A test over SSH sets them itself."""
+    login = mock.patch.dict(os.environ)
+    login.start()
+    test.addCleanup(login.stop)
+    for name in ("SSH_CONNECTION", "SSH_TTY"):
+        os.environ.pop(name, None)
     tmp = Path(tempfile.mkdtemp()).resolve()
     test.addCleanup(shutil.rmtree, tmp, True)
     fake = write_fake_claude(tmp / "bin")

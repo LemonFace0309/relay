@@ -27,7 +27,7 @@ from Host.release_check import CheckResult  # noqa: E402
 from Host.updater import CHECK_SECONDS, RETRIES, RETRY_SECONDS, Updater  # noqa: E402
 
 FAILED = CheckResult(False, "chat", "The chat didn't reply within 60 seconds.")
-COULDNT = CheckResult(False, None, "Relay couldn't run the check: tmux new-window failed (exit 1): no server running")
+COULDNT = CheckResult(False, None, "Relay couldn't run the check, as its tmux server didn't answer.")
 RELAUNCHED = {"id": "tr_test", "target": "a", "phase": "done", "moved": [], "failed": []}
 
 
@@ -187,6 +187,23 @@ class UpdaterTests(unittest.TestCase):
         self.held_for_the_move("Relay tests each new Claude Code with a move to another plan, so it tests 2.1.340 "
                                "once Plan B's or Plan C's limit resets, or once you sign in to Plan D again.")
 
+    def test_a_plan_that_loses_its_room_while_the_release_downloads_holds_the_check(self):
+        # The download can take minutes, and the check's move step finds its plan only when the test starts.
+        self.another_plan()
+        fetch = self.server
+
+        def fetch_while_b_runs_out(url, *args, **kwargs):
+            if url.endswith(f"/{releases.PLATFORM}/claude"):
+                self.limit("b")
+            return fetch(url, *args, **kwargs)
+        self.updater.fetch = fetch_while_b_runs_out
+        now = time.time()
+        self.assertEqual(self.updater.tick(now), look("2.1.332", now, "error", "2.1.340", detail=(
+            "Relay tests each new Claude Code with a move to another plan, so it tests 2.1.340 once Plan B's limit "
+            "resets.")))
+        self.assertEqual((self.check.runs, self.pinned()[1]), ([], "2.1.332"))
+        self.assertEqual(self.kept(), ["2.1.332", "2.1.340"])  # downloaded, and kept for the next try
+
     def test_a_single_plan_has_no_move_to_test_and_passes_without_it(self):
         self.assertEqual(self.updater.tick()["result"], "passed")
         self.assertEqual((self.check.runs, self.pinned()[1]), ([(self.binary("2.1.340"), "a")], "2.1.340"))
@@ -248,6 +265,19 @@ class UpdaterTests(unittest.TestCase):
         self.server.latest = "2.1.341"
         self.assertEqual(self.updater.tick(now + 4 * CHECK_SECONDS + RETRY_SECONDS)["result"], "passed")
         self.assertEqual(len(self.check.runs), 2)
+
+    def test_going_back_by_hand_says_so_at_once_and_going_forward_again_too(self):
+        # The panel words the status: right after `claude use` back it says the release is held, not that it passed.
+        now = time.time()
+        self.assertEqual(self.updater.tick(now)["result"], "passed")
+        self.updater.use("2.1.332")
+        held = look("2.1.332", now, "held", "2.1.340",
+                    detail="You went back from it by hand, so Relay waits for a newer release.")
+        self.assertEqual((self.updater.status(), self.statuses()[-1]), (held, held))
+        self.assertEqual(self.updater.due(), now + CHECK_SECONDS)  # when Relay last looked stays as it was
+        # Forward again to the release the last look found: nothing newer is out.
+        self.updater.use("2.1.340")
+        self.assertEqual((self.updater.status(), self.statuses()[-1]), (look("2.1.340", now, "current"),) * 2)
 
     def test_a_failed_release_isnt_tried_again_after_a_look_that_couldnt_run(self):
         self.check.results = [FAILED]  # and a pass, if it were run again
@@ -483,10 +513,25 @@ class DaemonTests(unittest.TestCase):
         self.plan_b()
         self.app.updater.tick()  # 2.1.340 is pinned, and waits to go out
         self.assertEqual(self.app.transfer.run("b")["phase"], "done")  # Charles moves everything meanwhile
-        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch:
+        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch, \
+                mock.patch.object(self.app.usage, "close_windows") as close_windows:
             self.app.settle_restarts()
         relaunch.assert_not_called()
+        close_windows.assert_called_once_with()  # a move doesn't start the idle /usage claudes again
         self.assertFalse(self.app.updater.rollout_pending())
+
+    def test_a_move_that_left_a_session_as_it_was_leaves_the_release_to_a_relaunch(self):
+        # A chat already on the plan the move goes to stays as it is, on the release before: the move didn't roll the
+        # new one out to it, so the relaunch still comes once nothing is under way.
+        self.plan_b()
+        self.app.updater.tick()
+        self.app.db.upsert("sessions", {"id": "on-b", "plan": "b", "state": "idle", "remote": "server",
+                                        "cwd": str(self.cfg.projects_root), "created": time.time(),
+                                        "updated": time.time(), "last_activity": time.time() - 2 * 86400})
+        self.assertEqual(self.app.transfer.run("b")["phase"], "done")
+        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch:
+            self.app.settle_restarts()
+        relaunch.assert_called_once_with(reason="update")
 
     def test_only_a_move_that_started_everything_on_the_new_release_rolls_it_out(self):
         self.plan_b()
@@ -507,6 +552,26 @@ class DaemonTests(unittest.TestCase):
         with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch:
             self.app.settle_restarts(now + daemon.RESTART_RETRY)  # the restarts' spacing, from the first
         relaunch.assert_called_once_with(reason="update")
+
+    def command(self):
+        """A command's app, as cli._app builds it, with a config of its own, Claude's release server and a fake test."""
+        cfg = HostConfig(self.cfg.root, socket=self.cfg.socket, claude_bin=self.cfg.claude_bin,
+                         projects_root=self.cfg.projects_root, launch_agents=self.cfg.launch_agents)
+        command = HostApp(cfg, command=True)
+        command.updater.fetch = self.server
+        command.updater.check = host_fakes.FakeCheck()
+        return command
+
+    def test_a_pin_a_command_made_and_a_commands_move_rolled_out_reaches_the_daemon(self):
+        # `claude check`, then `transfer b`, both from a terminal, before the daemon's next look at its restarts.
+        self.plan_b()
+        command = self.command()
+        self.assertEqual(command.updater.check_now()["version"], "2.1.340")
+        self.assertEqual(command.transfer.run("b")["phase"], "done")
+        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch:
+            self.app.settle_restarts()
+        relaunch.assert_not_called()  # the move started everything on it
+        self.assertEqual(self.cfg.claude(), self.pinned)  # and the daemon launches it from now on
 
     def test_a_pin_from_the_command_line_reaches_the_daemon_before_its_relaunch(self):
         # `python3 -m Host claude check` runs in a process of its own, with a config of its own.

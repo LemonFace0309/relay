@@ -32,9 +32,9 @@ from Host.config import HostConfig, load
 from Host.db import HostDB
 from Host.folders import Folders
 from Host.imports import Importer
-from Host.ingest import Ingest
+from Host.ingest import Ingest, number
 from Host.overlay import rc_settings_current, write_overlay, write_rc_settings
-from Host.plans import Plans, checked_by_host, expires_at, mask_email, over_ssh, signed_in
+from Host.plans import Plans, ago, checked_by_host, expires_at, mask_email, over_ssh, signed_in
 from Host.release_check import ReleaseCheck
 from Host.servers import Servers
 from Host.sessions import REVIVE_GRACE, REVIVE_UNSERVED, Sessions, exclusive
@@ -62,14 +62,16 @@ CANT_CONFIRM = ("Relay can't confirm it from an SSH session, as macOS keeps the 
 
 class HostApp:
     """Every part of Relay Host, wired together once: the store, tmux, plans, sessions, ingest, transfer and updates.
-    Every launch uses the Claude Code Relay pinned from here on, a command's as much as the daemon's. A `command`, run
-    from a terminal that may be an SSH session, records no plan's sign-in (Plans.refresh)."""
+    Every launch uses the Claude Code Relay pinned from here on, a command's as much as the daemon's. Only Relay Host
+    itself, in Charles's login session as its LaunchAgent runs it, records a plan's sign-in (Plans.refresh): not a
+    `command`, which may run over SSH, nor a host started by hand over SSH, where macOS keeps the login keychain from
+    Claude Code."""
 
     def __init__(self, cfg: HostConfig, command: bool = False):
         self.cfg = cfg.ensure()
         self.db = HostDB(cfg.db_path)
         self.tmux = HostTmux(cfg)
-        self.plans = Plans(self.db, cfg, self.tmux, records_auth=not command)
+        self.plans = Plans(self.db, cfg, self.tmux, records_auth=not command and not over_ssh())
         self.ingest = Ingest(self.db, cfg)
         self.sessions = Sessions(self.db, cfg, self.tmux, self.plans, sync=self.ingest.poll)
         self.folders = Folders(self.db, cfg)
@@ -161,6 +163,8 @@ class HostApp:
                         ", ".join(refusing))
             self.servers.written_back()
             refusing = self.servers.refusing()  # those started on other bytes, which only starting again cures
+        if self.updater.moved_out():  # a move started everything on the new Claude Code, but for these
+            self.usage.close_windows()  # each plan's idle claude starts again on it with its next reading
         update = self.updater.rollout_pending()
         if not refusing and not update:
             self._restart_due = None
@@ -342,27 +346,15 @@ def doctor(app: HostApp) -> list:
     for listed in rows:
         plan_id = listed["id"]
         row = app.plans.get(plan_id)
-        auth, read = row.get("auth") or {}, ""
-        if not app.plans.records_auth:  # a command goes by Relay Host's record, else by what it can read itself
-            if row.get("auth"):
-                read = " · " + checked_by_host(row["auth"])
-            elif over_ssh():
-                auth = None
-            else:
-                auth, read = app.plans.read_signin(row), " · " + checked_by_host(None)
-        if auth is None:
-            check(f"Plan {plan_id} signed in", False, CANT_CONFIRM)
-        elif signed_in(auth):
-            who = ", ".join(x for x in (mask_email(auth.get("email")), auth.get("subscriptionType")) if x)
-            check(f"Plan {plan_id} signed in", True, (who or "signed in") + read)
+        ok, detail, auth = _signin(app, row)
+        check(f"Plan {plan_id} signed in", ok, detail)
+        if ok:
             expires = expires_at(auth.get("loginExpiresAt"))
             if expires is not None:
                 days = (expires - time.time()) / 86400
                 check(f"Plan {plan_id} sign-in expiry", days > EXPIRY_WARNING_DAYS,
                       f"in {days:.0f} days" if days > EXPIRY_WARNING_DAYS
                       else f"expires in {max(days, 0):.1f} days: run Add plan again to renew it")
-        else:
-            check(f"Plan {plan_id} signed in", False, "Run Add plan again" + read)
         conflicts = app.plans.store.portable_conflicts(Path(row["config"]))
         check(f"Plan {plan_id} shared-home links", not conflicts,
               "all linked" if not conflicts else "not linked: " + ", ".join(conflicts))
@@ -375,6 +367,35 @@ def doctor(app: HostApp) -> list:
     check("Tailscale", tailscale, f"publish the API with: {serve}" if tailscale
           else f"Install Tailscale, then run: {serve}")
     return checks
+
+
+def _signin(app: HostApp, row: dict) -> tuple:
+    """Doctor's check of a plan's sign-in: whether it's signed in, the detail to show, and the sign-in. Relay Host
+    reads it afresh, and records it. A command goes by Relay Host's record when that says signed in. Otherwise, outside
+    SSH, it reads the sign-in itself and shows it, recording nothing. Over SSH it can't: it says what Relay Host last
+    saw, or that it can't tell, and never to add the plan again."""
+    record = row.get("auth")
+    if app.plans.records_auth:
+        auth, read = record or {}, ""
+    elif record and signed_in(record):
+        auth, read = record, " · " + checked_by_host(record)
+    elif not over_ssh():
+        auth = app.plans.read_signin(row)
+        read = " · " + checked_by_host(None) if not record else (
+            " · read just now: Relay Host records it at its next check" if signed_in(auth) else " · read just now")
+    elif record and number(record.get("checkedAt")):
+        left = record["checkedAt"] + REFRESH_SECONDS - time.time()
+        minutes = -(-left // 60)
+        when = f"in about {minutes:.0f} minute{'' if minutes == 1 else 's'}" if left > 0 else "at its next check"
+        saw = (f"Relay Host saw it signed out {ago(record['checkedAt'])}, and checks again {when}. From an SSH session "
+               "Relay can't read it itself: run doctor in Terminal on the mini to see it now.")
+        return False, saw, None
+    else:
+        return False, CANT_CONFIRM, None
+    if not signed_in(auth):
+        return False, "Run Add plan again" + read, None
+    who = ", ".join(x for x in (mask_email(auth.get("email")), auth.get("subscriptionType")) if x)
+    return True, (who or "signed in") + read, auth
 
 
 def _single(cfg: HostConfig):

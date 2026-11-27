@@ -15,7 +15,8 @@ on only to a release that passed the release test (Host.release_check).
   a row at most, then with the next look. `python3 -m Host claude check` tries the latest release at once,
   whatever the last look found (check_now).
 - Rolling out: a pin is what every launch uses from then on. What already runs starts again on it once no turn is
-  under way, in the daemon's restart that a changed rc-settings.json shares (HostApp.settle_restarts, roll_out). Only
+  under way, in the daemon's restart that a changed rc-settings.json shares (HostApp.settle_restarts, roll_out), unless
+  a move since started everything on it and left nothing as it was (moved_out). Only
   the version in use and the one before it stay on disk, with any version a program still runs.
 - Reporting: status() is GET /v1/state's `claude`, and a claude.status event says when it changes.
 
@@ -40,7 +41,7 @@ from Host.config import HostConfig
 from Host.db import HostDB
 from Host.ingest import number
 from Host.plans import Plans
-from Host.release_check import CheckResult, ReleaseCheck
+from Host.release_check import CheckResult, ReleaseCheck, couldnt
 from Host.releases import fetch_bytes
 
 log = logging.getLogger("relay.host")
@@ -177,6 +178,9 @@ class Updater:
             self._pin(version, self.binary(version))
             if left and releases.newer(left, version):  # back from it: no look takes it up again on its own
                 self._hold(left, "held", None, WENT_BACK)
+                self._show(left, "held", None, WENT_BACK)
+            elif (self.db.setting(LOOK) or {}).get("candidate") == version:  # the one the last look found
+                self._show(None, "current", None, None)
             self._prune()
             self._announce(before)
 
@@ -304,9 +308,9 @@ class Updater:
         return self._announce(before)
 
     def _try(self, now: float, version: str) -> None:
-        """Download the release, unless Relay keeps it already, and run the test on it, under the current plan. One
-        that passes is pinned, one that fails is reported and deleted, and one Relay couldn't test is kept for the
-        next try."""
+        """Download the release, unless Relay keeps it already, and run the test on it, under the current plan, unless
+        the move step's plan lost its room while it downloaded (_move_hold). One that passes is pinned, one that fails
+        is reported and deleted, and one Relay couldn't test is kept for the next try."""
         try:
             path = self.binary(version)
             if version_of(str(path)) != version:
@@ -315,11 +319,15 @@ class Updater:
             said = _plain(error, DISK if isinstance(error, OSError) else UNREADABLE)
             self._record(now, version, "error", None, f"Relay couldn't download Claude Code {version}: {said}")
             return
+        hold = self._move_hold(self.plans.current(), version)  # the last plan with room may have lost it meanwhile
+        if hold:
+            self._record(now, version, "error", None, hold)
+            return
         try:
             result = self.check.run(str(path), self.plans.current())
-        except Exception:  # run() always returns: this is a fault of Relay's own all the same
+        except Exception as error:  # run() always returns: this is a fault of Relay's own all the same
             log.exception("release check of %s couldn't run", path)
-            result = CheckResult(False, None, "Relay couldn't run the check. Relay Host's log says why.")
+            result = CheckResult(False, None, couldnt(error))
         if result.passed:
             if self.db.setting(BIN) != str(path):
                 self._pin(version, path)
@@ -350,6 +358,11 @@ class Updater:
         self.db.set_setting(LOOK, {"candidate": candidate, "checkedAt": now, "result": result, "step": step,
                                    "detail": detail, "tries": tries})
 
+    def _show(self, candidate: Optional[str], result: str, step: Optional[str], detail: Optional[str]) -> None:
+        """The status after a change by hand, with no look: when Relay last looked stays as it was."""
+        last = self.db.setting(LOOK) or {}
+        self.db.set_setting(LOOK, dict(last, candidate=candidate, result=result, step=step, detail=detail, tries=0))
+
     def _announce(self, before: dict) -> dict:
         """The status, with a claude.status event when it's changed since `before`."""
         status = self.status()
@@ -360,18 +373,28 @@ class Updater:
     # Rolling a pin out
 
     def rollout_pending(self) -> bool:
-        """Whether a pin still has to reach the servers and chat windows that run (roll_out). A move or relaunch that
-        began after it, and started everything on it, has done that already: each journal names the binary it started
-        them on. One a command pinned, in a process of its own, is taken up here for every launch from now on."""
-        pending = self.db.setting(ROLLOUT)
-        if not pending:
-            return False
-        if any((journal.get("data") or {}).get("binary") == pending["binary"]
-               for journal in self.db.rows("transfers", "finished IS NOT NULL AND started >= ?", (pending["since"],))):
-            self._rolled_out(pending["binary"])
+        """Whether a pin still has to reach the servers and chat windows that run (roll_out). One a command pinned, in
+        a process of its own, is taken up here for every launch from now on."""
+        if not self.db.setting(ROLLOUT):
             return False
         self.apply()
         return True
+
+    def moved_out(self) -> bool:
+        """Whether a move or relaunch that began after the pin waiting to go out has rolled it out: it started
+        everything on it, as its journal names the binary, and left no session as it was, on the one before. Nothing
+        waits to go out then, and the pin is taken up here for every launch. The usage windows, which a move doesn't
+        start again, are the caller's."""
+        pending = self.db.setting(ROLLOUT)
+        if not pending:
+            return False
+        for journal in self.db.rows("transfers", "finished IS NOT NULL AND started >= ?", (pending["since"],)):
+            data = journal.get("data") or {}
+            if data.get("binary") == pending["binary"] and not any(entry.get("stay") for entry in data["sessions"]):
+                self.apply()
+                self._rolled_out(pending["binary"])
+                return True
+        return False
 
     def roll_out(self) -> Optional[dict]:
         """Start every server and chat window again on the pinned Claude Code: a relaunch, the journal of a move with
