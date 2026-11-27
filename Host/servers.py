@@ -235,6 +235,20 @@ class Servers:
                     record["refusing"] = "restart"
                     self._set(folder, record, "starting", "", REFUSING, now, None)
 
+    def reached(self) -> Optional[float]:
+        """Since when Claude's service has answered the mini: the earliest time from which a folder's server has
+        served, or been turned away as another serves its folder, which takes an answer from the service too. None
+        while no server has, as with no network yet, or while another thread stops one; 0 when no server is looked
+        after, so nothing can say, and the network counts as up."""
+        if not self.lock.acquire(blocking=False):
+            return None
+        try:
+            records = [record for _, record in self._served()]
+            times = [record["reached"] for record in records if record["reached"] is not None]
+            return 0.0 if not records else min(times) if times else None
+        finally:
+            self.lock.release()
+
     def ended(self, grace: float, unserved: float, now: Optional[float] = None) -> dict:
         """The folders whose earlier server's chats are due to be looked at (Sessions.revive), each with the start of
         the server now running there, or None when none runs: a chat Relay last saw start before that ended with an
@@ -375,7 +389,7 @@ class Servers:
             record = self._records[name] = {
                 "failures": 0, "next": None, "served_since": None, "answered": False, "waiting": None,
                 "state": None, "url": None, "detail": "", "started": None, "taken_over": False, "down_since": down,
-                "refusals": 0, "refusing": None, "relays_bytes": None}
+                "refusals": 0, "refusing": None, "relays_bytes": None, "reached": None}
         if not Path(folder["path"]).is_dir():
             record.update(next=None)
             self._down(name, record, now)
@@ -560,6 +574,10 @@ class Servers:
              changed: Optional[list]) -> None:
         before = (record["state"], record["url"], record["detail"])
         record.update(state=state, url=url or None, detail=detail)
+        if state not in ("serving", "blocked"):
+            record["reached"] = None
+        elif record["reached"] is None:  # Claude's service answered its server (reached)
+            record["reached"] = now
         if before != (state, url or None, detail):
             self._change(folder["name"], self._state(folder), now, changed)
 

@@ -83,6 +83,27 @@ class ServersTests(unittest.TestCase):
         self.assertEqual(self.window("pathlete"), window_name("pathlete", str(self.path)))
         self.assertEqual(len(host_fakes.calls(self.cfg, "rc-start")), 1)
 
+    def test_claudes_service_is_reached_once_a_server_serves_or_is_turned_away(self):   # E5 (hunt 2A §6)
+        self.assertEqual(self.servers.reached(), 0.0)  # no server looked after: nothing can say otherwise
+        host_fakes.set_mode(self.cfg, rc_never_connects=True)  # no network: the server never gets an answer
+        self.servers.start_all("a")
+        for _ in range(10):
+            self.servers.check()
+            time.sleep(0.05)
+        self.assertEqual((self.state("pathlete"), self.servers.reached()), ("starting", None))
+        self.servers.stop_all()
+        host_fakes.set_mode(self.cfg)  # the network is back
+        before = time.time()
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        self.assertGreaterEqual(self.servers.reached(), before)
+        # Turned away because the Claude app serves the folder: the service answered all the same.
+        self.servers.stop_all()
+        host_fakes.set_mode(self.cfg, rc_served_by_app=["pathlete"])
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "blocked")
+        self.assertIsNotNone(self.servers.reached())
+
     def test_a_server_that_has_connected_a_chat_is_serving_too(self):
         host_fakes.set_mode(self.cfg, rc_connected=True)
         self.servers.start_all("a")

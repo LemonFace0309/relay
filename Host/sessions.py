@@ -776,12 +776,15 @@ class Sessions:
         self.db.upsert("sessions", {"id": sid, "rc_pending": None})
         return True
 
-    def watch_remote(self, now: Optional[float] = None) -> list:
+    def watch_remote(self, now: Optional[float] = None, reached: Optional[float] = 0.0) -> list:
         """Each chat window Relay started that hasn't yet shown Remote Control active. Once it does, it's watched no
         more. Until then, Claude Code's "Enable Remote Control?", which an account that never had Remote Control asks
         in a chat's box's place, is answered (_enable). One that doesn't come on within rc_wait runs where no app can
         reach it, or beside another program that has Remote Control for its conversation: it's stopped, with what
-        Claude Code said, for a resume by hand to try again. The chats stopped."""
+        Claude Code said, for a resume by hand to try again. The wait counts from its start, or from when the mini
+        reached Claude's service, if that's later (`reached`, Servers.reached): a chat brought back before the network
+        is up, after a power cut say, waits for it, and while nothing has reached the service (None), none is stopped.
+        The chats stopped."""
         now = time.time() if now is None else now
         stopped = []
         with exclusive(self.cfg, blocking=False) as held:
@@ -794,7 +797,7 @@ class Sessions:
                 if self._remote_on(row):
                     continue
                 self._enable(row)
-                if now - row["rc_pending"] < self.rc_wait:
+                if reached is None or now - max(row["rc_pending"], reached) < self.rc_wait:
                     continue
                 # What Claude Code last said of this run's Remote Control: in its transcript, else on its screen.
                 said = (remote_said(row.get("transcript"), row["rc_pending"])[-1:] or [next(

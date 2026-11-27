@@ -914,6 +914,21 @@ class SessionsTests(unittest.TestCase):
                 self.assertEqual([c["answer"] for c in host_fakes.calls(self.cfg, "enable-answered")], ["y"] * start)
                 self.assertTrue(self.sessions.stop("asked"))
 
+    def test_a_chat_brought_back_before_the_network_is_up_waits_for_it(self):   # E5 (hunt 2A §6)
+        host_fakes.set_mode(self.cfg, rc_inactive=True)  # its Remote Control hasn't come on
+        self.remote_chat("early", state="parked")
+        self.sessions.resume("early")
+        self.wait_state("early", "idle")
+        launched = self.db.get("sessions", "early")["rc_pending"]
+        # Nothing of Relay's has reached Claude's service yet, as when the router is still starting after a power
+        # cut: however long that takes, the chat isn't stopped.
+        self.assertEqual(self.sessions.watch_remote(now=launched + 10 * RC_WAIT, reached=None), [])
+        # Once a server reaches the service, the chat has its whole wait from then.
+        up = launched + 10 * RC_WAIT
+        self.assertEqual(self.sessions.watch_remote(now=up + RC_WAIT - 1, reached=up), [])
+        with self.assertLogs("relay.host", "WARNING"):
+            self.assertEqual(self.sessions.watch_remote(now=up + RC_WAIT + 1, reached=up), ["early"])
+
     def test_a_chat_window_without_remote_control_is_stopped_with_a_reason(self):
         host_fakes.set_mode(self.cfg, rc_inactive=True)
         self.remote_chat("unseen", state="parked")

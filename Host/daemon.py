@@ -231,7 +231,7 @@ class HostApp:
         if now - self._last["reap"] >= REAP_SECONDS:
             self._last["reap"] = now
             self.sessions.reap()
-            self.sessions.watch_remote()
+            self.sessions.watch_remote(reached=self.servers.reached())
         if now - self._last["check"] >= CHECK_SECONDS:
             self._last["check"] = now
             self.plans.check_statuses()

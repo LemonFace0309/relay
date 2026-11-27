@@ -1404,6 +1404,31 @@ class DaemonMoveTests(unittest.TestCase):
         self.assertEqual(self.starts(), [str(self.cfg.plan_dir("a"))] * 2)
         self.assertEqual(len(self.launches("cut-off", 1)), 1)
 
+    def test_a_chat_brought_back_while_the_network_is_down_isnt_stopped_for_it(self):   # E5 (hunt 2A §6)
+        self.daemon.sessions.rc_wait = 1.0  # 60 s on the mini
+        # The power comes back before the router does: the folder's server can't reach Claude's service, and a
+        # chat brought back now turns its Remote Control on only once the network is there, a few seconds later.
+        host_fakes.set_mode(self.cfg, rc_never_connects=True, rc_active_after=4.0)
+        self.daemon.servers.stop_all()
+        self.check()  # the server starts again, and can't connect
+        spool_chat(self.cfg, "busy", self.folder, time.time() - 60)
+        self.daemon.ingest.poll()
+        set_state(self.daemon.db, "busy", "parked")
+        self.daemon.sessions.resume("busy")
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:  # the daemon's loop, past rc_wait
+            self.daemon._last["reap"] = 0.0
+            self.check()
+            time.sleep(0.1)
+        self.assertNotEqual(self.state("busy"), "stopped")
+        host_fakes.wait_until(lambda: (self.check(), self.daemon.db.get("sessions", "busy")["rc_pending"])[1] is None,
+                              timeout=10, message="its Remote Control never came on")
+        self.assertEqual(self.host_notices(), [])
+
+    def host_notices(self):
+        return [e["data"]["text"] for e in self.daemon.db.events_after(0, 100000)
+                if e["type"] == "notice" and e["session"] is None]
+
     def test_a_host_restart_leaves_the_chats_that_still_run(self):
         pids = self.chats()
         HostApp(self.cfg).startup()  # the host restarts, and tmux keeps the server and the windows running
