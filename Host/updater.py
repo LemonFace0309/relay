@@ -41,7 +41,7 @@ from Host.config import HostConfig
 from Host.db import HostDB
 from Host.ingest import number
 from Host.plans import Plans
-from Host.release_check import CheckResult, ReleaseCheck
+from Host.release_check import CheckResult, ReleaseCheck, couldnt
 from Host.releases import fetch_bytes
 
 log = logging.getLogger("relay.host")
@@ -325,9 +325,9 @@ class Updater:
             return
         try:
             result = self.check.run(str(path), self.plans.current())
-        except Exception:  # run() always returns: this is a fault of Relay's own all the same
+        except Exception as error:  # run() always returns: this is a fault of Relay's own all the same
             log.exception("release check of %s couldn't run", path)
-            result = CheckResult(False, None, "Relay couldn't run the check. Relay Host's log says why.")
+            result = CheckResult(False, None, couldnt(error))
         if result.passed:
             if self.db.setting(BIN) != str(path):
                 self._pin(version, path)

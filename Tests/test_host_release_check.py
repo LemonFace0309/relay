@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -20,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
 from Contracts.tmux_session import TmuxError  # noqa: E402
-from Host import release_check  # noqa: E402
+from Host import processes, release_check  # noqa: E402
 from Host.db import HostDB  # noqa: E402
 from Host.overlay import hook_command, rc_settings  # noqa: E402
 from Host.plans import Plans  # noqa: E402
@@ -312,9 +313,10 @@ class ReleaseCheckTests(unittest.TestCase):
             if name == "check-chat":
                 raise TmuxError("tmux new-window failed (exit 1): no space left on device")
             return opened(name, argv, cwd)
-        with mock.patch.object(self.tmux, "open", side_effect=failing):
+        with mock.patch.object(self.tmux, "open", side_effect=failing), self.assertLogs("relay.host", "INFO") as logged:
             self.assertEqual(self.run_check(), CheckResult(False, None, (
-                "Relay couldn't run the check: tmux new-window failed (exit 1): no space left on device")))
+                "Relay couldn't run the check, as its tmux server didn't answer.")))
+        self.assertTrue(any("no space left on device" in line for line in logged.output), logged.output)
         self.assertEqual(self.check_windows(), [])
 
     def test_a_plan_that_isnt_there_is_no_verdict_on_the_release(self):
@@ -323,15 +325,18 @@ class ReleaseCheckTests(unittest.TestCase):
                          CheckResult(False, None, "Relay couldn't run the check: There's no plan nope."))
 
     def test_relays_database_failing_is_no_verdict_on_the_release(self):
-        with mock.patch.object(self.plans, "rows", side_effect=sqlite3.OperationalError("database is locked")):
-            self.assertEqual(self.run_check(),
-                             CheckResult(False, None, "Relay couldn't run the check: database is locked"))
+        with mock.patch.object(self.plans, "rows", side_effect=sqlite3.OperationalError("database is locked")), \
+                self.assertLogs("relay.host", "INFO") as logged:
+            self.assertEqual(self.run_check(), CheckResult(False, None, (
+                "Relay couldn't run the check, as its database was busy or couldn't be read.")))
+        self.assertTrue(any("database is locked" in line for line in logged.output), logged.output)
         self.assertEqual(self.check_windows(), [])
 
     def test_an_unexpected_error_is_no_verdict_on_the_release(self):
         with mock.patch.object(ReleaseCheck, "_server", side_effect=RuntimeError("boom")), \
                 self.assertLogs("relay.host", "ERROR"):
-            self.assertEqual(self.run_check(), CheckResult(False, None, "Relay couldn't run the check: boom"))
+            self.assertEqual(self.run_check(), CheckResult(False, None, (
+                "Relay couldn't run the check. Relay Host's log says why.")))
         self.assertEqual(self.check_windows(), [])
 
     def test_a_status_line_that_cant_be_read_is_no_verdict_on_the_release(self):
@@ -343,8 +348,8 @@ class ReleaseCheckTests(unittest.TestCase):
             return read(path, *args, **kwargs)
         with mock.patch.object(Path, "read_text", failing):
             result = self.run_check(timeout=SHORT)
-        self.assertEqual((result.passed, result.step), (False, None))
-        self.assertTrue(result.detail.startswith("Relay couldn't run the check: [Errno 13] Permission denied"))
+        self.assertEqual(result, CheckResult(False, None, (
+            "Relay couldn't run the check, as it couldn't read or write a file of its own.")))
 
     def test_a_transcript_that_cant_be_read_is_no_verdict_on_the_release(self):
         opened = open
@@ -355,8 +360,21 @@ class ReleaseCheckTests(unittest.TestCase):
             return opened(path, *args, **kwargs)
         with mock.patch("Host.transcripts.open", failing, create=True):
             result = self.run_check(timeout=SHORT)
-        self.assertEqual((result.passed, result.step), (False, None))
-        self.assertTrue(result.detail.startswith("Relay couldn't run the check: [Errno 13] Permission denied"))
+        self.assertEqual(result, CheckResult(False, None, (
+            "Relay couldn't run the check, as it couldn't read or write a file of its own.")))
+
+    def test_each_fault_of_relays_own_is_said_plainly_and_logged_as_it_was(self):
+        # The panel shows the detail as it is.
+        for error, why in ((processes.Unlisted("ps -axo exited 1: sysctl: Operation timed out"),
+                            "it couldn't list the mini's programs"),
+                           (subprocess.TimeoutExpired(["tmux", "capture-pane"], 15), "a program it ran didn't finish"),
+                           (release_check._Unstoppable("what ran in check-chat wouldn't stop"),
+                            "a program it started wouldn't stop")):
+            with self.subTest(error=type(error).__name__), \
+                    mock.patch.object(ReleaseCheck, "_server", side_effect=error), \
+                    self.assertLogs("relay.host", "INFO") as logged:
+                self.assertEqual(self.run_check(), CheckResult(False, None, f"Relay couldn't run the check, as {why}."))
+            self.assertTrue(any(str(error) in line for line in logged.output), logged.output)
 
     def test_clear_never_raises(self):
         check = ReleaseCheck(self.cfg, self.tmux, self.plans)

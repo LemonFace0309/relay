@@ -27,7 +27,7 @@ from Host.release_check import CheckResult  # noqa: E402
 from Host.updater import CHECK_SECONDS, RETRIES, RETRY_SECONDS, Updater  # noqa: E402
 
 FAILED = CheckResult(False, "chat", "The chat didn't reply within 60 seconds.")
-COULDNT = CheckResult(False, None, "Relay couldn't run the check: tmux new-window failed (exit 1): no server running")
+COULDNT = CheckResult(False, None, "Relay couldn't run the check, as its tmux server didn't answer.")
 RELAUNCHED = {"id": "tr_test", "target": "a", "phase": "done", "moved": [], "failed": []}
 
 
