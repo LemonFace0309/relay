@@ -24,8 +24,10 @@ journal row covers the whole transfer, and each step is written to it before it 
    bypass would go past: he's told instead (Ruling 34, Sessions.kept_from_carrying);
 6. session.moved for each session, then one notice.
 
-A relaunch runs the same journal with the current plan as the target, so that a new Claude Code release, or a change
-to rc-settings.json, takes over: everything stops and starts again where it is, and nothing switches.
+A relaunch runs the same journal with the current plan as the target, and nothing switches. For a change to
+rc-settings.json everything stops and starts again where it is. For a new Claude Code release only the servers do,
+with the chats they ran, which carry on in windows of their own: each chat window runs on, on the release it started
+with, until its next resume (servers_only, Ruling 35).
 
 A journal left unfinished, by a host that died or a command cut short, is finished by the daemon's next check of
 its servers (recover). A session is never started again while its old program might be running, so one
@@ -123,10 +125,11 @@ class Transfer:
             times.append(usage["limitedUntil"])
         return max(times) if times and all(number(t) for t in times) else None
 
-    def begin(self, target: str, relaunch: bool = False, reason: str = "button") -> dict:
+    def begin(self, target: str, relaunch: bool = False, reason: str = "button", servers_only: bool = False) -> dict:
         """Step 1: write the journal and announce the transfer. finish() does the rest. A relaunch is the same
         journal with the current plan as its target: everything stops and starts again where it is, and as nothing
-        moves, the plan's room isn't checked."""
+        moves, the plan's room isn't checked. With `servers_only` the journal takes only the chats a server runs, as
+        the servers alone stop and start again: each chat window runs on as it is."""
         if not relaunch:
             self._require_room(target)
         if self.sync is not None:
@@ -143,7 +146,8 @@ class Transfer:
             now = time.time()
             entries = []
             windows = self.sessions.tmux.windows()  # listed once: hundreds of chats rest, each with nothing running
-            for row in self.db.rows("sessions", "archived = 0", order="created"):
+            for row in self.db.rows("sessions", "archived = 0" + (" AND remote = 'server'" if servers_only else ""),
+                                    order="created"):
                 # A chat at rest has a program only in a window of its own or under the pid Relay recorded for it.
                 at_rest = row.get("state") not in LIVE_STATES
                 if at_rest and not ((row.get("pid") or row["id"] in windows) and self.sessions.running(row)):
@@ -177,14 +181,15 @@ class Transfer:
     def run(self, target: str) -> dict:
         return self.finish(self.begin(target)["id"])
 
-    def relaunch(self, reason: str = "update") -> dict:
+    def relaunch(self, reason: str = "update", servers_only: bool = False) -> dict:
         """Stop the servers and every chat, and start them again on the current plan: the journal of a move, with no
         switch. For a new Claude Code release ("update"), or a change to rc-settings.json ("settings"), which the
-        programs only take up once they start again."""
+        programs only take up once they start again. With `servers_only`, as a release alone needs, only the servers
+        stop and start again, with the chats they ran, which carry on in windows of their own (Ruling 35)."""
         current = self.plans.current()
         if current is None:
             raise HostError("Add a plan first: python3 -m Host plans add <id> <label>.", 409)
-        return self.finish(self.begin(current, relaunch=True, reason=reason)["id"])
+        return self.finish(self.begin(current, relaunch=True, reason=reason, servers_only=servers_only)["id"])
 
     def recover(self) -> list:
         """Finish every journal a host that died left unfinished."""

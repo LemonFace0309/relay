@@ -14,10 +14,11 @@ on only to a release that passed the release test (Host.release_check).
   there's another plan and none has room for the move step: each is tried again RETRY_SECONDS later, RETRIES times in
   a row at most, then with the next look. `python3 -m Host claude check` tries the latest release at once,
   whatever the last look found (check_now).
-- Rolling out: a pin is what every launch uses from then on. What already runs starts again on it once no turn is
-  under way, in the daemon's restart that a changed rc-settings.json shares (HostApp.settle_restarts, roll_out), unless
-  a move since started everything on it and left nothing as it was (moved_out). Only
-  the version in use and the one before it stay on disk, with any version a program still runs.
+- Rolling out: a pin is what every launch uses from then on, each server's and each resume's. The servers that run
+  start again on it once no turn is under way, however long that takes, their chats carried, in the daemon's restart
+  that a changed rc-settings.json shares (HostApp.settle_restarts, roll_out), unless a move since started them on it
+  (moved_out). A chat window keeps the Claude Code it runs until its next resume (Ruling 35). Only the version in use
+  and the one before it stay on disk, with any version a program still runs, a chat window's among them.
 - Reporting: status() is GET /v1/state's `claude`, and a claude.status event says when it changes.
 
 A look, a pin and a check by hand each hold a lock of their own, across Relay's processes, so two never download or
@@ -357,41 +358,43 @@ class Updater:
     # Rolling a pin out
 
     def rollout_pending(self) -> bool:
-        """Whether a pin still has to reach the servers and chat windows that run (roll_out). One a command pinned, in
-        a process of its own, is taken up here for every launch from now on."""
+        """Whether a pin still has to reach the servers that run (roll_out). One a command pinned, in a process of its
+        own, is taken up here for every launch from now on."""
         if not self.db.setting(ROLLOUT):
             return False
         self.apply()
         return True
 
     def moved_out(self) -> bool:
-        """Whether a move or relaunch that began after the pin waiting to go out has rolled it out: it started
-        everything on it, as its journal names the binary, and left no session as it was, on the one before. Nothing
+        """Whether a move or relaunch that began after the pin waiting to go out has rolled it out: it started the
+        servers on it, as its journal names the binary, which is all a pin's roll-out starts again (roll_out). Nothing
         waits to go out then, and the pin is taken up here for every launch. The usage windows, which a move doesn't
         start again, are the caller's."""
         pending = self.db.setting(ROLLOUT)
         if not pending:
             return False
         for journal in self.db.rows("transfers", "finished IS NOT NULL AND started >= ?", (pending["since"],)):
-            data = journal.get("data") or {}
-            if data.get("binary") == pending["binary"] and not any(entry.get("stay") for entry in data["sessions"]):
+            if (journal.get("data") or {}).get("binary") == pending["binary"]:
                 self.apply()
                 self._rolled_out(pending["binary"])
                 return True
         return False
 
-    def roll_out(self) -> Optional[dict]:
-        """Start every server and chat window again on the pinned Claude Code: a relaunch, the journal of a move with
-        no switch (Transfer.relaunch, reason "update"), which the daemon starts once no turn is under way
-        (HostApp.settle_restarts). Its result, or None when there was nothing to start again. What couldn't start
-        again is logged, and the relaunch's notice tells Charles."""
+    def roll_out(self, everything: bool = False) -> Optional[dict]:
+        """Start the servers again on the pinned Claude Code, their chats carried into windows of their own as any stop
+        of a server carries them: a relaunch, the journal of a move with no switch (Transfer.relaunch, reason
+        "update"), which the daemon starts once no turn is under way, however long that takes
+        (HostApp.settle_restarts). Each chat window keeps the Claude Code it runs until its next resume, a move, a
+        revival or a resume by hand, which starts it on the pin (Ruling 35), unless `everything` starts again, for a
+        settings change the same relaunch serves. Its result, or None when there was nothing to start again. What
+        couldn't start again is logged, and the relaunch's notice tells Charles."""
         pinned = self.apply()
         result = None
         if pinned is None:
             log.warning("the Claude Code Relay pinned, %s, has gone, so nothing starts again on it",
                         self.db.setting(BIN))
         elif self.plans.current() is not None:  # with no plan, nothing runs
-            result = self.transfer.relaunch(reason="update")
+            result = self.transfer.relaunch(reason="update", servers_only=not everything)
             if result["failed"]:
                 log.warning("%d sessions couldn't start again on Claude Code %s: %s", len(result["failed"]),
                             self.db.setting(VERSION), ", ".join(result["failed"]))

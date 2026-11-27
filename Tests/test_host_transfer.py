@@ -1521,6 +1521,28 @@ class DaemonMoveTests(unittest.TestCase):
         self.started_again()
         self.assertEqual(self.daemon.servers.refusing(), [])
 
+    def test_a_new_claude_code_starts_only_the_servers_again(self):   # Ruling 35
+        # "Restart each server once it has no running chat. Resumes and new servers use the new version straight
+        # away." The servers' chats carry on in windows of their own on it; each chat window runs on, on the release
+        # it started with, until its next resume.
+        pids = self.chats()
+        set_state(self.daemon.db, "served", "idle")  # no turn under way: a release never cuts one
+        release = host_fakes.install_claude(self.cfg, "2.1.340")
+        self.daemon.updater._pin("2.1.340", release)  # it passed its check: every launch runs it from now on
+        host_fakes.wait_until(lambda: (self.check(), self.daemon.db.rows("transfers", "finished IS NOT NULL"))[1],
+                              timeout=30, message="the servers never started again")
+        (journal,) = self.daemon.db.rows("transfers")
+        self.assertEqual((journal["phase"], journal["data"]["reason"]), ("done", "update"))
+        self.assertEqual([entry["id"] for entry in journal["data"]["sessions"]], ["served", "served-old"])
+        self.assertTrue(all(alive(pid) for pid in pids.values()))
+        self.assertEqual([len(self.launches(sid)) for sid in ("windowed", "windowed-old")], [1, 1])
+        self.served("a")
+        self.assertIn(str(release), self.daemon.tmux.started_with(self.window()))
+        self.assertEqual(len(self.launches("served", 1)), 1)  # the server's chat from the last day, in a window,
+        self.assertIn(str(release), self.daemon.tmux.started_with("served"))  # on the new release
+        self.assertEqual((self.state("served-old"), self.launches("served-old")), ("parked", []))
+        self.assertFalse(self.daemon.updater.rollout_pending())
+
     def test_a_mini_restart_brings_back_the_chats_from_the_last_day(self):   # Review Focus 5
         pids = self.chats()
         spool_chat(self.cfg, "restored", self.folder, time.time() - 60)  # one its server will bring back itself

@@ -18,12 +18,14 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
-from Host import HostError, daemon, releases  # noqa: E402
+from Host import HostError, daemon, processes, releases  # noqa: E402
 from Host.config import HostConfig  # noqa: E402
 from Host.daemon import HostApp  # noqa: E402
 from Host.db import HostDB, set_state  # noqa: E402
-from Host.plans import Plans  # noqa: E402
+from Host.plans import Plans, claude_command  # noqa: E402
 from Host.release_check import CheckResult  # noqa: E402
+from Host.sessions import chat_args  # noqa: E402
+from Host.tmux import HostTmux  # noqa: E402
 from Host.updater import CHECK_SECONDS, RETRIES, RETRY_SECONDS, Updater  # noqa: E402
 
 FAILED = CheckResult(False, "chat", "The chat didn't reply within 60 seconds.")
@@ -318,6 +320,28 @@ class UpdaterTests(unittest.TestCase):
         self.updater.tick(now + 2 * CHECK_SECONDS)
         self.assertEqual(self.kept(), ["2.1.341", "2.1.342"])
 
+    @unittest.skipIf(shutil.which("tmux") is None, "tmux not installed")
+    def test_a_version_a_chat_window_still_runs_stays_on_disk(self):   # Ruling 35
+        # A release starts only the servers again: a chat window runs on, on the Claude Code it started with, until
+        # its next resume, so that version stays while the window runs.
+        now = time.time()
+        self.updater.tick(now)  # 2.1.340, with 2.1.332 before it
+        old = Path(self.binary("2.1.332"))
+        old.write_text('#!/bin/bash\nexec -a "$0" /bin/sleep 60\n')  # a native claude's arguments name its own file
+        tmux = HostTmux(self.cfg)
+        window = claude_command(self.cfg, self.cfg.plan_dir("a"), chat_args("chat-1", self.cfg.rc_settings),
+                                extra_env={"RELAY_SESSION": "chat-1"}, binary=str(old))  # as Sessions._launch starts one
+        pid = tmux.open("chat-1", window, self.cfg.test_tmp)
+        host_fakes.wait_until(lambda: str(old) in processes.command(pid))
+        for n, version in enumerate(("2.1.341", "2.1.342"), start=1):
+            self.server.latest = version
+            self.updater.tick(now + n * CHECK_SECONDS)
+        self.assertEqual(self.kept(), ["2.1.332", "2.1.341", "2.1.342"])  # the window's, the one before, the pin
+        self.assertTrue(tmux.stop("chat-1"))
+        self.server.latest = "2.1.343"
+        self.updater.tick(now + 3 * CHECK_SECONDS)
+        self.assertEqual(self.kept(), ["2.1.342", "2.1.343"])
+
     def test_a_check_relay_couldnt_run_is_tried_again_sooner_but_not_forever(self):
         self.check.results = [COULDNT] * (RETRIES + 1)
         now = time.time()
@@ -437,22 +461,39 @@ class DaemonTests(unittest.TestCase):
             relaunch.assert_not_called()  # a chat is mid-turn
             set_state(self.app.db, "busy", "idle")
             self.app.settle_restarts()
-            relaunch.assert_called_once_with(reason="update")
+            relaunch.assert_called_once_with(reason="update", servers_only=True)  # the servers, their chats carried
             self.app.settle_restarts()
-        relaunch.assert_called_once_with(reason="update")  # once: everything runs the new release now
+        relaunch.assert_called_once_with(reason="update", servers_only=True)  # once: they run the new release now
 
-    def test_a_release_waits_for_the_turns_under_way_as_long_as_a_settings_restart_and_no_longer(self):
+    def test_a_release_waits_for_the_turns_under_way_however_long_they_take(self):   # Ruling 35
+        # The release before keeps working meanwhile: nothing is cut for a new one, at a moment nobody chose.
         self.busy()
         self.app.updater.tick()
         now = time.time()
-        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch, \
+        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch:
+            for later in (0, daemon.RESTART_WAIT, 24 * 3600):
+                self.app.settle_restarts(now + later)
+            relaunch.assert_not_called()
+            set_state(self.app.db, "busy", "idle")
+            self.app.settle_restarts(now + 24 * 3600 + 1)
+        relaunch.assert_called_once_with(reason="update", servers_only=True)
+
+    def test_a_settings_restart_waits_so_long_and_no_longer_and_takes_a_release_with_it(self):
+        # Servers that refuse chats take no new ones meanwhile, so their restart still waits RESTART_WAIT at most, and
+        # that one relaunch starts every server and chat window again, on the new release too.
+        self.busy()
+        self.app.updater.tick()
+        now = time.time()
+        with mock.patch.object(self.app.servers, "refusing", return_value=["relay"]), \
+                mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch, \
                 self.assertLogs("relay.host", "WARNING") as logged:
             self.app.settle_restarts(now)
             self.app.settle_restarts(now + daemon.RESTART_WAIT - 1)
             relaunch.assert_not_called()
             self.app.settle_restarts(now + daemon.RESTART_WAIT)
-        relaunch.assert_called_once_with(reason="update")
+        relaunch.assert_called_once_with(reason="update", servers_only=False)
         self.assertTrue(any("still under way" in line for line in logged.output), logged.output)
+        self.assertFalse(self.app.updater.rollout_pending())
 
     def test_a_relaunch_for_a_release_that_couldnt_start_is_tried_again(self):
         self.app.updater.tick()
@@ -474,7 +515,8 @@ class DaemonTests(unittest.TestCase):
                 mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch, \
                 self.assertLogs("relay.host", "WARNING"):
             self.app.settle_restarts()
-        relaunch.assert_called_once_with(reason="update")  # the release's reason: it serves both
+        # The release's reason, and every chat window too, as the settings need: one relaunch serves both.
+        relaunch.assert_called_once_with(reason="update", servers_only=False)
         self.assertFalse(self.app.updater.rollout_pending())
 
     def test_a_release_that_cant_go_out_doesnt_hold_up_a_settings_restart(self):
@@ -499,7 +541,7 @@ class DaemonTests(unittest.TestCase):
                 mock.patch.object(restarted.transfer, "relaunch", return_value=RELAUNCHED) as relaunch:
             restarted.keep_settings()
             restarted.settle_restarts()
-        relaunch.assert_called_once_with(reason="update")
+        relaunch.assert_called_once_with(reason="update", servers_only=False)
         self.assertFalse(restarted.updater.rollout_pending())
 
     def plan_b(self):
@@ -520,9 +562,9 @@ class DaemonTests(unittest.TestCase):
         close_windows.assert_called_once_with()  # a move doesn't start the idle /usage claudes again
         self.assertFalse(self.app.updater.rollout_pending())
 
-    def test_a_move_that_left_a_session_as_it_was_leaves_the_release_to_a_relaunch(self):
-        # A chat already on the plan the move goes to stays as it is, on the release before: the move didn't roll the
-        # new one out to it, so the relaunch still comes once nothing is under way.
+    def test_a_move_rolls_a_release_out_whatever_it_left_as_it_was(self):   # Ruling 35
+        # A chat already on the plan the move goes to stays as it is, on the release before, as a chat window does
+        # until its next resume: the move started the servers on the new one, which is all a release's restart does.
         self.plan_b()
         self.app.updater.tick()
         self.app.db.upsert("sessions", {"id": "on-b", "plan": "b", "state": "idle", "remote": "server",
@@ -531,16 +573,17 @@ class DaemonTests(unittest.TestCase):
         self.assertEqual(self.app.transfer.run("b")["phase"], "done")
         with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch:
             self.app.settle_restarts()
-        relaunch.assert_called_once_with(reason="update")
+        relaunch.assert_not_called()
+        self.assertFalse(self.app.updater.rollout_pending())
 
-    def test_only_a_move_that_started_everything_on_the_new_release_rolls_it_out(self):
+    def test_only_a_move_that_started_the_servers_on_the_new_release_rolls_it_out(self):
         self.plan_b()
         self.assertEqual(self.app.transfer.run("b")["phase"], "done")  # before the pin: it ran the release before
         self.app.updater.tick()
         now = time.time()
         with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch:
             self.app.settle_restarts(now)
-        relaunch.assert_called_once_with(reason="update")
+        relaunch.assert_called_once_with(reason="update", servers_only=True)
         # A command pins a newer one, and a move runs in the daemon before it has taken the pin up: on the old one.
         cfg = HostConfig(self.cfg.root, socket=self.cfg.socket, claude_bin=self.cfg.claude_bin,
                          projects_root=self.cfg.projects_root, launch_agents=self.cfg.launch_agents)
@@ -551,7 +594,7 @@ class DaemonTests(unittest.TestCase):
         self.assertEqual(self.app.transfer.run("a")["phase"], "done")
         with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch:
             self.app.settle_restarts(now + daemon.RESTART_RETRY)  # the restarts' spacing, from the first
-        relaunch.assert_called_once_with(reason="update")
+        relaunch.assert_called_once_with(reason="update", servers_only=True)
 
     def command(self):
         """A command's app, as cli._app builds it, with a config of its own, Claude's release server and a fake test."""

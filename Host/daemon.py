@@ -5,9 +5,10 @@ Host.updater), catches up on the spool, finishes any journaled transfer, brings 
 (keep_settings), and brings back the chat windows whose programs ended while it was down, or rests them. On a thread of its own it ends what a release check cut short left.
 Then it loops every 0.25 s: ingest, deliver, and every few seconds the reaper, the chat windows whose Remote Control
 hasn't come on yet, the plans' statuses, the Remote Control servers, the restarts they wait for (settle_restarts), and
-the chats of each server that ended unseen (revive_served). A restart starts every server and chat window again once
-no turn is under way, or after half an hour whatever runs: for a newer Claude Code Relay pinned, and for servers that
-refuse chats over a changed settings file, which Relay's bytes going back didn't cure. Every ten minutes it refreshes
+the chats of each server that ended unseen (revive_served). A restart waits until no turn is under way: for a newer
+Claude Code Relay pinned, the servers start again on it, their chats carried, however long that takes; for servers
+that refuse chats over a changed settings file, which Relay's bytes going back didn't cure, every server and chat
+window starts again, after half an hour at most whatever runs. Every ten minutes it refreshes
 the plans' sign-ins, closes the chat windows idle for three days, and asks whether a look for a newer Claude Code is
 due, which runs on a thread of its own, as does each plan's /usage every half hour. The API serves on its own thread.
 tmux owns the sessions and the Remote Control servers, so restarting or upgrading the daemon never stops one.
@@ -49,7 +50,7 @@ REFRESH_SECONDS = 600.0
 UPDATE_SECONDS = 600.0  # how often the updater is asked whether a look for a newer Claude Code is due
 EXPIRY_WARNING_DAYS = 3.0
 DISK_FLOOR = 5 * 1024 ** 3
-RESTART_WAIT = 30 * 60.0  # how long a restart for refused chats or a new Claude Code waits for turns under way to end
+RESTART_WAIT = 30 * 60.0  # how long a restart for servers that refuse chats waits for turns under way to end
 RESTART_RETRY = 300.0     # how soon such a restart that failed is tried again
 TAILSCALE_APP = Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale")
 CANT_CONFIRM = ("Relay can't confirm it from an SSH session, as macOS keeps the login keychain from it there, and "
@@ -118,17 +119,20 @@ class HostApp:
             self.settle_restarts()
 
     def settle_restarts(self, now: Optional[float] = None) -> None:
-        """Start the folders again (a relaunch, their chats carried) for whatever needs it, once no turn is under way,
-        or after RESTART_WAIT whatever runs. A relaunch that fails is tried again RESTART_RETRY later.
-        - A newer Claude Code Relay pinned (Updater.roll_out): every server and chat window starts again on it.
+        """Start the folders again (a relaunch, their chats carried) for whatever needs it, once no turn is under way.
+        A relaunch that fails is tried again RESTART_RETRY later.
+        - A newer Claude Code Relay pinned (Updater.roll_out): the servers start again on it, however long the turns
+          under way take, as the release before keeps working meanwhile (Ruling 35). Chat windows keep the Claude Code
+          they run until their next resume.
         - Each server that refused a chat because rc-settings.json changed after it started (Servers.refusing), as a
           chat in bypass mode can change it. Relay's own bytes go back first: a server started on them takes chats
           again. One that refuses with them back started on other bytes, and only starting again cures it: until
-          then each folder says it takes no new chats. One whose server wouldn't stop can't cure it: that folder says
-          so, and nothing starts every folder again for it until the host next starts (Servers.stuck).
-        When both are due, the one relaunch for the new Claude Code serves both, and when the pin can't go out after
-        all, its file gone, the settings still have theirs. Skipped while another thread stops or starts a server,
-        which can take a minute: the next check comes round in seconds."""
+          then each folder says it takes no new chats, so every server and chat window starts again, after
+          RESTART_WAIT at most whatever runs. One whose server wouldn't stop can't cure it: that folder says so, and
+          nothing starts every folder again for it until the host next starts (Servers.stuck).
+        When both are due, the one relaunch for the settings takes the new Claude Code out too, and when the pin can't
+        go out after all, its file gone, the settings still have theirs. Skipped while another thread stops or starts
+        a server, which can take a minute: the next check comes round in seconds."""
         if not self.servers.lock.acquire(blocking=False):
             return
         try:
@@ -174,7 +178,10 @@ class HostApp:
                 log.warning("the servers for %s refuse chats with Relay's own rc-settings.json, so the folders start "
                             "again once no turn is under way", ", ".join(refusing))
         busy = self.sessions.turns_under_way()
-        if (busy and now - self._restart_due < RESTART_WAIT) or now < self._restart_next:
+        # Servers that refuse chats meanwhile start none, so their restart waits so long and no longer. A release never
+        # cuts a turn: the one before keeps working (Ruling 35).
+        waits = busy and (not refusing or now - self._restart_due < RESTART_WAIT)
+        if waits or now < self._restart_next:
             return set()
         if busy:
             log.warning("%d turns were still under way after %.0f minutes, so the folders start again now",
@@ -186,12 +193,12 @@ class HostApp:
         return causes
 
     def _relaunch(self, causes: set) -> Optional[dict]:
-        """Start every server and chat window again, their chats carried: on a newer Claude Code Relay pinned
-        ("update", Updater.roll_out), which takes rc-settings.json up as well, else for rc-settings.json ("settings").
-        The relaunch's result, or None when nothing started again: the pin couldn't go out, and the settings didn't
-        need it."""
+        """Start the folders again, their chats carried: the servers alone on a newer Claude Code Relay pinned ("update",
+        Updater.roll_out), and every server and chat window for rc-settings.json ("settings"), on the new Claude Code
+        too when both are due. The relaunch's result, or None when nothing started again: the pin couldn't go out, and
+        the settings didn't need it."""
         if "update" in causes:
-            result = self.updater.roll_out()
+            result = self.updater.roll_out(everything="settings" in causes)
             if result is not None:
                 self.usage.close_windows()  # each plan's idle claude starts again on it with its next reading
                 return result
