@@ -17,10 +17,11 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   question in the box's place that any Enter answers, {"usage_silent": true} never answers `/usage`, and
   {"usage_stale": true} keeps the numbers it knew, as one that couldn't refresh.
 - Anything else is a session: it runs its settings' hooks the way Claude Code does (SessionStart, then
-  UserPromptSubmit and Stop for each prompt pasted and submitted), and stays up until it's killed. Each prompt and
-  its reply are recorded in the transcript with their times, and the reply recalls every prompt the transcript held
-  before it ("Echo: <prompt> · You
-  said before: …"), so a resumed chat remembers what it was told only if its transcript came with it. It runs the
+  UserPromptSubmit and Stop for each prompt pasted and submitted), and stays up until it's told to end: on SIGTERM
+  or SIGHUP it runs SessionEnd with reason "other" and exits, as 2.1.330 does, and SIGKILL ends it without a word,
+  as a power cut or a crash does. Each prompt and its reply are recorded in the transcript with their times, and
+  the reply recalls every prompt the transcript held before it ("Echo: <prompt> · You said before: …"), so a resumed
+  chat remembers what it was told only if its transcript came with it. It runs the
   settings' status line at its start and after each reply, with the weekly usage only once a reply has come, as
   2.1.330 does ({"no_statusline": true} skips it), and draws what it printed under its prompt box, above the footer,
   as 2.1.332 does. A prompt that names a command in backticks is a tool call instead, as Claude
@@ -307,8 +308,6 @@ resume = "--resume" in args
 session = args[args.index("--resume" if resume else "--session-id") + 1]
 transcript = os.path.join(config, "projects", "fake-project", session + ".jsonl")
 os.makedirs(os.path.dirname(transcript), exist_ok=True)
-if mode().get("ignore_term"):
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
 
 def now_iso():
@@ -322,13 +321,6 @@ def mark(text):
             {"type": "text", "text": text}]}}) + "\n")
 
 
-if mode().get("mark_on_term"):  # as a program told to stop might mark the turn it was in
-    def marked_exit(*_):
-        mark("[Request interrupted by user]")
-        sys.exit(0)
-    signal.signal(signal.SIGTERM, marked_exit)
-
-
 def hook(name, **extra):
     payload = dict(session_id=session, transcript_path=transcript, cwd=os.getcwd(), hook_event_name=name, **extra)
     for group in settings.get("hooks", {}).get(name, []):
@@ -336,6 +328,19 @@ def hook(name, **extra):
             subprocess.run(h["command"], shell=True, input=json.dumps(payload), text=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
+
+def told_to_end(*_):
+    """SIGTERM or SIGHUP, as 2.1.330 takes them: SessionEnd, with reason "other", then it exits
+    (Tests/fixtures/host-hooks-2.1.330.jsonl, lines 23-24 and 27-28)."""
+    if started.get("mark_on_term"):  # as a program told to stop might mark the turn it was in
+        mark("[Request interrupted by user]")
+    hook("SessionEnd", reason="other")
+    sys.exit(0)
+
+
+started = mode()  # the modes it started with
+signal.signal(signal.SIGHUP, told_to_end)
+signal.signal(signal.SIGTERM, signal.SIG_IGN if started.get("ignore_term") else told_to_end)
 
 log("session", session=session)
 if mode().get("session_exits"):  # a release that refuses what it's asked to run says why and ends
@@ -360,7 +365,6 @@ if resume and mode().get("mark_on_resume"):  # Claude Code's own note on a trans
 import tty
 tty.setraw(0)  # before SessionStart: setraw flushes pending input, which would eat a prompt sent after it
 os.write(1, b"\x1b[?2004h")  # bracketed paste, as Claude Code asks for
-started = mode()
 dialog = resume and bool(started.get("resume_dialog"))
 ACTIVE = "/remote-control is active \u00b7 Continue here, on your phone, or at https://claude.ai/code/session_fake"
 FOOTER = "  \u23f5\u23f5 bypass permissions on (shift+tab to cycle)"
@@ -635,8 +639,30 @@ def make_host(test, **overrides) -> HostConfig:
     cfg = HostConfig(tmp / "root", **fields).ensure()
     cfg.test_tmp = tmp
     cfg.fake_dir = fake.parent
-    test.addCleanup(lambda: Tmux(socket=socket, binary=cfg.tmux_bin).kill_server())
+    test.addCleanup(end_tmux, Tmux(socket=socket, binary=cfg.tmux_bin))
     return cfg
+
+
+def end_tmux(tmux: Tmux) -> None:
+    """Stop the test's tmux server, and wait for what ran in its windows to end: a session told to end runs its
+    SessionEnd hook first, which writes to the host's spool, so the host's folder is removed only after that."""
+    listed = tmux._run("list-panes", "-a", "-F", "#{pane_pid}", check=False)
+    pids = [int(pid) for pid in listed.stdout.split() if pid.isdigit()] if listed.returncode == 0 else []
+    tmux.kill_server()
+    deadline = time.monotonic() + 5.0
+    while pids and time.monotonic() < deadline:
+        pids = [pid for pid in pids if _runs(pid)]
+        time.sleep(0.05)
+
+
+def _runs(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 def calls(cfg: HostConfig, kind: str = None) -> list:

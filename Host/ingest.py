@@ -18,6 +18,8 @@ from typing import Optional
 from Contracts.c1_prompt_delivery import WRAPPER
 from Host.config import HostConfig
 from Host.db import HostDB, rest_state, session_object, set_state, update_session
+from Host.folders import Folders, folder_of, server_window
+from Host.tmux import HostTmux
 
 log = logging.getLogger("relay.host")
 
@@ -267,9 +269,24 @@ class Ingest:
             self._mark_limited(plan, t)
 
     def _on_SessionEnd(self, s, data, t, record, plan):
+        """The chat's program ended. Charles ended it, with /exit, /clear or a sign-out, so it rests. Claude Code
+        2.1.330 says "other" when its program was told to end, by SIGTERM or SIGHUP, as a restart of the mini or tmux
+        going does: then a Remote Control chat is left as it was, and Sessions.reap and revive find its program gone
+        and bring it back, as after a crash. Relay's own stops set the state themselves. A server's chat its server
+        ends while it serves on, as one archived in Claude's apps, rests too: that server was its program's."""
         if self._stale(s, t):
             return
+        if data.get("reason") == "other":
+            remote = s.get("remote")
+            if remote == "window" or (remote == "server" and not self._server_runs(s)):
+                return
         set_state(self.db, s["id"], rest_state(s.get("state")))
+
+    def _server_runs(self, s: dict) -> bool:
+        """Whether the server of the folder a server's chat ran in still runs."""
+        served = {Path(row["path"]).resolve(): row for row in Folders(self.db, self.cfg).rows()}
+        folder = folder_of(s.get("cwd"), list(served))
+        return folder is not None and HostTmux(self.cfg).alive(server_window(served[folder]))
 
     # Status line
 

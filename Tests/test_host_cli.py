@@ -258,7 +258,8 @@ class CLITests(unittest.TestCase):
         host_fakes.wait_until(lambda: app.tick() or app.db.get("sessions", busy)["state"] == "running")
         for sid in (idle, busy):  # from more than a day ago, so neither comes back on its own
             app.db.upsert("sessions", {"id": sid, "last_activity": time.time() - 30 * 3600})
-        Tmux(socket=self.cfg.socket, binary=self.cfg.tmux_bin).kill_server()  # the mini restarts
+        # The mini restarts: tmux goes, and its programs end, each running its SessionEnd first.
+        host_fakes.end_tmux(Tmux(socket=self.cfg.socket, binary=self.cfg.tmux_bin))
         restarted = daemon.HostApp(self.cfg)
         restarted.startup()
         self.assertEqual(restarted.db.get("sessions", idle)["state"], "parked")

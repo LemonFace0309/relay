@@ -1223,6 +1223,61 @@ class SessionsTests(unittest.TestCase):
             with self.subTest(sid=sid):
                 self.assertEqual((self.state(sid), len(self.launches(sid))), ("parked", 1))
 
+    def test_a_restart_of_the_mini_brings_its_chats_back(self):   # E1 (hunt 2A §1)
+        pids = {sid: self.window_chat(sid) for sid in ("calm", "busy")}
+        host_fakes.set_mode(self.cfg, hold_turn=True)  # Claude has begun to answer, and the turn runs on
+        self.sessions.queue_prompt("busy", "p-work", "Fix the coupon bug")
+        self.wait_state("busy", "running")
+        host_fakes.set_mode(self.cfg)
+        # Restart…: every program gets SIGTERM, and Claude Code runs SessionEnd with reason "other" before it goes,
+        # as 2.1.330 does. Then tmux goes too.
+        for pid in pids.values():
+            os.kill(pid, signal.SIGTERM)
+        host_fakes.wait_until(lambda: not any(alive(pid) for pid in pids.values()), message="a program outlived it")
+        host_fakes.end_tmux(self.tmux)
+        ends = [json.loads(line)["data"].get("reason") for sid in pids
+                for line in (self.cfg.spool / f"{sid}.jsonl").read_text().splitlines()
+                if json.loads(line)["event"] == "SessionEnd"]
+        self.assertEqual(ends, ["other", "other"])
+        # At login Relay Host starts again: it reads the spool, then brings back what ended (HostApp.startup).
+        self.tmux.ensure_server()
+        self.ingest.poll()
+        self.assertEqual(self.sessions.revive(), ["calm", "busy"])
+        self.assertEqual(self.sessions.reap(), [])
+        # Both come back in Remote Control, and the turn Claude was answering carries on.
+        self.wait(lambda: self.prompts_to("busy") == ["Fix the coupon bug", CONTINUE],
+                  "the cut-off turn never carried on")
+        self.wait(lambda: self.state("calm") == "idle" and self.launches("calm", 2), "the idle chat never came back")
+        self.assertEqual((self.prompts_to("calm"), self.host_notices()), ([], []))
+
+    def test_only_charles_ending_a_chat_rests_it_at_once(self):   # E1 (hunt 2A §1)
+        folder = Folders(self.db, self.cfg).add(str(self.project))
+        server = folder["window"]
+        self.tmux.open(server, ["/bin/sleep", "60"], self.project)  # the folder's server, still at work
+        ended = lambda sid, **data: (self.from_another_program(sid, "SessionEnd", **data) if
+                                     self.db.get("sessions", sid)["remote"] == "server" else
+                                     host_fakes.spool_hook(self.cfg, sid, "SessionEnd", **data), self.ingest.poll())
+        # /exit, /clear or a sign-out: Charles ended it, so it rests, a window's or a server's.
+        for reason in ("prompt_input_exit", "clear", "logout"):
+            for remote in ("window", "server"):
+                with self.subTest(reason=reason, remote=remote):
+                    sid = f"{remote}-{reason}"
+                    self.remote_chat(sid, state="running", remote=remote)
+                    ended(sid, reason=reason)
+                    self.assertEqual(self.state(sid), "stopped")
+        # Told to end, by a restart of the mini or tmux going: a window's chat is left for the reaper to bring back, as
+        # after a crash, and so is a server's chat once that server has gone with it. A server's chat its server ends
+        # while it serves on, as one archived in Claude's apps, rests.
+        self.remote_chat("window-told", state="running", remote="window")
+        ended("window-told", reason="other")
+        self.remote_chat("archived", state="idle")
+        ended("archived", reason="other")
+        self.tmux.stop(server)
+        self.remote_chat("server-gone", state="running")
+        ended("server-gone", reason="other")
+        self.assertEqual([self.state(sid) for sid in ("window-told", "archived", "server-gone")],
+                         ["running", "parked", "running"])
+
     def test_a_chat_window_that_keeps_ending_waits_to_be_brought_back_by_hand(self):
         self.window_chat("flaky")
         self.end_program("flaky")

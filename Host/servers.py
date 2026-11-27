@@ -18,7 +18,7 @@ from Contracts.tmux_session import TmuxError
 from Host import HostError, processes
 from Host.config import HostConfig
 from Host.db import HostDB
-from Host.folders import PREFIX, Folders
+from Host.folders import PREFIX, Folders, server_window
 from Host.overlay import rc_settings_current
 from Host.plans import Plans, claude_command
 from Host.tmux import HostTmux
@@ -172,11 +172,7 @@ class Servers:
         self.lock = threading.RLock()  # the API thread and the daemon loop both start and stop servers
         self.stop_grace = STOP_GRACE
 
-    @staticmethod
-    def window(folder: dict) -> str:
-        """The window of the folder's server, as the folders table keeps it. A row an older host added while this one
-        runs names none: its server runs in rc-<name>, as the store fills it in when it next opens (HostDB FILLED)."""
-        return folder.get("window") or PREFIX + folder["name"]
+    window = staticmethod(server_window)
 
     def argv(self, folder: dict, plan_id: str) -> list:
         plan_dir = Path(self.plans.require(plan_id)["config"])

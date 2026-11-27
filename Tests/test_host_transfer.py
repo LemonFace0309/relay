@@ -671,7 +671,8 @@ class TransferTests(unittest.TestCase):
             with self.assertRaises(KeyboardInterrupt):
                 self.transfer.run("b")
         self.ingest.poll()  # the host starts again, reads what was spooled meanwhile, and finishes the journal
-        self.assertEqual(self.state("served"), "stopped")
+        # Its SessionEnd says it was told to end, and its server has gone: the journal, not the hook, says it ended.
+        self.assertEqual(self.state("served"), "running")
         self.transfer.recover()
         self.wait(lambda: self.prompts() == [("served", CONTINUE)], "the cut-off turn never carried on")
         self.assertEqual(self.host_notices(), ["Moved to Plan B"])

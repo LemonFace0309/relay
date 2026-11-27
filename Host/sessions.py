@@ -3,14 +3,14 @@
 Every session is a Remote Control chat. One a server started runs inside that server. Relay brings one back, after a
 move, a restart or by hand, with `claude --resume <id> --remote-control` in bypass, with the Remote Control settings,
 under the current plan, in a window of its own in Relay's tmux server, named after its ID. That window closes after
-three days without a prompt or a reply. When a chat's program ends with no SessionEnd, in a crash or a restart, the
-chat comes back if it was live in the last day, and a turn it was cut off in carries on, once Claude had begun to
-answer it. Before any program starts for a chat, Relay confirms the last one is gone by its pid and start time, and
-that no other program has the conversation open, so one conversation never has two writers. A chat window whose
-Remote Control doesn't come on is stopped with the reason, and nothing is typed into one before it does, or while
-Claude Code is asking something there. Relay's continue message is pasted only into an idle chat, once, and counts as
-delivered when Claude Code's own UserPromptSubmit hook reports it; when that report doesn't come, the transcript is
-checked, and Charles is told rather than the message sent again.
+three days without a prompt or a reply. When a chat's program ends without Charles ending it, in a crash or a
+restart of the mini, the chat comes back if it was live in the last day, and a turn it was cut off in carries on,
+once Claude had begun to answer it. Before any program starts for a chat, Relay confirms the last one is gone by its
+pid and start time, and that no other program has the conversation open, so one conversation never has two writers.
+A chat window whose Remote Control doesn't come on is stopped with the reason, and nothing is typed into one before
+it does, or while Claude Code is asking something there. Relay's continue message is pasted only into an idle chat,
+once, and counts as delivered when Claude Code's own UserPromptSubmit hook reports it; when that report doesn't come,
+the transcript is checked, and Charles is told rather than the message sent again.
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ from Contracts.tmux_session import TmuxError
 from Host import HostError, processes
 from Host.config import HostConfig
 from Host.db import HostDB, LIVE_STATES, MID_TURN, rest_state, set_state
-from Host.folders import Folders
+from Host.folders import Folders, folder_of
 from Host.ingest import CONTINUE
 from Host.overlay import write_rc_settings
 from Host.plans import Plans, claude_command
@@ -145,15 +145,6 @@ def by_hand(command: str, sid: str) -> str:
 def _sentence(text: str) -> str:
     """The text, ending as a sentence does."""
     return text if text.endswith((".", "!", "?", "…")) else text + "."
-
-
-def _folder_of(path: Optional[str], folders: list) -> Optional[Path]:
-    """The deepest of the folders that holds the path, or is it: the folder whose server ran a chat started there,
-    in a worktree of its own or not."""
-    if not path:
-        return None
-    path = Path(path).resolve()
-    return max((f for f in folders if path == f or f in path.parents), key=lambda f: len(f.parts), default=None)
 
 
 class Sessions:
@@ -366,9 +357,9 @@ class Sessions:
         return Sessions._recorded_runs(row) is False
 
     def reap(self) -> list:
-        """Chat windows whose program has ended without a hook saying so (a crash, a restart of the mini): each comes
-        back, or rests, as _bring_back says. The chats that rested. First, Relay's window for a chat another program
-        took up gives way to it (yield_window)."""
+        """Chat windows whose program has ended without Charles ending it (a crash, or a restart of the mini, which
+        tells it to end: Ingest leaves such a chat as it was): each comes back, or rests, as _bring_back says. The
+        chats that rested. First, Relay's window for a chat another program took up gives way to it (yield_window)."""
         ended = []
         with exclusive(self.cfg, blocking=False) as held:
             if not held:
@@ -420,7 +411,7 @@ class Sessions:
         return [row for row in fresh if row is not None and gone(row)]
 
     def _rest(self, row: dict, state: Optional[str] = None, error: Optional[str] = None, tell: bool = True) -> None:
-        """A session whose program ended without a hook saying so: parked if it was idle, or stopped mid-turn, unless
+        """A session whose program ended without Charles ending it: parked if it was idle, or stopped mid-turn, unless
         `state` says otherwise, and Charles is told, on every screen, when it's stopped, with how to bring it back, and
         of a continue message that won't go in (settle_sent), unless the caller tells him why itself."""
         state = state or rest_state(row.get("state"))
@@ -506,8 +497,8 @@ class Sessions:
 
     def _bring_back(self, row: dict, now: float) -> bool:
         """Start again, in a window of its own under the current plan, a Remote Control chat whose program ended
-        without a SessionEnd, if it had a prompt or a reply in the last day. Otherwise it rests, and Charles brings it
-        back by hand (by_hand). True once it has started.
+        without Charles ending it, if it had a prompt or a reply in the last day. Otherwise it rests, and Charles
+        brings it back by hand (by_hand). True once it has started.
 
         One cut off mid-turn gets the continue message, as after a move, once Claude had begun to answer: with no
         screen left to read, only an answer in the transcript shows the turn was running, and not stopped by Charles
@@ -623,7 +614,7 @@ class Sessions:
                 return False
             if row["remote"] != "server":
                 return servers is None and not self.running(row)
-            folder = _folder_of(row.get("cwd"), served)
+            folder = folder_of(row.get("cwd"), served)
             if folder is None:
                 return True
             return folder in due and (due[folder] is None or (row.get("last_start") or 0) < due[folder])
@@ -632,7 +623,7 @@ class Sessions:
         with exclusive(self.cfg):
             rows = self.db.rows("sessions", "archived = 0", order="created")
             for row in self._caught_up(rows, gone):
-                if row["remote"] == "server" and _folder_of(row.get("cwd"), served) is None:
+                if row["remote"] == "server" and folder_of(row.get("cwd"), served) is None:
                     self._rest_ended(row)
                 elif self._bring_back(row, now):
                     revived.append(row["id"])
@@ -645,7 +636,7 @@ class Sessions:
         folder, served = Path(path).resolve(), [Path(p).resolve() for p in served]
         rested = []
         for row in self.db.rows("sessions", "archived = 0 AND remote = 'server'"):
-            if row.get("state") in LIVE_STATES and _folder_of(row.get("cwd"), served) == folder:
+            if row.get("state") in LIVE_STATES and folder_of(row.get("cwd"), served) == folder:
                 self._rest_ended(row)
                 rested.append(row["id"])
         return rested

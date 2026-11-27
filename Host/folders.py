@@ -28,6 +28,21 @@ def window_name(name: str, path: str) -> str:
     return f"{PREFIX}{slug}-{hashlib.sha256(path.encode('utf-8')).hexdigest()[:6]}"
 
 
+def server_window(folder: dict) -> str:
+    """The window of the folder's server, as the folders table keeps it. A row an older host added while this one
+    runs names none: its server runs in rc-<name>, as the store fills it in when it next opens (HostDB FILLED)."""
+    return folder.get("window") or PREFIX + folder["name"]
+
+
+def folder_of(path: Optional[str], folders: list) -> Optional[Path]:
+    """The deepest of the folders (resolved paths) that holds the path, or is it: the folder whose server ran a chat
+    started there, in a worktree of its own or not."""
+    if not path:
+        return None
+    path = Path(path).resolve()
+    return max((f for f in folders if path == f or f in path.parents), key=lambda f: len(f.parts), default=None)
+
+
 class Folders:
     def __init__(self, db: HostDB, cfg: HostConfig):
         self.db = db
