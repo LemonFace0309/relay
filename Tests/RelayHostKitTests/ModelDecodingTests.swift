@@ -181,9 +181,11 @@ private func event(_ type: String, _ data: String, session: String? = nil) throw
 @Test func stateDecodesTheContractExample() throws {
     let state = try decode(HostState.self, """
     {"plans": [\(planJSON)], "folders": [], "claude": \(claudeJSON), "lastSeq": 42,
-     "host": {"version": "1", "claudeVersion": "2.1.332"}, "someFieldFromV1Point1": {"ignored": true}}
+     "host": {"version": "1", "claudeVersion": "2.1.332"}, "someFieldFromV1Point1": {"ignored": true},
+     "transfer": {"id": "tr_1", "target": "b", "phase": "started", "reason": "button", "relaunch": false}}
     """)
     #expect(state.plans.map(\.id) == ["a"])
+    #expect(state.transfer == TransferProgress(id: "tr_1", target: "b", phase: .started, reason: "button", relaunch: false))
     #expect(state.folders == [])
     #expect(state.claude?.version == "2.1.332")
     #expect(state.lastSeq == 42)
@@ -194,6 +196,7 @@ private func event(_ type: String, _ data: String, session: String? = nil) throw
     {"plans": [\(planJSON)], "sessions": [{"id": "7f3c9a1e-…", "state": "idle"}], "requests": [], "lastSeq": 42}
     """)
     #expect(older.plans.map(\.id) == ["a"])
+    #expect(older.transfer == nil)
 }
 
 @Test func claudeCodeDecodesTheContractExample() throws {

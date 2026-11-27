@@ -85,6 +85,15 @@ class Transfer:
     def unfinished(self) -> list:
         return self.db.rows("transfers", "finished IS NULL", order="started")
 
+    def under_way(self) -> Optional[dict]:
+        """The transfer under way, as its `transfer` events carry it, for a screen that connects while it runs
+        (GET /v1/state): a move from the command line, say. None while none is."""
+        for journal in self.unfinished():
+            data = journal.get("data") or {}
+            return {"id": journal["id"], "target": journal["target"], "phase": "started",
+                    "reason": data.get("reason", "button"), "relaunch": bool(data.get("relaunch"))}
+        return None
+
     # The transfer
 
     def _require_room(self, plan_id: str) -> None:
@@ -315,16 +324,19 @@ class Transfer:
                 entry["moved"] = True
                 self._save(tid, data)
             failed = [e["id"] for e in entries if e.get("failed")]
-            if not data.get("announced"):
-                text = self._notice(source, target, entries, relaunch, data.get("reason"))
-                self.db.add_event(None, "notice", {"text": text, "level": "warn" if failed else "info"})
-                data["announced"] = True
             phase = "failed" if failed else "done"
-            if failed and not relaunch:  # a move was cut short by the plan it went to
-                self.plans.cool(target)
-            self._save(tid, data, phase, finished=True)
-            self.db.add_event(None, "transfer", {"id": tid, "target": target, "phase": phase,
-                                                 "reason": data.get("reason", "button"), "relaunch": relaunch})
+            # One write: a screen sees the transfer's notice, its end and the journal finished together, or none of
+            # them, and the journal stays open for a host that dies here to finish.
+            with self.db.transaction():
+                if not data.get("announced"):
+                    text = self._notice(source, target, entries, relaunch, data.get("reason"))
+                    self.db.add_event(None, "notice", {"text": text, "level": "warn" if failed else "info"})
+                    data["announced"] = True
+                if failed and not relaunch:  # a move was cut short by the plan it went to
+                    self.plans.cool(target)
+                self._save(tid, data, phase, finished=True)
+                self.db.add_event(None, "transfer", {"id": tid, "target": target, "phase": phase,
+                                                     "reason": data.get("reason", "button"), "relaunch": relaunch})
             log.info("transfer %s: %s, %d failed", tid, phase, len(failed))
             return self._result(tid, target, phase, data)
 

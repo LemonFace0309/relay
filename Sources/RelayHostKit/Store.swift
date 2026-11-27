@@ -146,6 +146,8 @@ public final class HostStore {
         host = state.host
         claude = state.claude
         folders = state.folders
+        // A move under way as this Mac connects, from the command line say, which its events end.
+        transfer = state.transfer.flatMap { finishedTransfers.contains($0.id) ? nil : $0 }
         if state.lastSeq < lastSeq {
             // The host's event log started over, so the notices held here belong to the old one.
             notices = []

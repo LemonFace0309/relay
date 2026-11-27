@@ -116,6 +116,22 @@ private func usage(_ percent: Double) -> String {
     #expect(store.notices.map(\.text) == ["Moved to Plan B · A resets 3:40 PM"])
 }
 
+@Test @MainActor func aMoveUnderWayWhenThisMacConnectsHoldsTheMoveButtonsUntilItEnds() {
+    // A move from the command line, already stopping the servers when this Mac connects.
+    let (store, _) = offlineStore()
+    var loaded = state()
+    loaded.transfer = TransferProgress(id: "t1", target: "b", phase: .started, reason: "button", relaunch: false)
+    store.load(loaded)
+    store.handle(.open)
+    #expect(store.move?.target == "b")
+    #expect(store.waitReason == "A move is under way.")
+
+    store.apply(event(43, "transfer", #"{"id": "t1", "target": "b", "phase": "done", "reason": "button", "relaunch": false}"#))
+    #expect(store.transfer == nil)
+    #expect(store.waitReason == nil)
+    #expect(store.currentPlan?.id == "b")
+}
+
 @Test @MainActor func everyWarningWaitsToBeDismissedWhateverComesAfterIt() {
     let (store, _) = offlineStore()
     store.load(state())

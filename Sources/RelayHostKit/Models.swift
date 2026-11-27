@@ -400,15 +400,19 @@ public struct HostState: Codable, Hashable, Sendable {
     /// The notices of the chats that wait for Charles, from the last day, as the events that brought them: what a
     /// screen that wasn't connected then still needs to hear.
     public var notices: [Event]
+    /// The move or restart under way, as its `transfer` event carried it. Nil while none is, and from a host from
+    /// before the state said.
+    public var transfer: TransferProgress?
 
     public init(plans: [Plan], lastSeq: Int, host: HostInfo? = nil, folders: [ServedFolder] = [],
-                claude: ClaudeStatus? = nil, notices: [Event] = []) {
+                claude: ClaudeStatus? = nil, notices: [Event] = [], transfer: TransferProgress? = nil) {
         self.plans = plans
         self.lastSeq = lastSeq
         self.host = host
         self.folders = folders
         self.claude = claude
         self.notices = notices
+        self.transfer = transfer
     }
 
     public init(from decoder: any Decoder) throws {
@@ -419,6 +423,7 @@ public struct HostState: Codable, Hashable, Sendable {
         folders = try container.decodeIfPresent([ServedFolder].self, forKey: .folders) ?? []
         claude = try container.decodeIfPresent(ClaudeStatus.self, forKey: .claude)
         notices = try container.decodeIfPresent([Event].self, forKey: .notices) ?? []
+        transfer = try container.decodeIfPresent(TransferProgress.self, forKey: .transfer)
     }
 }
 

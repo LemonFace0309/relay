@@ -199,8 +199,8 @@ class APITests(unittest.TestCase):
         status, state = self.request("GET", "/v1/state")
         self.assertEqual(status, 200)
         # What the panel draws: no list of chats, which Claude's own apps keep now.
-        self.assertEqual(set(state), {"plans", "folders", "lastSeq", "host", "claude", "notices"})
-        self.assertEqual((state["folders"], state["notices"]), ([], []))
+        self.assertEqual(set(state), {"plans", "folders", "lastSeq", "host", "claude", "notices", "transfer"})
+        self.assertEqual((state["folders"], state["notices"], state["transfer"]), ([], [], None))
         # Nothing pinned or looked for yet: the host hasn't started.
         self.assertEqual(state["claude"], {"version": None, "candidate": None, "checkedAt": None, "result": None,
                                            "step": None, "detail": None})
@@ -289,6 +289,14 @@ class APITests(unittest.TestCase):
         status, body = self.request("POST", f"/v1/plans/{made}/code", {"code": "good-code"})
         self.assertEqual((status, body["plan"]["signedIn"]), (200, True))
         self.assertEqual([p["id"] for p in self.request("GET", "/v1/state")[1]["plans"]], ["a", "b", "c"])
+
+    def test_a_screen_that_connects_mid_move_is_told_of_it(self):   # E9 (hunt 2B m2)
+        started = self.app.transfer.begin("b")  # from the command line, say, which hasn't finished it yet
+        self.assertEqual(self.request("GET", "/v1/state")[1]["transfer"],
+                         {"id": started["id"], "target": "b", "phase": "started", "reason": "button",
+                          "relaunch": False})
+        self.app.transfer.finish(started["id"])
+        self.assertIsNone(self.request("GET", "/v1/state")[1]["transfer"])
 
     def test_events_resume_after_last_event_id(self):
         seqs = [self.db.add_event("s1", "notice", {"text": f"n{i}", "level": "info"}) for i in range(5)]

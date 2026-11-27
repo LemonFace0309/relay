@@ -186,6 +186,24 @@ class TransferTests(unittest.TestCase):
         self.assertIsNotNone(journal["finished"])
         self.assertEqual({s["id"]: s["state"] for s in journal["data"]["sessions"]}, {idle: "idle", busy: "running"})
 
+    def test_a_host_that_dies_as_a_move_ends_leaves_it_to_be_finished_once(self):   # E9 (hunt 2B m2)
+        add_event = self.db.add_event
+
+        def die_at_the_end(session, type, data, t=None):
+            if type == "transfer" and data.get("phase") == "done":
+                raise KeyboardInterrupt("host killed")  # as it stores the move's end
+            return add_event(session, type, data, t)
+        with mock.patch.object(self.db, "add_event", side_effect=die_at_the_end):
+            with self.assertRaises(KeyboardInterrupt):
+                self.transfer.run("b")
+        # Nothing of the end was stored: the journal is still open, and screens still see the move under way.
+        self.assertEqual(len(self.transfer.unfinished()), 1)
+        self.assertEqual([e["data"]["phase"] for e in self.events("transfer")], ["started"])
+        self.assertEqual(self.host_notices(), [])
+        self.transfer.recover()  # the host's next start finishes it, and says so once
+        self.assertEqual([e["data"]["phase"] for e in self.events("transfer")], ["started", "done"])
+        self.assertEqual((self.host_notices(), self.transfer.unfinished()), (["Moved to Plan B"], []))
+
     def test_no_two_processes_run_one_session(self):
         idle, busy = self.two_sessions()
         old = {sid: self.db.get("sessions", sid)["pid"] for sid in (idle, busy)}

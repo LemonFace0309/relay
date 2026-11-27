@@ -77,9 +77,10 @@ def state(h, app, query, body):
         claude = app.updater.status()
         folders = app.servers.states()
         notices = app.sessions.waiting()  # what a screen that wasn't connected then still needs to hear
+        transfer = app.transfer.under_way()
     return 200, {"plans": plans, "folders": folders, "lastSeq": last,
                  "host": {"version": VERSION, "claudeVersion": claude["version"]}, "claude": claude,
-                 "notices": notices}
+                 "notices": notices, "transfer": transfer}
 
 
 def events(h, app, query, body):
