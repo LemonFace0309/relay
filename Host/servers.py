@@ -77,7 +77,7 @@ def _alive(family: Optional[dict]) -> Optional[dict]:
 
 def _end(family: Optional[dict]) -> bool:
     """End what's left of the processes: SIGTERM, then SIGKILL, only to those known to be the ones listed. False if
-    any survives both, or Relay can't tell."""
+    any survives both, or Relay can't tell. The wait for them asks ps only while the kernel has one of their pids."""
     for sig in (signal.SIGTERM, signal.SIGKILL):
         alive = _alive(family)
         if not alive:
@@ -88,7 +88,7 @@ def _end(family: Optional[dict]) -> bool:
             except ProcessLookupError:
                 pass
         deadline = time.monotonic() + END_WAIT
-        while _alive(family) and time.monotonic() < deadline:
+        while not all(map(processes.gone, family)) and _alive(family) and time.monotonic() < deadline:
             time.sleep(0.1)
     return _alive(family) == {}
 

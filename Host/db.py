@@ -20,6 +20,7 @@ CREATE INDEX IF NOT EXISTS events_session ON events(session, seq);
 CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, plan TEXT, cwd TEXT, title TEXT, state TEXT, created REAL,
                                     updated REAL, transcript TEXT, model TEXT, permission_mode TEXT, pid INTEGER,
                                     pid_start TEXT, archived INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS sessions_live ON sessions(state, archived);
 CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY, label TEXT, priority INTEGER, config TEXT, usage TEXT,
                                  status TEXT, cooldown_until REAL, auth TEXT);
 CREATE TABLE IF NOT EXISTS prompts(id TEXT PRIMARY KEY, session TEXT, text TEXT, status TEXT, created REAL,
@@ -30,6 +31,7 @@ CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, name TEXT, token_hash TE
                                    last_seen REAL);
 CREATE TABLE IF NOT EXISTS transfers(id TEXT PRIMARY KEY, target TEXT, phase TEXT, data TEXT, started REAL,
                                      finished REAL);
+CREATE INDEX IF NOT EXISTS transfers_open ON transfers(started) WHERE finished IS NULL;
 CREATE TABLE IF NOT EXISTS folders(name TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE,
                                    spawn TEXT NOT NULL DEFAULT 'same-dir', added REAL);
 CREATE TABLE IF NOT EXISTS dismissed(seq INTEGER PRIMARY KEY, t REAL);
@@ -189,6 +191,12 @@ class HostDB:
         row = self.conn().execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
         return default if row is None else _load(row["value"])
 
+    def settings(self, prefix: str) -> dict:
+        """Every setting whose key starts with `prefix`, read at once: {key: value}."""
+        pattern = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        rows = self.conn().execute("SELECT key, value FROM settings WHERE key LIKE ? ESCAPE '\\'", (pattern,))
+        return {row["key"]: _load(row["value"]) for row in rows if row["key"].startswith(prefix)}
+
     def set_setting(self, key: str, value: Any) -> None:
         with self.transaction() as conn:
             conn.execute("INSERT INTO settings(key, value) VALUES (?, ?) "
@@ -238,6 +246,9 @@ class HostDB:
 # legacy rows only: a turn an earlier Relay held an approval for, which a chat could be in when that host was upgraded.
 LIVE_STATES = ("starting", "idle", "running", "needs_you", "error")
 MID_TURN = ("running", "needs_you")
+# LIVE_STATES in a query, which sessions_live serves. Its state comes first, so a query of archived alone, read in the
+# table's own order, keeps it.
+LIVE_SQL = "state IN ({})".format(", ".join(f"'{state}'" for state in LIVE_STATES))
 
 
 def rest_state(state: Optional[str]) -> str:

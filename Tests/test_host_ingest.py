@@ -6,6 +6,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -222,6 +223,20 @@ class IngestTests(unittest.TestCase):
         once = self.events()
         self.assertEqual(len([e for e in once if e["type"] == "message.user"]), 3)
         self.assertEqual(len([e for e in once if e["type"] == "session.state"]), len(self.states(C2)))
+
+    def test_a_poll_with_nothing_new_writes_nothing(self):   # /simplify D3: the daemon polls four times a second
+        records = fixture(C2)
+        self.spool(records[:6])  # its first turn, under way
+        self.ingest.poll()
+        seen = len(self.events())
+        with mock.patch.object(self.db, "transaction", wraps=self.db.transaction) as transaction:
+            self.assertEqual(self.ingest.poll(), 0)
+            transaction.assert_not_called()
+            self.spool(records[6:10])  # on to the turn's Stop
+            self.assertEqual(self.ingest.poll(), 4)
+            self.assertTrue(transaction.called)
+        self.assertEqual(self.state_of(C2), "idle")
+        self.assertGreater(len(self.events()), seen)
 
     def test_a_spool_file_is_emptied_once_read_and_its_chat_at_rest(self):   # final review, Minor 1
         # The spool would hold every hook's payload, every prompt and reply among them, for ever.

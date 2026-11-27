@@ -73,6 +73,20 @@ def _none_has(pid: int) -> None:
     raise Unlisted(f"ps printed nothing for pid {pid}, but a process has it")
 
 
+def gone(pid: int) -> bool:
+    """Whether the kernel says no process has the pid, which a stop's wait asks before ps: one that has it, another
+    user's included, may still be the program waited for, which only its start time tells (started)."""
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    return False
+
+
 def started(pid: int) -> Optional[str]:
     """When the process started, as ps prints it, or None when no process has that pid."""
     found = " ".join(_ps("-o", "lstart=", "-p", str(int(pid))).split())

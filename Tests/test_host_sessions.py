@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -16,10 +17,11 @@ sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
 from Contracts.claude import ENV_KEEP  # noqa: E402
 from Contracts.tmux_session import TmuxError  # noqa: E402
-from Host import HostError, processes  # noqa: E402
+from Host import HostError, processes, transcripts  # noqa: E402
 from Host.db import HostDB, set_state  # noqa: E402
 from Host.folders import Folders  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
+from Host.locks import exclusive  # noqa: E402
 from Host.plans import Plans  # noqa: E402
 from Host.sessions import (CONTINUE, DIALOG_HOLD, FIRST_THINK, HELD, RC_WAIT, REVIVE_AGAIN_SECONDS,  # noqa: E402
                            UNCHECKED, UNLISTED, WAITING_SECONDS, Sessions, continue_id, turn_stopped)
@@ -72,6 +74,23 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual(list(_records(str(unreadable))), [])
         with self.assertRaises(OSError):
             list(_records(str(unreadable), strict=True))
+
+    def test_a_transcript_read_again_unchanged_is_parsed_once(self):   # /simplify D4
+        path = str(self.path)
+        self.write(self.user("Fix the login screen"), self.assistant({"type": "text", "text": "On it"}))
+        with mock.patch.object(transcripts, "json", wraps=json) as parsing:
+            self.assertTrue(reply_began(path))
+            self.assertTrue(transcript_has(path, "Fix the login screen"))
+            self.assertFalse(turn_finished(path))
+            self.assertEqual(parsing.loads.call_count, 3)  # its two lines, and the nothing after the last newline
+            # A change in size reads it afresh.
+            self.write({"type": "system", "subtype": "turn_duration"})
+            self.assertTrue(turn_finished(path))
+            self.assertEqual(parsing.loads.call_count, 7)
+            # So does one written over in place, at the same size.
+            self.path.write_text(self.path.read_text().replace("login", "lgoin"))
+            self.assertTrue(transcript_has(path, "Fix the lgoin screen"))
+            self.assertFalse(transcript_has(path, "Fix the login screen"))
 
     def test_a_turn_is_stopped_when_its_last_mark_is_claude_codes(self):
         self.assertFalse(turn_stopped(None))
@@ -324,6 +343,65 @@ class ContinuesTests(unittest.TestCase):
         self.assertEqual([p["id"] for p in sessions.continues("s1", ("queued",))], ["queued"])
         self.assertEqual([p["id"] for p in sessions.continues("s2")], ["other-chat"])
         self.assertEqual(sessions.continues("s3"), [])
+
+
+class ListingTests(unittest.TestCase):
+    def setUp(self):
+        cfg = host_fakes.make_host(self)
+        db = HostDB(cfg.db_path)
+        self.addCleanup(db.close)
+        self.sessions = Sessions(db, cfg)
+
+    def test_a_pass_over_many_chats_lists_the_minis_programs_once(self):   # /simplify D6
+        with mock.patch.object(processes, "listing", wraps=processes.listing) as listing:
+            self.sessions.holder("a")
+            self.sessions.holder("b")
+            self.assertEqual(listing.call_count, 2)  # outside a pass, each look lists them
+            with self.sessions.one_listing():
+                self.sessions.holder("a")
+                with self.sessions.one_listing():  # a pass inside it shares its listing
+                    self.sessions.holder("b")
+                self.assertEqual(listing.call_count, 3)
+                self.sessions._relist()  # as once Relay starts a program
+                self.sessions.holder("c")
+                self.assertEqual(listing.call_count, 4)
+            self.sessions.holder("d")
+            self.assertEqual(listing.call_count, 5)
+
+    def test_a_wait_in_a_pass_sees_another_program_let_go(self):   # /simplify D6
+        holder = host_fakes.hold_conversation(self, "4c1e9b7d-letting-go")
+        threading.Timer(0.5, holder.kill).start()
+        with self.sessions.one_listing():
+            self.assertEqual(self.sessions.holder("4c1e9b7d-letting-go"), holder.pid)
+            self.assertIsNone(self.sessions.still_held({"id": "4c1e9b7d-letting-go"}, time.monotonic() + 10))
+
+
+class DeliverTests(unittest.TestCase):
+    def test_with_nothing_to_paste_or_confirm_deliver_takes_no_lock(self):   # /simplify D7: four times a second
+        cfg = host_fakes.make_host(self)
+        db = HostDB(cfg.db_path)
+        self.addCleanup(db.close)
+        sessions = Sessions(db, cfg)
+        db.upsert("prompts", {"id": "done", "session": "s1", "text": CONTINUE, "status": "delivered", "created": 1.0})
+        with mock.patch("Host.sessions.exclusive", wraps=exclusive) as lock:
+            self.assertEqual(sessions.deliver(), [])
+            lock.assert_not_called()
+            db.upsert("prompts", {"id": "waits", "session": "s1", "text": CONTINUE, "status": "queued",
+                                  "created": 2.0})
+            self.assertEqual(sessions.deliver(), [])  # its chat is gone: nothing is pasted
+            lock.assert_called_once_with(cfg, blocking=False)
+
+
+class RecordedProgramTests(unittest.TestCase):
+    def test_a_recorded_pid_another_program_has_now_is_never_signalled(self):   # /simplify D5
+        # The pid Relay recorded has gone to another program since, one that leads a process group of its own, as
+        # Relay's own programs do: only its start time tells it from Relay's.
+        other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
+        self.addCleanup(lambda: (other.kill(), other.wait()))
+        host_fakes.wait_until(lambda: processes.started(other.pid))
+        row = {"id": "s1", "pid": other.pid, "pid_start": "Thu Jan  1 09:00:00 2026"}
+        self.assertTrue(Sessions._kill_recorded(row, 1.0))  # Relay's program is gone
+        self.assertIsNone(other.poll())  # and the other one was never told to end
 
 
 @unittest.skipIf(shutil.which("tmux") is None, "tmux not installed")

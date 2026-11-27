@@ -89,6 +89,23 @@ class HostDBTests(unittest.TestCase):
             with self.subTest(cwd=cwd):
                 self.assertIsNone(hostdb.folder_name(cwd))
 
+    def test_the_settings_under_a_prefix_are_read_at_once(self):
+        self.db.set_setting("spool:a.jsonl", 120)
+        self.db.set_setting("spool:b_c.jsonl", 0)
+        self.db.set_setting("SPOOL:upper.jsonl", 1)
+        self.db.set_setting("spoolx", 2)
+        self.db.set_setting("server_down:relay", 3.5)
+        self.assertEqual(self.db.settings("spool:"), {"spool:a.jsonl": 120, "spool:b_c.jsonl": 0})
+        self.assertEqual(self.db.settings("spool_"), {})  # its _ is a character, not LIKE's any one
+        self.assertEqual(self.db.settings("nothing:"), {})
+
+    def test_the_live_chats_and_an_open_journal_are_found_by_index(self):   # /simplify D1, D2
+        plan = lambda sql: " ".join(row[3] for row in self.db.conn().execute("EXPLAIN QUERY PLAN " + sql))
+        self.assertIn("transfers_open", plan("SELECT * FROM transfers WHERE finished IS NULL ORDER BY started"))
+        self.assertIn("sessions_live", plan(f"SELECT * FROM sessions WHERE archived = 0 AND {hostdb.LIVE_SQL}"))
+        # A query of archived alone reads the table in its own order, as before there was an index.
+        self.assertNotIn("sessions_live", plan("SELECT * FROM sessions WHERE archived = 0 AND remote = 'server'"))
+
     def test_settings_round_trip(self):
         self.assertTrue(self.db.setting("example", True))
         self.db.set_setting("example", False)

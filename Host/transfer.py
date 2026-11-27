@@ -202,8 +202,9 @@ class Transfer:
         return [self.finish(journal["id"]) for journal in self.unfinished()]
 
     def finish(self, tid: str) -> dict:
-        """Steps 2 to 6. Safe to run again on the same journal: each session's progress is in it."""
-        with exclusive(self.cfg):
+        """Steps 2 to 6. Safe to run again on the same journal: each session's progress is in it. The mini's programs
+        are listed once for the chats it brings back, at the first look, after every stop (Sessions.one_listing)."""
+        with exclusive(self.cfg), self.sessions.one_listing():
             journal = self.db.get("transfers", tid)
             if journal is None:
                 raise HostError(f"There's no transfer {tid}.", 404)

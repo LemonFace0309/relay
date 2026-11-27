@@ -14,20 +14,22 @@ the transcript is checked, and Charles is told rather than the message sent agai
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import logging
 import os
 from pathlib import Path
 import signal
 import sqlite3
 import subprocess
+import threading
 import time
-from typing import Optional
+from typing import Iterator, Optional
 import uuid
 
 from Contracts.tmux_session import TmuxError
 from Host import HostError, notices, processes
 from Host.config import HostConfig
-from Host.db import HostDB, LIVE_STATES, MID_TURN, rest_state, set_state
+from Host.db import HostDB, LIVE_SQL, LIVE_STATES, MID_TURN, rest_state, set_state
 from Host.folders import Folders, folder_of
 from Host.ingest import CONTINUE
 from Host.locks import exclusive
@@ -129,6 +131,8 @@ class Sessions:
         self._unyielded: set = set()
         # The start of each chat window whose "Enable Remote Control?" Relay answered (_enable): once for each start.
         self._enabled: dict = {}
+        # A pass over many chats on this thread, and the mini's programs as it listed them (one_listing).
+        self._pass = threading.local()
 
     # Rows
 
@@ -156,11 +160,13 @@ class Sessions:
         that name an interpreter runs; a shell or a search that only mentions the ID doesn't count. When the mini's
         programs can't be listed, Relay can't tell that nobody has it, so it counts as held: UNLISTED."""
         try:
-            listed = processes.listing()
+            listed = self._programs()
         except processes.Unlisted as error:
             log.warning("couldn't list the mini's programs to see who has %s open: %s", claude_id, error)
             return UNLISTED
         for found in listed:
+            if claude_id not in found.args:  # then no word of its arguments names it
+                continue
             words = found.args.split()
             program = " ".join(words[:2]).lower()  # a path to claude can have a space in it, as Application Support
             named = any(word == claude_id or word.endswith("=" + claude_id) for word in words)
@@ -182,7 +188,36 @@ class Sessions:
                 log.warning("%s is still open in %s", row["id"], held[:300])
                 return ("Relay couldn't check whether another program has it open." if pid == UNLISTED
                         else "Its old program is still running.")
+            self._relist()  # the next look lists them afresh
             time.sleep(0.25)
+
+    @contextmanager
+    def one_listing(self) -> Iterator[None]:
+        """One listing of the mini's programs for a pass over many chats on this thread (reap, revive, a move's
+        resumes): each chat's holder reads it rather than listing them all again. It's listed afresh once Relay starts
+        a program (_launch), or waits for one to let go (still_held). A pass inside another shares the outer one's."""
+        if getattr(self._pass, "active", False):
+            yield
+            return
+        self._pass.active, self._pass.listed = True, None
+        try:
+            yield
+        finally:
+            self._pass.active, self._pass.listed = False, None
+
+    def _programs(self) -> list:
+        """The mini's programs: as this thread's pass listed them (one_listing), else listed now. A listing that fails
+        raises, and isn't kept: the next look tries again."""
+        if not getattr(self._pass, "active", False):
+            return processes.listing()
+        if self._pass.listed is None:
+            self._pass.listed = processes.listing()
+        return self._pass.listed
+
+    def _relist(self) -> None:
+        """What this thread's pass listed is out of date: the next look lists the mini's programs afresh."""
+        if getattr(self._pass, "active", False):
+            self._pass.listed = None
 
     # Chats that wait for Charles
 
@@ -268,6 +303,8 @@ class Sessions:
         except (TmuxError, OSError) as error:
             set_state(self.db, sid, "stopped", error="start_failed")
             raise HostError(f"Couldn't start Claude Code for this session: {error}", 500) from error
+        finally:
+            self._relist()  # a program may have started: what a pass listed doesn't know it
         try:
             started = processes.started(pid) if pid else None
         except processes.Unlisted:
@@ -317,16 +354,18 @@ class Sessions:
     def _kill_recorded(row: dict, timeout: float) -> bool:
         """Make sure the program Relay recorded is gone, if it outlived its window (a tmux server that went away):
         SIGTERM to its group, then SIGKILL. Only a program known to be the one recorded is signalled. True once it's
-        gone; False if it survived, or Relay can't tell."""
+        gone; False if it survived, or Relay can't tell. While it waits, a pid the kernel says nobody has asks no ps
+        whether it's still the one recorded."""
+        pid = row.get("pid")
         for sig, wait in ((signal.SIGTERM, timeout), (signal.SIGKILL, 5.0)):
-            if Sessions._recorded_runs(row) is not True:
+            if not pid or processes.gone(pid) or Sessions._recorded_runs(row) is not True:
                 break
             try:
-                os.killpg(row["pid"], sig)
+                os.killpg(pid, sig)
             except ProcessLookupError:
                 break
             deadline = time.monotonic() + wait
-            while time.monotonic() < deadline and Sessions._recorded_runs(row) is True:
+            while time.monotonic() < deadline and not processes.gone(pid) and Sessions._recorded_runs(row) is True:
                 time.sleep(0.05)
         return Sessions._recorded_runs(row) is False
 
@@ -342,9 +381,11 @@ class Sessions:
                 self.yield_window(row)
             now = time.time()
             gone = lambda row: row.get("state") in LIVE_STATES and not self.running(row)
-            for row in self._caught_up(self.db.rows("sessions", "archived = 0"), gone):
-                if not self._bring_back(row, now):
-                    ended.append(row["id"])
+            with self.one_listing():
+                for row in self._caught_up(self.db.rows("sessions", f"archived = 0 AND {LIVE_SQL}", order="rowid"),
+                                           gone):
+                    if not self._bring_back(row, now):
+                        ended.append(row["id"])
         return ended
 
     def yield_window(self, row: dict) -> bool:
@@ -423,9 +464,7 @@ class Sessions:
         say: a chat window whose screen shows Claude idle at its prompt, or a server's chat whose prompt has had
         nothing after it for longer than a first think takes (FIRST_THINK)."""
         busy = []
-        for row in self.db.rows("sessions", "archived = 0"):
-            if row.get("state") not in LIVE_STATES:
-                continue
+        for row in self.db.rows("sessions", f"archived = 0 AND {LIVE_SQL}", order="rowid"):
             if self.continues(row["id"]):
                 busy.append(row["id"])
             elif (row.get("state") in MID_TURN and self.turn_open(row) and not self._idle_on_screen(row)
@@ -557,9 +596,9 @@ class Sessions:
         with exclusive(self.cfg, blocking=False) as held:
             if not held or self._transfer_unfinished():
                 return closed
-            for row in self.db.rows("sessions", "archived = 0 AND remote = 'window'", order="created"):
+            for row in self.db.rows("sessions", f"archived = 0 AND remote = 'window' AND {LIVE_SQL}", order="created"):
                 state, quiet = row.get("state"), now - (row.get("last_activity") or 0)
-                if state not in LIVE_STATES or quiet < IDLE_CLOSE_SECONDS:
+                if quiet < IDLE_CLOSE_SECONDS:
                     continue
                 if state in MID_TURN and self.turn_open(row):
                     if not self._idle_on_screen(row):
@@ -597,8 +636,8 @@ class Sessions:
             return folder in due and (due[folder] is None or (row.get("last_start") or 0) < due[folder])
 
         revived = []
-        with exclusive(self.cfg):
-            rows = self.db.rows("sessions", "archived = 0", order="created")
+        with exclusive(self.cfg), self.one_listing():
+            rows = self.db.rows("sessions", f"archived = 0 AND {LIVE_SQL}", order="created")
             for row in self._caught_up(rows, gone):
                 if row["remote"] == "server" and folder_of(row.get("cwd"), served) is None:
                     self._rest_ended(row)
@@ -651,8 +690,12 @@ class Sessions:
         """Paste the oldest queued continue message of each idle session: the only prompt Relay pastes, as a prompt the
         removed chat window queued fails at startup (fail_leftovers). A session at rest waits to be brought back by
         hand first. Skipped while a transfer runs: its continue messages send once their sessions are back. One is
-        never pasted after a prompt of Charles's own (_moved_on)."""
+        never pasted after a prompt of Charles's own (_moved_on). With no prompt queued or sent, which is nearly always,
+        there's nothing to paste or confirm, and it takes no lock."""
         sent = []
+        pending = self.db.conn().execute("SELECT 1 FROM prompts WHERE status IN ('queued', 'sent') LIMIT 1")
+        if pending.fetchone() is None:
+            return sent
         with exclusive(self.cfg, blocking=False) as held:
             if not held or self._transfer_unfinished():
                 return sent

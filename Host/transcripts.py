@@ -8,11 +8,15 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
+import time
 from typing import Iterator, Optional
 
 from Host.ingest import normalize, parse_iso, strip_wrapper
 
 TRANSCRIPT_TAIL = 4 * 1024 * 1024
+CACHE_SECONDS = 2.0  # how long a read of a transcript is kept while the file stays as it was (_tail)
+CACHE_FILES = 2      # and how many at once: a decision reads one chat's transcript over and over, then the next's
 REMOTE_ACTIVE = "/remote-control is active"  # what Claude Code 2.1.330 says once a chat's Remote Control is on
 STOPPED_MARK = "[Request interrupted by user"  # how Claude Code 2.1.330 marks a turn stopped by hand, in its transcript
 SYNTHETIC = "<synthetic>"  # the model Claude Code names on an assistant record of its own, not Claude's
@@ -29,6 +33,8 @@ WRAPPERS = ("system-reminder", "local-command-caveat", "local-command-stdout", "
 # One of them and what it holds, to its end tag, or to the end of a text cut short.
 WRAPPED = re.compile(r"<(" + "|".join(WRAPPERS) + r")(?:\s[^>]*)?>.*?(?:</\1>|\Z)", re.S)
 NOTE = re.compile(r"\[[^\]\n]*\]")  # a note of Claude Code's own in brackets: "[This turn ended before it finished.]"
+_cache = {}  # path -> (its signature, when it was read, its records): _tail's, the read longest ago first
+_cache_lock = threading.Lock()
 
 
 def _text_of(content) -> str:
@@ -40,36 +46,59 @@ def _text_of(content) -> str:
 
 
 def _tail(path: Optional[str], strict: bool = False) -> list:
-    """The transcript's last lines, as many as fit in TRANSCRIPT_TAIL; the first may be cut short. A line ends only at
-    a newline: Claude Code writes U+2028 and U+2029 inside a record as they are, and splitting there, as
-    str.splitlines does, would cut the record in two, so every reader would skip a prompt that holds one."""
+    """The transcript's last lines, as many as fit in TRANSCRIPT_TAIL (the first may be cut short), each that reads as
+    a JSON object. A line ends only at a newline: Claude Code writes U+2028 and U+2029 inside a record as they are, and
+    splitting there, as str.splitlines does, would cut the record in two, so every reader would skip a prompt that
+    holds one. One decision reads a transcript six or eight times over, so a read is kept for CACHE_SECONDS while the
+    file stays as it was (its size, times and inode): the file is opened each time, and read and parsed again only
+    once it has changed."""
     if not path:
         return []
     try:
         with open(path, "rb") as stream:
+            found = os.fstat(stream.fileno())
+            signature = (found.st_size, found.st_mtime_ns, found.st_ctime_ns, found.st_ino)
+            now = time.monotonic()
+            with _cache_lock:
+                kept = _cache.get(path)
+            if kept is not None and kept[0] == signature and now - kept[1] < CACHE_SECONDS:
+                return kept[2]
             stream.seek(0, os.SEEK_END)
             size = stream.tell()
             stream.seek(max(0, size - TRANSCRIPT_TAIL))
-            return stream.read().decode("utf-8", "replace").split("\n")
+            text = stream.read().decode("utf-8", "replace")
     except FileNotFoundError:
         return []
     except OSError:
         if strict:
             raise
         return []
+    records = []
+    for raw in text.split("\n"):
+        try:
+            line = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(line, dict):
+            records.append(line)
+    with _cache_lock:
+        for gone in [name for name, (_, at, _) in _cache.items() if now - at >= CACHE_SECONDS]:
+            del _cache[gone]
+        _cache.pop(path, None)
+        _cache[path] = (signature, now, records)
+        while len(_cache) > CACHE_FILES:
+            del _cache[next(iter(_cache))]  # the read longest ago
+    return records
 
 
 def _records(path: Optional[str], strict: bool = False, reverse: bool = False,
              need_message: bool = True) -> Iterator[dict]:
     """The transcript's records (_tail), oldest first, or newest first with `reverse`: each line that reads as a JSON
-    object, and with `need_message` only those that hold a message object. Any other line is skipped."""
+    object, and with `need_message` only those that hold a message object. Any other line is skipped. Each is the
+    one _tail keeps, which no reader changes."""
     lines = _tail(path, strict)
-    for raw in reversed(lines) if reverse else lines:
-        try:
-            line = json.loads(raw)
-        except ValueError:
-            continue
-        if isinstance(line, dict) and (not need_message or isinstance(line.get("message"), dict)):
+    for line in reversed(lines) if reverse else lines:
+        if not need_message or isinstance(line.get("message"), dict):
             yield line
 
 

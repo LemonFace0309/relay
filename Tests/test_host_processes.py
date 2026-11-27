@@ -46,6 +46,18 @@ class ProcessesTests(unittest.TestCase):
         self.assertIsNone(processes.started(child.pid))
         self.assertIsNone(processes.elapsed(child.pid))
 
+    def test_a_pid_is_gone_only_when_the_kernel_says_no_process_has_it(self):   # /simplify D5
+        child = self.program()
+        for pid in (child.pid, 1, os.getpid()):  # one of the test's own, one of root's, and this process
+            with self.subTest(pid=pid):
+                self.assertFalse(processes.gone(pid))
+        for pid in (0, -1):  # not a pid: a process group, or every process
+            with self.subTest(pid=pid):
+                self.assertFalse(processes.gone(pid))
+        child.kill()
+        child.wait()
+        self.assertTrue(processes.gone(child.pid))
+
     def test_a_ps_that_says_nothing_never_reads_as_no_such_process(self):
         # ps answers a pid no process has with nothing and exit 1, and a ps that fails can do the same. The kernel
         # tells them apart: only a pid no process has is no process.

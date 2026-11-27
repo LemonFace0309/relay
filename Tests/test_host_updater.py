@@ -692,6 +692,16 @@ class DaemonTests(unittest.TestCase):
             self.app.tick()  # nor is it asked again before UPDATE_SECONDS
         self.assertEqual(tick.call_count, 1)
 
+    def test_the_daemon_reads_the_sign_ins_once_its_api_is_up(self):   # /simplify D9
+        began = []
+        startup = lambda refresh=True: began.append(("startup", refresh))
+        with mock.patch.object(self.app, "startup", side_effect=startup), mock.patch.object(self.app, "clear_checks"), \
+                mock.patch.object(self.app, "start_api", side_effect=lambda: began.append("api")), \
+                mock.patch.object(self.app.plans, "refresh", side_effect=lambda: began.append("sign-ins")), \
+                mock.patch.object(self.app, "loop", side_effect=lambda: began.append("loop")):
+            self.app.serve_forever()
+        self.assertEqual(began, [("startup", False), "api", "sign-ins", "loop"])
+
     def test_the_daemon_ends_what_a_check_left_off_its_loop_when_it_starts(self):
         clearing, done = threading.Event(), threading.Event()
 

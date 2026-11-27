@@ -102,35 +102,72 @@ def _same_usage(a: Optional[dict], b: Optional[dict]) -> bool:
     return all(a.get(k) == b.get(k) for k in ("fiveHour", "sevenDay", "limitedUntil"))
 
 
+def _signature(found: os.stat_result) -> tuple:
+    """What tells a spool file that has changed from one that hasn't: its size, when it was written, and its inode."""
+    return found.st_size, found.st_mtime_ns, found.st_ino
+
+
 class Ingest:
     def __init__(self, db: HostDB, cfg: HostConfig):
         self.db = db
         self.cfg = cfg
         self._lock = threading.RLock()
+        # Each spool file as this process's last poll of it left it: {name: (its _signature then, the offset it was read
+        # to)}, or None to look at it again. One that hasn't changed since, and doesn't wait to be emptied, isn't read.
+        self._seen = {}
 
     def poll(self) -> int:
-        """Read everything new. Returns how many spool records were handled."""
-        with self._lock, self.db.transaction():
-            return self._read_spool()
+        """Read everything new. Returns how many spool records were handled. Nothing new, nothing is written: the
+        write transaction opens only for the files there's something to do with (_due)."""
+        with self._lock:
+            due = self._due()
+            if not due:
+                return 0
+            with self.db.transaction():
+                count, seen = self._read_spool(due)
+            self._seen.update(seen)  # only once it's stored
+            return count
 
     # Reading
 
-    def _read_spool(self) -> int:
-        count = 0
-        plans = {os.path.realpath(p["config"]): p["id"] for p in self.db.rows("plans") if p.get("config")}
-        conn = self.db.conn()
+    def _due(self) -> list:
+        """The spool files a poll reads: each this process hasn't read, or that has changed since it did, and each
+        read to its end whose chat has come to rest since, to be emptied."""
+        due = []
         for path in sorted(Path(self.cfg.spool).glob("*.jsonl")):
-            key = "spool:" + path.name
-            offset = int(self.db.setting(key, 0) or 0)
             try:
-                size = path.stat().st_size
+                found = path.stat()
             except FileNotFoundError:
                 continue
+            seen = self._seen.get(path.name)
+            if seen is None or seen[0] != _signature(found):
+                due.append(path)
+            elif seen[1] and seen[1] == found.st_size and self._at_rest(path.stem):
+                due.append(path)
+        return due
+
+    def _read_spool(self, paths: list) -> tuple:
+        """Read the files from where the store says each was read to, which another process's poll, a command's, may
+        have moved on. How many records were handled, and each file as it was left (_seen)."""
+        count, seen = 0, {}
+        plans = {os.path.realpath(p["config"]): p["id"] for p in self.db.rows("plans") if p.get("config")}
+        offsets = self.db.settings("spool:")
+        conn = self.db.conn()
+        for path in paths:
+            key = "spool:" + path.name
+            offset = int(offsets.get(key, 0) or 0)
+            try:
+                found = path.stat()
+            except FileNotFoundError:
+                continue
+            size = found.st_size
             if size < offset:
                 offset = 0  # the file was replaced or emptied, so everything in it is new
+            seen[path.name] = (_signature(found), offset)
             if size == offset:
                 if offset and self._at_rest(path.stem):  # every line read, in a poll before this one
                     self._empty(path, key, offset)
+                    seen[path.name] = None  # emptied, or a hook was at it: the next poll looks again
                 continue
             with open(path, "rb") as stream:
                 stream.seek(offset)
@@ -158,7 +195,8 @@ class Ingest:
                 finally:
                     conn.execute("RELEASE record")
             self.db.set_setting(key, offset + end)
-        return count
+            seen[path.name] = (_signature(found), offset + end)
+        return count, seen
 
     def _at_rest(self, stem: str) -> bool:
         """Whether the chat a spool file is named after is at rest, its program gone: or not one Relay knows."""

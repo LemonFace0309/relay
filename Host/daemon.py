@@ -94,7 +94,9 @@ class HostApp:
         now = time.monotonic()
         self._last = {"reap": 0.0, "check": 0.0, "refresh": now, "usage": now, "update": now}
 
-    def startup(self) -> None:
+    def startup(self, refresh: bool = True) -> None:
+        """Everything Relay Host does as it starts, before its loop: last, unless `refresh` is False for a host that
+        reads them once its API is up (serve_forever), the plans' sign-ins."""
         self.tmux.ensure_server()
         self.folders.seed()
         self.updater.adopt()      # the pinned Claude Code, in Relay's own folder, before anything is launched
@@ -105,7 +107,8 @@ class HostApp:
         self.serve_folders()      # after finishing a transfer a dead host left half done
         self.sessions.revive()    # the chat windows whose programs ended while the host was down
         self.sessions.reap()      # and a window of Relay's for a chat another program took up gives way
-        self.plans.refresh()
+        if refresh:
+            self.plans.refresh()
 
     def serve_folders(self) -> None:
         """Keep the folders served under the current plan: start the servers once there is one, take over those a move
@@ -354,10 +357,11 @@ class HostApp:
             self.api = None
 
     def serve_forever(self) -> None:
-        self.startup()
+        self.startup(refresh=False)
         self.clear_checks()
         self.start_api()
         try:
+            self.plans.refresh()  # once screens can connect: each plan's `auth status` can take seconds
             self.loop()
         finally:
             self.stop_api()

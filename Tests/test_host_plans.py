@@ -3,8 +3,10 @@ import os
 from pathlib import Path
 import shutil
 import sys
+import threading
 import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -85,6 +87,28 @@ class PlansTests(unittest.TestCase):
         self.assertAlmostEqual(plan["loginExpiresAt"], 1797622526.664, places=2)
         self.assertEqual(self.plans.plan_object(self.db.get("plans", "b"))["status"], "signed_out")
 
+    def test_each_plans_sign_in_is_read_side_by_side_and_recorded_in_turn(self):   # /simplify D9
+        for plan_id in ("a", "b", "c"):
+            self.plans.add(plan_id, plan_id.upper())
+
+        def slow(plan_dir):
+            time.sleep(0.5)  # auth status on a busy mini
+            return {"loggedIn": True, "authMethod": "claude.ai", "email": f"{Path(plan_dir).name}@example.com"}
+        recorded, upsert = [], self.db.upsert
+
+        def recording(table, row):
+            if "auth" in row:
+                recorded.append((threading.get_ident(), row["id"]))
+            return upsert(table, row)
+        with mock.patch.object(self.plans, "auth_status", side_effect=slow), \
+                mock.patch.object(self.db, "upsert", side_effect=recording):
+            began = time.monotonic()
+            self.plans.refresh()
+            self.assertLess(time.monotonic() - began, 1.2)  # not one after another
+        self.assertEqual(recorded, [(threading.get_ident(), plan) for plan in ("a", "b", "c")])
+        self.assertEqual([self.db.get("plans", p)["auth"]["email"] for p in "abc"],
+                         ["a@example.com", "b@example.com", "c@example.com"])
+
     def test_a_sign_in_that_cant_be_read_keeps_the_last_one_read(self):   # E10 (hunt 2B m3)
         for plan_id in ("a", "b"):
             self.plans.add(plan_id, plan_id.upper())
@@ -161,6 +185,26 @@ class PlansTests(unittest.TestCase):
         self.assertFalse(self.plans.signin_code("b", "wrong")["signedIn"])
         with self.assertRaises(HostError):
             self.plans.signin_code("b", "too late")  # its window has ended
+
+
+class WordsTests(unittest.TestCase):
+    def test_a_count_is_whole_and_plural_unless_its_one(self):   # /simplify B5
+        self.assertEqual(hostplans.plural(1, "minute"), "1 minute")
+        self.assertEqual(hostplans.plural(4, "minute"), "4 minutes")
+        self.assertEqual(hostplans.plural(5.0, "minute"), "5 minutes")
+        self.assertEqual(hostplans.plural(0, "other"), "0 others")
+
+    def test_how_soon_is_in_whole_minutes_rounded_up(self):   # /simplify B5
+        self.assertEqual(hostplans.in_about(1), "in about 1 minute")
+        self.assertEqual(hostplans.in_about(60), "in about 1 minute")
+        self.assertEqual(hostplans.in_about(61), "in about 2 minutes")
+        self.assertEqual(hostplans.in_about(599.5), "in about 10 minutes")
+
+    def test_how_long_ago_reads_in_its_largest_whole_unit(self):
+        self.assertEqual(hostplans.ago(1000.0, now=1030.0), "just now")
+        self.assertEqual(hostplans.ago(1000.0, now=1060.0), "1 minute ago")
+        self.assertEqual(hostplans.ago(1000.0, now=1000.0 + 2 * 3600 + 59), "2 hours ago")
+        self.assertEqual(hostplans.ago(1000.0, now=1000.0 + 3 * 86400), "3 days ago")
 
 
 if __name__ == "__main__":

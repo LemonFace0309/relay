@@ -12,6 +12,7 @@ record, reads a sign-in itself only outside SSH, and records nothing.
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import itertools
 import json
 import logging
@@ -204,20 +205,24 @@ class Plans:
         Relay Host's own process records: in a command this does nothing, as one over SSH would read every plan as
         signed out. A read that fails, as `auth status` timing out on a busy mini or printing something that isn't
         JSON, says nothing of the sign-in: the last record read stands, with when it was read (checkedAt), and the
-        failure is noted beside it (error, errorAt) until a read works again."""
+        failure is noted beside it (error, errorAt) until a read works again. Each plan's is read side by side, as
+        `auth status` can take seconds, and recorded one after another, in order, on this thread."""
         if not self.records_auth:
             return
-        for row in ([self.require(plan_id)] if plan_id else self.rows()):
-            auth, old, now = self.read_signin(row), row.get("auth") or {}, time.time()
-            if "error" in auth:
-                log.warning("couldn't read plan %s's sign-in, so its last one stands: %s", row["id"], auth["error"])
-                kept = {k: v for k, v in old.items() if k not in ("error", "errorAt")} or {"loggedIn": False}
-                auth = dict(kept, error=auth["error"], errorAt=now)
-            else:
-                auth = dict(auth, checkedAt=now)
-            self.db.upsert("plans", {"id": row["id"], "auth": auth})
-            if any(old.get(k) != auth.get(k) for k in AUTH_FIELDS):
-                self.emit(row["id"])
+        rows = [self.require(plan_id)] if plan_id else self.rows()
+        with ThreadPoolExecutor(max_workers=max(1, len(rows))) as pool:
+            reads = [pool.submit(self.read_signin, row) for row in rows]
+            for row, read in zip(rows, reads):
+                auth, old, now = read.result(), row.get("auth") or {}, time.time()
+                if "error" in auth:
+                    log.warning("couldn't read plan %s's sign-in, so its last one stands: %s", row["id"], auth["error"])
+                    kept = {k: v for k, v in old.items() if k not in ("error", "errorAt")} or {"loggedIn": False}
+                    auth = dict(kept, error=auth["error"], errorAt=now)
+                else:
+                    auth = dict(auth, checkedAt=now)
+                self.db.upsert("plans", {"id": row["id"], "auth": auth})
+                if any(old.get(k) != auth.get(k) for k in AUTH_FIELDS):
+                    self.emit(row["id"])
         self.check_statuses()
 
     def read_signin(self, row: dict) -> dict:
