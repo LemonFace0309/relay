@@ -24,7 +24,7 @@ from Host.plans import Plans  # noqa: E402
 from Host.sessions import (CONTINUE, DIALOG_HOLD, HELD, RC_WAIT, REVIVE_AGAIN_SECONDS, UNCHECKED, UNLISTED,  # noqa: E402
                            WAITING_SECONDS, Sessions, continue_id, turn_stopped)
 from Host.tmux import HostTmux  # noqa: E402
-from Host.transcripts import api_error, asked_since, reply_began  # noqa: E402
+from Host.transcripts import api_error, asked_since, reply_began, turn_finished  # noqa: E402
 
 # What a session's environment may hold: Contracts.claude's short list and the four Relay sets. The rest are added
 # by the fake itself, not Relay: macOS adds __CF_USER_TEXT_ENCODING, /usr/bin/python3 (Xcode's shim) adds the
@@ -119,6 +119,41 @@ class TranscriptTests(unittest.TestCase):
     def api_error(kind, text):
         return {"type": "assistant", "isApiErrorMessage": True, "error": kind,
                 "message": {"model": "<synthetic>", "content": [{"type": "text", "text": text}]}}
+
+    @staticmethod
+    def ended(subtype, at=None):
+        """What Claude Code records as a turn ends: its stop_hook_summary, then its turn_duration."""
+        line = {"type": "system", "subtype": subtype, "isMeta": False}
+        return dict(line, timestamp=TranscriptTests.at(at)) if at is not None else line
+
+    def test_a_turn_claude_code_recorded_as_over_is_finished(self):   # E2 (hunt 2B I1)
+        reply = self.assistant({"type": "text", "text": "Renamed all 12 lesson files."})
+        over = (self.ended("stop_hook_summary"), self.ended("turn_duration"))
+        for lines, finished in (([], False),
+                                ([reply], False),  # Claude is still at it, or its records never came
+                                ([reply, *over], True),
+                                ([reply, over[1]], True),
+                                ([reply, *over, self.user(self.NOTIFICATION)], True),  # Claude Code's own, not asked
+                                # A Stop hook that sent Claude on: what Claude writes after its summary carries on.
+                                ([reply, over[0], self.assistant({"type": "text", "text": "Checking the tests"})],
+                                 False),
+                                ([reply, *over, self.user("Now the signup screen")], False),  # a turn of its own
+                                # A turn an API error ended is the error's to say (Ruling 28).
+                                ([self.api_error("rate_limit", "You've hit your 5-hour limit"), *over], False),
+                                ([reply, self.NO_RESPONSE, *over], True)):
+            with self.subTest(lines=lines):
+                self.path.unlink(missing_ok=True)
+                self.write(self.user("Rename the lesson files"), *lines)
+                self.assertEqual(turn_finished(str(self.path)), finished)
+        self.assertFalse(turn_finished(None))
+        # With the moment Relay began stopping the chat's program, only what Claude Code recorded before then counts:
+        # a turn Relay's stop ended was cut, not finished.
+        start = time.time()
+        self.path.unlink()
+        self.write(self.user("Rename the lesson files"), reply, self.ended("stop_hook_summary", start + 1),
+                   self.ended("turn_duration", start + 1))
+        self.assertEqual((turn_finished(str(self.path), start), turn_finished(str(self.path), start + 2)),
+                         (False, True))
 
     def test_no_response_requested_isnt_claude_answering(self):   # Ruling 21
         # Claude Code writes "No response requested." where a prompt got no answer, just before the next message:
@@ -1351,6 +1386,32 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(self.host_notices(), [
             "gleam: Count to three thousand ended before Claude answered its last prompt, so Relay didn't send it on "
             "when it came back. Send it again if you still want it."])
+
+    def test_a_turn_that_finished_though_its_stop_hook_was_lost_never_carries_on(self):   # E2 (hunt 2B I1)
+        self.window_chat("done")
+        self.tmux.paste("done", "Rename the lesson files")  # from Charles's phone, as Claude's apps send it
+        self.tmux.enter("done")
+        transcript = Path(self.db.get("sessions", "done")["transcript"])
+        self.wait(lambda: "turn_duration" in transcript.read_text(), "the turn never ended")
+        # Claude answered and the turn ended, but its Stop hook never reached the spool (a full disk, say): by its
+        # hooks the chat is still running.
+        self.wait_state("done", "idle")
+        set_state(self.db, "done", "running")
+        # A server's chat in the same state, which no screen of Relay's shows.
+        self.remote_chat("served", state="running")
+        served = Path(self.db.get("sessions", "served")["transcript"])
+        host_fakes.begin_turn(served, "Run the migration", replied=False)
+        host_fakes.finish_turn(served, "Migrated.")
+        self.assertEqual(self.sessions.turns_under_way(), [])
+        self.assertEqual(self.state("served"), "idle")  # its turn is over, though no hook said so
+        set_state(self.db, "done", "running")
+        self.end_program("done")
+        self.assertEqual(self.sessions.reap(), [])  # it comes back, and its finished turn isn't carried on
+        self.wait(lambda: self.state("done") == "idle" and self.launches("done", 2), "the chat never came back")
+        for _ in range(10):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual((self.prompts_to("done"), self.host_notices()), (["Rename the lesson files"], []))
 
     def test_turns_under_way_are_those_running_or_about_to_carry_on(self):   # Ruling 21 and 22
         for sid in ("running", "unanswered", "continuing", "calm"):

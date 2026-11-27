@@ -20,8 +20,9 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   UserPromptSubmit and Stop for each prompt pasted and submitted), and stays up until it's told to end: on SIGTERM
   or SIGHUP it runs SessionEnd with reason "other" and exits, as 2.1.330 does, and SIGKILL ends it without a word,
   as a power cut or a crash does. Each prompt and its reply are recorded in the transcript with their times, and
-  the reply recalls every prompt the transcript held before it ("Echo: <prompt> · You said before: …"), so a resumed
-  chat remembers what it was told only if its transcript came with it. It runs the
+  after the reply what 2.1.330 records as a turn ends, its stop_hook_summary and turn_duration. The reply recalls
+  every prompt the transcript held before it ("Echo: <prompt> · You said before: …"), so a resumed chat remembers
+  what it was told only if its transcript came with it. It runs the
   settings' status line at its start and after each reply, with the weekly usage only once a reply has come, as
   2.1.330 does ({"no_statusline": true} skips it), and draws what it printed under its prompt box, above the footer,
   as 2.1.332 does. A prompt that names a command in backticks is a tool call instead, as Claude
@@ -505,13 +506,18 @@ def submit(raw):
 
 
 def reply():
-    """The turn's answer, which recalls what was asked before it, then the status line and Stop."""
+    """The turn's answer, which recalls what was asked before it, then the status line, Stop, and Claude Code's
+    records of the turn ending."""
     global turn, replied_at
     done, turn = turn, None
     text = "Echo: " + done["text"] + "".join(" \u00b7 You said before: " + said for said in done["earlier"])
     record("assistant", [{"type": "text", "text": text}])
     statusline()
     hook("Stop", last_assistant_message=text, stop_hook_active=False)
+    with open(transcript, "a") as f:  # what its Stop hooks did, then how long the turn took, as 2.1.330 writes them
+        for subtype in ("stop_hook_summary", "turn_duration"):
+            f.write(json.dumps({"type": "system", "subtype": subtype, "isMeta": False, "timestamp": now_iso()})
+                    + "\n")
     redraw()
     replied_at = time.time()
 
@@ -800,6 +806,17 @@ def begin_turn(transcript: Path, prompt: str, replied: bool = True, at: Optional
         lines.append({"type": "assistant", "message": {"role": "assistant", "content": [
             {"type": "thinking", "thinking": "Looking at it.", "signature": "fake"}]}})
     _write_turn(transcript, lines, at)
+
+
+def finish_turn(transcript: Path, reply: str, ended: bool = True) -> None:
+    """What Claude Code 2.1.330 writes once Claude has answered: its reply, then, as the turn ends, what its Stop hooks
+    did (stop_hook_summary) and how long the turn took (turn_duration). With ended False, the reply alone, as a
+    Claude Code that doesn't write those records would leave it."""
+    lines = [{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": reply}]}}]
+    if ended:
+        lines += [{"type": "system", "subtype": subtype, "isMeta": False}
+                  for subtype in ("stop_hook_summary", "turn_duration")]
+    _write_turn(transcript, lines)
 
 
 def fail_turn(transcript: Path, kind: str, text: str) -> None:

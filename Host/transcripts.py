@@ -17,6 +17,7 @@ TRANSCRIPT_TAIL = 4 * 1024 * 1024
 REMOTE_ACTIVE = "/remote-control is active"  # what Claude Code 2.1.330 says once a chat's Remote Control is on
 STOPPED_MARK = "[Request interrupted by user"  # how Claude Code 2.1.330 marks a turn stopped by hand, in its transcript
 SYNTHETIC = "<synthetic>"  # the model Claude Code names on an assistant record of its own, not Claude's
+FINISHED = ("stop_hook_summary", "turn_duration")  # what Claude Code records as a turn ends (2.1.330, 2.1.332)
 # The tags Claude Code wraps around what it adds to a conversation that nobody asked, as 4,495 of its transcripts hold
 # them: its reminders and caveats, a command's name, arguments and output, a shell command's input and output, a
 # background task's notification, a scheduled task, another session's message, and an artifact someone else made. A
@@ -215,3 +216,33 @@ def turn_stopped(path: Optional[str], before: Optional[float] = None, strict: bo
         if mark is not None:
             return mark == "stopped"
     return False
+
+
+def turn_finished(path: Optional[str], before: Optional[float] = None, strict: bool = False) -> bool:
+    """Whether Claude Code recorded the transcript's last turn as over: after the last prompt, it writes what its
+    Stop hooks did (stop_hook_summary), then how long the turn took (turn_duration), so a turn whose Stop hook never
+    reached Relay still reads as finished. Something of Claude's after them carries the turn on, as a Stop hook that
+    sends Claude back to work does; a turn an API error ended is the error's to say (api_error, Ruling 28). With
+    `before`, the moment Relay began stopping the chat's program, only a record made before then counts, as with a
+    stop mark (turn_stopped): what that stop, or the program after it, wrote doesn't."""
+    finished = False
+    for raw in reversed(_tail(path, strict)):
+        try:
+            line = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(line, dict):
+            continue
+        if line.get("type") == "system" and line.get("subtype") in FINISHED:
+            when = _when(line)
+            finished = finished or before is None or when is None or when < before
+            continue
+        if not isinstance(line.get("message"), dict):
+            continue
+        if line.get("type") == "assistant":
+            if line["message"].get("model") == SYNTHETIC and not line.get("isApiErrorMessage"):
+                continue
+            return finished and not line.get("isApiErrorMessage")
+        if line.get("type") == "user" and _turn_mark(line) == "asked":
+            return finished
+    return finished

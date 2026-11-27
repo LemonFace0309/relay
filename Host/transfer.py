@@ -17,7 +17,9 @@ journal row covers the whole transfer, and each step is written to it before it 
    its transcript says (Sessions.turn_open) with a mark older than the moment Relay began stopping its program,
    also kept: a mark from that stop, or from the program after it, isn't his. A turn stopped before Claude's first
    reply leaves no mark, so one that shows neither isn't sent on, and Charles is told. One that had ended in an API
-   error isn't either, and nothing is said, unless a usage limit stopped it (Ruling 28, Sessions.carry_on);
+   error isn't either, and nothing is said, unless a usage limit stopped it (Ruling 28, Sessions.carry_on). Nor is
+   one that had finished, though its Stop hook never reached Relay: Claude Code recorded it ending, or its window
+   showed Claude idle at its prompt just before the stop;
 6. session.moved for each session, then one notice.
 
 A relaunch runs the same journal with the current plan as the target, so that a new Claude Code release, or a change
@@ -42,7 +44,7 @@ from Host.overlay import write_rc_settings
 from Host.plans import Plans
 from Host.servers import Servers
 from Host.sessions import CONTINUE, Sessions, carry_on, chat_name, continue_id, exclusive
-from Host.transcripts import api_error, reply_began, turn_stopped
+from Host.transcripts import api_error, reply_began, turn_finished, turn_stopped
 
 log = logging.getLogger("relay.host")
 
@@ -227,7 +229,8 @@ class Transfer:
                         if self.sessions.running(row):  # where its turn stands, by its hooks and on its screen
                             entry["midTurn"] = self.sessions.turn_open(row)
                             entry["errored"] = row.get("state") == "error"
-                            entry["underWay"] = entry["midTurn"] and self.sessions.shows_turn(entry["id"])
+                            shown = self.sessions.turn_on_screen(entry["id"]) if entry["midTurn"] else None
+                            entry["underWay"], entry["idle"] = shown == "running", shown == "idle"
                         entry["stoppingAt"] = time.time()
                         self._save(tid, data)
                     if not self.sessions.stop(entry["id"], cause="restart" if relaunch else "move"):
@@ -281,9 +284,10 @@ class Transfer:
                 if not (entry.get("resumed") and entry.get("midTurn")):
                     continue
                 row = self.db.get("sessions", entry["id"]) or {"id": entry["id"]}  # a notice names it at least
-                # Charles stopped it after the journal was written, before Relay stopped it: it stays stopped.
+                # Charles stopped it, or its turn ended, after the journal was written and before Relay stopped it:
+                # it stays as it is. What that stop, or the program after it, wrote doesn't count.
                 stopping = entry.get("stoppingAt", data.get("stoppingAt"))
-                if turn_stopped(row.get("transcript"), stopping):
+                if turn_stopped(row.get("transcript"), stopping) or turn_finished(row.get("transcript"), stopping):
                     entry["midTurn"] = False
                     self._save(tid, data)
                     continue
@@ -291,7 +295,8 @@ class Transfer:
                 carry = carry_on(entry["errored"] if "errored" in entry else entry.get("state") == "error",
                                  entry["apiError"] if "apiError" in entry else api_error(transcript),
                                  bool(entry.get("underWay")),
-                                 entry["replied"] if "replied" in entry else reply_began(transcript))
+                                 entry["replied"] if "replied" in entry else reply_began(transcript),
+                                 bool(entry.get("idle")))
                 if carry:
                     self.sessions.queue_prompt(entry["id"], continue_id(tid, entry["id"]), CONTINUE)
                 elif carry is False and not entry.get("told"):

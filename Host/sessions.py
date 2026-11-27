@@ -38,7 +38,7 @@ from Host.plans import Plans, claude_command
 from Host.screen import asking, prompt_up, turn_under_way
 from Host.tmux import HostTmux
 from Host.transcripts import (REMOTE_ACTIVE, api_error, asked_since, remote_said, reply_began, transcript_has,
-                              turn_stopped)
+                              turn_finished, turn_stopped)
 
 log = logging.getLogger("relay.host")
 
@@ -116,15 +116,21 @@ def continue_id(transfer_id: str, session_id: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"relay-continue:{transfer_id}:{session_id}"))
 
 
-def carry_on(errored: bool, error: Optional[str], under_way: bool, replied: bool) -> Optional[bool]:
+def carry_on(errored: bool, error: Optional[str], under_way: bool, replied: bool,
+             idle: bool = False) -> Optional[bool]:
     """Whether a turn under way when its program stopped or ended carries on, once Charles hadn't stopped it himself:
     True to send the continue message; False when nothing shows it was running, its window's screen (`under_way`) or
     Claude's answer begun (`replied`), as one he stopped before Claude's first block leaves no mark, so he's told
     instead (Ruling 21); None when it had already ended in an API error (`errored`, the hooks' StopFailure, or the
     transcript's `error`), which Claude's apps showed him, so nothing was cut and nothing more is said, unless that
-    was a usage limit: a move to a plan with room is how he gets round one, so that turn carries on (Ruling 28)."""
+    was a usage limit: a move to a plan with room is how he gets round one, so that turn carries on (Ruling 28). A
+    window whose screen showed Claude idle at its prompt just before Relay stopped it (`idle`) had no turn running:
+    one Claude had answered was over, its Stop hook lost, so nothing more is said, and one it hadn't was stopped
+    before Claude's first block, so he's told."""
     if errored or error is not None:
         return True if error == "rate_limit" else None
+    if idle:
+        return None if replied else False
     return bool(under_way or replied)
 
 
@@ -433,14 +439,16 @@ class Sessions:
 
     def turn_open(self, row: dict) -> bool:
         """Whether the session is in a turn that a stop now would cut off: it's mid-turn, and it isn't a chat whose turn
-        Charles stopped in Claude's apps. Claude Code runs no hook for a stopped turn, so the chat's
-        hooks still say running; its transcript ends the turn with Claude Code's mark instead, and the chat is set
-        idle here, as its turn is over. A turn stopped before Claude's first reply gets no mark, so whether a cut
-        turn carries on is decided once its program is gone, by what its screen showed and what Claude had written
-        (_bring_back, Transfer.finish)."""
+        Charles stopped in Claude's apps, nor one Claude Code recorded as over though its Stop hook never reached
+        Relay (a full disk, say). Claude Code runs no hook for a stopped turn, so the chat's hooks still say running;
+        its transcript ends the turn with Claude Code's mark instead, or, for a finished one, with its records of the
+        turn ending (turn_finished), and the chat is set idle here, as its turn is over. A turn stopped before
+        Claude's first reply gets no mark, so whether a cut turn carries on is decided once its program is gone, by
+        what its screen showed and what Claude had written (_bring_back, Transfer.finish)."""
         if not self.mid_turn(row):
             return False
-        if not turn_stopped(row.get("transcript")):
+        transcript = row.get("transcript")
+        if not turn_stopped(transcript) and not turn_finished(transcript):
             return True
         if row.get("state") in MID_TURN:
             set_state(self.db, row["id"], "idle")
@@ -463,25 +471,23 @@ class Sessions:
         return busy
 
     def _idle_on_screen(self, row: dict) -> bool:
-        """Whether a chat window shows Claude idle at its prompt: its prompt box up, its footer not saying a turn runs.
-        Charles stopping a turn before Claude's first reply leaves no hook and no stop mark (Claude Code 2.1.330 and
-        2.1.332 put the prompt back in the box), so only the screen says that turn is over. A window Relay can't
-        read isn't idle, and nor is a chat a server runs, which has no window of Relay's."""
-        if row.get("remote") == "server":
-            return False
-        try:
-            screen = self.tmux.capture(row["id"], lines=0)
-        except TmuxError:
-            return False
-        return prompt_up(screen) and not turn_under_way(screen)
+        """Whether a chat window shows Claude idle at its prompt. Charles stopping a turn before Claude's first reply
+        leaves no hook and no stop mark (Claude Code 2.1.330 and 2.1.332 put the prompt back in the box), so only the
+        screen says that turn is over. A chat a server runs has no window of Relay's."""
+        return row.get("remote") != "server" and self.turn_on_screen(row["id"]) == "idle"
 
-    def shows_turn(self, sid: str) -> bool:
-        """Whether the session's window shows a turn running: its footer says "esc to interrupt", which Escape would
-        stop (Host.screen). Relay reads it just before it stops a chat's program, as no record says so after."""
+    def turn_on_screen(self, sid: str) -> Optional[str]:
+        """What the session's window shows of its turn: "running" while its footer says "esc to interrupt", which
+        Escape would stop (Host.screen), "idle" while its prompt box is up and its footer says no turn runs, and None
+        when it shows neither, as with a question in the box's place, or can't be read. Relay reads it just before it
+        stops a chat's program, as no record says so after."""
         try:
-            return turn_under_way(self.tmux.capture(sid, lines=0))
+            screen = self.tmux.capture(sid, lines=0)
         except TmuxError:
-            return False
+            return None
+        if turn_under_way(screen):
+            return "running"
+        return "idle" if prompt_up(screen) else None
 
     def tell_unanswered(self, row: dict, cause: str) -> None:
         """Tell Charles that a turn under way when its program stopped didn't carry on, as Claude hadn't begun to

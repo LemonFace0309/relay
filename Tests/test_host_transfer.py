@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -16,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
 from Contracts.tmux_session import Tmux  # noqa: E402
-from Host import HostError, daemon, overlay, processes  # noqa: E402
+from Host import HostError, daemon, hook, overlay, processes  # noqa: E402
 from Host.db import HostDB, set_state  # noqa: E402
 from Host.folders import Folders  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
@@ -545,6 +546,53 @@ class TransferTests(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual((self.prompts(), self.db.rows("prompts")), ([], []))
         self.assertEqual(self.host_notices(), ["Moved to Plan B"])
+
+    def test_a_turn_claude_code_recorded_as_finished_doesnt_carry_on(self):   # E2 (hunt 2B I1, probe_finished)
+        folder = self.serve("gleam")
+        self.adopt("done", folder, time.time() - 120, ("UserPromptSubmit", {"prompt": "Rename the lesson files"}))
+        # Claude finishes the turn, and Claude Code records it ending, but its Stop hook's line never reaches the
+        # spool (a full disk: hook.py logs and exits 0). By its hooks it still runs.
+        host_fakes.finish_turn(self.transcript("done"), "Renamed all 12 lesson files.")
+        spool = self.cfg.spool / "done.jsonl"
+        os.chmod(spool, 0o400)  # stands in for ENOSPC: the append fails with an OSError
+        try:
+            code = hook.main(["hook", "--root", str(self.cfg.host)],
+                             stdin=io.StringIO(json.dumps({"session_id": "done", "hook_event_name": "Stop",
+                                                           "last_assistant_message": "Renamed all 12 lesson files."})),
+                             stdout=io.StringIO(), environ={"CLAUDE_CONFIG_DIR": str(self.cfg.plan_dir("a"))})
+        finally:
+            os.chmod(spool, 0o600)
+        self.ingest.poll()
+        self.assertEqual((code, self.state("done")), (0, "running"))
+        self.assertEqual(self.transfer.run("b")["moved"], ["done"])
+        self.wait(lambda: self.state("done") == "idle", "the moved chat never started")
+        for _ in range(10):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual((self.prompts(), self.db.rows("prompts")), ([], []))
+        self.assertEqual(self.host_notices(), ["Moved to Plan B"])
+
+    def test_a_window_idle_on_its_screen_before_the_stop_carries_nothing_on(self):   # E2 (hunt 2B I1)
+        folder = self.serve("gleam")
+        self.window_mid_turn("answered", folder, "Rename the lesson files")
+        self.wait(lambda: self.state("answered") == "idle", "the turn never ended")
+        # Claude answered a prompt from Charles's phone, but neither its Stop hook nor its records of the turn ending
+        # reached Relay: its transcript ends with the reply, and its hooks say it runs. Its screen shows Claude idle
+        # at its prompt.
+        host_fakes.begin_turn(self.transcript("answered"), "Now the signup screen", replied=False)
+        host_fakes.finish_turn(self.transcript("answered"), "Fixed the signup screen.", ended=False)
+        set_state(self.db, "answered", "running")
+        self.assertEqual(self.transfer.run("b")["moved"], ["answered"])
+        self.wait(lambda: self.state("answered") == "idle", "the moved chat never started")
+        for _ in range(10):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual(self.prompts(), [("answered", "Rename the lesson files")])
+        self.assertEqual([p for p in self.db.rows("prompts") if p["text"] == CONTINUE], [])
+        self.assertEqual(self.host_notices(), ["Moved to Plan B"])
+        (entry,) = self.db.get("transfers", self.db.rows("transfers")[0]["id"])["data"]["sessions"]
+        self.assertEqual((entry["midTurn"], entry["underWay"], entry["idle"], entry["replied"]),
+                         (True, False, True, True))
 
     def legacy_session(self, sid, active):
         """A session the chat window started, as an older host left it on the mini: no Remote Control row, its program
