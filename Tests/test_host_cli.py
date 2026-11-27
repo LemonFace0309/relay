@@ -280,7 +280,8 @@ class CLITests(unittest.TestCase):
         idle, busy = host_fakes.chat_window(app.sessions, project), host_fakes.chat_window(app.sessions, project)
         host_fakes.wait_until(lambda: app.tick() or (app.db.get("sessions", idle)["state"] == "idle"
                                                      and app.db.get("sessions", busy)["state"] == "idle"))
-        app.sessions.queue_prompt(busy, "p1", "long job")
+        app.tmux.paste(busy, "long job")  # from Charles's phone
+        app.tmux.enter(busy)
         host_fakes.wait_until(lambda: app.tick() or app.db.get("sessions", busy)["state"] == "running")
         for sid in (idle, busy):  # from more than a day ago, so neither comes back on its own
             app.db.upsert("sessions", {"id": sid, "last_activity": time.time() - 30 * 3600})

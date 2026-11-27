@@ -4,7 +4,7 @@ Relay Host runs on the Mac mini and keeps your Claude Code chats going there, un
 
 - Each Remote Control server, and each chat Relay brings back, runs in its own window of a private tmux server (`tmux -L relay`, session `relay`), started in the mini's logged-in GUI session, so it can use the Keychain, the Simulator and browsers. tmux owns them: restarting or upgrading the host never stops one.
 - Claude Code's hooks and status line go to a spool (`Host/hook.py`). The host turns them into numbered events in SQLite, and the panel follows them live.
-- Nothing holds a permission request, question or plan approval: Claude's own apps answer them, in every chat. The only prompt Relay pastes is its continue message, into an idle chat, once, and it counts as delivered when Claude Code's own UserPromptSubmit hook says so.
+- Nothing holds a permission request, question or plan approval: Claude's own apps answer them, in every chat. The only prompt Relay pastes is its continue message, into an idle chat, once, and it counts as delivered when Claude Code's own UserPromptSubmit hook says so. A prompt the chat window of an older Relay had queued fails when Relay Host starts, so it's never pasted later.
 - **Move everything** takes every chat to another plan at once: it stops each program, confirms it's gone by pid and start time, resumes the conversations from the last day under the other plan, and tells the ones that were mid-reply to continue. A journal lets a restarted host finish a move that was cut short.
 
 Relay never reads, copies or moves sign-in tokens. Each plan signs in with Claude Code's own `claude auth login --claudeai`, and the sign-in stays in the mini's Keychain.

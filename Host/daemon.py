@@ -93,6 +93,7 @@ class HostApp:
         self.folders.seed()
         self.updater.adopt()      # the pinned Claude Code, in Relay's own folder, before anything is launched
         self.ingest.poll()        # what the hooks spooled while the host was down
+        self.sessions.fail_leftovers()  # a prompt the removed chat window queued is never pasted
         self.keep_settings()      # before a server starts on rc-settings.json
         self.serve_folders()      # after finishing a transfer a dead host left half done
         self.sessions.revive()    # the chat windows whose programs ended while the host was down

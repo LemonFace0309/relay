@@ -23,10 +23,10 @@ from Host.folders import Folders  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
 from Host.plans import Plans, claude_command  # noqa: E402
 from Host.servers import Servers  # noqa: E402
-from Host.sessions import Sessions, exclusive  # noqa: E402
+from Host.sessions import CONTINUE, Sessions, exclusive  # noqa: E402
 from Host.tmux import HostTmux  # noqa: E402
 from Host.daemon import REFRESH_SECONDS, HostApp  # noqa: E402
-from Host.transfer import CONTINUE, Transfer, clock  # noqa: E402
+from Host.transfer import Transfer, clock  # noqa: E402
 from Host.transcripts import turn_stopped  # noqa: E402
 
 FUTURE = time.time() + 3 * 3600
@@ -150,7 +150,8 @@ class TransferTests(unittest.TestCase):
         idle = host_fakes.chat_window(self.sessions, self.project)
         busy = host_fakes.chat_window(self.sessions, self.project)
         self.wait(lambda: self.state(idle) == "idle" and self.state(busy) == "idle", "sessions never started")
-        self.sessions.queue_prompt(busy, "p-work", "Fix the coupon bug")
+        self.tmux.paste(busy, "Fix the coupon bug")  # from Charles's phone
+        self.tmux.enter(busy)
         self.wait(lambda: self.state(busy) == "running", "the busy session never started its turn")
         return idle, busy
 
@@ -424,7 +425,8 @@ class TransferTests(unittest.TestCase):
         set_state(self.db, sid, "parked")  # its server ended it
         self.sessions.resume(sid)
         self.wait(lambda: self.state(sid) == "idle", f"{sid}'s window never started")
-        self.sessions.queue_prompt(sid, f"p-{sid}", prompt)
+        self.tmux.paste(sid, prompt)  # from Charles's phone
+        self.tmux.enter(sid)
         self.wait(lambda: self.state(sid) == "running", f"{sid}'s turn never started")
 
     def test_a_mark_made_by_relays_own_stop_or_after_it_never_keeps_a_turn_from_carrying_on(self):
@@ -1538,6 +1540,16 @@ class DaemonMoveTests(unittest.TestCase):
     def host_notices(self):
         return [e["data"]["text"] for e in self.daemon.db.events_after(0, 100000)
                 if e["type"] == "notice" and e["session"] is None]
+
+    def test_a_host_start_fails_the_prompts_the_chat_window_left(self):   # E14 (Task 14 review I2)
+        typed = time.time() - 3 * 86400
+        self.daemon.db.upsert("prompts", {"id": "p-left", "session": "s1", "text": "Delete the staging database",
+                                          "status": "queued", "created": typed, "sent": None, "delivered": None})
+        with self.assertLogs("relay.host", "WARNING") as logged:
+            HostApp(self.cfg).startup()
+        self.assertIn("failed 1 prompt(s) the chat window had queued, so none is pasted later",
+                      "\n".join(logged.output))
+        self.assertEqual(self.daemon.db.get("prompts", "p-left")["status"], "failed")
 
     def test_a_host_restart_leaves_the_chats_that_still_run(self):
         pids = self.chats()

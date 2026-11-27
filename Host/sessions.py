@@ -455,8 +455,8 @@ class Sessions:
 
     def mid_turn(self, row: dict) -> bool:
         """Whether the session is in the middle of a turn: running, waiting on you or failed partway by its hooks, or
-        with a prompt Relay pasted that Claude Code has taken (its transcript has it) but not yet reported. One that
-        never reached Claude Code started nothing, and fails (settle_sent)."""
+        with a continue message Relay pasted that Claude Code has taken (its transcript has it) but not yet reported.
+        One that never reached Claude Code started nothing, and fails (settle_sent)."""
         if row.get("state") in ("running", "needs_you", "error"):
             return True
         return any(transcript_has(row.get("transcript"), prompt["text"])
@@ -480,16 +480,16 @@ class Sessions:
         return False
 
     def turns_under_way(self) -> list:
-        """The sessions in a turn, or about to be: running or waiting on you, with a prompt Relay pasted that Claude
-        Code hasn't reported yet, or with a continue message waiting to carry a cut-off turn on. Not a chat whose
-        turn Charles stopped in Claude's apps (turn_open sets it idle), nor one stopped before Claude's first reply,
-        whatever its hooks say: a chat window whose screen shows Claude idle at its prompt, or a server's chat whose
-        prompt has had nothing after it for longer than a first think takes (FIRST_THINK)."""
+        """The sessions in a turn, or about to be: running or waiting on you, or with a continue message, pasted and
+        not yet reported by Claude Code, or waiting to carry a cut-off turn on. Not a chat whose turn Charles stopped
+        in Claude's apps (turn_open sets it idle), nor one stopped before Claude's first reply, whatever its hooks
+        say: a chat window whose screen shows Claude idle at its prompt, or a server's chat whose prompt has had
+        nothing after it for longer than a first think takes (FIRST_THINK)."""
         busy = []
         for row in self.db.rows("sessions", "archived = 0"):
             if row.get("state") not in LIVE_STATES:
                 continue
-            if self.db.rows("prompts", "session = ? AND (status = 'sent' OR (status = 'queued' AND text = ?))",
+            if self.db.rows("prompts", "session = ? AND status IN ('queued', 'sent') AND text = ?",
                             (row["id"], CONTINUE)):
                 busy.append(row["id"])
             elif (row.get("state") in MID_TURN and self.turn_open(row) and not self._idle_on_screen(row)
@@ -623,7 +623,7 @@ class Sessions:
         if unsent:
             self._cut_short(self.db.get("sessions", sid) or row, unsent)
         if cut_off:
-            self.queue_prompt(sid, str(uuid.uuid4()), CONTINUE)
+            self.queue_continue(sid, str(uuid.uuid4()))
         elif kept is not None:
             self.tell_kept(row, "end", kept)
         elif carry is False:
@@ -711,15 +711,15 @@ class Sessions:
 
     # Prompts
 
-    def queue_prompt(self, session: str, prompt_id: str, text: str) -> dict:
-        """Queue a prompt for deliver to paste. The same ID again returns the prompt as it is, so a journal finished
-        twice queues its continue message once (continue_id)."""
+    def queue_continue(self, session: str, prompt_id: str) -> dict:
+        """Queue the continue message for deliver to paste, the one prompt Relay ever pastes. The same ID again
+        returns it as it is, so a journal finished twice queues it once (continue_id)."""
         with self.db.transaction():
             existing = self.db.get("prompts", prompt_id)
             if existing is not None:
                 return {"id": prompt_id, "status": existing["status"]}
             self.require(session)
-            self.db.upsert("prompts", {"id": prompt_id, "session": session, "text": text, "status": "queued",
+            self.db.upsert("prompts", {"id": prompt_id, "session": session, "text": CONTINUE, "status": "queued",
                                        "created": time.time(), "sent": None, "delivered": None})
             self.db.add_event(session, "prompt.status", {"id": prompt_id, "status": "queued"})
         return {"id": prompt_id, "status": "queued"}
@@ -728,8 +728,9 @@ class Sessions:
         return bool(self.db.rows("transfers", "finished IS NULL"))
 
     def deliver(self) -> list:
-        """Paste the oldest queued prompt of each idle session. A session at rest waits to be brought back by hand
-        first. Skipped while a transfer runs: its prompts send once their sessions are back. A continue message is
+        """Paste the oldest queued continue message of each idle session: the only prompt Relay pastes, as a prompt the
+        removed chat window queued fails at startup (fail_leftovers). A session at rest waits to be brought back by
+        hand first. Skipped while a transfer runs: its continue messages send once their sessions are back. One is
         never pasted after a prompt of Charles's own (_moved_on)."""
         sent = []
         with exclusive(self.cfg, blocking=False) as held:
@@ -737,7 +738,8 @@ class Sessions:
                 return sent
             self._confirm_sent(time.time())
             waiting = self.db.conn().execute(
-                "SELECT session FROM prompts WHERE status = 'queued' GROUP BY session ORDER BY MIN(created)").fetchall()
+                "SELECT session FROM prompts WHERE status = 'queued' AND text = ? GROUP BY session "
+                "ORDER BY MIN(created)", (CONTINUE,)).fetchall()
             for (sid,) in waiting:
                 row = self.db.get("sessions", sid)
                 if row is None or row.get("archived"):
@@ -754,11 +756,12 @@ class Sessions:
                     self._hold(row, blocked)
                 if blocked:
                     continue
-                queued = self.db.rows("prompts", "session = ? AND status = 'queued'", (sid,), order="created")
+                queued = self.db.rows("prompts", "session = ? AND status = 'queued' AND text = ?", (sid, CONTINUE),
+                                      order="created")
                 if not queued:
                     continue
                 prompt = queued[0]
-                if prompt["text"] == CONTINUE and (prompt.get("created") or 0) < (row.get("launched") or 0):
+                if (prompt.get("created") or 0) < (row.get("launched") or 0):
                     log.warning("deliver: a continue message for %s was queued for an earlier program", sid)
                     self._mark(prompt, "failed")  # it belonged to a program that has ended (settle_sent)
                     self._cut_short(row, prompt)
@@ -773,6 +776,18 @@ class Sessions:
                 self.db.add_event(sid, "prompt.status", {"id": prompt["id"], "status": "sent"})
                 sent.append(prompt["id"])
         return sent
+
+    def fail_leftovers(self) -> list:
+        """Fail each prompt still queued or sent that isn't Relay's continue message: one the removed chat window
+        queued, which Charles typed on a screen that no longer exists. Pasted days later, at a resume or a move, it
+        would be work at a time he didn't choose. Run at startup. The prompts that failed."""
+        with self.db.transaction():
+            left = self.db.rows("prompts", "status IN ('queued', 'sent') AND (text IS NULL OR text != ?)", (CONTINUE,))
+            for prompt in left:
+                self._mark(prompt, "failed")
+        if left:
+            log.warning("failed %d prompt(s) the chat window had queued, so none is pasted later", len(left))
+        return [prompt["id"] for prompt in left]
 
     def _moved_on(self, row: dict, running: bool = False) -> None:
         """A continue message waiting for a chat fails once Charles has moved on, so a cut-off turn never carries on

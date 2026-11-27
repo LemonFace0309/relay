@@ -45,7 +45,7 @@ from Host.ingest import exhausted, number
 from Host.overlay import write_rc_settings
 from Host.plans import Plans
 from Host.servers import Servers
-from Host.sessions import CONTINUE, Sessions, carry_on, chat_name, continue_id, exclusive, kept_from_carrying
+from Host.sessions import Sessions, carry_on, chat_name, continue_id, exclusive, kept_from_carrying
 from Host.transcripts import (api_error, entered_plan_mode, reply_began, turn_finished, turn_stopped,
                               waits_for_charles)
 
@@ -320,7 +320,7 @@ class Transfer:
                                           entry["asking"] if "asking" in entry else waits_for_charles(transcript),
                                           entry["planning"] if "planning" in entry else entered_plan_mode(transcript))
                 if carry and kept is None:
-                    self.sessions.queue_prompt(entry["id"], continue_id(tid, entry["id"]), CONTINUE)
+                    self.sessions.queue_continue(entry["id"], continue_id(tid, entry["id"]))
                 elif carry is not None and not entry.get("told"):
                     with self.db.transaction():  # told once, however often the journal is finished
                         if carry:

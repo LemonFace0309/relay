@@ -371,6 +371,11 @@ class SessionsTests(unittest.TestCase):
         """What the session's programs were sent, in order."""
         return [c["text"] for c in host_fakes.calls(self.cfg, "prompt") if c["env"]["RELAY_SESSION"] == sid]
 
+    def ask(self, sid, text):
+        """A prompt Charles sends the chat from Claude's apps, which its program takes as typed input."""
+        self.tmux.paste(sid, text)
+        self.tmux.enter(sid)
+
     def test_a_chat_window_runs_claude_under_the_plans_config_dir(self):
         sid = host_fakes.chat_window(self.sessions, self.project, model="opus")
         row = self.db.get("sessions", sid)
@@ -399,46 +404,55 @@ class SessionsTests(unittest.TestCase):
                 self.sessions.resume(chat, plan)
         self.assertEqual(len(host_fakes.calls(self.cfg, "session")), 1)
 
-    def test_a_repeated_prompt_id_is_queued_once(self):
+    def test_a_continue_message_is_queued_once_under_its_id(self):
         sid = host_fakes.chat_window(self.sessions, self.project)
         self.wait_state(sid, "idle")
-        first = self.sessions.queue_prompt(sid, "p1", "Fix the lesson list")
+        first = self.sessions.queue_continue(sid, "p1")
         self.assertEqual(first, {"id": "p1", "status": "queued"})
-        self.assertEqual(self.sessions.queue_prompt(sid, "p1", "Fix the lesson list"), first)
+        self.assertEqual(self.sessions.queue_continue(sid, "p1"), first)
         self.assertEqual(len(self.db.rows("prompts")), 1)
         self.wait_prompt("p1", "delivered")
-        self.assertEqual(self.sessions.queue_prompt(sid, "p1", "Fix the lesson list"),
-                         {"id": "p1", "status": "delivered"})
+        self.assertEqual(self.sessions.queue_continue(sid, "p1"), {"id": "p1", "status": "delivered"})
         for _ in range(10):
             self.pump()
             time.sleep(0.05)
-        self.assertEqual([c["text"] for c in host_fakes.calls(self.cfg, "prompt")], ["Fix the lesson list"])
+        self.assertEqual([c["text"] for c in host_fakes.calls(self.cfg, "prompt")], [CONTINUE])
         statuses = [e["data"]["status"] for e in self.db.events_after(0, 10000)
                     if e["type"] == "prompt.status" and e["data"]["id"] == "p1"]
         self.assertEqual(statuses, ["queued", "sent", "delivered"])
         with self.assertRaises(HostError) as raised:
-            self.sessions.queue_prompt("no-such-session", "p2", "hello")
+            self.sessions.queue_continue("no-such-session", "p2")
         self.assertEqual(raised.exception.status, 404)
 
-    def test_a_prompt_waits_for_idle(self):
+    def test_a_continue_message_waits_for_its_window_to_start(self):
         host_fakes.set_mode(self.cfg, hold_turn=True)
         sid = host_fakes.chat_window(self.sessions, self.project)
-        self.sessions.queue_prompt(sid, "p1", "first\nwith a second line")
+        self.sessions.queue_continue(sid, "p1")
         self.sessions.deliver()  # still starting: nothing is pasted yet
         self.assertEqual(self.db.get("prompts", "p1")["status"], "queued")
         self.wait_prompt("p1", "delivered")
-        self.assertEqual(self.state(sid), "running")
-        self.sessions.queue_prompt(sid, "p2", "second")
-        for _ in range(15):
+        self.assertEqual((self.state(sid), self.prompts_to(sid)), ("running", [CONTINUE]))
+
+    def test_a_prompt_the_chat_window_left_queued_is_never_pasted(self):   # E14 (Task 14 review I2)
+        self.remote_chat("old", state="parked")
+        typed = time.time() - 3 * 86400  # in Relay for Mac's chat window, three days ago
+        for status in ("queued", "sent"):
+            self.db.upsert("prompts", {"id": f"p-{status}", "session": "old", "text": "Delete the staging database",
+                                       "status": status, "created": typed, "sent": typed if status == "sent" else None,
+                                       "delivered": None})
+        self.sessions.resume("old")  # python3 -m Host resume, as a notice tells Charles to run
+        self.wait_state("old", "idle")
+        for _ in range(40):
             self.pump()
             time.sleep(0.05)
-        self.assertEqual(self.db.get("prompts", "p2")["status"], "queued")  # never pasted into a running turn
-        self.tmux.send_keys(sid, "Escape")  # the turn ends, and Claude Code says so
-        host_fakes.spool_hook(self.cfg, sid, "Stop", last_assistant_message="Stopped there.")
-        self.wait_prompt("p2", "delivered")
-        self.assertEqual([c["text"] for c in host_fakes.calls(self.cfg, "prompt")],
-                         ["first\nwith a second line", "second"])
-        self.assertTrue(host_fakes.calls(self.cfg, "escape"))
+        self.assertEqual(self.prompts_to("old"), [])  # the one prompt Relay pastes is its continue message
+        # Relay Host's start fails what's left, so nothing ever counts them as on their way.
+        with self.assertLogs("relay.host", "WARNING") as logged:
+            self.assertEqual(self.sessions.fail_leftovers(), ["p-queued"])  # the sent one failed unconfirmed meanwhile
+        self.assertIn("failed 1 prompt(s) the chat window had queued", logged.output[0])
+        self.assertEqual({p["id"]: p["status"] for p in self.db.rows("prompts")},
+                         {"p-queued": "failed", "p-sent": "failed"})
+        self.assertEqual(self.host_notices(), [])
 
     def test_a_waiting_prompt_never_starts_a_session_at_rest(self):
         # Only a resume by hand starts one again. The prompts Relay pastes are its own continue messages, and one left
@@ -507,7 +521,7 @@ class SessionsTests(unittest.TestCase):
         host_fakes.set_mode(self.cfg, hold_turn=True)
         busy = host_fakes.chat_window(self.sessions, self.project)
         self.wait_state(busy, "idle")
-        self.sessions.queue_prompt(busy, "p1", "long job")
+        self.ask(busy, "long job")
         self.wait_state(busy, "running")
         for sid in (idle, busy):
             self.last_active(sid, 30 * 3600)
@@ -522,36 +536,32 @@ class SessionsTests(unittest.TestCase):
             f"{busy[:8]}")})])
         # A screen that connects later is told too, until it runs again.
         self.assertEqual(self.waiting(), [busy])
-        # Nothing is resent on its own: a stopped session waits to be brought back by hand, even with a prompt queued.
-        self.sessions.queue_prompt(busy, "p2", "after the crash")
+        # Nothing starts it on its own: a stopped session waits to be brought back by hand, even with a continue
+        # message waiting for it.
+        self.sessions.queue_continue(busy, "p2")
         for _ in range(10):
             self.pump()
             time.sleep(0.05)
-        self.assertEqual((self.state(busy), self.db.get("prompts", "p2")["status"]), ("stopped", "queued"))
+        self.assertEqual((self.state(busy), len(self.launches(busy))), ("stopped", 1))
 
     def test_a_continue_message_that_never_reaches_claude_code_is_told_on_every_screen(self):
         self.sessions.confirm_seconds = 0.5
         self.window_chat("lost")
         host_fakes.set_mode(self.cfg, lose_prompts=True)  # it never arrives at all
-        self.sessions.queue_prompt("lost", "p-continue", CONTINUE)
+        self.sessions.queue_continue("lost", "p-continue")
         self.wait_prompt("p-continue", "failed")
         self.assertEqual(self.host_notices(), [
             "Claude's reply in gleam was cut off and didn't carry on: Relay's continue message didn't reach Claude "
             "Code. Ask Claude to continue if you still want it."])
         self.assertEqual(len(host_fakes.calls(self.cfg, "lost")), 1)  # never pasted again
 
-    def test_a_lost_prompt_is_checked_against_the_transcript(self):
+    def test_a_continue_message_no_hook_reported_is_checked_against_the_transcript(self):
         self.sessions.confirm_seconds = 0.5
         host_fakes.set_mode(self.cfg, drop_prompts=True)  # it reaches the transcript, but no hook says so
         sid = host_fakes.chat_window(self.sessions, self.project)
         self.wait_state(sid, "idle")
-        self.sessions.queue_prompt(sid, "p1", "in the transcript")
+        self.sessions.queue_continue(sid, "p1")
         self.wait_prompt("p1", "delivered")
-        host_fakes.set_mode(self.cfg, lose_prompts=True)  # it never arrives at all
-        self.sessions.queue_prompt(sid, "p2", "never arrived")
-        self.wait_prompt("p2", "failed")
-        self.assertEqual(len(host_fakes.calls(self.cfg, "lost")), 1)  # never pasted again
-        # Only a continue message that never arrives is told of, as a cut-off turn that didn't carry on.
         self.assertEqual([e for e in self.db.events_after(0, 10000) if e["type"] == "notice"], [])
 
     def test_a_chat_a_server_runs_is_left_to_its_hooks(self):
@@ -581,7 +591,7 @@ class SessionsTests(unittest.TestCase):
         pids = {sid: self.window_chat(sid) for sid in ("quiet", "recent", "busy", "unanswered")}
         host_fakes.set_mode(self.cfg, first_think=True)
         for sid in ("busy", "unanswered"):  # a turn under way, its reply not begun
-            self.sessions.queue_prompt(sid, f"p-{sid}", "Count to three thousand")
+            self.ask(sid, "Count to three thousand")
             self.wait_state(sid, "running")
         # Charles stops one before Claude's first reply: no hook and no mark say so, but its screen shows Claude idle
         # at its prompt (Ruling 21).
@@ -607,7 +617,7 @@ class SessionsTests(unittest.TestCase):
         """Charles starts a turn in the chat window and then stops it in Claude's apps: Claude Code runs no hook for
         that, so the chat's hooks still say running, and it marks the transcript instead."""
         host_fakes.set_mode(self.cfg, hold_turn=True)
-        self.sessions.queue_prompt(sid, f"p-{sid}", prompt)
+        self.ask(sid, prompt)
         self.wait_state(sid, "running")
         self.tmux.send_keys(sid, "Escape")
         host_fakes.wait_until(lambda: [c for c in host_fakes.calls(self.cfg, "escape") if c["argv"][1] == sid])
@@ -626,7 +636,7 @@ class SessionsTests(unittest.TestCase):
             self.pump()
             time.sleep(0.05)
         self.assertEqual(self.prompts_to("stopped"), ["Delete the old migrations"])  # nothing told it to go on
-        self.assertEqual([p["text"] for p in self.db.rows("prompts")], ["Delete the old migrations"])
+        self.assertEqual(self.db.rows("prompts"), [])  # nor was any continue message queued
 
     def test_close_idle_closes_a_window_whose_turn_was_stopped(self):
         self.window_chat("stopped")
@@ -706,7 +716,7 @@ class SessionsTests(unittest.TestCase):
 
     def test_relays_window_gives_way_to_another_program_on_its_chat(self):
         pid = self.window_chat("taken")
-        self.sessions.queue_prompt("taken", "p-held", "Run the migration")
+        self.sessions.queue_continue("taken", "p-held")
         self.from_another_program("taken", "UserPromptSubmit", prompt="Fix the coupon bug")
         with self.assertLogs("relay.host", "WARNING"):
             self.ingest.poll()
@@ -782,7 +792,7 @@ class SessionsTests(unittest.TestCase):
     def test_a_chat_relay_cant_check_waits_to_be_brought_back_by_hand_and_says_why(self):
         self.window_chat("unchecked")
         self.sessions.settle = 30.0  # a move's continue message is still waiting when its program ends
-        self.sessions.queue_prompt("unchecked", "p-continue", CONTINUE)
+        self.sessions.queue_continue("unchecked", "p-continue")
         self.end_program("unchecked")
         # ps answers for one program, but its listing of them all times out, as on a loaded Mac.
         listing_fails = host_fakes.tool(self, "ps", 'case "$1" in -axo) echo "ps: sysctl: Operation timed out" >&2; '
@@ -840,7 +850,7 @@ class SessionsTests(unittest.TestCase):
         sid = "7d2e8f10-held"
         self.window_chat(sid)
         host_fakes.set_mode(self.cfg, hold_turn=True)
-        self.sessions.queue_prompt(sid, "p1", "Run the long migration")
+        self.ask(sid, "Run the long migration")
         self.wait_state(sid, "running")
         host_fakes.set_mode(self.cfg)
         self.end_program(sid)  # it crashes mid-turn, and meanwhile Charles has it open in a terminal
@@ -858,7 +868,7 @@ class SessionsTests(unittest.TestCase):
         sid = "8c3f1a27-held"
         self.window_chat(sid)
         self.sessions.settle = 30.0  # a move's continue message is still waiting when its program ends
-        self.sessions.queue_prompt(sid, "p-continue", CONTINUE)
+        self.sessions.queue_continue(sid, "p-continue")
         self.end_program(sid)  # and meanwhile Charles has the conversation open in a terminal
         host_fakes.hold_conversation(self, sid)
         with self.assertLogs("relay.host", "WARNING"):
@@ -881,7 +891,7 @@ class SessionsTests(unittest.TestCase):
         host_fakes.set_mode(self.cfg, rc_active_after=1.0, resume_dialog=True)
         self.remote_chat("moved", state="parked")
         self.sessions.resume("moved")
-        self.sessions.queue_prompt("moved", "p-continue", CONTINUE)
+        self.sessions.queue_continue("moved", "p-continue")
         self.wait_state("moved", "idle")  # Claude Code runs SessionStart whether or not a dialog is up
         for _ in range(30):  # 1.5 seconds: Remote Control comes on after one, but the dialog stays
             self.pump()
@@ -901,7 +911,7 @@ class SessionsTests(unittest.TestCase):
         transcript.write_text(json.dumps({"type": "custom-title", "customTitle": "Relay probe",
                                           "sessionId": "named"}) + "\n")
         self.sessions.resume("named")
-        self.sessions.queue_prompt("named", "p-named", CONTINUE)
+        self.sessions.queue_continue("named", "p-named")
         self.wait_state("named", "idle")
         host_fakes.wait_until(lambda: " Relay probe ─" in self.tmux.capture("named", lines=0))
         self.wait_prompt("p-named", "delivered")
@@ -912,7 +922,7 @@ class SessionsTests(unittest.TestCase):
         host_fakes.set_mode(self.cfg, say='The dialog reads "Resume this conversation?" after a long break.\r\n')
         self.remote_chat("relay-chat", state="parked")
         self.sessions.resume("relay-chat")
-        self.sessions.queue_prompt("relay-chat", "p-continue", CONTINUE)
+        self.sessions.queue_continue("relay-chat", "p-continue")
         self.wait_prompt("p-continue", "delivered")
 
     def held_continue(self, sid, **mode):
@@ -921,7 +931,7 @@ class SessionsTests(unittest.TestCase):
         host_fakes.set_mode(self.cfg, **mode)
         self.remote_chat(sid, state="parked")
         self.sessions.resume(sid)
-        self.sessions.queue_prompt(sid, f"p-{sid}", CONTINUE)
+        self.sessions.queue_continue(sid, f"p-{sid}")
         self.wait_state(sid, "idle")
         for _ in range(20):
             self.pump()
@@ -981,7 +991,7 @@ class SessionsTests(unittest.TestCase):
         host_fakes.set_mode(self.cfg, rc_inactive=True)
         self.remote_chat("unseen", state="parked")
         self.sessions.resume("unseen")
-        self.sessions.queue_prompt("unseen", "p-continue", CONTINUE)
+        self.sessions.queue_continue("unseen", "p-continue")
         self.wait_state("unseen", "idle")
         launched = self.db.get("sessions", "unseen")["rc_pending"]
         self.assertEqual(self.sessions.watch_remote(now=launched + RC_WAIT - 1), [])  # it has a while to come on
@@ -1049,7 +1059,7 @@ class SessionsTests(unittest.TestCase):
             self.window_chat(sid)
         self.last_active("aged", 30 * 3600)
         for sid in ("moved", "aged"):  # nothing delivers in between: each program ends before its message is pasted
-            self.sessions.queue_prompt(sid, f"p-{sid}", CONTINUE)  # as a move does, for the program it started
+            self.sessions.queue_continue(sid, f"p-{sid}")  # as a move does, for the program it started
             self.end_program(sid)
         self.assertEqual(self.sessions.reap(), ["aged"])  # one comes back, the other rests
         self.launches("moved", 2)
@@ -1098,7 +1108,7 @@ class SessionsTests(unittest.TestCase):
     def test_a_turn_brought_back_that_ends_again_before_it_carries_on_is_told(self):   # Ruling 18
         self.window_chat("flaky")
         host_fakes.set_mode(self.cfg, hold_turn=True)
-        self.sessions.queue_prompt("flaky", "p1", "Run the long migration")
+        self.ask("flaky", "Run the long migration")
         self.wait_state("flaky", "running")
         host_fakes.set_mode(self.cfg)
         self.end_program("flaky")
@@ -1109,7 +1119,7 @@ class SessionsTests(unittest.TestCase):
         with self.assertLogs("relay.host", "WARNING"):
             self.assertEqual(self.sessions.reap(), ["flaky"])  # within minutes of coming back: it waits, at rest
         self.assertEqual([(p["text"], p["status"]) for p in self.db.rows("prompts", order="created")],
-                         [("Run the long migration", "delivered"), (CONTINUE, "failed")])
+                         [(CONTINUE, "failed")])
         self.assertEqual(self.host_notices(), [
             "Claude's reply in gleam: Run the long migration was cut off and didn't carry on: Claude Code ended there "
             "again before Relay could continue it. Ask Claude to continue if you still want it."])
@@ -1118,7 +1128,7 @@ class SessionsTests(unittest.TestCase):
         self.sessions.settle = 30.0  # each window has only just gone idle, so nothing is pasted yet
         for sid in ("hooked", "written"):
             self.window_chat(sid)
-            self.sessions.queue_prompt(sid, f"p-{sid}", CONTINUE)  # a cut-off turn about to carry on
+            self.sessions.queue_continue(sid, f"p-{sid}")  # a cut-off turn about to carry on
         # Charles types in one from his phone, and its hook says so.
         host_fakes.spool_hook(self.cfg, "hooked", "UserPromptSubmit", prompt="Never mind, fix the signup screen")
         self.ingest.poll()
@@ -1140,7 +1150,7 @@ class SessionsTests(unittest.TestCase):
         host_fakes.set_mode(self.cfg, turn_on_start=True)
         self.remote_chat("busy", state="parked")
         self.sessions.resume("busy")
-        self.sessions.queue_prompt("busy", "p-continue", CONTINUE)
+        self.sessions.queue_continue("busy", "p-continue")
         self.wait_state("busy", "idle")  # its hooks say idle
         host_fakes.wait_until(lambda: "esc to interrupt" in self.tmux.capture("busy", lines=0))
         self.wait(lambda: self.db.get("prompts", "p-continue")["status"] == "failed",
@@ -1149,10 +1159,10 @@ class SessionsTests(unittest.TestCase):
 
     def test_relays_own_continue_message_isnt_charles_moving_on(self):   # Ruling 19
         self.window_chat("continuing")
-        self.sessions.queue_prompt("continuing", "p-first", CONTINUE)
+        self.sessions.queue_continue("continuing", "p-first")
         host_fakes.wait_until(lambda: (self.sessions.deliver(), self.db.get("prompts", "p-first")["status"])[1]
                               == "sent", message="the continue message was never pasted")
-        self.sessions.queue_prompt("continuing", "p-second", CONTINUE)  # queued before the first one's hook is read
+        self.sessions.queue_continue("continuing", "p-second")  # queued before the first one's hook is read
         host_fakes.wait_until(lambda: (self.ingest.poll(), self.db.get("prompts", "p-first")["status"])[1]
                               == "delivered", message="the continue message's hook never came")
         self.assertEqual(self.db.get("prompts", "p-second")["status"], "queued")
@@ -1301,7 +1311,7 @@ class SessionsTests(unittest.TestCase):
     def test_a_chat_window_whose_program_dies_comes_back(self):
         pids = {sid: self.window_chat(sid) for sid in ("calm", "busy", "continuing", "exited", "aged")}
         host_fakes.set_mode(self.cfg, hold_turn=True)
-        self.sessions.queue_prompt("busy", "p-work", "Fix the coupon bug")
+        self.ask("busy", "Fix the coupon bug")
         self.wait_state("busy", "running")
         host_fakes.set_mode(self.cfg)
         # A continue message pasted just before the crash, after a move, which never reached Claude Code: it belonged
@@ -1337,7 +1347,7 @@ class SessionsTests(unittest.TestCase):
     def test_a_restart_of_the_mini_brings_its_chats_back(self):   # E1 (hunt 2A §1)
         pids = {sid: self.window_chat(sid) for sid in ("calm", "busy")}
         host_fakes.set_mode(self.cfg, hold_turn=True)  # Claude has begun to answer, and the turn runs on
-        self.sessions.queue_prompt("busy", "p-work", "Fix the coupon bug")
+        self.ask("busy", "Fix the coupon bug")
         self.wait_state("busy", "running")
         host_fakes.set_mode(self.cfg)
         # Restart…: every program gets SIGTERM, and Claude Code runs SessionEnd with reason "other" before it goes,
@@ -1399,14 +1409,16 @@ class SessionsTests(unittest.TestCase):
             self.assertEqual(self.sessions.reap(), ["flaky"])  # again, within minutes: it rests
         self.assertIn("flaky ended again", logged.output[0])
         self.assertEqual((self.state("flaky"), len(self.launches("flaky"))), ("parked", 2))
-        self.sessions.queue_prompt("flaky", "p1", "Still there?")  # nor does a prompt waiting for it start it
+        self.sessions.queue_continue("flaky", "p1")  # nor does a continue message waiting for it start it
         for _ in range(10):
             self.pump()
             time.sleep(0.05)
         self.assertEqual((self.state("flaky"), len(self.launches("flaky"))), ("parked", 2))
         # A resume by hand starts it, and a crash a few minutes after its last return brings it back again.
         self.sessions.resume("flaky")
-        self.wait_prompt("p1", "delivered")
+        with self.assertLogs("relay.host", "WARNING") as logged:
+            self.wait_prompt("p1", "failed")  # it was for the program that ended, and never goes into this one
+        self.assertIn("a continue message for flaky was queued for an earlier program", logged.output[0])
         self.wait_state("flaky", "idle")
         self.db.upsert("sessions", {"id": "flaky", "revived": time.time() - REVIVE_AGAIN_SECONDS - 1})
         self.end_program("flaky")
@@ -1416,7 +1428,7 @@ class SessionsTests(unittest.TestCase):
     def test_a_turn_that_keeps_ending_its_program_carries_on_once(self):
         self.window_chat("looping")
         host_fakes.set_mode(self.cfg, hold_turn=True)
-        self.sessions.queue_prompt("looping", "p1", "Run the long migration")
+        self.ask("looping", "Run the long migration")
         self.wait_state("looping", "running")
         self.end_program("looping")
         self.assertEqual(self.sessions.reap(), [])  # cut off mid-turn: it comes back and carries on
@@ -1447,7 +1459,7 @@ class SessionsTests(unittest.TestCase):
     def test_a_window_that_ends_before_claude_answers_comes_back_without_carrying_on(self):   # Ruling 21
         self.window_chat("thinking")
         host_fakes.set_mode(self.cfg, first_think=True)
-        self.sessions.queue_prompt("thinking", "p1", "Count to three thousand")
+        self.ask("thinking", "Count to three thousand")
         self.wait_state("thinking", "running")
         host_fakes.set_mode(self.cfg)
         # Its program ends before Claude's first reply, with nothing on screen to read once it's gone. Charles may
@@ -1545,13 +1557,13 @@ class SessionsTests(unittest.TestCase):
             self.window_chat(sid)
         host_fakes.set_mode(self.cfg, first_think=True)
         for sid in ("running", "unanswered"):
-            self.sessions.queue_prompt(sid, f"p-{sid}", "Count to three thousand")
+            self.ask(sid, "Count to three thousand")
             self.wait_state(sid, "running")
         self.tmux.send_keys("unanswered", "Escape")  # stopped before Claude's first reply: idle on its screen
         host_fakes.wait_until(lambda: "❯ Count to three thousand" in self.tmux.capture("unanswered", lines=0))
         self.remote_chat("served", state="running")  # a server's chat, known by its hooks alone
         # A continue message waiting to be pasted: a cut-off turn about to carry on.
-        self.sessions.queue_prompt("continuing", "p-continue", CONTINUE)
+        self.sessions.queue_continue("continuing", "p-continue")
         self.assertEqual(sorted(self.sessions.turns_under_way()), ["continuing", "running", "served"])
 
     def test_a_chat_that_cant_start_again_rests_with_a_reason(self):
@@ -1589,7 +1601,7 @@ class SessionsTests(unittest.TestCase):
     def test_a_chat_that_cant_start_again_with_a_continue_message_waiting_gets_one_notice(self):
         self.window_chat("broken")
         self.sessions.settle = 30.0  # a move's continue message is still waiting when its program ends
-        self.sessions.queue_prompt("broken", "p-continue", CONTINUE)
+        self.sessions.queue_continue("broken", "p-continue")
         self.end_program("broken")
         failed = TmuxError("tmux new-window failed (exit 1): server exited unexpectedly")
         with mock.patch.object(self.sessions, "resume_remote", side_effect=failed), \
