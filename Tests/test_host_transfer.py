@@ -517,6 +517,21 @@ class TransferTests(unittest.TestCase):
         self.assertIn("Relay restarted gleam: Fix the login screen before Claude answered its last prompt, so it "
                       "didn't send it on. Send it again if you still want it.", self.host_notices())
 
+    def test_a_move_finishes_though_a_sessions_row_goes_before_it_says_so(self):
+        folder = self.serve("gleam")
+        self.adopt("asked", folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Fix the login screen"}),
+                   replied=False)
+        resume = self.sessions.resume_remote
+
+        def resume_then_lose_the_row(sid, plan_id):
+            resume(sid, plan_id)
+            self.db.delete("sessions", sid)
+        with mock.patch.object(self.sessions, "resume_remote", side_effect=resume_then_lose_the_row):
+            result = self.transfer.run("b")
+        self.assertEqual((result["phase"], result["moved"]), ("done", ["asked"]))
+        self.assertIn("Relay moved asked before Claude answered its last prompt, so it didn't send it on. Send it "
+                      "again if you still want it.", self.host_notices())
+
     def test_a_turn_that_ended_before_relay_stopped_its_program_doesnt_carry_on(self):   # Ruling 21
         folder = self.serve("gleam")
         self.adopt("done", folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Run the migration"}))

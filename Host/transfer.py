@@ -289,7 +289,7 @@ class Transfer:
             for entry in entries:
                 if not (entry.get("resumed") and entry.get("live") and entry.get("midTurn")):
                     continue
-                row = self.db.get("sessions", entry["id"]) or {}
+                row = self.db.get("sessions", entry["id"]) or {"id": entry["id"]}  # a notice names it at least
                 # Charles stopped it after the journal was written, before Relay stopped it: it stays stopped.
                 stopping = entry.get("stoppingAt", data.get("stoppingAt"))
                 if row.get("remote") and turn_stopped(row.get("transcript"), stopping):

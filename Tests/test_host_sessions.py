@@ -890,6 +890,15 @@ class SessionsTests(unittest.TestCase):
             "Claude's reply in gleam was cut off by the restart and didn't carry on: Claude Code ended there before "
             "Relay could continue it. Ask Claude to continue if you still want it."])
 
+    def test_a_continue_message_for_a_session_no_longer_stored_is_told_by_its_id(self):
+        self.db.upsert("prompts", {"id": "p-gone", "session": "gone", "text": CONTINUE, "status": "queued",
+                                   "created": time.time(), "sent": None, "delivered": None})
+        self.sessions.settle_sent("gone")  # its program is gone, and so is its row
+        self.assertEqual(self.db.get("prompts", "p-gone")["status"], "failed")
+        self.assertEqual(self.host_notices(), [
+            "Claude's reply in gone was cut off and didn't carry on: Claude Code ended there again before Relay could "
+            "continue it. Ask Claude to continue if you still want it."])
+
     def test_a_turn_brought_back_that_ends_again_before_it_carries_on_is_told(self):   # Ruling 18
         self.window_chat("flaky")
         host_fakes.set_mode(self.cfg, hold_turn=True)

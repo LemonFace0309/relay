@@ -135,7 +135,8 @@ def carry_on(errored: bool, error: Optional[str], under_way: bool, replied: bool
 
 
 def chat_name(row: dict) -> str:
-    """How a notice names a session: its folder and title ("gleam: Fix the login screen"), or whichever it has."""
+    """How a notice names a session: its folder and title ("gleam: Fix the login screen"), or whichever it has, else
+    its id. Every caller passes at least {"id": …}, a session's row that's gone among them."""
     folder, title = os.path.basename(row.get("cwd") or ""), row.get("title")
     return f"{folder}: {title}" if folder and title else title or folder or row["id"]
 
@@ -918,14 +919,14 @@ class Sessions:
         """A pasted prompt Claude Code hasn't reported: delivered if the transcript has it, else failed, and you're
         told. It is never pasted again on its own."""
         for prompt in self.db.rows("prompts", "status = 'sent' AND sent < ?", (now - self.confirm_seconds,)):
-            session = self.db.get("sessions", prompt["session"]) or {}
+            session = self.db.get("sessions", prompt["session"]) or {"id": prompt["session"]}
             if transcript_has(session.get("transcript"), prompt["text"]):
                 self._mark(prompt, "delivered")
                 continue
             self._mark(prompt, "failed")
             self.db.add_event(prompt["session"], "notice", {
-                "text": f"A prompt to {chat_name(session or {'id': prompt['session']})} didn't reach Claude Code. "
-                        "Check the terminal, then send it again.", "level": "warn"})
+                "text": f"A prompt to {chat_name(session)} didn't reach Claude Code. Check the terminal, then send it "
+                        "again.", "level": "warn"})
 
     def settle_sent(self, sid: str) -> None:
         """After the session's program is confirmed gone: a sent prompt the transcript has was delivered; one of
@@ -933,14 +934,14 @@ class Sessions:
         message belonged to the program that's gone, and fails (_end_continues)."""
         self._end_continues(sid)
         for prompt in self.db.rows("prompts", "session = ? AND status = 'sent'", (sid,)):
-            session = self.db.get("sessions", sid) or {}
+            session = self.db.get("sessions", sid) or {"id": sid}
             self._mark(prompt, "delivered" if transcript_has(session.get("transcript"), prompt["text"]) else "queued")
 
     def _end_continues(self, sid: str, tell: bool = True) -> None:
         """The program a continue message was queued for has ended, been stopped, or rested before the message was
         pasted: it fails, so nothing pastes it into a later program, long after the turn it was for, and Charles is
         told (_cut_short) unless the caller tells him itself. One pasted that the transcript has was delivered."""
-        session = self.db.get("sessions", sid) or {}
+        session = self.db.get("sessions", sid) or {"id": sid}  # a notice names it by its id at least
         failed = None
         for prompt in self.db.rows("prompts", "session = ? AND status IN ('queued', 'sent') AND text = ?",
                                    (sid, CONTINUE)):
