@@ -65,6 +65,67 @@ private func usage(_ percent: Double) -> String {
     #expect(await transport.requests(to: "POST /v1/plans").map(body(of:)) == [["id": .string("b"), "label": .string("Plan B")]])
 }
 
+/// Plan c, as the mini makes it for a sheet that adds a plan named "work".
+private let madeC = #"{"id": "c", "label": "work", "priority": 2, "current": false, "signedIn": false, "emailMasked": null, "subscription": null, "status": "signed_out", "loginExpiresAt": null, "usage": null}"#
+
+@Test @MainActor func everyTryAfterTheFirstSignsInThePlanTheFirstOneMade() async throws {
+    let (store, transport) = offlineStore()
+    store.load(state())
+    await transport.on("POST /v1/plans") { _, attempt in
+        (201, "{\"plan\": \(madeC), \"signin\": {\"url\": \"https://claude.ai/oauth?try=\(attempt)\"}}")
+    }
+    let flow = PlanSignInFlow(store: store)
+
+    try await flow.start(label: "work")  // the mini makes plan c and starts its sign-in
+    #expect(flow.plan?.id == "c")
+    try await flow.start(label: "work")  // a code typed wrong: a new link, for plan c
+
+    #expect(flow.plan?.id == "c")
+    #expect(flow.started?.signin.url == "https://claude.ai/oauth?try=1")
+    #expect(store.plans.map(\.id) == ["a", "b", "c"])
+    #expect(await transport.requests(to: "POST /v1/plans").map(body(of:)) ==
+            [["label": .string("work")], ["id": .string("c"), "label": .string("work")]])
+}
+
+@Test @MainActor func aFirstTryWhoseAnswerNeverCameSignsInThePlanTheMiniMadeForIt() async throws {
+    let (store, transport) = offlineStore()
+    // Plan b has the name too: only a plan the mini made after the first try is the sheet's.
+    store.load(HostState(plans: [Plan(id: "a", label: "Plan A", priority: 0, current: true, signedIn: true),
+                                 Plan(id: "b", label: "work", priority: 1, current: false, signedIn: true)],
+                         lastSeq: 42))
+    await transport.on("POST /v1/plans") { _, attempt in
+        if attempt == 0 { throw URLError(.timedOut) }  // the mini made plan c, but its answer never came
+        return (201, "{\"plan\": \(madeC), \"signin\": {\"url\": \"https://claude.ai/oauth\"}}")
+    }
+    let flow = PlanSignInFlow(store: store)
+
+    await #expect(throws: URLError.self) { try await flow.start(label: "work") }
+    store.apply(event(43, "plan.status", "{\"plan\": \(madeC)}"))  // the mini's event for the plan it made
+    try await flow.start(label: "work")
+
+    #expect(flow.plan?.id == "c")
+    #expect(flow.started?.signin.url == "https://claude.ai/oauth")
+    #expect(store.plans.map(\.id) == ["a", "b", "c"])
+    #expect(await transport.requests(to: "POST /v1/plans").map(body(of:)) ==
+            [["label": .string("work")], ["id": .string("c"), "label": .string("work")]])
+}
+
+@Test @MainActor func aPlanSignedInAgainIsSignedInAgainOnEveryTry() async throws {
+    let (store, transport) = offlineStore()
+    store.load(state())
+    let out = #"{"id": "b", "label": "Plan B", "priority": 1, "current": false, "signedIn": false, "emailMasked": null, "subscription": null, "status": "signed_out", "loginExpiresAt": null, "usage": null}"#
+    await transport.on("POST /v1/plans") { _, _ in (201, "{\"plan\": \(out), \"signin\": {\"url\": \"https://claude.ai/oauth\"}}") }
+    let flow = PlanSignInFlow(store: store, again: "b")
+    #expect(flow.plan?.id == "b")
+
+    try await flow.start(label: "Plan B")
+    try await flow.start(label: "Plan B")
+
+    #expect(store.plans.map(\.id) == ["a", "b"])  // never a new plan
+    #expect(await transport.requests(to: "POST /v1/plans").map(body(of:)) ==
+            Array(repeating: ["id": .string("b"), "label": .string("Plan B")], count: 2))
+}
+
 // MARK: Events
 
 @Test @MainActor func storeAppliesEventsInOrder() {

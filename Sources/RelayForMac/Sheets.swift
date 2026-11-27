@@ -187,24 +187,26 @@ struct PairingView: View {
 /// link: it never makes another.
 struct AddPlanView: View {
     let store: HostStore
-    var again: String? = nil
+    let again: String?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var label = ""
-    /// The plan the mini made and the page that signs it in, once sign-in has started.
-    @State private var started: PlanSignIn?
-    /// The plan this sheet signs in: the one it made, or the one it signs in again.
-    @State private var made: Plan?
-    /// The plans the mini had before this sheet asked it for one, to know it among them should its answer not come.
-    @State private var before: Set<String>?
+    /// The plan this sheet signs in, and its sign-in once started: every try after the first signs in that plan.
+    @State private var flow: PlanSignInFlow
     @State private var code = ""
     @State private var working = false
     @State private var error: String?
 
+    init(store: HostStore, again: String? = nil) {
+        self.store = store
+        self.again = again
+        _flow = State(initialValue: PlanSignInFlow(store: store, again: again))
+    }
+
     var body: some View {
         SheetLayout(title: title, subtitle: subtitle) {
             VStack(alignment: .leading, spacing: 16) {
-                if let page = started?.signin.url {
+                if let page = flow.started?.signin.url {
                     Button {
                         if let url = URL(string: page) { openURL(url) }
                     } label: {
@@ -225,15 +227,15 @@ struct AddPlanView: View {
             Button("Cancel", role: .cancel) { dismiss() }
                 .buttonStyle(PillButtonStyle())
                 .keyboardShortcut(.cancelAction)
-            if started != nil {
+            if flow.started != nil {
                 // A link that ended, or a code typed wrong, needs a new link for the same plan.
                 Button("Sign In Again") { run { try await start() } }
                     .buttonStyle(PillButtonStyle())
                     .disabled(working)
             }
-            Button(started == nil ? "Start Sign-In" : "Finish") {
+            Button(flow.started == nil ? "Start Sign-In" : "Finish") {
                 run {
-                    if let plan = started?.plan.id {
+                    if let plan = flow.started?.plan.id {
                         try await store.submitSignInCode(code.trimmingCharacters(in: .whitespacesAndNewlines), plan: plan)
                         dismiss()
                     } else {
@@ -241,48 +243,34 @@ struct AddPlanView: View {
                     }
                 }
             }
-            .buttonStyle(PillButtonStyle(prominent: started == nil))
+            .buttonStyle(PillButtonStyle(prominent: flow.started == nil))
             .keyboardShortcut(.defaultAction)
-            .disabled(working || (started == nil ? name.isEmpty : code.isEmpty))
+            .disabled(working || (flow.started == nil ? name.isEmpty : code.isEmpty))
         }
-        .animation(Theme.spring, value: started)
+        .animation(Theme.spring, value: flow.started)
         .onAppear {
-            if let again, let plan = store.plan(again) {
-                made = plan
-                label = plan.label
-            }
+            if let plan = flow.plan { label = plan.label }  // a plan signed in again keeps its name
         }
     }
 
     private var title: String {
-        if started != nil { return "Sign in to \(displayName)" }
+        if flow.started != nil { return "Sign in to \(displayName)" }
         return again == nil ? "Add a plan" : "Sign in to \(displayName) again"
     }
 
     private var subtitle: String {
-        if started != nil { return "Sign in with this plan's Claude account, then paste the code the page shows." }
+        if flow.started != nil { return "Sign in with this plan's Claude account, then paste the code the page shows." }
         if again != nil { return "Sign in with its Claude account again. It keeps its name and its place." }
         return "Name it, then sign in with its Claude account."
     }
 
     private var name: String { label.trimmingCharacters(in: .whitespaces) }
 
-    private var displayName: String { made?.displayName ?? name }
+    private var displayName: String { flow.plan?.displayName ?? name }
 
-    /// Starts the sign-in, or starts it again with a new link, for the plan this sheet signs in. Only the first try
-    /// of a new plan asks the mini to make one. The mini makes it before it starts its sign-in, so one made by a try
-    /// whose answer never came is among the plans by now: that's the one to sign in.
+    /// Starts the sign-in, or starts it again with a new link, for the plan this sheet signs in (PlanSignInFlow).
     private func start() async throws {
-        if made == nil, let before {
-            made = store.plans.first { !before.contains($0.id) && $0.label == name }
-        }
-        if let made {
-            started = try await store.signInAgain(made)
-        } else {
-            before = Set(store.plans.map(\.id))
-            started = try await store.addPlan(label: name)
-        }
-        made = started?.plan
+        try await flow.start(label: name)
         code = ""
     }
 
