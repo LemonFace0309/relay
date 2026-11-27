@@ -106,23 +106,34 @@ struct PressStyle: ButtonStyle {
     }
 }
 
-/// A small arc that turns while Claude works.
+/// A small arc that turns while Claude works, once every 0.9 seconds, and holds still with Reduce Motion. One animated
+/// change turns it for ever, so its body isn't evaluated again for each frame.
 struct Spinner: View {
     var size: CGFloat = 10
     var lineWidth: CGFloat = 1.5
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var turning = false
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 60, paused: reduceMotion)) { context in
-            let turn = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 0.9) / 0.9
-            Circle()
-                .trim(from: 0, to: 0.7)
-                .stroke(Theme.secondary, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
-                .rotationEffect(.degrees(reduceMotion ? 0 : turn * 360))
-                .frame(width: size, height: size)
+        Circle()
+            .trim(from: 0, to: 0.7)
+            .stroke(Theme.secondary, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+            .rotationEffect(.degrees(turning ? 360 : 0))
+            .frame(width: size, height: size)
+            .onAppear { turn(!reduceMotion) }
+            .onDisappear { turning = false }
+            .onChange(of: reduceMotion) { _, reduce in turn(!reduce) }
+            .accessibilityElement()
+            .accessibilityLabel("Working")
+    }
+
+    /// Starts the turn, or stops it where it rests.
+    private func turn(_ on: Bool) {
+        if on {
+            withAnimation(.linear(duration: 0.9).repeatForever(autoreverses: false)) { turning = true }
+        } else {
+            turning = false
         }
-        .accessibilityElement()
-        .accessibilityLabel("Working")
     }
 }
 
