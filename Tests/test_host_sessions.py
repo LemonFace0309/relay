@@ -162,11 +162,18 @@ class TranscriptTests(unittest.TestCase):
 
     def test_a_turn_that_waits_for_charles_or_went_into_plan_mode_says_so(self):   # E13 (Ruling 34)
         answer = self.user([{"type": "tool_result", "tool_use_id": "toolu_1", "content": "Yes, drop it"}])
+        # Claude Code records each call of a message as its own record, and runs the others while a question waits.
+        ran = self.user([{"type": "tool_result", "tool_use_id": "toolu_2", "content": "a.db"}])
         for lines, waiting, planning in (([], False, False),
                                          ([self.calls("AskUserQuestion")], True, False),
                                          ([self.calls("ExitPlanMode")], True, False),
                                          ([self.calls("AskUserQuestion"), self.NO_RESPONSE], True, False),
                                          ([self.calls("AskUserQuestion"), answer], False, False),  # answered
+                                         ([self.calls("AskUserQuestion"), self.calls("Bash", "toolu_2")], True, False),
+                                         ([self.calls("AskUserQuestion"), self.calls("Bash", "toolu_2"), ran],
+                                          True, False),
+                                         ([self.calls("AskUserQuestion"), self.calls("Bash", "toolu_2"), ran, answer],
+                                          False, False),
                                          ([self.calls("Bash")], False, False),  # a tool runs: no answer needed
                                          ([self.calls("AskUserQuestion"), self.user("Never mind")], False, False),
                                          ([self.calls("EnterPlanMode"), self.assistant({"type": "text",

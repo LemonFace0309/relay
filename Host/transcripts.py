@@ -281,8 +281,10 @@ def unanswered_since(path: Optional[str], strict: bool = False) -> Optional[floa
 
 
 def waits_for_charles(path: Optional[str], strict: bool = False) -> bool:
-    """Whether the transcript's last turn waits for Charles: Claude's last block after the last prompt is a call to a
-    tool that asks him (a question, or a plan to approve), and nothing has answered it yet."""
+    """Whether the transcript's last turn waits for Charles: a call Claude made after the last prompt, or the last
+    mark, to a tool that asks him (a question, or a plan to approve) has nothing answering it yet. Claude Code records
+    each call of a message as its own record and runs the message's other calls while the question waits, so another
+    call, and its result, can come after the question."""
     answered = set()
     for raw in reversed(_tail(path, strict)):
         try:
@@ -295,13 +297,12 @@ def waits_for_charles(path: Optional[str], strict: bool = False) -> bool:
         blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
         if line.get("type") == "user":
             if _turn_mark(line) is not None:
-                return False  # something asked, or a mark, after Claude's last call
+                return False  # something asked, or a mark: no call before it is the turn's now
             answered |= {b.get("tool_use_id") for b in blocks if b.get("type") == "tool_result"}
-        elif line.get("type") == "assistant":
-            if line["message"].get("model") == SYNTHETIC:
-                continue
-            calls = [b for b in blocks if b.get("type") == "tool_use"]
-            return bool(calls) and calls[-1].get("name") in ASKS and calls[-1].get("id") not in answered
+        elif line.get("type") == "assistant" and line["message"].get("model") != SYNTHETIC:
+            if any(b.get("type") == "tool_use" and b.get("name") in ASKS and b.get("id") not in answered
+                   for b in blocks):
+                return True
     return False
 
 
