@@ -249,6 +249,19 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(self.updater.tick(now + 4 * CHECK_SECONDS + RETRY_SECONDS)["result"], "passed")
         self.assertEqual(len(self.check.runs), 2)
 
+    def test_going_back_by_hand_says_so_at_once_and_going_forward_again_too(self):
+        # The panel words the status: right after `claude use` back it says the release is held, not that it passed.
+        now = time.time()
+        self.assertEqual(self.updater.tick(now)["result"], "passed")
+        self.updater.use("2.1.332")
+        held = look("2.1.332", now, "held", "2.1.340",
+                    detail="You went back from it by hand, so Relay waits for a newer release.")
+        self.assertEqual((self.updater.status(), self.statuses()[-1]), (held, held))
+        self.assertEqual(self.updater.due(), now + CHECK_SECONDS)  # when Relay last looked stays as it was
+        # Forward again to the release the last look found: nothing newer is out.
+        self.updater.use("2.1.340")
+        self.assertEqual((self.updater.status(), self.statuses()[-1]), (look("2.1.340", now, "current"),) * 2)
+
     def test_a_failed_release_isnt_tried_again_after_a_look_that_couldnt_run(self):
         self.check.results = [FAILED]  # and a pass, if it were run again
         now = time.time()

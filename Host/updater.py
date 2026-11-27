@@ -178,6 +178,9 @@ class Updater:
             self._pin(version, self.binary(version))
             if left and releases.newer(left, version):  # back from it: no look takes it up again on its own
                 self._hold(left, "held", None, WENT_BACK)
+                self._show(left, "held", None, WENT_BACK)
+            elif (self.db.setting(LOOK) or {}).get("candidate") == version:  # the one the last look found
+                self._show(None, "current", None, None)
             self._prune()
             self._announce(before)
 
@@ -350,6 +353,11 @@ class Updater:
             tries = (last.get("tries") or 0) + 1 if last.get("result") == "error" else 1
         self.db.set_setting(LOOK, {"candidate": candidate, "checkedAt": now, "result": result, "step": step,
                                    "detail": detail, "tries": tries})
+
+    def _show(self, candidate: Optional[str], result: str, step: Optional[str], detail: Optional[str]) -> None:
+        """The status after a change by hand, with no look: when Relay last looked stays as it was."""
+        last = self.db.setting(LOOK) or {}
+        self.db.set_setting(LOOK, dict(last, candidate=candidate, result=result, step=step, detail=detail, tries=0))
 
     def _announce(self, before: dict) -> dict:
         """The status, with a claude.status event when it's changed since `before`."""
