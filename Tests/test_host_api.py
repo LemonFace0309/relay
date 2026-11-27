@@ -20,6 +20,7 @@ import host_fakes  # noqa: E402
 from Contracts.recorder import permission_output  # noqa: E402
 from Host.api import APIServer  # noqa: E402
 from Host.daemon import HostApp  # noqa: E402
+from Host.db import set_state  # noqa: E402
 from Host.release_check import CheckResult  # noqa: E402
 
 PLAN_FIELDS = {"id", "label", "priority", "current", "signedIn", "emailMasked", "subscription", "status",
@@ -202,8 +203,9 @@ class APITests(unittest.TestCase):
         self.add_session()
         status, state = self.request("GET", "/v1/state")
         self.assertEqual(status, 200)
-        self.assertEqual(set(state), {"plans", "sessions", "requests", "folders", "lastSeq", "host", "claude"})
-        self.assertEqual(state["folders"], [])
+        self.assertEqual(set(state), {"plans", "sessions", "requests", "folders", "lastSeq", "host", "claude",
+                                      "notices"})
+        self.assertEqual((state["folders"], state["notices"]), ([], []))
         # Nothing pinned or looked for yet: the host hasn't started.
         self.assertEqual(state["claude"], {"version": None, "candidate": None, "checkedAt": None, "result": None,
                                            "step": None, "detail": None})
@@ -233,6 +235,26 @@ class APITests(unittest.TestCase):
         self.assertEqual(self.request("GET", "/v1/state")[1]["claude"], claude)
         _, kind, event = self.next_event(response)
         self.assertEqual((kind, event["session"], event["data"]), ("claude.status", None, {"claude": claude}))
+
+    def test_a_chat_that_waits_for_charles_is_in_the_state_until_it_runs_again_or_he_dismisses_it(self):
+        for sid in ("7f3c9a1e-stopped", "2a9d4e7b-held"):
+            self.add_session(sid, state="stopped")
+            self.app.sessions._wait_for_charles(sid, f"Claude Code stopped mid-turn in gleam. Bring it back on the "
+                                                     f"mini with: python3 -m Host resume {sid[:8]}")
+        self.db.add_event(None, "notice", {"text": "Moved to Plan B", "level": "info"})  # said once, as it happens
+        notices = self.request("GET", "/v1/state")[1]["notices"]
+        self.assertEqual([(set(n), n["type"], n["session"], n["data"]["level"], n["data"]["chat"]) for n in notices],
+                         [(EVENT_FIELDS, "notice", None, "warn", "7f3c9a1e-stopped"),
+                          (EVENT_FIELDS, "notice", None, "warn", "2a9d4e7b-held")])
+        self.assertEqual(notices[0]["data"]["text"], "Claude Code stopped mid-turn in gleam. Bring it back on the mini "
+                                                     "with: python3 -m Host resume 7f3c9a1e")
+        # Charles dismisses one, on any screen: no screen is shown it again.
+        self.assertEqual(self.request("DELETE", f"/v1/notices/{notices[1]['seq']}"), (200, {}))
+        self.assertEqual(self.request("DELETE", f"/v1/notices/{notices[1]['seq']}")[0], 404)
+        self.assertEqual([n["seq"] for n in self.request("GET", "/v1/state")[1]["notices"]], [notices[0]["seq"]])
+        # The other runs again: it no longer waits.
+        set_state(self.db, "7f3c9a1e-stopped", "starting")
+        self.assertEqual(self.request("GET", "/v1/state")[1]["notices"], [])
 
     def test_events_resume_after_last_event_id(self):
         seqs = [self.db.add_event("s1", "notice", {"text": f"n{i}", "level": "info"}) for i in range(5)]

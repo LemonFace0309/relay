@@ -21,8 +21,8 @@ from Host.db import HostDB, set_state  # noqa: E402
 from Host.folders import Folders  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
 from Host.plans import Plans  # noqa: E402
-from Host.sessions import (CONTINUE, DIALOG_HOLD, RC_WAIT, REVIVE_AGAIN_SECONDS, Sessions, continue_id,  # noqa: E402
-                           turn_stopped)
+from Host.sessions import (CONTINUE, DIALOG_HOLD, RC_WAIT, REVIVE_AGAIN_SECONDS, WAITING_SECONDS, Sessions,  # noqa: E402
+                           continue_id, turn_stopped)
 from Host.tmux import HostTmux  # noqa: E402
 from Host.transcripts import api_error, asked_since, reply_began  # noqa: E402
 
@@ -410,11 +410,13 @@ class SessionsTests(unittest.TestCase):
         host_fakes.wait_until(lambda: not self.tmux.alive(idle) and not self.tmux.alive(busy))
         self.sessions.reap()
         self.assertEqual((self.state(idle), self.state(busy)), ("parked", "stopped"))
-        # Every screen hears of it, with how to bring it back.
+        # Every screen hears of it, with how to bring it back, and which chat waits.
         notices = [(e["session"], e["data"]) for e in self.db.events_after(0, 10000) if e["type"] == "notice"]
-        self.assertEqual(notices, [(None, {"level": "warn", "text": (
+        self.assertEqual(notices, [(None, {"level": "warn", "chat": busy, "text": (
             f"Claude Code stopped mid-turn in gleam: long job. Bring it back on the mini with: python3 -m Host resume "
             f"{busy[:8]}")})])
+        # A screen that connects later is told too, until it runs again.
+        self.assertEqual(self.waiting(), [busy])
         # Nothing is resent on its own: a stopped session waits to be brought back by hand, even with a prompt queued.
         self.sessions.queue_prompt(busy, "p2", "after the crash")
         for _ in range(10):
@@ -543,6 +545,10 @@ class SessionsTests(unittest.TestCase):
     def host_notices(self):
         return [e["data"]["text"] for e in self.db.events_after(0, 10000) if e["type"] == "notice" and not e["session"]]
 
+    def waiting(self):
+        """The chats whose notices a screen that connects now is shown: those that wait for Charles."""
+        return [notice["data"]["chat"] for notice in self.sessions.waiting()]
+
     def test_a_chat_another_program_takes_up_is_left_to_it(self):
         self.window_chat("taken")
         self.assertTrue(self.sessions.stop("taken"))  # it ends, as after /exit or the idle close
@@ -652,6 +658,7 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(self.host_notices(), [
             "Relay couldn't check whether another program on the mini has gleam open, so it didn't start it again, "
             "and its cut-off turn won't carry on. Try again on the mini with: python3 -m Host resume unchecke"])
+        self.assertEqual(self.waiting(), ["unchecked"])
         self.sessions.resume("unchecked")  # once ps answers again
         self.assertEqual(len(self.launches("unchecked", 2)), 2)
 
@@ -707,6 +714,7 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(notices, [(None, "gleam: Run the long migration is open in another program on the mini, so "
                                           "Relay didn't start it again. Once it's closed there, bring it back with: "
                                           "python3 -m Host resume 7d2e8f10")])
+        self.assertEqual(self.waiting(), [sid])
 
     def test_a_chat_held_elsewhere_with_a_continue_message_waiting_gets_one_notice(self):
         sid = "8c3f1a27-held"
@@ -825,8 +833,10 @@ class SessionsTests(unittest.TestCase):
         # Its continue message belonged to the program that's gone: it fails, and nothing pastes it later.
         self.assertEqual(self.db.get("prompts", "p-continue")["status"], "failed")
         self.assertEqual(self.prompt_states("p-continue"), ["queued", "failed"])
+        self.assertEqual(self.waiting(), ["unseen"])
         host_fakes.set_mode(self.cfg)
         self.sessions.resume("unseen")  # with Remote Control on, a resume by hand brings it back
+        self.assertEqual(self.waiting(), [])  # and it no longer waits for Charles
         self.wait_state("unseen", "idle")
         for _ in range(20):
             self.pump()
@@ -1300,6 +1310,32 @@ class SessionsTests(unittest.TestCase):
         notices = [(e["session"], e["data"]["text"]) for e in self.db.events_after(0, 10000) if e["type"] == "notice"]
         self.assertEqual(notices, [(None, "Relay couldn't start gleam again, and its cut-off turn won't carry on. Try "
                                           "again on the mini with: python3 -m Host resume broken")])
+        self.assertEqual(self.waiting(), ["broken"])
+
+    def test_a_chat_that_waits_for_charles_is_kept_for_a_screen_that_connects_later(self):
+        for sid in ("first", "second"):
+            self.window_chat(sid)
+            self.db.upsert("sessions", {"id": sid, "revived": time.time()})  # it came back a moment ago
+            self.end_program(sid)  # and ends again, as no screen is connected: it rests, stopped mid-turn
+            set_state(self.db, sid, "running")
+            with self.assertLogs("relay.host", "WARNING"):
+                self.sessions.reap()
+        first, second = self.sessions.waiting()
+        self.assertEqual([(n["type"], n["session"], n["data"]["level"], n["data"]["chat"]) for n in (first, second)],
+                         [("notice", None, "warn", "first"), ("notice", None, "warn", "second")])
+        self.assertEqual(first["data"]["text"], "Claude Code stopped mid-turn in gleam. Bring it back on the mini "
+                                                "with: python3 -m Host resume first")
+        # Charles dismissed one: no screen is told again.
+        self.sessions.dismiss(second["seq"])
+        self.assertEqual(self.waiting(), ["first"])
+        with self.assertRaises(HostError) as gone:
+            self.sessions.dismiss(second["seq"])
+        self.assertEqual(gone.exception.status, 404)
+        # A day on, a screen that connects isn't told of it: python3 -m Host ls still lists it.
+        self.assertEqual(self.sessions.waiting(now=first["t"] + WAITING_SECONDS + 1), [])
+        # Once it runs again, whatever starts it, nothing waits.
+        set_state(self.db, "first", "idle")
+        self.assertEqual(self.sessions.waiting(), [])
 
 
 if __name__ == "__main__":

@@ -283,6 +283,16 @@ private func event(_ type: String, _ data: String, session: String? = "7f3c9a1e-
     }
     #expect(data.text == "Moved to Plan B · A resets 3:40 PM")
     #expect(data.level == .warn)
+    #expect(data.chat == nil)
+}
+
+@Test func aNoticeThatAChatWaitsForCharlesSaysWhichChat() throws {
+    let text = "Claude Code stopped mid-turn in gleam. Bring it back on the mini with: python3 -m Host resume 7f3c9a1e"
+    guard case .notice(let data) = try event("notice", "{\"text\": \"\(text)\", \"level\": \"warn\", \"chat\": \"7f3c9a1e-5b2d\"}",
+                                             session: nil).data else {
+        Issue.record("notice didn't decode"); return
+    }
+    #expect(data.chat == "7f3c9a1e-5b2d")
 }
 
 @Test func claudeStatusCarriesTheClaudeCodeAsItIsNow() throws {
@@ -352,6 +362,21 @@ private func event(_ type: String, _ data: String, session: String? = "7f3c9a1e-
     // A host from before Relay pinned its own Claude Code reports only the version.
     let older = try decode(HostState.self, #"{"plans": [], "sessions": [], "requests": [], "lastSeq": 1}"#)
     #expect(older.claude == nil)
+    #expect(older.notices == [])
+}
+
+@Test func theStateCarriesTheNoticesOfChatsThatWaitForCharles() throws {
+    let state = try decode(HostState.self, """
+    {"plans": [], "sessions": [], "requests": [], "folders": [], "lastSeq": 42,
+     "notices": [{"seq": 40, "t": 1764020000.0, "session": null, "type": "notice",
+                  "data": {"text": "Relay couldn't start gleam again. Try again on the mini with: python3 -m Host resume 7f3c9a1e",
+                           "level": "warn", "chat": "7f3c9a1e-5b2d"}}]}
+    """)
+    #expect(state.notices.map(\.seq) == [40])
+    guard case .notice(let notice) = state.notices.first?.data else {
+        Issue.record("the state's notice didn't decode"); return
+    }
+    #expect(notice.chat == "7f3c9a1e-5b2d")
 }
 
 @Test func timelinePageDecodes() throws {

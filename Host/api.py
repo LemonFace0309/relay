@@ -101,8 +101,10 @@ def state(h, app, query, body):
         requests = [request_object(r) for r in app.db.rows("requests", "status = 'open'", order="opened")]
         claude = app.updater.status()
         folders = app.servers.states()
+        notices = app.sessions.waiting()  # what a screen that wasn't connected then still needs to hear
     return 200, {"plans": plans, "sessions": sessions, "requests": requests, "folders": folders, "lastSeq": last,
-                 "host": {"version": VERSION, "claudeVersion": claude["version"]}, "claude": claude}
+                 "host": {"version": VERSION, "claudeVersion": claude["version"]}, "claude": claude,
+                 "notices": notices}
 
 
 def events(h, app, query, body):
@@ -251,6 +253,11 @@ def remove_folder(h, app, name, query, body):
     return 200, {}
 
 
+def dismiss_notice(h, app, seq, query, body):
+    app.sessions.dismiss(int(seq))
+    return 200, {}
+
+
 def projects(h, app, query, body):
     root = Path(app.cfg.projects_root)
     try:
@@ -281,6 +288,7 @@ ROUTES = [(method, re.compile(pattern), handler) for method, pattern, handler in
     ("POST", rf"/v1/plans/{ID}/code", plan_code),
     ("POST", r"/v1/folders", add_folder),
     ("DELETE", rf"/v1/folders/{NAME}", remove_folder),
+    ("DELETE", r"/v1/notices/(\d+)", dismiss_notice),
     ("GET", r"/v1/projects", projects),
     ("GET", r"/v1/doctor", doctor),
 )]

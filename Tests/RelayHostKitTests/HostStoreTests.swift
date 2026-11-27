@@ -185,6 +185,55 @@ private func offlineStore(outbox: URL? = nil) -> (HostStore, MockTransport) {
     #expect(store.notices.map(\.id) == [44])
 }
 
+/// The notice a chat that waits for Charles to bring it back gets, as the host sends it.
+private func waitingNotice(_ seq: Int, chat: String) -> Event {
+    let text = "Claude Code stopped mid-turn in gleam. Bring it back on the mini with: python3 -m Host resume \(chat.prefix(8))"
+    return event(seq, "notice", "{\"text\": \"\(text)\", \"level\": \"warn\", \"chat\": \"\(chat)\"}", session: nil)
+}
+
+@Test @MainActor func aChatThatWaitsForCharlesShowsWhenThisMacConnectsUntilItRunsAgain() {
+    // Two chats stopped while this Mac was asleep: the state brings their notices.
+    let (store, _) = offlineStore()
+    var loaded = state(lastSeq: 42, sessions: [session("s1", state: .stopped), session("s2", state: .stopped)])
+    loaded.notices = [waitingNotice(40, chat: "s1"), waitingNotice(41, chat: "s2")]
+    store.load(loaded)
+    #expect(store.notices.map(\.id) == [40, 41])
+    #expect(store.notices.map(\.chat) == ["s1", "s2"])
+    #expect(store.notices.map(\.level) == [.warn, .warn])
+
+    // One is brought back, whatever starts it; the other is archived in the Claude app. Neither waits any more.
+    store.apply(event(43, "session.state", #"{"state": "starting", "error": null}"#, session: "s1"))
+    #expect(store.notices.map(\.id) == [41])
+    store.apply(event(44, "session.updated", sessionObject("s2", title: "Old idea", archived: true), session: "s2"))
+    #expect(store.notices.isEmpty)
+
+    // One that stops while this Mac is connected goes the same way.
+    store.apply(waitingNotice(45, chat: "s3"))
+    store.apply(event(46, "session.state", #"{"state": "stopped", "error": "start_failed"}"#, session: "s3"))
+    #expect(store.notices.map(\.id) == [45])
+    store.apply(event(47, "session.state", #"{"state": "idle", "error": null}"#, session: "s3"))
+    #expect(store.notices.isEmpty)
+}
+
+@Test @MainActor func dismissingAChatsNoticeTellsTheHostSoNoScreenShowsItAgain() async throws {
+    let (store, transport) = offlineStore()
+    await transport.on("DELETE /v1/notices/40") { _, _ in (200, "{}") }
+    var loaded = state(lastSeq: 42)
+    loaded.notices = [waitingNotice(40, chat: "s1")]
+    store.load(loaded)
+    store.apply(event(43, "notice", #"{"text": "Restarted Claude Code on Plan A", "level": "info"}"#, session: nil))
+
+    store.dismissNotice(43)  // said once, as it happened: nothing for the host to forget
+    store.dismissNotice(40)
+    #expect(store.notices.isEmpty)
+    let deadline = ContinuousClock.now + .seconds(3)
+    while await transport.requests(to: "DELETE /v1/notices/40").isEmpty, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(await transport.requests(to: "DELETE /v1/notices/40").count == 1)
+    #expect(await transport.requests.count == 1)
+}
+
 @Test @MainActor func theClaudeCodeTheMiniRunsFollowsItsEvent() throws {
     let (store, _) = offlineStore()
     var loaded = state()

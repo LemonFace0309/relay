@@ -47,6 +47,8 @@ public final class HostStore {
     public private(set) var outbox: [OutboxPrompt] = []
     /// The last thing this Mac asked for that failed, in a sentence.
     public private(set) var problem: String?
+    /// The states in which a session's program runs, as the host's own LIVE_STATES.
+    private static let running: Set<SessionState> = [.starting, .idle, .running, .needsYou, .error]
     private var events: [String: [Event]] = [:]
     private var answers: [String: RequestAnswered] = [:]
     private var histories: [String: History] = [:]
@@ -201,6 +203,11 @@ public final class HostStore {
             histories = [:]
         }
         lastSeq = state.lastSeq
+        // The chats that wait for Charles since before this snapshot, as if this Mac had been connected then.
+        for event in state.notices where !notices.contains(where: { $0.id == event.seq }) {
+            if case .notice(let notice) = event.data { notices.append(HostNotice(event.seq, notice)) }
+        }
+        notices.sort { $0.id < $1.id }
         isLoaded = true
     }
 
@@ -220,8 +227,11 @@ public final class HostStore {
         switch event.data {
         case .sessionCreated(let change), .sessionUpdated(let change):
             upsert(change.session)
+            if change.session.archived { notices.removeAll { $0.chat == change.session.id } }
         case .sessionState(let change):
             guard let id = event.session else { break }
+            // A chat that runs again, whatever started it, no longer waits for Charles.
+            if Self.running.contains(change.state) { notices.removeAll { $0.chat == id } }
             updateSession(id) {
                 $0.state = change.state
                 $0.updated = max($0.updated, event.t)
@@ -267,7 +277,7 @@ public final class HostStore {
             // A session's own notice belongs to its timeline.
             guard event.session == nil else { break }
             if notice.level != .warn { notices.removeAll { $0.level != .warn } }
-            notices.append(HostNotice(id: event.seq, text: notice.text, level: notice.level))
+            notices.append(HostNotice(event.seq, notice))
         case .folderState(let change):
             upsert(change.folder)
         case .claudeStatus(let change):
@@ -408,8 +418,12 @@ public final class HostStore {
         problem = nil
     }
 
+    /// Takes a notice off. One that a chat waits for Charles is the host's to forget too, so no screen shows it again:
+    /// if the host can't be told now, it comes back when this Mac next connects, as the chat still waits.
     public func dismissNotice(_ id: Int) {
+        let waiting = notices.contains { $0.id == id && $0.chat != nil }
         notices.removeAll { $0.id == id }
+        if waiting { Task { [client] in try? await client.dismissNotice(id) } }
     }
 
     // MARK: The outbox
@@ -585,11 +599,18 @@ public struct HostNotice: Hashable, Sendable, Identifiable {
     public let id: Int
     public let text: String
     public let level: NoticeLevel
+    /// The chat that waits for Charles, for a notice that says how to bring it back.
+    public let chat: String?
 
-    public init(id: Int, text: String, level: NoticeLevel) {
+    public init(id: Int, text: String, level: NoticeLevel, chat: String? = nil) {
         self.id = id
         self.text = text
         self.level = level
+        self.chat = chat
+    }
+
+    init(_ seq: Int, _ notice: Notice) {
+        self.init(id: seq, text: notice.text, level: notice.level, chat: notice.chat)
     }
 }
 

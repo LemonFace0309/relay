@@ -44,7 +44,7 @@ TABLES = ("sessions", "plans", "requests", "prompts", "devices", "transfers")
 ADDED_COLUMNS = {"sessions": (("imported", "REAL"), ("history_until", "REAL"), ("task", "TEXT"),
                             ("origin", "TEXT"), ("remote", "TEXT"), ("effort", "TEXT"), ("revived", "REAL"),
                             ("last_start", "REAL"), ("last_activity", "REAL", "updated"), ("rc_pending", "REAL"),
-                            ("launched", "REAL")),
+                            ("launched", "REAL"), ("waiting", "INTEGER")),
                  "folders": (("window", "TEXT"),)}
 # Columns an older host leaves empty in the rows it adds, filled from the row each time the store opens, so that a host
 # rolled back and then forward finds them: a folder that host added runs its server in rc-<name>, where it ran before
@@ -152,6 +152,13 @@ class HostDB:
         return {"seq": row["seq"], "t": row["t"], "session": row["session"], "type": row["type"],
                 "data": _load(row["data"])}
 
+    def events_of(self, seqs: list) -> list:
+        """These events, oldest first."""
+        marks = ", ".join("?" for _ in seqs)
+        rows = self.conn().execute(f"SELECT * FROM events WHERE seq IN ({marks}) ORDER BY seq",
+                                   [int(seq) for seq in seqs]).fetchall() if seqs else []
+        return [self._event(row) for row in rows]
+
     def events_after(self, seq: int, limit: int = 500) -> list:
         rows = self.conn().execute("SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?",
                                    (int(seq), int(limit))).fetchall()
@@ -232,12 +239,16 @@ def rest_state(state: Optional[str]) -> str:
 
 
 def set_state(db: HostDB, session_id: str, state: str, error: Optional[str] = None) -> bool:
-    """Change a session's state and store its session.state event. `updated` is when the state last changed."""
+    """Change a session's state and store its session.state event. `updated` is when the state last changed. One that
+    runs again, whatever started it, no longer waits for Charles (Sessions.waiting)."""
     with db.transaction():
         row = db.get("sessions", session_id)
         if row is None or (row.get("state") == state and error is None):
             return False
-        db.upsert("sessions", {"id": session_id, "state": state, "updated": time.time()})
+        fields = {"id": session_id, "state": state, "updated": time.time()}
+        if state in LIVE_STATES:
+            fields["waiting"] = None
+        db.upsert("sessions", fields)
         db.add_event(session_id, "session.state", {"state": state, "error": error})
     return True
 

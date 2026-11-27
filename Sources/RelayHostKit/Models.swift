@@ -563,9 +563,13 @@ public struct TransferProgress: Codable, Hashable, Sendable {
 public struct Notice: Codable, Hashable, Sendable {
     public var text: String
     public var level: NoticeLevel
-    public init(text: String, level: NoticeLevel) {
+    /// The chat that waits for Charles to bring it back by hand, which the notice tells him how to do. It stops
+    /// waiting once it runs again, or he dismisses the notice.
+    public var chat: String?
+    public init(text: String, level: NoticeLevel, chat: String? = nil) {
         self.text = text
         self.level = level
+        self.chat = chat
     }
 }
 
@@ -620,9 +624,12 @@ public struct HostState: Codable, Hashable, Sendable {
     public var folders: [ServedFolder]
     /// Nil from a host from before Relay pinned its own Claude Code.
     public var claude: ClaudeStatus?
+    /// The notices of the chats that wait for Charles, from the last day, as the events that brought them: what a
+    /// screen that wasn't connected then still needs to hear.
+    public var notices: [Event]
 
     public init(plans: [Plan], sessions: [Session], requests: [Request], lastSeq: Int, host: HostInfo? = nil,
-                folders: [ServedFolder] = [], claude: ClaudeStatus? = nil) {
+                folders: [ServedFolder] = [], claude: ClaudeStatus? = nil, notices: [Event] = []) {
         self.plans = plans
         self.sessions = sessions
         self.requests = requests
@@ -630,6 +637,7 @@ public struct HostState: Codable, Hashable, Sendable {
         self.host = host
         self.folders = folders
         self.claude = claude
+        self.notices = notices
     }
 
     public init(from decoder: any Decoder) throws {
@@ -641,6 +649,7 @@ public struct HostState: Codable, Hashable, Sendable {
         host = try container.decodeIfPresent(HostInfo.self, forKey: .host)
         folders = try container.decodeIfPresent([ServedFolder].self, forKey: .folders) ?? []
         claude = try container.decodeIfPresent(ClaudeStatus.self, forKey: .claude)
+        notices = try container.decodeIfPresent([Event].self, forKey: .notices) ?? []
     }
 }
 
