@@ -485,6 +485,21 @@ class SessionsTests(unittest.TestCase):
                 self.assertEqual(self.state(sid), "parked")
         self.assertEqual(host_fakes.calls(self.cfg, "session"), [])
 
+    def test_a_resume_by_hand_waits_for_a_move_or_a_restart_under_way(self):   # final review, Minor 3
+        # Between a move's journal and its end, a chat started by hand would run where the journal doesn't know it,
+        # on the plan before.
+        self.remote_chat("7e1d2c3b-later", state="parked")
+        self.db.upsert("transfers", {"id": "tr_open", "target": "a", "phase": "stopping", "started": time.time(),
+                                     "finished": None, "data": {"from": "a", "relaunch": True, "sessions": []}})
+        with self.assertRaises(HostError) as refused:
+            self.sessions.resume("7e1d2c3b-later")
+        self.assertEqual((str(refused.exception), refused.exception.status), (
+            "A move, or a restart of Claude Code, is under way. Try again once it's done.", 409))
+        self.assertEqual((self.state("7e1d2c3b-later"), self.launches("7e1d2c3b-later")), ("parked", []))
+        self.db.upsert("transfers", {"id": "tr_open", "finished": time.time()})  # it's done
+        self.sessions.resume("7e1d2c3b-later")
+        self.assertEqual(len(self.launches("7e1d2c3b-later", 1)), 1)
+
     def test_a_chat_brought_back_by_hand_waits_for_another_program_to_close_it(self):
         # One an earlier Relay listed from the Claude home, say, which the mini's Claude app has open. Brought back by
         # hand while another program has it, or while Relay can't check, it's refused, so it never has two writers.

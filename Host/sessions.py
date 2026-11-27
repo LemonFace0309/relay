@@ -55,6 +55,8 @@ HELD = "This conversation is open in another program on the mini. Close it there
 UNLISTED = -1  # holder() when the mini's programs can't be listed: not a pid, but held all the same
 UNCHECKED = ("Relay couldn't check whether another program on the mini has this conversation open. Try again in a "
              "moment.")
+# Why a resume by hand waits: started now, the chat would run where the journal doesn't know it, on the plan before.
+MOVING = "A move, or a restart of Claude Code, is under way. Try again once it's done."
 # Why a chat isn't started: `--resume` has nothing to bring back, and `--session-id` would start an empty conversation.
 NO_TRANSCRIPT = "Relay can't find this conversation's transcript, so it couldn't bring it back."
 RC_WAIT = 60.0  # how long a chat window has to show Remote Control active before it's stopped as unreachable
@@ -289,11 +291,15 @@ class Sessions:
 
     def resume(self, sid: str, plan: Optional[str] = None) -> None:
         """Bring a chat back by hand, as `python3 -m Host resume` does: in a window of its own with Remote Control,
-        under the given plan or the current one. Refused while a program still runs for it."""
+        under the given plan or the current one. Refused while a program still runs for it, and while a move or a
+        relaunch is under way, between its journal and its end: the journal, which carries what it moves, doesn't know
+        the chat's new program, which would stay on the plan before."""
         with exclusive(self.cfg):
             row = self.require(sid)
             if row.get("archived"):
                 raise HostError("This session is archived.", 409)
+            if self._transfer_unfinished():
+                raise HostError(MOVING, 409)
             if self.running(row):
                 raise HostError("This session's program is still running.", 409)
             self.db.upsert("sessions", {"id": sid, "last_activity": time.time()})  # brought back by hand
