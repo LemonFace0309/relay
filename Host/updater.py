@@ -53,6 +53,8 @@ RETRIES = 3               # checks in a row that couldn't run, before the next i
 BIN, VERSION, PREVIOUS = "claude_bin", "claude_version", "claude_previous"
 ROLLOUT, LOOK, HELD = "claude_rollout", "claude_check", "claude_held"
 WENT_BACK = "You went back from it by hand, so Relay waits for a newer release."
+UNREADABLE = "Claude's release server's answer was cut short or unreadable."
+DISK = "The mini's disk wouldn't take it."
 
 
 def version_of(binary: Optional[str]) -> Optional[str]:
@@ -69,8 +71,13 @@ def version_of(binary: Optional[str]) -> Optional[str]:
     return words[0] if words and releases.is_version(words[0]) else None
 
 
-def _said(error: BaseException) -> str:
-    return str(error).strip() or type(error).__name__
+def _plain(error: BaseException, sentence: str) -> str:
+    """The error in plain English, for the panel: a HostError's own words, or else the sentence, with the error itself
+    in the log."""
+    if isinstance(error, HostError):
+        return str(error)
+    log.warning("%s (%s: %s)", sentence, type(error).__name__, error)
+    return sentence
 
 
 def _listed(names: list, last: str = "and") -> str:
@@ -279,7 +286,8 @@ class Updater:
             latest = releases.latest(self.fetch)
             newer = releases.newer(latest, in_use)
         except Exception as error:  # any of them: the release server's answer, a read cut short, Relay's own fault
-            self._record(now, None, "error", None, f"Relay couldn't look for a new Claude Code: {_said(error)}")
+            self._record(now, None, "error", None,
+                         f"Relay couldn't look for a new Claude Code: {_plain(error, UNREADABLE)}")
             return self._announce(before)
         held = (self.db.setting(HELD) or {}).get(latest)
         if not newer and not (by_hand and latest == in_use):
@@ -302,14 +310,15 @@ class Updater:
             path = self.binary(version)
             if version_of(str(path)) != version:
                 path = releases.download(version, self.cfg.releases, self.fetch)
-        except Exception as error:
-            self._record(now, version, "error", None, f"Relay couldn't download Claude Code {version}: {_said(error)}")
+        except Exception as error:  # a disk error is an OSError: fetch_bytes says a network one itself
+            said = _plain(error, DISK if isinstance(error, OSError) else UNREADABLE)
+            self._record(now, version, "error", None, f"Relay couldn't download Claude Code {version}: {said}")
             return
         try:
             result = self.check.run(str(path), self.plans.current())
-        except Exception as error:  # run() always returns: this is a fault of Relay's own all the same
+        except Exception:  # run() always returns: this is a fault of Relay's own all the same
             log.exception("release check of %s couldn't run", path)
-            result = CheckResult(False, None, f"Relay couldn't run the check: {_said(error)}")
+            result = CheckResult(False, None, "Relay couldn't run the check. Relay Host's log says why.")
         if result.passed:
             if self.db.setting(BIN) != str(path):
                 self._pin(version, path)

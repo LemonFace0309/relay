@@ -2,6 +2,7 @@
 test, pins one that passes and starts everything again on it once no turn is under way, keeps only what it may need on
 disk, and says how each look went. Claude's release server and the release test are fakes here (Tests/host_fakes.py):
 the test itself has its own suite, Tests/test_host_release_check.py."""
+import contextlib
 import http.client
 import os
 from pathlib import Path
@@ -163,8 +164,8 @@ class UpdaterTests(unittest.TestCase):
         # The move step can't run without a plan with room, which says nothing of the release: it waits.
         self.another_plan()
         self.limit("b")
-        now = self.held_for_the_move("Relay tests each new Claude Code with a move to another plan, so it tests 2.1.340 "
-                                     "once Plan B's limit resets.")
+        now = self.held_for_the_move("Relay tests each new Claude Code with a move to another plan, so it tests "
+                                     "2.1.340 once Plan B's limit resets.")
         self.db.upsert("plans", {"id": "b", "usage": None})
         self.assertEqual(self.updater.tick(now + RETRY_SECONDS)["result"], "passed")
         self.assertEqual(self.check.runs, [(self.binary("2.1.340"), "a")])
@@ -308,29 +309,51 @@ class UpdaterTests(unittest.TestCase):
         status = self.updater.tick(at + 2 * CHECK_SECONDS)
         self.assertEqual((status["result"], status["version"]), ("passed", "2.1.340"))
 
-    def test_anything_the_release_server_raises_is_a_check_that_couldnt_run(self):
+    def test_anything_the_release_server_raises_is_a_check_that_couldnt_run_said_plainly(self):
+        # The panel shows `detail` as it is: a HostError says what happened itself, anything else gets a plain
+        # sentence, and the log keeps the error as it was.
         now = time.time()
+        unreadable = "Claude's release server's answer was cut short or unreadable."
         reading = [(HostError("Couldn't reach Claude's release server."), "Couldn't reach Claude's release server."),
-                   (http.client.IncompleteRead(b"2.1"), "IncompleteRead(3 bytes read)"),
-                   (ValueError("invalid literal for int() with base 10: 'x'"),
-                    "invalid literal for int() with base 10: 'x'")]
+                   (http.client.IncompleteRead(b"2.1"), unreadable),
+                   (ValueError("invalid literal for int() with base 10: 'x'"), unreadable)]
         for n, (error, said) in enumerate(reading):
             with self.subTest(error=error):
                 self.server.fails = {"/latest": error}
                 at = now + n * CHECK_SECONDS
-                self.assertEqual(self.updater.tick(at), look("2.1.332", at, "error", detail=(
-                    f"Relay couldn't look for a new Claude Code: {said}")))
+                with self.assertLogs("relay.host", "WARNING") if said == unreadable else contextlib.nullcontext() as \
+                        logged:
+                    self.assertEqual(self.updater.tick(at), look("2.1.332", at, "error", detail=(
+                        f"Relay couldn't look for a new Claude Code: {said}")))
+                if logged:
+                    self.assertIn(type(error).__name__, logged.output[0])
         # A download cut short, or one that doesn't match Claude's checksum, leaves nothing behind.
         self.server.fails = {"/claude": http.client.IncompleteRead(b"#!")}
         at = now + len(reading) * CHECK_SECONDS
-        self.assertEqual(self.updater.tick(at), look("2.1.332", at, "error", "2.1.340", detail=(
-            "Relay couldn't download Claude Code 2.1.340: IncompleteRead(2 bytes read)")))
+        with self.assertLogs("relay.host", "WARNING") as logged:
+            self.assertEqual(self.updater.tick(at), look("2.1.332", at, "error", "2.1.340", detail=(
+                f"Relay couldn't download Claude Code 2.1.340: {unreadable}")))
+        self.assertIn("IncompleteRead(2 bytes read)", logged.output[0])
         self.assertEqual((self.check.runs, self.kept(), self.pinned()[1]), ([], ["2.1.332"], "2.1.332"))
-        # An error deleting old versions after a pass doesn't undo it: it's logged, and tried again with the next.
+        # A disk that won't take the download says so.
         self.server.fails = {}
+        at += CHECK_SECONDS
+        with mock.patch.object(releases.os, "replace", side_effect=OSError(28, "No space left on device")), \
+                self.assertLogs("relay.host", "WARNING") as logged:
+            self.assertEqual(self.updater.tick(at)["detail"],
+                             "Relay couldn't download Claude Code 2.1.340: The mini's disk wouldn't take it.")
+        self.assertIn("No space left on device", logged.output[0])
+        # So does a fault in the check itself, which run() never meant to raise.
+        at += CHECK_SECONDS
+        with mock.patch.object(self.check, "run", side_effect=KeyError("plan")), \
+                self.assertLogs("relay.host", "ERROR"):
+            self.assertEqual(self.updater.tick(at)["detail"],
+                             "Relay couldn't run the check. Relay Host's log says why.")
+        # An error deleting old versions after a pass doesn't undo it: it's logged, and tried again with the next.
+        at += CHECK_SECONDS
         with mock.patch.object(releases, "prune", side_effect=OSError(66, "Directory not empty")), \
                 self.assertLogs("relay.host", "WARNING") as logged:
-            status = self.updater.tick(at + CHECK_SECONDS)
+            status = self.updater.tick(at)
         self.assertEqual((status["result"], status["version"]), ("passed", "2.1.340"))
         self.assertIn("Directory not empty", logged.output[0])
 
