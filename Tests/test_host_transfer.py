@@ -620,8 +620,8 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(self.transfer.run("b")["moved"], ["busy"])
         # After the move, the daemon's loop: plan b's server and the moved chat each ask once, and Relay answers each.
         daemon_loop = lambda: (self.servers.check(), self.sessions.watch_remote())
-        self.wait(lambda: (daemon_loop(), self.prompts())[1] == [("busy", CONTINUE)], "the cut-off turn never carried on",
-                  timeout=20)
+        self.wait(lambda: (daemon_loop(), self.prompts())[1] == [("busy", CONTINUE)],
+                  "the cut-off turn never carried on", timeout=20)
         self.assertEqual([c["answer"] for c in host_fakes.calls(self.cfg, "enable-answered")], ["y"])
         for _ in range(10):  # and nothing more is typed in it
             daemon_loop()
@@ -629,6 +629,98 @@ class TransferTests(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual([c["answer"] for c in host_fakes.calls(self.cfg, "enable-answered")], ["y"])
         self.assertEqual(self.host_notices(), ["Moved to Plan B"])
+
+    def held_turns(self, folder):
+        """Server chats whose turns were cut while Claude had begun to answer: one waits for Charles's answer to a
+        question, one for his approval of a plan, one went into plan mode, one runs in acceptEdits, and one runs in
+        bypass, as Relay starts every chat. Their prompts."""
+        cases = {"asking": ("AskUserQuestion", None), "approving": ("ExitPlanMode", None),
+                 "planning": ("EnterPlanMode", None), "accepting": (None, "acceptEdits"), "busy": (None, None)}
+        for sid, (tool, mode) in cases.items():
+            data = {"prompt": f"Clean up {sid}", "permission_mode": mode or "bypassPermissions"}
+            self.adopt(sid, folder, time.time() - 60, ("UserPromptSubmit", data))
+            if tool:
+                host_fakes.call_tool(self.transcript(sid), tool)
+        return {sid: f"Clean up {sid}" for sid in cases}
+
+    def assertHeldBack(self, done, verb):
+        self.wait(lambda: self.prompts() == [("busy", CONTINUE)], "the bypass turn never carried on")
+        self.wait(lambda: {self.state(sid) for sid in ("asking", "approving", "planning", "accepting")} == {"idle"},
+                  "the chats never came back")
+        for _ in range(10):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual(self.prompts(), [("busy", CONTINUE)])
+        waited = ("while Claude was waiting for you, so it didn't carry on. Reply to Claude there if you still want it "
+                  "to go on.")
+        bypass = ("and brought it back in bypass mode, so it didn't carry on the turn it was in. Ask Claude to "
+                  "continue if you still want it.")
+        self.assertEqual(sorted(self.host_notices()), sorted([
+            f"Relay {verb} gleam: Clean up asking {waited}", f"Relay {verb} gleam: Clean up approving {waited}",
+            f"Relay {verb} gleam: Clean up planning {bypass}", f"Relay {verb} gleam: Clean up accepting {bypass}",
+            done]))
+
+    def test_a_move_never_carries_on_a_turn_that_waited_for_charles_or_ran_outside_bypass(self):   # E13
+        self.held_turns(self.serve("gleam"))
+        self.assertEqual(len(self.transfer.run("b")["moved"]), 5)
+        self.assertHeldBack("Moved to Plan B", "moved")
+
+    def test_a_relaunch_never_carries_on_a_turn_that_waited_for_charles_or_ran_outside_bypass(self):   # E13
+        self.held_turns(self.serve("gleam"))
+        self.assertEqual(len(self.transfer.relaunch(reason="settings")["moved"]), 5)
+        self.assertHeldBack("Restarted Claude Code on Plan A for a settings change", "restarted")
+
+    def test_a_stop_that_refuses_the_question_a_turn_waits_on_still_keeps_it_from_carrying_on(self):   # E13
+        folder = self.serve("gleam")
+        # Should a program told to stop refuse the tool call its turn waits in, as Claude Code does one it interrupts,
+        # the transcript no longer shows the wait once the program is gone.
+        host_fakes.set_mode(self.cfg, hold_turn=True, mark_on_term=True)
+        self.window_mid_turn("windowed", folder, "Clean up windowed")
+        self.adopt("served", folder, time.time() - 60,
+                   ("UserPromptSubmit", {"prompt": "Clean up served", "permission_mode": "bypassPermissions"}))
+        host_fakes.call_tool(self.transcript("served"), "ExitPlanMode")
+        stop_all = self.servers.stop_all
+
+        def stop_all_refusing():
+            host_fakes.call_tool(self.transcript("windowed"), "AskUserQuestion")  # Claude asks as the move begins
+            stuck = stop_all()
+            host_fakes.refuse_tool(self.transcript("served"), "ExitPlanMode")  # its server's program, as it stops
+            return stuck
+        with mock.patch.object(self.servers, "stop_all", side_effect=stop_all_refusing):
+            self.assertEqual(sorted(self.transfer.run("b")["moved"]), ["served", "windowed"])
+        self.wait(lambda: {self.state(sid) for sid in ("windowed", "served")} == {"idle"}, "the chats never came back")
+        for _ in range(10):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual(self.prompts(), [("windowed", "Clean up windowed")])
+        waited = ("while Claude was waiting for you, so it didn't carry on. Reply to Claude there if you still want it "
+                  "to go on.")
+        self.assertEqual(sorted(self.host_notices()), sorted([
+            f"Relay moved gleam: Clean up windowed {waited}", f"Relay moved gleam: Clean up served {waited}",
+            "Moved to Plan B"]))
+
+    def test_a_chat_window_turn_an_earlier_relay_held_for_an_approval_never_carries_on(self):   # E13, probe_needs_you
+        transcript = self.legacy_session("held", active=600)
+        HostDB(self.cfg.db_path)  # the upgraded host opens the store
+        self.wait(lambda: self.state("held") == "idle", "the session never started")
+        # Charles asked from his phone; Claude called Bash; the old hook held it, and Claude Code's dialog waits.
+        host_fakes.spool_hook(self.cfg, "held", "UserPromptSubmit", prompt="Push the fix",
+                              permission_mode="acceptEdits")
+        self.pump()
+        host_fakes.begin_turn(transcript, "Push the fix", replied=False)
+        host_fakes.call_tool(transcript, "Bash", {"command": "git push --force"})
+        set_state(self.db, "held", "needs_you")
+        self.assertEqual(self.transfer.relaunch(reason="settings")["moved"], ["held"])
+        self.assertEqual(self.launches("held", 2)[-1]["argv"][:4],
+                         ["--resume", "held", "--remote-control", "--permission-mode"])
+        self.wait(lambda: self.state("held") == "idle", "the chat never came back")
+        for _ in range(10):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual((self.prompts(), [p for p in self.db.rows("prompts") if p["text"] == CONTINUE]), ([], []))
+        self.assertEqual(self.host_notices(), [
+            "Relay restarted gleam: Push the fix while Claude was waiting for you, so it didn't carry on. Reply to "
+            "Claude there if you still want it to go on.", "Restarted Claude Code on Plan A for a settings change"])
 
     def legacy_session(self, sid, active):
         """A session the chat window started, as an older host left it on the mini: no Remote Control row, its program

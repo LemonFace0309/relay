@@ -21,10 +21,11 @@ from Host.db import HostDB, set_state  # noqa: E402
 from Host.folders import Folders  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
 from Host.plans import Plans  # noqa: E402
-from Host.sessions import (CONTINUE, DIALOG_HOLD, FIRST_THINK, HELD, RC_WAIT, REVIVE_AGAIN_SECONDS, UNCHECKED, UNLISTED,  # noqa: E402
-                           WAITING_SECONDS, Sessions, continue_id, turn_stopped)
+from Host.sessions import (CONTINUE, DIALOG_HOLD, FIRST_THINK, HELD, RC_WAIT, REVIVE_AGAIN_SECONDS,  # noqa: E402
+                           UNCHECKED, UNLISTED, WAITING_SECONDS, Sessions, continue_id, turn_stopped)
 from Host.tmux import HostTmux  # noqa: E402
-from Host.transcripts import api_error, asked_since, reply_began, transcript_has, turn_finished  # noqa: E402
+from Host.transcripts import (api_error, asked_since, entered_plan_mode, reply_began,  # noqa: E402
+                              transcript_has, turn_finished, waits_for_charles)
 
 # What a session's environment may hold: Contracts.claude's short list and the four Relay sets. The rest are added
 # by the fake itself, not Relay: macOS adds __CF_USER_TEXT_ENCODING, /usr/bin/python3 (Xcode's shim) adds the
@@ -154,6 +155,34 @@ class TranscriptTests(unittest.TestCase):
                    self.ended("turn_duration", start + 1))
         self.assertEqual((turn_finished(str(self.path), start), turn_finished(str(self.path), start + 2)),
                          (False, True))
+
+    @staticmethod
+    def calls(name, tool_id="toolu_1"):
+        return TranscriptTests.assistant({"type": "tool_use", "id": tool_id, "name": name, "input": {}})
+
+    def test_a_turn_that_waits_for_charles_or_went_into_plan_mode_says_so(self):   # E13 (Ruling 34)
+        answer = self.user([{"type": "tool_result", "tool_use_id": "toolu_1", "content": "Yes, drop it"}])
+        for lines, waiting, planning in (([], False, False),
+                                         ([self.calls("AskUserQuestion")], True, False),
+                                         ([self.calls("ExitPlanMode")], True, False),
+                                         ([self.calls("AskUserQuestion"), self.NO_RESPONSE], True, False),
+                                         ([self.calls("AskUserQuestion"), answer], False, False),  # answered
+                                         ([self.calls("Bash")], False, False),  # a tool runs: no answer needed
+                                         ([self.calls("AskUserQuestion"), self.user("Never mind")], False, False),
+                                         ([self.calls("EnterPlanMode"), self.assistant({"type": "text",
+                                                                                         "text": "Reading"})],
+                                          False, True),
+                                         ([self.calls("EnterPlanMode"), self.calls("ExitPlanMode", "toolu_2")],
+                                          True, True)):
+            with self.subTest(lines=lines):
+                self.path.unlink(missing_ok=True)
+                self.write(self.user("Clean up the old databases"), *lines)
+                self.assertEqual((waits_for_charles(str(self.path)), entered_plan_mode(str(self.path))),
+                                 (waiting, planning))
+        # A plan Claude entered for an earlier prompt says nothing of the turn now.
+        self.path.unlink()
+        self.write(self.user("Plan it"), self.calls("EnterPlanMode"), self.user("Now just do it"))
+        self.assertFalse(entered_plan_mode(str(self.path)))
 
     def test_no_response_requested_isnt_claude_answering(self):   # Ruling 21
         # Claude Code writes "No response requested." where a prompt got no answer, just before the next message:
@@ -1480,6 +1509,36 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(self.sessions.turns_under_way(), ["thinking"])
         self.last_active("drafted", 4 * 86400)  # and a window like it, quiet for days, is closed as idle
         self.assertEqual(self.sessions.close_idle(), ["drafted"])
+
+    def test_a_turn_that_waited_for_charles_or_ran_outside_bypass_comes_back_without_carrying_on(self):   # E13
+        cases = {"asking": ("AskUserQuestion", None), "approving": ("ExitPlanMode", None),
+                 "planning": ("EnterPlanMode", None), "accepting": (None, "acceptEdits"), "busy": (None, None)}
+        for sid, (tool, mode) in cases.items():
+            self.window_chat(sid)
+            transcript = Path(self.db.get("sessions", sid)["transcript"])
+            host_fakes.begin_turn(transcript, f"Clean up {sid}")  # Claude had begun to answer
+            if tool:
+                host_fakes.call_tool(transcript, tool)
+            host_fakes.spool_hook(self.cfg, sid, "UserPromptSubmit", prompt=f"Clean up {sid}",
+                                  permission_mode=mode or "bypassPermissions")
+        self.wait(lambda: {self.state(sid) for sid in cases} == {"running"}, "the turns never ran")
+        for sid in cases:
+            self.end_program(sid)  # a crash, mid-turn
+        self.assertEqual(self.sessions.reap(), [])  # each comes back
+        self.wait(lambda: self.prompts_to("busy") == [CONTINUE], "the bypass turn never carried on")
+        self.wait(lambda: {self.state(sid) for sid in cases if sid != "busy"} == {"idle"}, "the chats never came back")
+        for _ in range(10):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual({sid: self.prompts_to(sid) for sid in cases if sid != "busy"},
+                         dict.fromkeys(("asking", "approving", "planning", "accepting"), []))
+        waited = ("ended while Claude was waiting for you, so Relay didn't carry it on when it came back. Reply to "
+                  "Claude there if you still want it to go on.")
+        bypass = ("ended, and Relay brought it back in bypass mode, so it didn't carry on the turn it was in. Ask "
+                  "Claude to continue if you still want it.")
+        self.assertEqual(sorted(self.host_notices()), sorted([
+            f"gleam: Clean up asking {waited}", f"gleam: Clean up approving {waited}",
+            f"gleam: Clean up planning {bypass}", f"gleam: Clean up accepting {bypass}"]))
 
     def test_turns_under_way_are_those_running_or_about_to_carry_on(self):   # Ruling 21 and 22
         for sid in ("running", "unanswered", "continuing", "calm"):

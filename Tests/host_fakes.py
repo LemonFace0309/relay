@@ -375,6 +375,8 @@ ACTIVE = "/remote-control is active \u00b7 Continue here, on your phone, or at h
 FOOTER = "  \u23f5\u23f5 bypass permissions on (shift+tab to cycle)"
 UNDER_WAY = " \u00b7 esc to interrupt \u00b7 \u2190 for agents"  # what the footer adds while a turn runs
 THINK = 0.5  # how long Claude thinks over a prompt that names a command before it records its call
+# The mode it runs in, which its hooks report, as Claude Code's do.
+PERMISSION_MODE = args[args.index("--permission-mode") + 1] if "--permission-mode" in args else "default"
 REFUSED = "The user doesn't want to proceed with this tool use."
 
 
@@ -499,7 +501,7 @@ def submit(raw):
                 + "\n")
     if m.get("drop_prompts"):
         return
-    hook("UserPromptSubmit", prompt=text, prompt_id="fake-%%d" %% turns, permission_mode="default")
+    hook("UserPromptSubmit", prompt=text, prompt_id="fake-%%d" %% turns, permission_mode=PERMISSION_MODE)
     command = re.search(r"`([^`]+)`", text)
     turn = dict(text=text, earlier=earlier, began=bool(m.get("hold_turn")), at=time.time(),
                 tool=command.group(1) if command else None, think=bool(m.get("first_think")))
@@ -822,6 +824,25 @@ def finish_turn(transcript: Path, reply: str, ended: bool = True) -> None:
         lines += [{"type": "system", "subtype": subtype, "isMeta": False}
                   for subtype in ("stop_hook_summary", "turn_duration")]
     _write_turn(transcript, lines)
+
+
+def call_tool(transcript: Path, name: str, tool_input: Optional[dict] = None) -> None:
+    """Claude's call to a tool, as Claude Code records it once the block is whole. AskUserQuestion and ExitPlanMode
+    wait for Charles to answer, a question or a plan to approve; EnterPlanMode puts the turn in plan mode."""
+    block = {"type": "tool_use", "id": f"toolu_{name}", "name": name, "input": tool_input or {}}
+    _write_turn(transcript, [{"type": "assistant", "message": {"role": "assistant", "model": "claude-opus-5-5",
+                                                               "content": [block]}}])
+
+
+def refuse_tool(transcript: Path, name: str) -> None:
+    """What Claude Code writes when a turn waiting in a tool call (call_tool) is stopped: the call's refused result,
+    then its mark."""
+    _write_turn(transcript, [
+        {"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": f"toolu_{name}", "is_error": True,
+             "content": "The user doesn't want to proceed with this tool use."}]}},
+        {"type": "user", "message": {"role": "user", "content": [
+            {"type": "text", "text": "[Request interrupted by user for tool use]"}]}}])
 
 
 def fail_turn(transcript: Path, kind: str, text: str) -> None:

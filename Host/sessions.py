@@ -37,8 +37,8 @@ from Host.overlay import write_rc_settings
 from Host.plans import Plans, claude_command
 from Host.screen import ENABLE_ASK, asking, prompt_up, turn_under_way
 from Host.tmux import HostTmux
-from Host.transcripts import (REMOTE_ACTIVE, api_error, asked_since, remote_said, reply_began, transcript_has,
-                              turn_finished, turn_stopped, unanswered_since)
+from Host.transcripts import (REMOTE_ACTIVE, api_error, asked_since, entered_plan_mode, remote_said, reply_began,
+                              transcript_has, turn_finished, turn_stopped, unanswered_since, waits_for_charles)
 
 log = logging.getLogger("relay.host")
 
@@ -136,6 +136,21 @@ def carry_on(errored: bool, error: Optional[str], under_way: bool, replied: bool
     if idle:
         return None if replied else False
     return bool(under_way or replied)
+
+
+def kept_from_carrying(state: Optional[str], mode: Optional[str], asking: bool = False,
+                       planning: bool = False) -> Optional[str]:
+    """Why a cut-off turn mustn't carry on in bypass mode, which Relay brings every chat back in (Ruling 34): "waiting"
+    when it was waiting for Charles, for an approval an earlier Relay's hooks held (needs_you) or, by its transcript,
+    for his answer to a question or a plan to approve (`asking`), which carrying it on would go past; "outside" when
+    it ran in another mode, as its hooks last said (`mode`), or went into plan mode after its prompt (`planning`),
+    which no hook says: under approvals bypass would skip. None for a turn that ran in bypass, which carries on as it
+    ran. A mode no hook has reported is bypass, the mode Relay starts every chat in."""
+    if state == "needs_you" or asking:
+        return "waiting"
+    if planning or (mode or REMOTE_PERMISSION) != REMOTE_PERMISSION:
+        return "outside"
+    return None
 
 
 def chat_name(row: dict) -> str:
@@ -520,6 +535,24 @@ class Sessions:
                         "back.")}[cause]
         self.db.add_event(None, "notice", {"level": "warn", "text": text + " Send it again if you still want it."})
 
+    def tell_kept(self, row: dict, cause: str, why: str) -> None:
+        """Tell Charles that a cut-off turn didn't carry on, though Claude had begun to answer, as it was waiting for
+        him or ran outside bypass (kept_from_carrying, `why`): Relay brought the chat back in bypass, where carrying
+        it on would do what he hadn't approved or answered. The cause is "move", "restart", or "end" for a program
+        that ended on its own."""
+        name = chat_name(row)
+        if why == "waiting":
+            text = ({"move": f"Relay moved {name}", "restart": f"Relay restarted {name}", "end": f"{name} ended"}[cause]
+                    + " while Claude was waiting for you, so "
+                    + ("Relay didn't carry it on when it came back." if cause == "end" else "it didn't carry on.")
+                    + " Reply to Claude there if you still want it to go on.")
+        else:
+            text = ({"move": f"Relay moved {name} and brought it back", "restart": f"Relay restarted {name} and "
+                     "brought it back", "end": f"{name} ended, and Relay brought it back"}[cause]
+                    + " in bypass mode, so it didn't carry on the turn it was in. Ask Claude to continue if you still "
+                    "want it.")
+        self.db.add_event(None, "notice", {"level": "warn", "text": text})
+
     def _bring_back(self, row: dict, now: float) -> bool:
         """Start again, in a window of its own under the current plan, a Remote Control chat whose program ended
         without Charles ending it, if it had a prompt or a reply in the last day. Otherwise it rests, and Charles
@@ -529,18 +562,21 @@ class Sessions:
         screen left to read, only an answer in the transcript shows the turn was running, and not stopped by Charles
         before Claude's first reply, which leaves no mark. One that hadn't comes back without it, and Charles is
         told (Ruling 21). One that had ended in an API error comes back without it too, unless a usage limit stopped
-        it (carry_on, Ruling 28). Nor does one that already came back on its own with nothing typed in it since: a
-        turn that keeps ending its program waits, stopped, to be brought back by hand. One that ends again within
-        minutes of coming back waits too. Nothing comes back on its own while a transfer runs, which carries what it
-        moves. A turn Charles stopped himself is over, and nothing carries it on. Whatever keeps it from coming back,
-        Charles gets one notice for it, its cut-off turn included."""
+        it (carry_on, Ruling 28). So does one that was waiting for him or ran outside bypass, and he's told
+        (kept_from_carrying, Ruling 34). Nor does one that already came back on its own with nothing typed in it
+        since: a turn that keeps ending its program waits, stopped, to be brought back by hand. One that ends again
+        within minutes of coming back waits too. Nothing comes back on its own while a transfer runs, which carries
+        what it moves. A turn Charles stopped himself is over, and nothing carries it on. Whatever keeps it from coming
+        back, Charles gets one notice for it, its cut-off turn included."""
         sid, plan_id = row["id"], self.plans.current()
         in_turn = self.turn_open(row)
         row = self.db.get("sessions", sid) or row  # a turn found stopped has just been set idle
         transcript = row.get("transcript")
         carry = carry_on(row.get("state") == "error", api_error(transcript), False,
                          reply_began(transcript)) if in_turn else None
-        cut_off = bool(carry)
+        kept = kept_from_carrying(row.get("state"), row.get("permission_mode"), waits_for_charles(transcript),
+                                  entered_plan_mode(transcript)) if carry else None
+        cut_off = bool(carry) and kept is None
         active, revived = row.get("last_activity") or 0, row.get("revived")
         if plan_id is None or self._transfer_unfinished() or now - active > REVIVE_SECONDS:
             self._rest(row)
@@ -588,6 +624,8 @@ class Sessions:
             self._cut_short(self.db.get("sessions", sid) or row, unsent)
         if cut_off:
             self.queue_prompt(sid, str(uuid.uuid4()), CONTINUE)
+        elif kept is not None:
+            self.tell_kept(row, "end", kept)
         elif carry is False:
             self.tell_unanswered(row, "end")
         log.info("brought %s back under plan %s%s", sid, plan_id, " to carry on its turn" if cut_off else "")

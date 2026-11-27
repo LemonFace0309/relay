@@ -18,6 +18,7 @@ REMOTE_ACTIVE = "/remote-control is active"  # what Claude Code 2.1.330 says onc
 STOPPED_MARK = "[Request interrupted by user"  # how Claude Code 2.1.330 marks a turn stopped by hand, in its transcript
 SYNTHETIC = "<synthetic>"  # the model Claude Code names on an assistant record of its own, not Claude's
 FINISHED = ("stop_hook_summary", "turn_duration")  # what Claude Code records as a turn ends (2.1.330, 2.1.332)
+ASKS = ("AskUserQuestion", "ExitPlanMode")  # the tools whose call waits for Charles's answer, in any mode
 # The tags Claude Code wraps around what it adds to a conversation that nobody asked, as 4,495 of its transcripts hold
 # them: its reminders and caveats, a command's name, arguments and output, a shell command's input and output, a
 # background task's notification, a scheduled task, another session's message, and an artifact someone else made. A
@@ -277,3 +278,48 @@ def unanswered_since(path: Optional[str], strict: bool = False) -> Optional[floa
             if mark == "stopped":
                 return None
     return None
+
+
+def waits_for_charles(path: Optional[str], strict: bool = False) -> bool:
+    """Whether the transcript's last turn waits for Charles: Claude's last block after the last prompt is a call to a
+    tool that asks him (a question, or a plan to approve), and nothing has answered it yet."""
+    answered = set()
+    for raw in reversed(_tail(path, strict)):
+        try:
+            line = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(line, dict) or not isinstance(line.get("message"), dict):
+            continue
+        content = line["message"].get("content")
+        blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+        if line.get("type") == "user":
+            if _turn_mark(line) is not None:
+                return False  # something asked, or a mark, after Claude's last call
+            answered |= {b.get("tool_use_id") for b in blocks if b.get("type") == "tool_result"}
+        elif line.get("type") == "assistant":
+            if line["message"].get("model") == SYNTHETIC:
+                continue
+            calls = [b for b in blocks if b.get("type") == "tool_use"]
+            return bool(calls) and calls[-1].get("name") in ASKS and calls[-1].get("id") not in answered
+    return False
+
+
+def entered_plan_mode(path: Optional[str], strict: bool = False) -> bool:
+    """Whether Claude put the transcript's last turn in plan mode, by its EnterPlanMode call after the last prompt:
+    no hook says when a turn's mode changes, so it may have gone on under approvals since."""
+    for raw in reversed(_tail(path, strict)):
+        try:
+            line = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(line, dict) or not isinstance(line.get("message"), dict):
+            continue
+        if line.get("type") == "user" and _turn_mark(line) == "asked":
+            return False
+        content = line["message"].get("content")
+        if line.get("type") == "assistant" and isinstance(content, list) and any(
+                isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "EnterPlanMode"
+                for b in content):
+            return True
+    return False
