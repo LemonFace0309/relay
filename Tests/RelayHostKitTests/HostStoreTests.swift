@@ -227,7 +227,7 @@ private func waitingNotice(_ seq: Int, chat: String) -> Event {
 /// A chat as session.updated carries it: the whole session, of which the panel reads only whether it's archived.
 private func sessionObject(_ id: String, title: String?, archived: Bool = false) -> String {
     let titleField = title.map { "\"\($0)\"" } ?? "null"
-    return "{\"session\": {\"id\": \"\(id)\", \"plan\": \"a\", \"cwd\": \"/Users/charles/Developer/gleam\", \"project\": \"gleam\", \"title\": \(titleField), \"state\": \"idle\", \"created\": 1764020000.0, \"updated\": 1764020000.0, \"model\": null, \"permissionMode\": null, \"scheduledTask\": null, \"archived\": \(archived)}}"
+    return "{\"session\": {\"id\": \"\(id)\", \"plan\": \"a\", \"cwd\": \"/Users/charles/Developer/gleam\", \"project\": \"gleam\", \"title\": \(titleField), \"state\": \"idle\", \"created\": 1764020000.0, \"updated\": 1764020000.0, \"model\": null, \"permissionMode\": null, \"archived\": \(archived)}}"
 }
 
 @Test @MainActor func aChatThatWaitsForCharlesShowsWhenThisMacConnectsUntilItRunsAgain() {

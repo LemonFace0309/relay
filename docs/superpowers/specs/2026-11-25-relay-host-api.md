@@ -36,7 +36,7 @@ Relay Host (`Host/api.py`) serves this API and Relay for Mac (`Sources/RelayHost
 ```json
 {"id": "7f3c9a1e-…", "plan": "a", "cwd": "/Users/charles/Developer/gleam", "project": "gleam",
  "title": "Fix the lesson list", "state": "idle", "created": 1764020000.0, "updated": 1764020100.0,
- "model": "opus", "permissionMode": "default", "scheduledTask": null, "archived": false}
+ "model": "opus", "permissionMode": "default", "archived": false}
 ```
 - `state` is one of `starting`, `idle`, `running`, `error`, `stopped` or `parked`, or `needs_you` for a turn an earlier Relay held an approval for. A program runs for the chat in all but `parked` and `stopped`: a chat at rest comes back by hand, with `python3 -m Host resume <id>`.
 - `archived` is `true` for a conversation that an earlier Relay listed from the Claude home and found archived in the Claude app. Nothing archives one now.

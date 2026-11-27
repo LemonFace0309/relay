@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
 from Contracts.claude import ENV_KEEP  # noqa: E402
 from Contracts.tmux_session import TmuxError  # noqa: E402
-from Host import HostError, overlay, processes  # noqa: E402
+from Host import HostError, processes  # noqa: E402
 from Host.db import HostDB, set_state  # noqa: E402
 from Host.folders import Folders  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
@@ -539,7 +539,7 @@ class SessionsTests(unittest.TestCase):
         # One an earlier Relay listed from the Claude home, say, which the mini's Claude app has open. Brought back by
         # hand while another program has it, or while Relay can't check, it's refused, so it never has two writers.
         # The command says why, and nothing else does.
-        self.remote_chat("listed", state="parked", imported=time.time())
+        self.remote_chat("listed", state="parked")
         for holder, refused in ((4242, (HELD, 409)), (UNLISTED, (UNCHECKED, 503))):
             with self.subTest(holder=holder), \
                     mock.patch.object(self.sessions, "holder", lambda claude_id: holder if claude_id == "listed" else None):

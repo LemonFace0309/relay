@@ -55,6 +55,7 @@ class RunningWorkTests(unittest.TestCase):
         finally:
             holder.kill()
             holder.wait()
+            holder.stdout.close()
         self.assertEqual(report["openTasks"], 1)
         self.assertEqual(report["recentTasks"], 0)
 

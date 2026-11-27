@@ -80,6 +80,15 @@ class HostDBTests(unittest.TestCase):
         (window,) = reopened.conn().execute("SELECT window FROM folders WHERE name = 'relay'").fetchone()
         self.assertEqual(window, "rc-relay")
 
+    def test_a_session_belongs_to_its_folder_or_the_project_its_worktree_came_from(self):
+        self.assertEqual(hostdb.folder_name("/Users/charles/Developer/gleam"), "gleam")
+        self.assertEqual(hostdb.folder_name("/Users/charles/Developer/gleam/"), "gleam")
+        self.assertEqual(hostdb.folder_name("/Users/charles/Developer/gleam/.claude/worktrees/fix-login"), "gleam")
+        self.assertEqual(hostdb.folder_name("/Users/charles/Developer/gleam/.claude/worktrees/fix-login/app"), "gleam")
+        for cwd in (None, "", "/"):
+            with self.subTest(cwd=cwd):
+                self.assertIsNone(hostdb.folder_name(cwd))
+
     def test_settings_round_trip(self):
         self.assertTrue(self.db.setting("example", True))
         self.db.set_setting("example", False)

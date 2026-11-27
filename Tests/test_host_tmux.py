@@ -33,6 +33,13 @@ class HostTmuxTests(unittest.TestCase):
         host_fakes.wait_until(answer.exists, message="the question was never answered")
         host_fakes.wait_until(lambda: answer.read_text() == "y", message=f"answered {answer.read_text()!r}")
 
+    def test_a_window_is_never_respawned(self):
+        self.tmux.ensure_server()
+        self.tmux.start("chat", [sys.executable, "-c", "import time; time.sleep(30)"], self.cfg.test_tmp)
+        with self.assertRaises(NotImplementedError):
+            self.tmux.respawn("chat", ["/bin/sh", "-c", "echo replaced"], self.cfg.test_tmp)
+        self.assertTrue(self.tmux.alive("chat"))  # what ran there runs on
+
 
 if __name__ == "__main__":
     unittest.main()

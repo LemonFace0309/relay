@@ -25,6 +25,7 @@ public struct SessionState: RawRepresentable, Codable, Hashable, Sendable {
     public static let starting = SessionState(rawValue: "starting")
     public static let idle = SessionState(rawValue: "idle")
     public static let running = SessionState(rawValue: "running")
+    /// Legacy host rows only: a turn an earlier Relay held an approval for, which the host still counts as running.
     public static let needsYou = SessionState(rawValue: "needs_you")
     public static let error = SessionState(rawValue: "error")
 }

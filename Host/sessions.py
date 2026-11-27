@@ -74,15 +74,8 @@ def continue_id(transfer_id: str, session_id: str) -> str:
 
 def carry_on(errored: bool, error: Optional[str], under_way: bool, replied: bool,
              idle: bool = False) -> Optional[bool]:
-    """Whether a turn under way when its program stopped or ended carries on, once Charles hadn't stopped it himself:
-    True to send the continue message; False when nothing shows it was running, its window's screen (`under_way`) or
-    Claude's answer begun (`replied`), as one he stopped before Claude's first block leaves no mark, so he's told
-    instead (Ruling 21); None when it had already ended in an API error (`errored`, the hooks' StopFailure, or the
-    transcript's `error`), which Claude's apps showed him, so nothing was cut and nothing more is said, unless that
-    was a usage limit: a move to a plan with room is how he gets round one, so that turn carries on (Ruling 28). A
-    window whose screen showed Claude idle at its prompt just before Relay stopped it (`idle`) had no turn running:
-    one Claude had answered was over, its Stop hook lost, so nothing more is said, and one it hadn't was stopped
-    before Claude's first block, so he's told."""
+    """Whether a turn its program's stop cut off carries on: True sends the continue message, False tells Charles, and
+    None says nothing: Rulings 21 and 28 (.superpowers/sdd/2026-11-26-relay-on-remote-control/progress.md)."""
     if errored or error is not None:
         return True if error == "rate_limit" else None
     if idle:
@@ -92,12 +85,8 @@ def carry_on(errored: bool, error: Optional[str], under_way: bool, replied: bool
 
 def kept_from_carrying(state: Optional[str], mode: Optional[str], asking: bool = False,
                        planning: bool = False) -> Optional[str]:
-    """Why a cut-off turn mustn't carry on in bypass mode, which Relay brings every chat back in (Ruling 34): "waiting"
-    when it was waiting for Charles, for an approval an earlier Relay's hooks held (needs_you) or, by its transcript,
-    for his answer to a question or a plan to approve (`asking`), which carrying it on would go past; "outside" when
-    it ran in another mode, as its hooks last said (`mode`), or went into plan mode after its prompt (`planning`),
-    which no hook says: under approvals bypass would skip. None for a turn that ran in bypass, which carries on as it
-    ran. A mode no hook has reported is bypass, the mode Relay starts every chat in."""
+    """Why a cut-off turn mustn't carry on in bypass, which Relay brings every chat back in: "waiting" for Charles, or
+    "outside" bypass; None to carry on: Ruling 34 (.superpowers/sdd/2026-11-26-relay-on-remote-control/progress.md)."""
     if state == "needs_you" or asking:
         return "waiting"
     if planning or (mode or REMOTE_PERMISSION) != REMOTE_PERMISSION:

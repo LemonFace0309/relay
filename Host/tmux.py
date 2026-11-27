@@ -87,6 +87,12 @@ class HostTmux(Tmux):
                   "-c", str(cwd).replace("#", "##"), "/bin/sh", "-c", 'cd -- "$0" && exec "$@"', str(cwd), *argv)
         return self.pane_pid(name)
 
+    def respawn(self, name: str, argv: list, cwd: Path) -> Optional[int]:
+        """Never in Relay's windows: Tmux's respawn runs argv through the user's shell, with neither the folder check
+        nor the doubled #s that start gives, and over a pane whose last program's lines would read as this one's.
+        open starts a window afresh instead."""
+        raise NotImplementedError("Relay starts a window's program with open, never respawn")
+
     def started_with(self, name: str) -> Optional[list]:
         """The words the window's program was started with, as tmux keeps them for as long as the window lasts,
         whichever process started it. None when there's no such window, or tmux's answer can't be read."""

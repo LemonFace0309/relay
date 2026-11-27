@@ -19,8 +19,7 @@ CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, t REAL 
 CREATE INDEX IF NOT EXISTS events_session ON events(session, seq);
 CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, plan TEXT, cwd TEXT, title TEXT, state TEXT, created REAL,
                                     updated REAL, transcript TEXT, model TEXT, permission_mode TEXT, pid INTEGER,
-                                    pid_start TEXT, archived INTEGER NOT NULL DEFAULT 0, imported REAL,
-                                    history_until REAL, task TEXT, origin TEXT);
+                                    pid_start TEXT, archived INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY, label TEXT, priority INTEGER, config TEXT, usage TEXT,
                                  status TEXT, cooldown_until REAL, auth TEXT);
 CREATE TABLE IF NOT EXISTS prompts(id TEXT PRIMARY KEY, session TEXT, text TEXT, status TEXT, created REAL,
@@ -38,10 +37,9 @@ CREATE TABLE IF NOT EXISTS dismissed(seq INTEGER PRIMARY KEY, t REAL);
 
 TABLES = ("sessions", "plans", "prompts", "devices", "transfers")
 # Columns added since a table was first made, and the column a database from an older host fills one from, if any.
-ADDED_COLUMNS = {"sessions": (("imported", "REAL"), ("history_until", "REAL"), ("task", "TEXT"),
-                            ("origin", "TEXT"), ("remote", "TEXT"), ("effort", "TEXT"), ("revived", "REAL"),
-                            ("last_start", "REAL"), ("last_activity", "REAL", "updated"), ("rc_pending", "REAL"),
-                            ("launched", "REAL"), ("waiting", "INTEGER")),
+ADDED_COLUMNS = {"sessions": (("remote", "TEXT"), ("effort", "TEXT"), ("revived", "REAL"), ("last_start", "REAL"),
+                            ("last_activity", "REAL", "updated"), ("rc_pending", "REAL"), ("launched", "REAL"),
+                            ("waiting", "INTEGER")),
                  "folders": (("window", "TEXT"),)}
 # Columns an older host leaves empty in the rows it adds, filled from the row each time the store opens, so that a host
 # rolled back and then forward finds them. A folder that host added runs its server in rc-<name>, where it ran before
@@ -236,16 +234,15 @@ class HostDB:
             conn.execute(f"DELETE FROM {table} WHERE id = ?", (id,))
 
 
-# Session states (API contract): a program runs in the first five; parked and stopped have none. needs_you is a turn
-# an earlier Relay held an approval for, which a chat can still be in when that host is upgraded.
+# Session states (API contract): a program runs in the first five; parked and stopped have none. needs_you is for
+# legacy rows only: a turn an earlier Relay held an approval for, which a chat could be in when that host was upgraded.
 LIVE_STATES = ("starting", "idle", "running", "needs_you", "error")
 MID_TURN = ("running", "needs_you")
 
 
 def rest_state(state: Optional[str]) -> str:
-    """Where a session goes when its program ends: stopped mid-turn, or before it ever started (nothing is resent
-    until it's brought back by hand), else parked (the next prompt starts it again)."""
-    return "stopped" if state in MID_TURN or state == "starting" else "parked"
+    """Where a session goes when its program ends: stopped mid-turn or before it started, else parked."""
+    return "stopped" if state in {*MID_TURN, "starting"} else "parked"
 
 
 def set_state(db: HostDB, session_id: str, state: str, error: Optional[str] = None) -> bool:
@@ -273,26 +270,19 @@ def update_session(db: HostDB, session_id: str, **fields) -> bool:
         if not changed:
             return False
         db.upsert("sessions", {"id": session_id, **changed})
-        if set(changed) & {"title", "model", "plan", "permission_mode", "cwd", "task", "origin", "archived"}:
+        if set(changed) & {"title", "model", "plan", "permission_mode", "cwd", "archived"}:
             db.add_event(session_id, "session.updated", {"session": session_object(db.get("sessions", session_id))})
     return True
 
 
-# Claude Code makes worktrees in the project's own .claude/worktrees; the Claude app's sessions with no folder picked run
-# in scratch folders of its own.
+# Claude Code makes worktrees in the project's own .claude/worktrees.
 WORKTREE = re.compile(r"\A(.+?)/\.claude/worktrees/[^/]+(?:/|\Z)")
-SCRATCH = re.compile(r"/scratch-workspaces/[^/]+/[^/]+/scratch-\d{4}-\d{2}-\d{2}-[0-9a-f]{6}(?:/|\Z)")
 
 
-def folder_name(cwd: Optional[str], origin: Optional[str] = None) -> Optional[str]:
+def folder_name(cwd: Optional[str]) -> Optional[str]:
     """The folder a session belongs to, as Claude's sidebar groups it: a worktree belongs to the project it was made
-    from, and a session in one of the Claude app's scratch folders belongs to none. `origin` is the folder a worktree
-    came from, as an earlier Relay read it from the Claude app's own record."""
-    if origin:
-        return os.path.basename(origin.rstrip("/")) or None
+    from."""
     cwd = (cwd or "").rstrip("/")
-    if not cwd or SCRATCH.search(cwd):
-        return None
     worktree = WORKTREE.match(cwd)
     return os.path.basename(worktree.group(1) if worktree else cwd) or None
 
@@ -302,8 +292,7 @@ def folder_name(cwd: Optional[str], origin: Optional[str] = None) -> Optional[st
 
 def session_object(row: dict) -> dict:
     cwd = row.get("cwd") or ""
-    return {"id": row["id"], "plan": row.get("plan"), "cwd": cwd or None,
-            "project": folder_name(cwd, row.get("origin")), "title": row.get("title"),
-            "state": row.get("state"), "created": row.get("created"), "updated": row.get("updated"),
-            "model": row.get("model"), "permissionMode": row.get("permission_mode"),
-            "scheduledTask": row.get("task") or None, "archived": bool(row.get("archived"))}
+    return {"id": row["id"], "plan": row.get("plan"), "cwd": cwd or None, "project": folder_name(cwd),
+            "title": row.get("title"), "state": row.get("state"), "created": row.get("created"),
+            "updated": row.get("updated"), "model": row.get("model"), "permissionMode": row.get("permission_mode"),
+            "archived": bool(row.get("archived"))}

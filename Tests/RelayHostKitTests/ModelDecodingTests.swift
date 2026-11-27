@@ -99,7 +99,7 @@ private func event(_ type: String, _ data: String, session: String? = nil) throw
 }
 
 @Test func sessionUpdatedSaysWhetherTheChatIsArchived() throws {
-    let session = #"{"id": "7f3c9a1e-…", "plan": "a", "cwd": "/Users/charles/Developer/gleam", "project": "gleam", "title": "Fix the lesson list", "state": "idle", "created": 1764020000.0, "updated": 1764020100.0, "model": "opus", "permissionMode": "default", "scheduledTask": null, "archived": true}"#
+    let session = #"{"id": "7f3c9a1e-…", "plan": "a", "cwd": "/Users/charles/Developer/gleam", "project": "gleam", "title": "Fix the lesson list", "state": "idle", "created": 1764020000.0, "updated": 1764020100.0, "model": "opus", "permissionMode": "default", "archived": true}"#
     guard case .sessionUpdated(let archived) = try event("session.updated", "{\"session\": \(session)}").data,
           case .sessionCreated(let older) = try event("session.created", #"{"session": {"id": "s2", "state": "starting"}}"#).data else {
         Issue.record("session.updated didn't decode"); return
