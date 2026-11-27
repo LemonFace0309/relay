@@ -52,7 +52,7 @@ from Contracts.tmux_session import TmuxError
 from Host import HostError, processes
 from Host.config import HostConfig
 from Host.ingest import number, usage_from
-from Host.overlay import hook_command, rc_settings
+from Host.overlay import hook_command, rc_settings, write_hook
 from Host.plans import Plans, claude_command
 from Host.screen import BYPASS_FOOTER, ENABLE_ASK, asking, prompt_up, turn_under_way
 from Host.servers import DEAD, ENABLE_PROMPT, STOP_GRACE, family_of, server_args, serving, wait_out
@@ -158,6 +158,7 @@ class ReleaseCheck:
             with self._alone():
                 try:
                     self._end_all(binary)  # what a check that died left
+                    write_hook(self.cfg)  # the copy of hook.py its settings name, as Relay's own do
                     atomic_json(self.settings, self._settings())
                     run = _Run(binary, plan, other)
                     for step in STEPS:

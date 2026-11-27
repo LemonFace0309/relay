@@ -1,6 +1,7 @@
-"""Relay Host's hook and status line. Claude Code runs it for every hook event and status line update:
+"""Relay Host's hook and status line. Claude Code runs Relay's own copy of this file, in the host's folder
+(Host.overlay.write_hook), for every hook event and status line update, through a shell:
 
-    /usr/bin/python3 -I Host/hook.py hook|statusline --root <host root>
+    /usr/bin/python3 -I <host root>/hook.py hook|statusline --root <host root>; exit 0
 
 It appends each event to spool/<session>.jsonl and returns at once, saying nothing, so it works the same whether the
 daemon is up or down: the spool is a plain append, which the daemon reads when it next runs. It never holds a prompt,

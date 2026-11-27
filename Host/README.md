@@ -3,7 +3,7 @@
 Relay Host runs on the Mac mini and keeps your Claude Code chats going there, under several Claude subscriptions ("plans"), one plan at a time. Claude's own apps hold the conversations, through the Remote Control server Relay runs for each folder it serves, and Relay for Mac's menu bar panel shows the plans, the folders and Claude Code through one small API.
 
 - Each Remote Control server, and each chat Relay brings back, runs in its own window of a private tmux server (`tmux -L relay`, session `relay`), started in the mini's logged-in GUI session, so it can use the Keychain, the Simulator and browsers. tmux owns them: restarting or upgrading the host never stops one.
-- Claude Code's hooks and status line go to a spool (`Host/hook.py`). The host turns them into numbered events in SQLite, and the panel follows them live.
+- Claude Code's hooks and status line go to a spool, through Relay's own copy of `Host/hook.py` (`host/hook.py`, written when the host starts), so a checkout of another branch in `~/Developer/relay` never takes it away. Each command ends `; exit 0`: whatever happens to the copy, no hook blocks a prompt or keeps Claude from stopping. The host turns them into numbered events in SQLite, and the panel follows them live.
 - Nothing holds a permission request, question or plan approval: Claude's own apps answer them, in every chat. The only prompt Relay pastes is its continue message, into an idle chat, once, and it counts as delivered when Claude Code's own UserPromptSubmit hook says so. A prompt the chat window of an older Relay had queued fails when Relay Host starts, so it's never pasted later.
 - **Move everything** takes every chat to another plan at once: it stops each program, confirms it's gone by pid and start time, resumes the conversations from the last day under the other plan, and tells the ones that were mid-reply to continue. A journal lets a restarted host finish a move that was cut short.
 
@@ -129,7 +129,7 @@ Every six hours the host looks for Claude Code's latest release, and tries one n
 /usr/bin/python3 -m Host doctor
 ```
 
-Checks Claude Code, tmux, each plan's sign-in, expiry and shared-home links, disk space, the LaunchAgent and Tailscale. It exits 1 when any check fails. The same list is `GET /v1/doctor`.
+Checks Claude Code, tmux, each plan's sign-in, expiry and shared-home links, Relay's copy of the hook (that it's there and runs), disk space, the LaunchAgent and Tailscale. It exits 1 when any check fails. The same list is `GET /v1/doctor`.
 
 ## API in brief
 

@@ -131,13 +131,16 @@ class SettingsTests(unittest.TestCase):
         self.cfg = config.HostConfig(self.tmp / "Claude Relay dev")  # a space, as in Application Support
 
     def test_the_hook_runs_as_claude_code_runs_it(self):
+        self.assertTrue(overlay.write_hook(self.cfg))  # Relay's own copy, which Relay Host writes as it starts
+        self.assertEqual((self.cfg.host / "hook.py").read_bytes(), HOOK.read_bytes())
+        copy = str(self.cfg.host / "hook.py")
         data = overlay.rc_settings(self.cfg)
-        self.assertEqual(shlex.split(data["statusLine"]["command"]),
-                         ["/usr/bin/python3", "-I", str(HOOK), "statusline", "--root", str(self.cfg.host)])
+        self.assertEqual(data["statusLine"]["command"], shlex.join(
+            ["/usr/bin/python3", "-I", copy, "statusline", "--root", str(self.cfg.host)]) + "; exit 0")
         # The command runs through a shell, as Claude Code runs it, even with a space in the path.
         command = data["hooks"]["Stop"][0]["hooks"][0]["command"]
-        self.assertEqual(shlex.split(command), ["/usr/bin/python3", "-I", str(HOOK), "hook", "--root",
-                                                str(self.cfg.host)])
+        self.assertEqual(command, shlex.join(["/usr/bin/python3", "-I", copy, "hook", "--root",
+                                              str(self.cfg.host)]) + "; exit 0")
         result = subprocess.run(command, shell=True, input=json.dumps(STOP), text=True, capture_output=True,
                                 env={"PATH": "/usr/bin:/bin"}, timeout=10)
         self.assertEqual((result.returncode, result.stdout), (0, ""))

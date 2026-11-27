@@ -30,7 +30,7 @@ from Host.config import HostConfig, load
 from Host.db import HostDB
 from Host.folders import Folders
 from Host.ingest import Ingest, number
-from Host.overlay import rc_settings_current, write_rc_settings
+from Host.overlay import hook_runs, rc_settings_current, write_hook, write_rc_settings
 from Host.plans import Plans, ago, checked_by_host, expires_at, mask_email, over_ssh, sign_in_again, signed_in
 from Host.release_check import ReleaseCheck
 from Host.releases import version_of
@@ -93,6 +93,7 @@ class HostApp:
         self.tmux.ensure_server()
         self.folders.seed()
         self.updater.adopt()      # the pinned Claude Code, in Relay's own folder, before anything is launched
+        write_hook(self.cfg)      # and the hook every chat runs: this Relay's, though rc-settings.json may not change
         self.ingest.poll()        # what the hooks spooled while the host was down
         self.sessions.fail_leftovers()  # a prompt the removed chat window queued is never pasted
         self.keep_settings()      # before a server starts on rc-settings.json
@@ -351,6 +352,9 @@ def doctor(app: HostApp) -> list:
         conflicts = app.plans.store.portable_conflicts(Path(row["config"]))
         check(f"Plan {plan_id} shared-home links", not conflicts,
               "all linked" if not conflicts else "not linked: " + ", ".join(conflicts))
+    broken = hook_runs(cfg)  # every chat's hooks and status line run it
+    check("Relay's hook", broken is None, str(cfg.hook_script) if broken is None
+          else f"{broken} Relay Host writes it afresh when it starts: python3 -m Host install")
     free = shutil.disk_usage(cfg.host).free
     check("Disk space", free > DISK_FLOOR, f"{free / 1024 ** 3:.0f} GB free")
     plist = launchagent.plist_path(cfg)

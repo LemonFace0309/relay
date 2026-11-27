@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
 from Contracts.tmux_session import Tmux  # noqa: E402
-from Host import HostError, cli, launchagent  # noqa: E402
+from Host import HostError, cli, launchagent, overlay  # noqa: E402
 from Host.db import HostDB  # noqa: E402
 from Host.tmux import NOT_RUNNING  # noqa: E402
 
@@ -129,6 +129,19 @@ class CLITests(unittest.TestCase):
         self.assertIn("FAIL Plan b signed in · Signed out · read just now. To sign it in again, choose Sign in again… "
                       "on the plan in Relay for Mac, or run on the mini: python3 -m Host plans login b",
                       self.run_cli("doctor")[1])
+
+    def test_doctor_checks_that_relays_copy_of_the_hook_runs(self):   # final review C1
+        def hook():
+            out = self.run_cli("doctor")[1]
+            return next((status, detail) for status, name, detail in re.findall(r"^(ok|FAIL)\s+(.+?) · (.*)$", out, re.M)
+                        if name == "Relay's hook")
+        again = "Relay Host writes it afresh when it starts: python3 -m Host install"
+        self.assertEqual(hook(), ("FAIL", f"{self.cfg.hook_script} isn't there. {again}"))
+        overlay.write_hook(self.cfg)
+        self.assertEqual(hook(), ("ok", str(self.cfg.hook_script)))
+        (self.cfg.host / "hook.py").write_text("import sys\nsys.exit('hook.py: something broke')\n")  # it fails
+        self.assertEqual(hook(), ("FAIL", f"{self.cfg.hook_script} didn't run: hook.py: something broke. {again}"))
+        self.assertEqual(list(self.cfg.spool.iterdir()), [])  # doctor's own run spooled nothing ingest reads
 
     @unittest.skipIf(shutil.which("tmux") is None, "tmux not installed")
     def test_a_sign_in_that_didnt_take_shows_claude_codes_screen_without_the_pasted_code(self):
@@ -287,12 +300,15 @@ class CLITests(unittest.TestCase):
             app.db.upsert("sessions", {"id": sid, "last_activity": time.time() - 30 * 3600})
         # The mini restarts: tmux goes, and its programs end, each running its SessionEnd first.
         host_fakes.end_tmux(Tmux(socket=self.cfg.socket, binary=self.cfg.tmux_bin))
+        (self.cfg.host / "hook.py").write_text("# hook.py as an earlier deploy had it\n")
         restarted = daemon.HostApp(self.cfg)
         restarted.startup()
         self.assertEqual(restarted.db.get("sessions", idle)["state"], "parked")
         self.assertEqual(restarted.db.get("sessions", busy)["state"], "stopped")
         self.assertEqual(restarted.db.setting("claude_version"), "2.1.330")
         self.assertTrue(self.cfg.rc_settings.exists())
+        # Relay's copy of hook.py is this Relay's again, though rc-settings.json, unchanged, wasn't written.
+        self.assertEqual(self.cfg.hook_script.read_bytes(), self.cfg.hook_source.read_bytes())
         self.assertIsNotNone(restarted.tmux.window("relay"))  # the server is back
         # A second daemon on the same root refuses to start.
         lock = daemon._single(self.cfg)

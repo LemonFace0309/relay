@@ -54,7 +54,10 @@ class HostConfig:
         self.launch_agents = (Path(launch_agents) if launch_agents is not None
                               else Path.home() / "Library" / "LaunchAgents")
         self.repo = REPO
-        self.hook_script = REPO / "Host" / "hook.py"
+        # Relay's own copy of Host/hook.py, which every hook and status line runs, and the file it's copied from
+        # (Host.overlay.write_hook): the repository's can go while chats run.
+        self.hook_source = REPO / "Host" / "hook.py"
+        self.hook_script = self.host / "hook.py"
 
     @classmethod
     def mini(cls, **overrides) -> "HostConfig":
