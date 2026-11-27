@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
+from Host import api  # noqa: E402
 from Host.api import APIServer  # noqa: E402
 from Host.daemon import HostApp  # noqa: E402
 from Host.db import set_state  # noqa: E402
@@ -140,15 +141,33 @@ class APITests(unittest.TestCase):
         nested.mkdir()
         for folder in (self.project, nested):
             self.request("POST", "/v1/folders", {"path": str(folder)})
-        for sid, cwd in (("in-gleam", self.project), ("in-app", nested)):  # each adopted from its server's hooks
+        busy = "7f3c9a1e-busy-in-gleam"
+        for sid, cwd in (("in-gleam", self.project), ("in-app", nested), (busy, self.project)):  # adopted by hooks
             record = {"t": time.time(), "event": "SessionStart", "relay": None, "config": str(self.cfg.plan_dir("a")),
                       "data": {"session_id": sid, "cwd": str(cwd), "source": "startup"}}
             (self.cfg.spool / f"{sid}.jsonl").write_text(json.dumps(record) + "\n")
+        asked = {"t": time.time(), "event": "UserPromptSubmit", "relay": None, "config": str(self.cfg.plan_dir("a")),
+                 "data": {"session_id": busy, "prompt": "Ship the coupon fix", "hook_event_name": "UserPromptSubmit"}}
+        with open(self.cfg.spool / f"{busy}.jsonl", "a") as stream:  # its turn under way
+            stream.write(json.dumps(asked) + "\n")
         self.app.ingest.poll()
         self.assertEqual(self.request("DELETE", "/v1/folders/gleam"), (200, {}))
-        # Its chat ended with its server: it rests, so Resume can bring it back. The inner folder's runs on.
-        self.assertEqual((self.db.get("sessions", "in-gleam")["state"], self.db.get("sessions", "in-app")["state"]),
-                         ("parked", "idle"))
+        # Its chats ended with its server: they rest, so Resume can bring them back. The inner folder's runs on.
+        self.assertEqual([self.db.get("sessions", sid)["state"] for sid in ("in-gleam", "in-app", busy)],
+                         ["parked", "idle", "stopped"])
+        # The one cut off mid-turn waits for Charles, who's told why it stopped (final review, Minor 5).
+        notices = [e["data"] for e in self.db.events_after(0, 100000) if e["type"] == "notice"]
+        self.assertEqual(notices, [{"level": "warn", "chat": busy, "text": (
+            "gleam: Ship the coupon fix stopped mid-turn because its folder was removed from Relay. Bring it back on "
+            "the mini with: python3 -m Host resume 7f3c9a1e")}])
+
+    def test_a_move_cut_short_on_its_thread_is_left_to_the_daemons_next_check(self):   # final review, Minor 5
+        tid = self.app.transfer.begin("b")["id"]
+        with mock.patch.object(self.app.transfer, "finish", side_effect=RuntimeError("cut short")), \
+                self.assertLogs("relay.host", "ERROR") as logged:
+            api._finish_transfer(self.app, tid)
+        self.assertIn(f"transfer {tid} stopped partway; Relay Host's next check of its servers finishes its journal",
+                      logged.output[0])
 
     def test_servers_start_once_the_first_plan_appears(self):
         cfg = host_fakes.make_host(self)

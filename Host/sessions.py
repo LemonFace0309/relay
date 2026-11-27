@@ -724,9 +724,16 @@ class Sessions:
         return rested
 
     def _rest_ended(self, row: dict) -> None:
-        """A server's chat that ended with its server, for good: it rests, as idle if Charles had stopped its turn."""
+        """A server's chat that ended with its server, for good, as its folder was removed from Relay: it rests, as
+        idle if Charles had stopped its turn. One stopped mid-turn waits for him to bring it back by hand, and he's
+        told it stopped because its folder was removed, not that Claude Code stopped."""
         self.turn_open(row)
-        self._rest(self.db.get("sessions", row["id"]) or row)
+        row = self.db.get("sessions", row["id"]) or row
+        stopped = rest_state(row.get("state")) == "stopped"
+        self._rest(row, tell=not stopped)
+        if stopped:
+            self._wait_for_charles(row["id"], f"{chat_name(row)} stopped mid-turn because its folder was removed from "
+                                              f"Relay. Bring it back on the mini with: {by_hand('resume', row['id'])}")
 
     # Prompts
 

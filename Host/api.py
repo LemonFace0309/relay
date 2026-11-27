@@ -119,7 +119,7 @@ def _finish_transfer(app, tid: str) -> None:
     try:
         app.transfer.finish(tid)
     except BaseException:
-        log.exception("transfer %s stopped partway; the journal finishes it when the host next starts", tid)
+        log.exception("transfer %s stopped partway; Relay Host's next check of its servers finishes its journal", tid)
     finally:
         app.db.close()
 

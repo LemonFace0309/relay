@@ -257,6 +257,33 @@ class CLITests(unittest.TestCase):
         self.assertEqual((code, out.splitlines()[-1]), (0, "Relay uses Claude Code 2.1.340, and no newer release "
                                                            "is out."))
 
+    def test_claude_check_on_a_plan_signed_out_says_so(self):   # final review, Minor 5
+        app = self.updating()
+        lapsed = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - 3600))
+        for auth, said in (({"loggedIn": False}, "Plan A is signed out"),
+                           ({"loginExpiresAt": lapsed}, "Plan A's sign-in expired")):
+            with self.subTest(said=said):
+                host_fakes.sign_in(self.cfg, "a", **auth)
+                app.plans.refresh()
+                code, out = self.run_cli("claude", "check")
+                self.assertEqual((code, out.splitlines()[-1]), (1, (
+                    f"{said}, so Relay can't check Claude Code's releases on it. Sign it in again: "
+                    "python3 -m Host plans login a")))
+        self.assertEqual(app.updater.check.runs, [])
+
+    def test_attach_on_a_chat_its_server_runs_says_where_it_runs(self):   # final review, Minor 5
+        # Such a chat has no window of Relay's, and a resume by hand is refused while it runs.
+        sid = "7f3c9a1e-0000-4000-8000-00000000000a"
+        worktree = self.cfg.projects_root / "gleam" / ".claude" / "worktrees" / "fix-login"  # a chat in its own
+        self.db.upsert("sessions", {"id": sid, "plan": "a", "state": "running", "remote": "server", "created": 1.0,
+                                    "updated": 1.0, "cwd": str(worktree)})
+        self.assertEqual(self.run_cli("attach", sid[:8]), (1, (
+            "This chat runs in the Remote Control server for gleam, with no terminal of its own. Open it in Claude's "
+            "apps.\n")))
+        self.db.upsert("sessions", {"id": sid, "state": "parked"})  # ended with its server: a resume brings it back
+        self.assertEqual(self.run_cli("attach", sid[:8]), (1, (
+            "This session is parked with no terminal. Start it with: python3 -m Host resume 7f3c9a1e\n")))
+
     def test_claude_check_waits_like_a_look_for_a_plan_its_move_can_go_to(self):
         app = self.updating()
         app.plans.add("b", "Plan B")  # signed out: the test's chat has no plan to move to

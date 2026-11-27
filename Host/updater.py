@@ -238,10 +238,15 @@ class Updater:
         if plan_id is None:
             return "Add a plan first: python3 -m Host plans add <id> <label>."
         row = self.plans.require(plan_id)
-        if self.plans.no_room(row) is None:
+        why = self.plans.no_room(row)
+        if why is None:
             return None
         label = row.get("label") or f"Plan {plan_id}"
-        return f"{label} has no room for Relay's checks right now. Try again once it has."
+        if why == "limited":
+            return f"{label} has no room for Relay's checks right now. Try again once it has."
+        said = " is signed out" if why == "signed_out" else "'s sign-in expired"
+        return (f"{label}{said}, so Relay can't check Claude Code's releases on it. Sign it in again: "
+                f"python3 -m Host plans login {plan_id}")
 
     def _move_hold(self, plan_id: str, version: str) -> Optional[str]:
         """Why the test waits, naming each other plan and what Charles can do, or None when it can run. With another
@@ -394,7 +399,8 @@ class Updater:
             log.warning("the Claude Code Relay pinned, %s, has gone, so nothing starts again on it",
                         self.db.setting(BIN))
         elif self.plans.current() is not None:  # with no plan, nothing runs
-            result = self.transfer.relaunch(reason="update", servers_only=not everything)
+            result = self.transfer.relaunch(reason="update", servers_only=not everything,
+                                            version=self.db.setting(VERSION))
             if result["failed"]:
                 log.warning("%d sessions couldn't start again on Claude Code %s: %s", len(result["failed"]),
                             self.db.setting(VERSION), ", ".join(result["failed"]))

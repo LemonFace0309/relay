@@ -147,6 +147,11 @@ def attach(cfg, args, out, stdin) -> int:
     app = _app(cfg)
     row = _session(app, args[0])
     if app.tmux.window(row["id"]) is None:
+        if row.get("remote") == "server" and app.sessions.running(row):  # a resume would be refused: it runs
+            folder = session_object(row)["project"]
+            out.write(f"This chat runs in the Remote Control server for {folder or 'its folder'}, with no terminal of "
+                      "its own. Open it in Claude's apps.\n")
+            return 1
         out.write(f"This session is {row['state']} with no terminal. Start it with: "
                   f"python3 -m Host resume {row['id'][:8]}\n")
         return 1

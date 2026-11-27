@@ -125,11 +125,13 @@ class Transfer:
             times.append(usage["limitedUntil"])
         return max(times) if times and all(number(t) for t in times) else None
 
-    def begin(self, target: str, relaunch: bool = False, reason: str = "button", servers_only: bool = False) -> dict:
+    def begin(self, target: str, relaunch: bool = False, reason: str = "button", servers_only: bool = False,
+              version: Optional[str] = None) -> dict:
         """Step 1: write the journal and announce the transfer. finish() does the rest. A relaunch is the same
         journal with the current plan as its target: everything stops and starts again where it is, and as nothing
         moves, the plan's room isn't checked. With `servers_only` the journal takes only the chats a server runs, as
-        the servers alone stop and start again: each chat window runs on as it is."""
+        the servers alone stop and start again: each chat window runs on as it is. `version` is the Claude Code a
+        relaunch starts them on, which its notice names."""
         if not relaunch:
             self._require_room(target)
         if self.sync is not None:
@@ -172,7 +174,7 @@ class Transfer:
                 self.db.upsert("transfers", {"id": tid, "target": target, "phase": "started", "started": time.time(),
                                              "finished": None,
                                              "data": {"from": source, "relaunch": relaunch, "reason": reason,
-                                                      "binary": binary, "sessions": entries}})
+                                                      "binary": binary, "version": version, "sessions": entries}})
                 self.db.add_event(None, "transfer", {"id": tid, "target": target, "phase": "started",
                                                      "reason": reason, "relaunch": relaunch})
         log.info("transfer %s: %s %s, %d sessions", tid, "relaunch on" if relaunch else "to", target, len(entries))
@@ -181,15 +183,17 @@ class Transfer:
     def run(self, target: str) -> dict:
         return self.finish(self.begin(target)["id"])
 
-    def relaunch(self, reason: str = "update", servers_only: bool = False) -> dict:
+    def relaunch(self, reason: str = "update", servers_only: bool = False, version: Optional[str] = None) -> dict:
         """Stop the servers and every chat, and start them again on the current plan: the journal of a move, with no
         switch. For a new Claude Code release ("update"), or a change to rc-settings.json ("settings"), which the
         programs only take up once they start again. With `servers_only`, as a release alone needs, only the servers
-        stop and start again, with the chats they ran, which carry on in windows of their own (Ruling 35)."""
+        stop and start again, with the chats they ran, which carry on in windows of their own (Ruling 35). Its notice
+        names the `version` it starts them on."""
         current = self.plans.current()
         if current is None:
             raise HostError("Add a plan first: python3 -m Host plans add <id> <label>.", 409)
-        return self.finish(self.begin(current, relaunch=True, reason=reason, servers_only=servers_only)["id"])
+        return self.finish(self.begin(current, relaunch=True, reason=reason, servers_only=servers_only,
+                                      version=version)["id"])
 
     def recover(self) -> list:
         """Finish every journal a host that died left unfinished."""
@@ -354,7 +358,7 @@ class Transfer:
             # them, and the journal stays open for a host that dies here to finish.
             with self.db.transaction():
                 if not data.get("announced"):
-                    text = self._notice(source, target, entries, relaunch, data.get("reason"))
+                    text = self._notice(source, target, entries, relaunch, data.get("reason"), data.get("version"))
                     self.db.add_event(None, "notice", {"text": text, "level": "warn" if failed else "info"})
                     data["announced"] = True
                 if failed and not relaunch:  # a move was cut short by the plan it went to
@@ -392,9 +396,9 @@ class Transfer:
         return max(resets) if resets else None
 
     def _notice(self, source: Optional[str], target: str, entries: list, relaunch: bool = False,
-                reason: Optional[str] = None) -> str:
-        if relaunch:
-            text, verb = f"Restarted Claude Code on {self._label(target)}", "restart"
+                reason: Optional[str] = None, version: Optional[str] = None) -> str:
+        if relaunch:  # "Restarted Claude Code 2.1.340 on Work", naming the release it went to when there's one
+            text, verb = f"Restarted Claude Code {version + ' ' if version else ''}on {self._label(target)}", "restart"
             if reason == "settings":
                 text += " for a settings change"
         else:

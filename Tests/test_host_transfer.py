@@ -1571,6 +1571,8 @@ class DaemonMoveTests(unittest.TestCase):
         self.assertIn(str(release), self.daemon.tmux.started_with("served"))  # on the new release
         self.assertEqual((self.state("served-old"), self.launches("served-old")), ("parked", []))
         self.assertFalse(self.daemon.updater.rollout_pending())
+        notices = [e["data"] for e in self.daemon.db.events_after(0, 100000) if e["type"] == "notice"]
+        self.assertEqual(notices, [{"text": "Restarted Claude Code 2.1.340 on Plan A", "level": "info"}])  # its version
 
     def test_a_mini_restart_brings_back_the_chats_from_the_last_day(self):   # Review Focus 5
         pids = self.chats()
