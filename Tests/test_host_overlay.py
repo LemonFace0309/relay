@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import shlex
 import sys
 import unittest
 
@@ -18,11 +19,14 @@ class OverlayTests(unittest.TestCase):
         data = overlay.rc_settings(self.cfg)
         self.assertEqual(set(data["hooks"]), {"SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "SessionEnd"})
         self.assertTrue(all(g["hooks"][0]["timeout"] == overlay.QUICK_TIMEOUT for gs in data["hooks"].values() for g in gs))
-        self.assertEqual(data["statusLine"], overlay.overlay(self.cfg)["statusLine"])
+        # Nothing holds, so the hook is told to wait for nothing.
+        commands = {g["hooks"][0]["command"] for gs in data["hooks"].values() for g in gs}
+        self.assertEqual([shlex.split(c) for c in commands], [[self.cfg.python, "-I", str(self.cfg.hook_script), "hook",
+                                                              "--root", str(self.cfg.host)]])
+        self.assertEqual(data["statusLine"], {"type": "command", "command": overlay.hook_command(self.cfg, "statusline")})
         self.assertIs(data["skipDangerousModePermissionPrompt"], True)
         # Claude Code's default for the usage limit: a chat a limit stopped carries on after the reset.
         self.assertNotIn("autoContinueAtUsageLimit", data)
-        self.assertNotIn("autoContinueAtUsageLimit", overlay.overlay(self.cfg))
         overlay.write_rc_settings(self.cfg)
         self.assertEqual(json.loads(self.cfg.rc_settings.read_text()), data)
         self.assertEqual(self.cfg.rc_settings.stat().st_mode & 0o777, 0o644)

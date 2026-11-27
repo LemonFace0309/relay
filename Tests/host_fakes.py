@@ -16,7 +16,7 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   settings.json. fake-mode.json's {"no_prompt": true} draws nothing at start, {"first_run_dialog": true} draws a
   question in the box's place that any Enter answers, {"usage_silent": true} never answers `/usage`, and
   {"usage_stale": true} keeps the numbers it knew, as one that couldn't refresh.
-- Anything else is a session: it runs the overlay's hooks the way Claude Code does (SessionStart, then
+- Anything else is a session: it runs its settings' hooks the way Claude Code does (SessionStart, then
   UserPromptSubmit and Stop for each prompt pasted and submitted), and stays up until it's killed. Each prompt and
   its reply are recorded in the transcript with their times, and the reply recalls every prompt the transcript held
   before it ("Echo: <prompt> · You
@@ -80,6 +80,7 @@ import sys
 import tempfile
 import time
 from typing import Optional
+import uuid
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -667,6 +668,18 @@ def spool_hook(cfg: HostConfig, sid: str, event: str, plan_id: str = "a", **data
               "data": dict(session_id=sid, hook_event_name=event, **data)}
     with open(cfg.spool / f"{sid}.jsonl", "a") as stream:
         stream.write(json.dumps(record) + "\n")
+
+
+def chat_window(sessions, cwd: Path, sid: Optional[str] = None, **fields) -> str:
+    """A chat brought back by hand in a window of its own, as `python3 -m Host resume` does, under the current plan.
+    Claude Code has no record of it yet, so it starts with --session-id. Its ID."""
+    sid = sid or str(uuid.uuid4())
+    now = time.time()
+    sessions.db.upsert("sessions", dict({"id": sid, "plan": sessions.plans.current(), "cwd": str(Path(cwd).resolve()),
+                                         "state": "parked", "created": now, "updated": now, "remote": "window"},
+                                        **fields))
+    sessions.resume(sid)
+    return sid
 
 
 def serve_with_chats(cfg: HostConfig, linger: Optional[float], folder: Optional[Path] = None) -> Path:

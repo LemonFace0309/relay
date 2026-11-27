@@ -10,7 +10,7 @@ Relay Host (`Host/api.py`) serves this API and Relay for Mac (`Sources/RelayHost
 - Times are Unix seconds as numbers. Fields that may be missing are `null`, never absent.
 - `/v1` only grows. Clients ignore fields and event types they don't know. There are two exceptions:
   - On 26 November 2026 the automatic move at a usage limit was removed on request, with its `settings` in the state and `POST /v1/settings`. Moving plans is always done by hand. A plan that runs out is still marked `limited`.
-  - On 27 November 2026 the chat window gave way to the menu bar panel, and what only it used went: the state's `sessions` and `requests`, and the routes for a chat's timeline, prompts, interrupt, terminal and resume, for starting a session, and for answering a request. Claude's own apps list the chats and answer their questions. `python3 -m Host resume <id>` brings a chat back by hand on the mini.
+  - On 27 November 2026 the chat window gave way to the menu bar panel, and what only it used went: the state's `sessions` and `requests`, the routes for a chat's timeline, prompts, interrupt, terminal and resume, for starting a session, and for answering a request, and the `tool.*` and `request.*` events. Claude's own apps list the chats and answer their questions. `python3 -m Host resume <id>` brings a chat back by hand on the mini.
 
 ## Objects
 
@@ -38,7 +38,7 @@ Relay Host (`Host/api.py`) serves this API and Relay for Mac (`Sources/RelayHost
  "title": "Fix the lesson list", "state": "idle", "created": 1764020000.0, "updated": 1764020100.0,
  "model": "opus", "permissionMode": "default", "scheduledTask": null, "archived": false}
 ```
-- `state` is one of `starting`, `idle`, `running`, `needs_you`, `error`, `stopped` or `parked`. A program runs for the chat in the first five. `parked` and `stopped` have none: a chat at rest comes back by hand, with `python3 -m Host resume <id>`.
+- `state` is one of `starting`, `idle`, `running`, `error`, `stopped` or `parked`, or `needs_you` for a turn an earlier Relay held an approval for. A program runs for the chat in all but `parked` and `stopped`: a chat at rest comes back by hand, with `python3 -m Host resume <id>`.
 - `archived` is `true` for a conversation that an earlier Relay listed from the Claude home and found archived in the Claude app. Nothing archives one now.
 - The panel reads `id` and `archived`, and the rest is Relay Host's record.
 
@@ -57,7 +57,7 @@ What the panel reads:
 | `session.state` | `{"state": "running", "error": null}`, whenever a chat's state changes; `error` is StopFailure's type, e.g. `"rate_limit"`. A chat that waits for Charles stops waiting once its state is one in which a program runs |
 | `session.created`, `session.updated` | `{"session": Session}`, the chat as it is now, once Relay first knows it and after its title, folder, plan, model or permission mode changed. An archived chat stops waiting for Charles |
 
-The rest of Relay Host's record of each chat goes out too, with the chat's ID in `session`: `session.moved`, `message.user`, `message.assistant`, `tool.started`, `tool.finished`, `request.opened`, `request.answered` and `prompt.status`. They say what a chat did, which Claude's own apps show now. No client reads them, they may change, and a client skips them like any type it doesn't know.
+The rest of Relay Host's record of each chat goes out too, with the chat's ID in `session`: `session.moved`, `message.user`, `message.assistant` and `prompt.status`. They say what a chat did, which Claude's own apps show. No client reads them, they may change, and a client skips them like any type it doesn't know.
 
 ## Chats that wait for Charles
 
@@ -107,8 +107,8 @@ A new plan gets its ID from the mini: the first of `a`, `b`, `c`… that no plan
 
 ```
 id: 43
-event: tool.started
-data: {"seq":43,"t":1764020050.2,"session":"7f3c…","type":"tool.started","data":{…}}
+event: notice
+data: {"seq":43,"t":1764020050.2,"session":null,"type":"notice","data":{…}}
 
 : ping
 

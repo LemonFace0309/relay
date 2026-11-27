@@ -1,5 +1,5 @@
-"""Relay Host's SQLite store: numbered events, sessions, plans, requests, prompts, settings, devices and
-transfer journals. One connection per thread, WAL mode, so the daemon loop, the API's request threads and a CLI
+"""Relay Host's SQLite store: numbered events, sessions, plans, prompts, settings, devices, transfer journals and
+served folders. One connection per thread, WAL mode, so the daemon loop, the API's request threads and a CLI
 process can all read and write at once."""
 from __future__ import annotations
 
@@ -23,9 +23,6 @@ CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, plan TEXT, cwd TEXT, ti
                                     history_until REAL, task TEXT, origin TEXT);
 CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY, label TEXT, priority INTEGER, config TEXT, usage TEXT,
                                  status TEXT, cooldown_until REAL, auth TEXT);
-CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, session TEXT, kind TEXT, data TEXT, status TEXT,
-                                    answer TEXT, opened REAL, answered REAL);
-CREATE INDEX IF NOT EXISTS requests_session ON requests(session, status);
 CREATE TABLE IF NOT EXISTS prompts(id TEXT PRIMARY KEY, session TEXT, text TEXT, status TEXT, created REAL,
                                    sent REAL, delivered REAL);
 CREATE INDEX IF NOT EXISTS prompts_session ON prompts(session, status, created);
@@ -38,7 +35,7 @@ CREATE TABLE IF NOT EXISTS folders(name TEXT PRIMARY KEY, path TEXT NOT NULL UNI
                                    spawn TEXT NOT NULL DEFAULT 'same-dir', added REAL);
 """
 
-TABLES = ("sessions", "plans", "requests", "prompts", "devices", "transfers")
+TABLES = ("sessions", "plans", "prompts", "devices", "transfers")
 # Columns added since a table was first made, and the column a database from an older host fills one from, if any.
 ADDED_COLUMNS = {"sessions": (("imported", "REAL"), ("history_until", "REAL"), ("task", "TEXT"),
                             ("origin", "TEXT"), ("remote", "TEXT"), ("effort", "TEXT"), ("revived", "REAL"),
@@ -46,11 +43,12 @@ ADDED_COLUMNS = {"sessions": (("imported", "REAL"), ("history_until", "REAL"), (
                             ("launched", "REAL"), ("waiting", "INTEGER")),
                  "folders": (("window", "TEXT"),)}
 # Columns an older host leaves empty in the rows it adds, filled from the row each time the store opens, so that a host
-# rolled back and then forward finds them: a folder that host added runs its server in rc-<name>, where it ran before
-# folders' windows had names of their own (Host.folders.window_name).
-FILLED = {"folders": (("window", "'rc-' || name"),)}
+# rolled back and then forward finds them. A folder that host added runs its server in rc-<name>, where it ran before
+# folders' windows had names of their own (Host.folders.window_name). A session it started itself, as the chat window
+# had it do, is a Remote Control chat window, the one kind of session Relay runs now (hunt 2B C1).
+FILLED = {"folders": (("window", "'rc-' || name"),), "sessions": (("remote", "'window'"),)}
 # Columns stored as JSON text and decoded on the way out.
-JSON_COLUMNS = {"plans": ("usage", "auth"), "requests": ("data", "answer"), "transfers": ("data",)}
+JSON_COLUMNS = {"plans": ("usage", "auth"), "transfers": ("data",)}
 
 
 def _dump(value: Any) -> str:
@@ -218,7 +216,8 @@ class HostDB:
             conn.execute(f"DELETE FROM {table} WHERE id = ?", (id,))
 
 
-# Session states (API contract): a program runs in the first five; parked and stopped have none.
+# Session states (API contract): a program runs in the first five; parked and stopped have none. needs_you is a turn
+# an earlier Relay held an approval for, which a chat can still be in when that host is upgraded.
 LIVE_STATES = ("starting", "idle", "running", "needs_you", "error")
 MID_TURN = ("running", "needs_you")
 
@@ -288,9 +287,3 @@ def session_object(row: dict) -> dict:
             "state": row.get("state"), "created": row.get("created"), "updated": row.get("updated"),
             "model": row.get("model"), "permissionMode": row.get("permission_mode"),
             "scheduledTask": row.get("task") or None, "archived": bool(row.get("archived"))}
-
-
-def request_object(row: dict) -> dict:
-    data = row.get("data") if isinstance(row.get("data"), dict) else {}
-    return {"id": row["id"], "session": row.get("session"), "kind": row.get("kind"), "tool": data.get("tool"),
-            "input": data.get("input"), "status": row.get("status"), "opened": row.get("opened")}

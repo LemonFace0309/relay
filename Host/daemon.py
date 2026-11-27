@@ -1,9 +1,8 @@
 """The Relay Host daemon: one process, run by the LaunchAgent in the mini's GUI session.
 
-At start it writes the overlay, starts the tmux server, takes up the Claude Code Relay pinned (pinning the one it finds
-on a first start: Host.updater), catches up on the spool, finishes any journaled transfer, brings rc-settings.json up
-to date (keep_settings), brings back the Remote Control chat windows whose programs ended while it was down, and parks
-or stops the sessions whose programs are gone. On a thread of its own it ends what a release check cut short left.
+At start it starts the tmux server, takes up the Claude Code Relay pinned (pinning the one it finds on a first start:
+Host.updater), catches up on the spool, finishes any journaled transfer, brings rc-settings.json up to date
+(keep_settings), and brings back the chat windows whose programs ended while it was down, or rests them. On a thread of its own it ends what a release check cut short left.
 Then it loops every 0.25 s: ingest, deliver, and every few seconds the reaper, the chat windows whose Remote Control
 hasn't come on yet, the plans' statuses, the Remote Control servers, the restarts they wait for (settle_restarts), and
 the chats of each server that ended unseen (revive_served). A restart starts every server and chat window again once
@@ -31,7 +30,7 @@ from Host.config import HostConfig, load
 from Host.db import HostDB
 from Host.folders import Folders
 from Host.ingest import Ingest, number
-from Host.overlay import rc_settings_current, write_overlay, write_rc_settings
+from Host.overlay import rc_settings_current, write_rc_settings
 from Host.plans import Plans, ago, checked_by_host, expires_at, mask_email, over_ssh, signed_in
 from Host.release_check import ReleaseCheck
 from Host.servers import Servers
@@ -89,7 +88,6 @@ class HostApp:
         self._last = {"reap": 0.0, "check": 0.0, "refresh": now, "usage": now, "update": now}
 
     def startup(self) -> None:
-        write_overlay(self.cfg)
         self.tmux.ensure_server()
         self.folders.seed()
         self.updater.adopt()      # the pinned Claude Code, in Relay's own folder, before anything is launched
@@ -97,7 +95,7 @@ class HostApp:
         self.keep_settings()      # before a server starts on rc-settings.json
         self.serve_folders()      # after finishing a transfer a dead host left half done
         self.sessions.revive()    # the chat windows whose programs ended while the host was down
-        self.sessions.reap()      # after a restart: idle sessions parked, mid-turn ones stopped
+        self.sessions.reap()      # and a window of Relay's for a chat another program took up gives way
         self.plans.refresh()
 
     def serve_folders(self) -> None:

@@ -1,6 +1,7 @@
-"""The settings overlay every session gets with --settings: Relay's hook on each event it reads, and Relay's status
-line. The usage limit is left to Claude Code's default, as Charles chose on 27 November: a chat a limit stopped waits,
-and carries on after the reset. Charles's own ~/.claude/settings.json is never touched."""
+"""The settings every Remote Control server and chat window Relay runs gets with --settings, rc-settings.json: Relay's
+hook on the events it reads, which only report and never hold a prompt, question or approval, and Relay's status line.
+The usage limit is left to Claude Code's default, as Charles chose on 27 November: a chat a limit stopped waits, and
+carries on after the reset. Charles's own ~/.claude/settings.json is never touched."""
 from __future__ import annotations
 
 import json
@@ -11,40 +12,14 @@ import tempfile
 from typing import Optional
 
 from Host.config import HostConfig
-from storage import atomic_json  # Engine/storage.py
 
-HOOK_EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse",
-               "PostToolUseFailure", "Notification", "Stop", "StopFailure", "SubagentStop", "PreCompact",
-               "SessionEnd")
-TOOL_EVENTS = ("PreToolUse", "PermissionRequest", "PostToolUse", "PostToolUseFailure")
-HELD_EVENTS = ("PreToolUse", "PermissionRequest")  # these may wait up to the hold for a screen's answer
 QUICK_TIMEOUT = 30
 RC_HOOK_EVENTS = ("SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "SessionEnd")  # none can hold a prompt
 
 
 def hook_command(cfg: HostConfig, mode: str, root: Optional[Path] = None) -> str:
     """Host/hook.py's command line, spooling under the host's root, or `root`."""
-    parts = [cfg.python, "-I", str(cfg.hook_script), mode, "--root", str(root or cfg.host)]
-    if mode == "hook":
-        parts += ["--hold", f"{cfg.hold_seconds:g}"]
-    return shlex.join(parts)
-
-
-def overlay(cfg: HostConfig) -> dict:
-    command = hook_command(cfg, "hook")
-    hooks = {}
-    for event in HOOK_EVENTS:
-        timeout = int(cfg.hold_seconds) + 300 if event in HELD_EVENTS else QUICK_TIMEOUT
-        group = {"hooks": [{"type": "command", "command": command, "timeout": timeout}]}
-        if event in TOOL_EVENTS:
-            group["matcher"] = "*"
-        hooks[event] = [group]
-    return {"hooks": hooks, "statusLine": {"type": "command", "command": hook_command(cfg, "statusline")}}
-
-
-def write_overlay(cfg: HostConfig) -> Path:
-    atomic_json(cfg.overlay, overlay(cfg))
-    return cfg.overlay
+    return shlex.join([cfg.python, "-I", str(cfg.hook_script), mode, "--root", str(root or cfg.host)])
 
 
 def rc_settings(cfg: HostConfig) -> dict:

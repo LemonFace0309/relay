@@ -1,17 +1,16 @@
-"""Sessions: interactive `claude` in Relay's tmux server, one window per session named after its ID, and prompt
-delivery.
+"""Sessions: the chats Relay runs on the mini, and the continue messages it pastes into them.
 
-A session starts with `claude --session-id <id> --settings <overlay>` under its plan's folder, and comes back with
-`claude --resume`. A Remote Control chat comes back with `claude --resume <id> --remote-control` in bypass, with the
-Remote Control settings, in a window of its own. That window closes after three days without a prompt or a reply.
-When a Remote Control chat's program ends with no SessionEnd, in a crash or a restart, the chat comes back if it was
-live in the last day, and a turn it was cut off in carries on, once Claude had begun to answer it. Before any program
-starts for a session, Relay confirms the last one is gone by its pid and start time, and before a Remote Control
-chat's window starts, that no other program has the conversation open, so one conversation never has two writers. A
-chat window whose Remote Control doesn't come on is stopped with the reason, and nothing is typed into one before it
-does, or while Claude Code is asking something there. Relay's continue message is pasted only into an idle session,
-once, and counts as delivered when Claude Code's own UserPromptSubmit hook reports it; when that report doesn't come,
-the transcript is checked, and Charles is told rather than the message sent again.
+Every session is a Remote Control chat. One a server started runs inside that server. Relay brings one back, after a
+move, a restart or by hand, with `claude --resume <id> --remote-control` in bypass, with the Remote Control settings,
+under the current plan, in a window of its own in Relay's tmux server, named after its ID. That window closes after
+three days without a prompt or a reply. When a chat's program ends with no SessionEnd, in a crash or a restart, the
+chat comes back if it was live in the last day, and a turn it was cut off in carries on, once Claude had begun to
+answer it. Before any program starts for a chat, Relay confirms the last one is gone by its pid and start time, and
+that no other program has the conversation open, so one conversation never has two writers. A chat window whose
+Remote Control doesn't come on is stopped with the reason, and nothing is typed into one before it does, or while
+Claude Code is asking something there. Relay's continue message is pasted only into an idle chat, once, and counts as
+delivered when Claude Code's own UserPromptSubmit hook reports it; when that report doesn't come, the transcript is
+checked, and Charles is told rather than the message sent again.
 """
 from __future__ import annotations
 
@@ -20,7 +19,6 @@ import fcntl
 import logging
 import os
 from pathlib import Path
-import re
 import signal
 import sqlite3
 import subprocess
@@ -32,10 +30,10 @@ import uuid
 from Contracts.tmux_session import TmuxError
 from Host import HostError, processes
 from Host.config import HostConfig
-from Host.db import HostDB, LIVE_STATES, MID_TURN, rest_state, session_object, set_state
+from Host.db import HostDB, LIVE_STATES, MID_TURN, rest_state, set_state
 from Host.folders import Folders
-from Host.ingest import CONTINUE, close_request, open_requests
-from Host.overlay import write_overlay, write_rc_settings
+from Host.ingest import CONTINUE
+from Host.overlay import write_rc_settings
 from Host.plans import Plans, claude_command
 from Host.screen import asking, prompt_up, turn_under_way
 from Host.tmux import HostTmux
@@ -44,9 +42,7 @@ from Host.transcripts import (REMOTE_ACTIVE, api_error, asked_since, remote_said
 
 log = logging.getLogger("relay.host")
 
-PERMISSION_MODES = ("default", "acceptEdits", "plan")  # Relay's own sessions: never a mode that skips prompts
 REMOTE_PERMISSION = "bypassPermissions"  # every Remote Control chat, as Charles chose
-MODEL = re.compile(r"[A-Za-z0-9._\[\]-]{1,80}")
 SETTLE_SECONDS = 1.0     # a session that just went idle gets this long before a paste (contract C1)
 CONFIRM_SECONDS = 20.0   # how long a pasted prompt waits for UserPromptSubmit before the transcript is checked
 IDLE_CLOSE_SECONDS = 3 * 86400  # a chat window with no prompt or reply for this long is closed
@@ -250,99 +246,58 @@ class Sessions:
 
     # Programs
 
-    def create(self, cwd, plan: Optional[str] = None, model: Optional[str] = None,
-               permission_mode: Optional[str] = None) -> str:
-        """Start a new session in a project folder, on the given plan or the current one."""
-        folder = Path(os.path.expanduser(str(cwd))) if cwd else None
-        if folder is None or not folder.is_dir():
-            raise HostError(f"{cwd} isn't a folder on the mini.", 400)
-        if permission_mode is not None and permission_mode not in PERMISSION_MODES:
-            raise HostError("The permission mode is one of " + ", ".join(PERMISSION_MODES) + ".", 400)
-        if model is not None and not MODEL.fullmatch(str(model)):
-            raise HostError("That model name has characters Claude Code doesn't use.", 400)
-        with exclusive(self.cfg):
-            plan_id = plan or self.plans.current()
-            if plan_id is None:
-                raise HostError("Add a plan first: python3 -m Host plans add <id> <label>.", 409)
-            self.plans.require(plan_id)
-            sid = str(uuid.uuid4())
-            now = time.time()
-            # The row comes first, so ingest knows the session when its first hook arrives.
-            self.db.upsert("sessions", {"id": sid, "plan": plan_id, "cwd": str(folder.resolve()), "title": None,
-                                        "state": "starting", "created": now, "updated": now, "transcript": None,
-                                        "model": model, "permission_mode": permission_mode, "pid": None,
-                                        "pid_start": None, "archived": 0})
-            self.db.add_event(sid, "session.created", {"session": session_object(self.db.get("sessions", sid))})
-            self._launch(sid, plan_id)
-        return sid
-
     def resume(self, sid: str, plan: Optional[str] = None) -> None:
-        """Start a stopped or parked session's program again: `claude --resume` in its own window, under the given
-        plan or the current one, with Remote Control for a Remote Control chat. Refused while a program still runs
-        for it."""
+        """Bring a chat back by hand, as `python3 -m Host resume` does: in a window of its own with Remote Control,
+        under the given plan or the current one. Refused while a program still runs for it."""
         with exclusive(self.cfg):
             row = self.require(sid)
             if row.get("archived"):
                 raise HostError("This session is archived.", 409)
             if self.running(row):
                 raise HostError("This session's program is still running.", 409)
-            plan_id = plan or self.plans.current() or row.get("plan")
-            if row.get("remote"):
-                self.db.upsert("sessions", {"id": sid, "last_activity": time.time()})  # brought back by hand
-                self.resume_remote(sid, plan_id)
-            else:
-                self._launch(sid, plan_id)
+            self.db.upsert("sessions", {"id": sid, "last_activity": time.time()})  # brought back by hand
+            self.resume_remote(sid, plan or self.plans.current() or row.get("plan"))
 
     def resume_remote(self, sid: str, plan_id: str) -> None:
-        """Bring a Remote Control chat back in a window of its own under the plan, so it carries on in that account's
-        Claude apps. The caller has made sure its old program is gone: a resume by hand, or a move once the servers
-        stop. Any other program with the conversation open refuses it, so it never has two, and so does a listing of
-        the mini's programs that fails, as Relay can't tell then."""
+        """Bring a chat back in a window of its own under the plan, so it carries on in that account's Claude apps.
+        The caller has made sure its old program is gone: a resume by hand, or a move once the servers stop. Any other
+        program with the conversation open refuses it, so it never has two, and so does a listing of the mini's
+        programs that fails, as Relay can't tell then."""
         with exclusive(self.cfg):
             holder = self.holder(self.claude_id(self.require(sid)))
             if holder == UNLISTED:
                 raise HostError(UNCHECKED, 503)
             if holder:
                 raise HostError(HELD, 409)
-            self._launch(sid, plan_id, remote=True)
+            self._launch(sid, plan_id)
 
-    def _launch(self, sid: str, plan_id: str, remote: bool = False) -> None:
+    def _launch(self, sid: str, plan_id: str) -> None:
         row = self.require(sid)
         if not row.get("cwd"):
             raise HostError("Relay doesn't know which folder this conversation is in.", 409)
         if not Path(row["cwd"]).is_dir():  # tmux would start it in the home folder instead
             raise HostError(f"{row['cwd']} isn't a folder on the mini any more.", 409)
-        if row.get("imported"):
-            self._claim_imported(row)
         plan_dir = Path(self.plans.require(plan_id)["config"])
         self.plans.trust(plan_dir, row["cwd"])
         transcript = row.get("transcript")
         resume = bool(transcript) and Path(transcript).exists()
-        args = ["--resume" if resume else "--session-id", self.claude_id(row)]
-        if remote:
-            args += ["--remote-control", "--permission-mode", REMOTE_PERMISSION,
-                     "--settings", str(self.cfg.rc_settings)]
-            if not self.cfg.rc_settings.exists():
-                write_rc_settings(self.cfg)
-        else:
-            args += ["--settings", str(self.cfg.overlay)]
-            if not self.cfg.overlay.exists():
-                write_overlay(self.cfg)
+        args = ["--resume" if resume else "--session-id", self.claude_id(row), "--remote-control",
+                "--permission-mode", REMOTE_PERMISSION, "--settings", str(self.cfg.rc_settings)]
+        if not self.cfg.rc_settings.exists():
+            write_rc_settings(self.cfg)
         # The model is chosen for a new conversation: a resumed one keeps the model Claude Code saved with it, which
-        # --model would override. Effort isn't kept, so a Remote Control chat gets the one it last ran with.
+        # --model would override. Effort isn't kept, so a chat gets the one it last ran with.
         if not resume and row.get("model"):
             args += ["--model", row["model"]]
-        if remote and row.get("effort"):
+        if row.get("effort"):
             args += ["--effort", row["effort"]]
-        if not remote and row.get("permission_mode") in PERMISSION_MODES:
-            args += ["--permission-mode", row["permission_mode"]]
         argv = claude_command(self.cfg, plan_dir, args, extra_env={"RELAY_SESSION": sid})
         # Starting, with this moment as `updated`, before the program runs: hooks from the program it replaces are
         # older than this, so ingest can tell them from the new program's.
         set_state(self.db, sid, "starting")
         launched = time.time()  # what Relay queues for this program from now on is this program's (settle_sent)
         self.db.upsert("sessions", {"id": sid, "plan": plan_id, "updated": launched, "launched": launched,
-                                    **({"remote": "window", "rc_pending": launched} if remote else {})})
+                                    "remote": "window", "rc_pending": launched})
         try:
             pid = self.tmux.open(sid, argv, Path(row["cwd"]))
         except (TmuxError, OSError) as error:
@@ -353,16 +308,6 @@ class Sessions:
         except processes.Unlisted:
             started = None  # unknown: the program counts as running while its pid runs (_recorded_runs)
         self.db.upsert("sessions", {"id": sid, "pid": pid, "pid_start": started})
-
-    def _claim_imported(self, row: dict) -> None:
-        """A conversation an earlier Relay listed from the Claude home is refused while another program has it open,
-        so one record never has two writers, and while Relay can't check. The first time Relay runs it, it's Relay's
-        like any other, and a move carries it from then on (Transfer.begin)."""
-        holder = self.holder(self.claude_id(row))
-        if holder:
-            raise HostError(UNCHECKED, 503) if holder == UNLISTED else HostError(HELD, 409)
-        if row.get("history_until") is None:
-            self.db.upsert("sessions", {"id": row["id"], "history_until": time.time()})
 
     def running(self, row: dict) -> bool:
         """Whether a program runs for the session: its window's, or the one Relay recorded (same pid and start). A
@@ -399,8 +344,6 @@ class Sessions:
             if not self.tmux.stop(sid, timeout=timeout) or not self._kill_recorded(row, timeout):
                 return False
             self.db.upsert("sessions", {"id": sid, "pid": None, "pid_start": None})
-            for request in open_requests(self.db, sid):
-                close_request(self.db, self.cfg, request)
             self.settle_sent(sid, tell, stopped=cause)
             set_state(self.db, sid, rest_state(row.get("state")))
             return True
@@ -423,10 +366,9 @@ class Sessions:
         return Sessions._recorded_runs(row) is False
 
     def reap(self) -> list:
-        """Sessions whose program has ended without a hook saying so (a crash, a restart of the mini). A Remote
-        Control chat window comes back, as _bring_back says. The others rest: idle ones are parked, mid-turn ones
-        stopped, and nothing is resent to them on its own. The sessions that rested. First, Relay's window for a
-        chat another program took up gives way to it (yield_window)."""
+        """Chat windows whose program has ended without a hook saying so (a crash, a restart of the mini): each comes
+        back, or rests, as _bring_back says. The chats that rested. First, Relay's window for a chat another program
+        took up gives way to it (yield_window)."""
         ended = []
         with exclusive(self.cfg, blocking=False) as held:
             if not held:
@@ -436,12 +378,8 @@ class Sessions:
             now = time.time()
             gone = lambda row: row.get("state") in LIVE_STATES and not self.running(row)
             for row in self._caught_up(self.db.rows("sessions", "archived = 0"), gone):
-                if row.get("remote") == "window":
-                    if self._bring_back(row, now):
-                        continue
-                else:
-                    self._rest(row)
-                ended.append(row["id"])
+                if not self._bring_back(row, now):
+                    ended.append(row["id"])
         return ended
 
     def yield_window(self, row: dict) -> bool:
@@ -487,8 +425,6 @@ class Sessions:
         of a continue message that won't go in (settle_sent), unless the caller tells him why itself."""
         state = state or rest_state(row.get("state"))
         self.db.upsert("sessions", {"id": row["id"], "pid": None, "pid_start": None})
-        for request in open_requests(self.db, row["id"]):
-            close_request(self.db, self.cfg, request)
         self.settle_sent(row["id"], tell)
         set_state(self.db, row["id"], state, error=error)
         if state == "stopped" and tell:
@@ -505,15 +441,15 @@ class Sessions:
                    for prompt in self.db.rows("prompts", "session = ? AND status = 'sent'", (row["id"],)))
 
     def turn_open(self, row: dict) -> bool:
-        """Whether the session is in a turn that a stop now would cut off: it's mid-turn, and it isn't a Remote Control
-        chat whose turn Charles stopped in Claude's apps. Claude Code runs no hook for a stopped turn, so the chat's
+        """Whether the session is in a turn that a stop now would cut off: it's mid-turn, and it isn't a chat whose turn
+        Charles stopped in Claude's apps. Claude Code runs no hook for a stopped turn, so the chat's
         hooks still say running; its transcript ends the turn with Claude Code's mark instead, and the chat is set
         idle here, as its turn is over. A turn stopped before Claude's first reply gets no mark, so whether a cut
         turn carries on is decided once its program is gone, by what its screen showed and what Claude had written
         (_bring_back, Transfer.finish)."""
         if not self.mid_turn(row):
             return False
-        if not row.get("remote") or not turn_stopped(row.get("transcript")):
+        if not turn_stopped(row.get("transcript")):
             return True
         if row.get("state") in MID_TURN:
             set_state(self.db, row["id"], "idle")
@@ -521,9 +457,9 @@ class Sessions:
 
     def turns_under_way(self) -> list:
         """The sessions in a turn, or about to be: running or waiting on you, with a prompt Relay pasted that Claude
-        Code hasn't reported yet, or with a continue message waiting to carry a cut-off turn on. Not a Remote Control
-        chat whose turn Charles stopped in Claude's apps (turn_open sets it idle), nor a chat window whose screen
-        shows Claude idle at its prompt, as one stopped before Claude's first reply does, whatever its hooks say."""
+        Code hasn't reported yet, or with a continue message waiting to carry a cut-off turn on. Not a chat whose
+        turn Charles stopped in Claude's apps (turn_open sets it idle), nor a chat window whose screen shows Claude
+        idle at its prompt, as one stopped before Claude's first reply does, whatever its hooks say."""
         busy = []
         for row in self.db.rows("sessions", "archived = 0"):
             if row.get("state") not in LIVE_STATES:
@@ -539,8 +475,8 @@ class Sessions:
         """Whether a chat window shows Claude idle at its prompt: its prompt box up, its footer not saying a turn runs.
         Charles stopping a turn before Claude's first reply leaves no hook and no stop mark (Claude Code 2.1.330 and
         2.1.332 put the prompt back in the box), so only the screen says that turn is over. A window Relay can't
-        read isn't idle."""
-        if row.get("remote") != "window":
+        read isn't idle, and nor is a chat a server runs, which has no window of Relay's."""
+        if row.get("remote") == "server":
             return False
         try:
             screen = self.tmux.capture(row["id"], lines=0)
@@ -669,7 +605,7 @@ class Sessions:
         return closed
 
     def revive(self, now: Optional[float] = None, servers: Optional[dict] = None) -> list:
-        """The Remote Control chats whose programs ended unseen. Without `servers`, after a restart: each chat window
+        """The chats whose programs ended unseen. Without `servers`, after a restart: each chat window
         whose program no longer runs. With `servers`, {folder path: start of the server now running there, or None
         when none runs}, for the folders whose earlier servers' chats are due (Servers.ended): each live chat such a
         folder's server ran that Relay last saw start before that server did, or at all when none runs. A server's
@@ -694,7 +630,7 @@ class Sessions:
 
         revived = []
         with exclusive(self.cfg):
-            rows = self.db.rows("sessions", "archived = 0 AND remote IS NOT NULL", order="created")
+            rows = self.db.rows("sessions", "archived = 0", order="created")
             for row in self._caught_up(rows, gone):
                 if row["remote"] == "server" and _folder_of(row.get("cwd"), served) is None:
                     self._rest_ended(row)
@@ -757,14 +693,13 @@ class Sessions:
                     continue
                 if self.db.rows("prompts", "session = ? AND status = 'sent'", (sid,)) or not self.tmux.alive(sid):
                     continue
-                if row.get("remote") == "window":
-                    blocked = self._blocked(row)
-                    if blocked == "running":  # a turn that isn't a cut one runs there: nothing is pasted on top
-                        self._moved_on(row, running=True)
-                    elif blocked and blocked != "remote":  # one whose Remote Control doesn't come on is watch_remote's
-                        self._hold(row, blocked)
-                    if blocked:
-                        continue
+                blocked = self._blocked(row)
+                if blocked == "running":  # a turn that isn't a cut one runs there: nothing is pasted on top
+                    self._moved_on(row, running=True)
+                elif blocked and blocked != "remote":  # one whose Remote Control doesn't come on is watch_remote's
+                    self._hold(row, blocked)
+                if blocked:
+                    continue
                 queued = self.db.rows("prompts", "session = ? AND status = 'queued'", (sid,), order="created")
                 if not queued:
                     continue

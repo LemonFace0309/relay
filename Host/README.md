@@ -1,12 +1,11 @@
 # Relay Host
 
-Relay Host runs on the Mac mini and keeps your Claude Code sessions going there, under several Claude subscriptions ("plans"), one plan at a time. Every screen drives them through one small API.
+Relay Host runs on the Mac mini and keeps your Claude Code chats going there, under several Claude subscriptions ("plans"), one plan at a time. Claude's own apps hold the conversations, through the Remote Control server Relay runs for each folder it serves, and Relay for Mac's menu bar panel shows the plans, the folders and Claude Code through one small API.
 
-- Each session is interactive `claude` in its own window of a private tmux server (`tmux -L relay`, session `relay`), started in the mini's logged-in GUI session, so it can use the Keychain, the Simulator and browsers. tmux owns the sessions: restarting or upgrading the host never stops one.
-- Claude Code's hooks and status line go to a spool (`Host/hook.py`). The host turns them into numbered events in SQLite, and screens follow them live.
-- Prompts are pasted only into an idle session, once. A prompt counts as delivered when Claude Code's own UserPromptSubmit hook says so.
-- Permission requests, questions and plan approvals wait up to 25 minutes for a screen. If nobody answers, Claude's own dialog stays in the terminal. Relay never answers on its own.
-- **Transfer all** moves every session to another plan at once: it stops each program, confirms it's gone by pid and start time, resumes the same conversation under the other plan, and tells the sessions that were mid-reply to continue. A journal lets a restarted host finish a transfer that was cut short. When the current plan runs out, this happens on its own (on by default).
+- Each Remote Control server, and each chat Relay brings back, runs in its own window of a private tmux server (`tmux -L relay`, session `relay`), started in the mini's logged-in GUI session, so it can use the Keychain, the Simulator and browsers. tmux owns them: restarting or upgrading the host never stops one.
+- Claude Code's hooks and status line go to a spool (`Host/hook.py`). The host turns them into numbered events in SQLite, and the panel follows them live.
+- Nothing holds a permission request, question or plan approval: Claude's own apps answer them, in every chat. The only prompt Relay pastes is its continue message, into an idle chat, once, and it counts as delivered when Claude Code's own UserPromptSubmit hook says so.
+- **Move everything** takes every chat to another plan at once: it stops each program, confirms it's gone by pid and start time, resumes the conversations from the last day under the other plan, and tells the ones that were mid-reply to continue. A journal lets a restarted host finish a move that was cut short.
 
 Relay never reads, copies or moves sign-in tokens. Each plan signs in with Claude Code's own `claude auth login --claudeai`, and the sign-in stays in the mini's Keychain.
 
@@ -16,9 +15,9 @@ The design is `docs/superpowers/specs/2026-11-21-relay-host-design.html` (sectio
 
 On the mini:
 
-- Host state (database, spool, overlay, logs): `~/Library/Application Support/Claude Relay/host`
+- Host state (database, spool, Remote Control settings, logs): `~/Library/Application Support/Claude Relay/host`
 - Plan folders, one `CLAUDE_CONFIG_DIR` each: `~/Library/Application Support/Claude Relay/profiles/<plan>`. Everything in them but `.claude.json` links to the one Claude home, so a conversation written under one plan is already on the other's disk.
-- The shared Claude home: `~/.claude`. Your `settings.json` is never changed: Relay's hooks come in through `--settings host/overlay.json`.
+- The shared Claude home: `~/.claude`. Your `settings.json` is never changed: Relay's hooks come in through `--settings host/rc-settings.json`.
 - tmux socket `relay`, API on `127.0.0.1:7788`.
 
 For development, `RELAY_HOST_ROOT=<folder>` puts all of it in that folder instead: `<folder>/host`, `<folder>/relay` (the plan folders) and `<folder>/home` (a stand-in Claude home), with its own tmux socket (`relay-dev-…`), so it can't touch the mini's real setup. Other overrides: `RELAY_HOST_PORT`, `RELAY_HOST_SOCKET`, `RELAY_HOST_PROJECTS` (the folder `/v1/projects` lists, `~/Developer` by default) and `RELAY_CLAUDE_BIN` (which `claude` to run).
@@ -39,7 +38,6 @@ export RELAY_HOST_ROOT=~/relay-host-dev RELAY_HOST_PORT=7799
 In another terminal, with the same two variables:
 
 ```sh
-/usr/bin/python3 -m Host new ~/Developer/gleam
 /usr/bin/python3 -m Host ls
 curl -s -H "Authorization: Bearer <token>" http://127.0.0.1:7799/v1/state
 curl -sN -H "Authorization: Bearer <token>" "http://127.0.0.1:7799/v1/events?after=0"
@@ -89,21 +87,16 @@ It prints a token once. In Relay for Mac, enter the host's address and the token
 
 `plans login` runs `claude auth login --claudeai` in tmux window `login-<plan>` and reads its link from the screen. Relay for Mac does the same through `POST /v1/plans` and `POST /v1/plans/{id}/code`, and the host records the sign-in at once. After `plans login`, the host records it at its next check, within 10 minutes, and over SSH `plans login` can't confirm it itself and says so. A plan's status is `ok`, `limited` (a window at 100% that hasn't reset), `signed_out`, or `cooling` for two minutes after a transfer to it failed. `doctor` warns three days before a sign-in expires; run `plans login` again to renew it.
 
-## Start sessions
+## Chats
+
+A chat starts in Claude's apps, in a folder Relay serves, and runs in that folder's Remote Control server, in bypass mode. Every chat Relay brings back, after a move, a restart or by hand, runs in a window of its own with `claude --resume <id> --remote-control --permission-mode bypassPermissions --settings host/rc-settings.json`, so it carries on in the current plan's Claude apps. The folder is marked trusted in the plan's `.claude.json` first, so no chat stops at the trust prompt.
 
 ```sh
-/usr/bin/python3 -m Host new ~/Developer/gleam                # on the current plan
-/usr/bin/python3 -m Host new ~/Developer/relay --model opus --permission-mode acceptEdits
-/usr/bin/python3 -m Host ls
+/usr/bin/python3 -m Host ls              # each chat, its state, plan and folder
+/usr/bin/python3 -m Host resume <id>     # bring one back by hand
 ```
 
-The project folder is marked trusted in the plan's `.claude.json` first, so no session stops at the trust prompt. Permission modes are `default`, `acceptEdits` and `plan`; nothing that skips permission prompts.
-
-States: `starting`, `idle`, `running`, `needs_you` (a request is waiting), `error` (the last turn failed), `parked` (no program; the next prompt starts it) and `stopped` (no program, and nothing is resent until you resume it). A program that ends while idle is parked; one that ends mid-turn, or crashes, is stopped. After the mini restarts, idle sessions come back parked and mid-turn ones stopped.
-
-```sh
-/usr/bin/python3 -m Host resume <id>     # start a stopped session again
-```
+States: `starting`, `idle`, `running`, `error` (the last turn failed), `parked` (no program) and `stopped` (no program, cut off mid-turn). A chat window whose program ends comes back on its own when it had a prompt or a reply in the last day, its cut-off turn carried on once Claude had begun to answer it; any other rests, parked or stopped, until it's brought back by hand. A chat window closes after three days without a prompt or a reply. A move carries the chats from the last day; the rest stay on disk.
 
 ## Attach from a terminal
 
@@ -119,9 +112,7 @@ It runs `tmux -L relay attach-session -t relay:<id>`. Detach with Ctrl-b d; the 
 /usr/bin/python3 -m Host transfer b
 ```
 
-Every session moves to plan b: replies in progress stop, each program is confirmed gone, each conversation resumes under b in its own window, and the ones that were mid-reply get "Continue from where the previous turn stopped. Read the saved conversation and existing tool results before repeating any action." Each timeline gets one line, such as "Moved to Work · Personal resets 3:40 PM". A prompt sent during a transfer waits and goes once its session is back. Claude's prompt cache doesn't carry across plans, so each session's next turn costs more of the new plan than usual.
-
-Automatic transfer: when the current plan runs out (a turn fails with `rate_limit`, or the status line shows a window at 100%), the host moves everything to the next plan in priority order that isn't limited, signed out or cooling. If there is none, it says so once and waits. Turn it off or on with `POST /v1/settings {"autoTransfer": false}` (the switch in Relay for Mac).
+Every chat moves to plan b: replies in progress stop, each program is confirmed gone, the servers start again under b, each chat from the last day resumes under b in its own window, and the ones that were mid-reply get "Continue from where the previous turn stopped. Read the saved conversation and existing tool results before repeating any action." The panel gets one notice, such as "Moved to Work · Personal resets 3:40 PM". Claude's prompt cache doesn't carry across plans, so each chat's next turn costs more of the new plan than usual. Moves are by hand only: Move everything here in the panel, or `transfer`.
 
 ## Claude Code updates
 
@@ -144,7 +135,7 @@ Checks Claude Code, tmux, each plan's sign-in, expiry and shared-home links, dis
 
 Everything is in the contract (`docs/superpowers/specs/2026-11-25-relay-host-api.md`). A screen loads `GET /v1/state`, then follows `GET /v1/events` from its `lastSeq` with `Last-Event-ID` or `?after=`. Events are stored before they're sent, numbered, and each goes out once per connection; `: ping` comes every 15 seconds. A stream opened with no cursor starts with what happens next.
 
-The stream also carries Relay Host's own record of each chat (`session.moved`, `message.*`, `tool.*`, `request.*` and `prompt.status`), which no screen reads: Claude's own apps show what a chat did.
+The stream also carries Relay Host's own record of each chat (`session.moved`, `message.*` and `prompt.status`), which no screen reads: Claude's own apps show what a chat did.
 
 ## Tests
 

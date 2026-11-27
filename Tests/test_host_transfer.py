@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import signal
 import sys
@@ -15,11 +16,11 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
 from Contracts.tmux_session import Tmux  # noqa: E402
-from Host import HostError, daemon, overlay  # noqa: E402
+from Host import HostError, daemon, overlay, processes  # noqa: E402
 from Host.db import HostDB, set_state  # noqa: E402
 from Host.folders import Folders  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
-from Host.plans import Plans  # noqa: E402
+from Host.plans import Plans, claude_command  # noqa: E402
 from Host.servers import Servers  # noqa: E402
 from Host.sessions import Sessions, exclusive  # noqa: E402
 from Host.tmux import HostTmux  # noqa: E402
@@ -72,7 +73,6 @@ class TransferTests(unittest.TestCase):
     def setUp(self):
         self.cfg = host_fakes.make_host(self)
         self.db = HostDB(self.cfg.db_path)
-        overlay.write_overlay(self.cfg)
         overlay.write_rc_settings(self.cfg)
         self.tmux = HostTmux(self.cfg)
         self.plans = Plans(self.db, self.cfg, self.tmux)
@@ -144,10 +144,10 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(self.db.get("sessions", sid)["remote"], "server")
 
     def two_sessions(self):
-        """One idle session, and one in the middle of a turn."""
+        """Two chats in windows of their own: one idle, and one in the middle of a turn."""
         host_fakes.set_mode(self.cfg, hold_turn=True)
-        idle = self.sessions.create(self.project)
-        busy = self.sessions.create(self.project)
+        idle = host_fakes.chat_window(self.sessions, self.project)
+        busy = host_fakes.chat_window(self.sessions, self.project)
         self.wait(lambda: self.state(idle) == "idle" and self.state(busy) == "idle", "sessions never started")
         self.sessions.queue_prompt(busy, "p-work", "Fix the coupon bug")
         self.wait(lambda: self.state(busy) == "running", "the busy session never started its turn")
@@ -213,12 +213,12 @@ class TransferTests(unittest.TestCase):
     def test_recover_finishes_a_half_done_transfer(self):
         idle, busy = self.two_sessions()
         # The host dies just after starting the first session's new program, before the journal says so.
-        real_resume = self.sessions.resume
+        real_resume = self.sessions.resume_remote
 
-        def crash_after_starting(sid, plan=None):
+        def crash_after_starting(sid, plan):
             real_resume(sid, plan)
             raise KeyboardInterrupt("host killed")
-        with mock.patch.object(self.sessions, "resume", side_effect=crash_after_starting):
+        with mock.patch.object(self.sessions, "resume_remote", side_effect=crash_after_starting):
             with self.assertRaises(KeyboardInterrupt):
                 self.transfer.run("b")
         (journal,) = self.db.rows("transfers")
@@ -243,7 +243,7 @@ class TransferTests(unittest.TestCase):
     def test_a_limit_marks_the_plan_and_moves_nothing(self):
         # The whole host, as the daemon runs it: you move sessions yourself, never Relay.
         app = HostApp(self.cfg)
-        sid = app.sessions.create(self.project)
+        sid = host_fakes.chat_window(app.sessions, self.project)
         host_fakes.wait_until(lambda: (app.tick(), app.db.get("sessions", sid)["state"] == "idle")[1],
                               timeout=15.0, message="the session never started")
         record = {"t": time.time(), "event": "StopFailure", "relay": sid, "config": str(self.cfg.plan_dir("a")),
@@ -295,7 +295,7 @@ class TransferTests(unittest.TestCase):
     def test_a_move_to_a_plan_without_room_stops_nothing(self):   # Review Focus 3
         folder = self.serve()
         self.adopt("recent", folder, time.time() - 60)
-        sid = self.sessions.create(self.project)
+        sid = host_fakes.chat_window(self.sessions, self.project)
         self.wait(lambda: self.state(sid) == "idle", "the session never started")
         host_fakes.sign_in(self.cfg, "b", loggedIn=False)
         self.plans.refresh()
@@ -546,6 +546,59 @@ class TransferTests(unittest.TestCase):
         self.assertEqual((self.prompts(), self.db.rows("prompts")), ([], []))
         self.assertEqual(self.host_notices(), ["Moved to Plan B"])
 
+    def legacy_session(self, sid, active):
+        """A session the chat window started, as an older host left it on the mini: no Remote Control row, its program
+        still running in its own permission mode with that host's overlay, whose hooks held approvals for a screen,
+        and its last prompt or reply `active` seconds ago. Its transcript."""
+        transcript = self.cfg.plan_dir("a") / "projects" / "fake-project" / f"{sid}.jsonl"
+        transcript.parent.mkdir(parents=True, exist_ok=True)
+        transcript.touch()
+        now = time.time()
+        self.db.upsert("sessions", {"id": sid, "plan": "a", "cwd": str(self.project), "state": "starting",
+                                    "created": now - 7 * 86400, "updated": now, "transcript": str(transcript),
+                                    "permission_mode": "acceptEdits", "last_activity": now - active})
+        hook = shlex.join([self.cfg.python, "-I", str(self.cfg.hook_script), "hook", "--root", str(self.cfg.host),
+                           "--hold", "1500"])
+        settings = self.cfg.host / "overlay.json"
+        settings.write_text(json.dumps({"hooks": {event: [{"hooks": [{"type": "command", "command": hook,
+                                                                       "timeout": 1800}]}]
+                                                  for event in ("SessionStart", "UserPromptSubmit", "PreToolUse",
+                                                                "PermissionRequest", "Stop", "SessionEnd")}}))
+        argv = claude_command(self.cfg, self.cfg.plan_dir("a"), ["--resume", sid, "--settings", str(settings),
+                                                                 "--permission-mode", "acceptEdits"],
+                              extra_env={"RELAY_SESSION": sid})
+        pid = self.tmux.open(sid, argv, self.project)
+        self.db.upsert("sessions", {"id": sid, "pid": pid, "pid_start": processes.started(pid)})
+        return transcript
+
+    def test_a_move_takes_the_chat_windows_sessions_as_chat_windows(self):   # C1 (hunt 2B)
+        # Two of the sessions the chat window started still run as the host is upgraded. Charles stopped a turn in one
+        # from his phone; the other has had nothing from him for two days.
+        stopped = self.legacy_session("stopped", active=60)
+        self.legacy_session("aged", active=2 * 86400)
+        HostDB(self.cfg.db_path)  # the upgraded host opens the store: they're chat windows now
+        self.wait(lambda: self.state("stopped") == self.state("aged") == "idle", "the sessions never started")
+        host_fakes.spool_hook(self.cfg, "stopped", "UserPromptSubmit", prompt="Delete the old migrations")
+        host_fakes.stop_turn(stopped, "Delete the old migrations")  # no hook says so: its transcript has the mark
+        self.pump()
+        self.assertEqual(self.state("stopped"), "running")
+        result = self.transfer.run("b")
+        # The one with a prompt in the last day carries on in Remote Control under plan b, and the turn he stopped
+        # stays stopped.
+        self.assertEqual(result["moved"], ["stopped"])
+        launch = self.launches("stopped", 2)[-1]
+        self.assertEqual(launch["argv"], ["--resume", "stopped", "--remote-control", "--permission-mode",
+                                          "bypassPermissions", "--settings", str(self.cfg.rc_settings)])
+        self.assertEqual(launch["env"]["CLAUDE_CONFIG_DIR"], str(self.cfg.plan_dir("b")))
+        self.wait(lambda: self.state("stopped") == "idle", "the moved chat never started")
+        for _ in range(10):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual(self.db.rows("prompts"), [])
+        # The other stays on disk under plan a, at rest, as a chat with nothing in the last day does.
+        aged = self.db.get("sessions", "aged")
+        self.assertEqual((aged["state"], aged["plan"], len(self.launches("aged"))), ("parked", "a", 1))
+
     def test_a_cut_off_turn_doesnt_carry_on_once_charles_sends_his_own_prompt(self):   # Ruling 19
         folder = self.serve("gleam")
         self.adopt("busy", folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Fix the coupon bug"}))
@@ -781,7 +834,7 @@ class TransferTests(unittest.TestCase):
         now = time.time()
         self.adopt("recent", folder, now - 3600, ("Stop", {"effort": {"level": "high"}}), model="claude-opus-5-5")
         self.adopt("old", folder, now - 2 * 86400)
-        own = self.sessions.create(self.project)
+        own = host_fakes.chat_window(self.sessions, self.project)
         self.wait(lambda: self.state(own) == "idle", "the session never started")
         with self.assertRaises(HostError) as refused:  # a move needs another plan
             self.transfer.run("a")

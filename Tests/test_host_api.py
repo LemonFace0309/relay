@@ -217,8 +217,6 @@ class APITests(unittest.TestCase):
     def test_the_chat_windows_routes_are_gone_and_the_panels_still_answer(self):
         # Claude's own apps hold the conversations now: the routes only Relay for Mac's chat window called are gone.
         self.add_session()
-        self.db.upsert("requests", {"id": "s1-toolu_q", "session": "s1", "kind": "question", "status": "open",
-                                    "opened": time.time(), "data": {"tool": "AskUserQuestion", "input": {}}})
         for method, path, body in (("GET", "/v1/sessions/s1/timeline", None),
                                    ("POST", "/v1/sessions", {"cwd": str(self.project)}),
                                    ("POST", "/v1/sessions/s1/prompts", {"id": "p1", "text": "hello"}),
@@ -228,8 +226,7 @@ class APITests(unittest.TestCase):
                                    ("POST", "/v1/requests/s1-toolu_q", {"answers": ["Red"]})):
             with self.subTest(route=f"{method} {path}"):
                 self.assertEqual(self.request(method, path, body), (404, {"error": "There's no such route."}))
-        self.assertEqual((self.db.rows("prompts"), self.db.get("requests", "s1-toolu_q")["status"]), ([], "open"))
-        self.assertEqual(self.db.get("sessions", "s1")["state"], "idle")
+        self.assertEqual((self.db.rows("prompts"), self.db.get("sessions", "s1")["state"]), ([], "idle"))
         # Every route the panel calls still answers.
         self.assertEqual(self.request("GET", "/v1/state")[0], 200)
         self.stream("/v1/events")
@@ -334,7 +331,7 @@ class APITests(unittest.TestCase):
 
     @unittest.skipIf(shutil.which("tmux") is None, "tmux not installed")
     def test_transfer_post_runs_a_transfer(self):
-        sid = self.app.sessions.create(self.project)
+        sid = host_fakes.chat_window(self.app.sessions, self.project)
         host_fakes.wait_until(lambda: self.app.tick() or self.db.get("sessions", sid)["state"] == "idle")
         self.assertEqual(self.request("POST", "/v1/transfer", {"plan": "a"})[0], 409)  # already current
         self.assertEqual(self.request("POST", "/v1/transfer", {"plan": "zz"})[0], 404)

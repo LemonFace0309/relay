@@ -14,7 +14,7 @@ FIXTURE = ROOT / "Tests" / "fixtures" / "host-hooks-2.1.330.jsonl"
 C2 = "2cd7da72-3857-44a0-8900-6826c9ce6178"  # a whole recorded session: two turns, a permission, a question
 C1 = "a3e66106-43fb-427c-879b-2d8bf494f08b"  # C1's long paste
 LONG_PROMPT = PROMPTS[3]
-CONTENT = ("message.user", "tool.started", "tool.finished", "message.assistant")
+CONTENT = ("message.user", "message.assistant")
 
 
 def fixture(session=None):
@@ -41,7 +41,7 @@ class IngestTests(unittest.TestCase):
         for r in records:
             session = relay or r["data"].get("session_id")
             line = {"t": r["t"], "event": r["event"], "data": r["data"], "config": config or self.plan_a,
-                    "relay": relay, **({"request": r["request"]} if "request" in r else {})}
+                    "relay": relay}
             with open(self.cfg.spool / f"{session}.jsonl", "a") as f:
                 f.write(json.dumps(line) + "\n")
 
@@ -63,7 +63,7 @@ class IngestTests(unittest.TestCase):
     def record(self, event, t, session=C2, **data):
         return {"t": t, "event": event, "data": dict(session_id=session, hook_event_name=event, **data)}
 
-    def test_a_real_turn_becomes_user_tool_and_assistant_events(self):
+    def test_a_real_turn_becomes_its_prompt_and_reply(self):
         records = fixture(C2)
         first_stop = next(i for i, r in enumerate(records) if r["event"] == "Stop")
         self.spool(records[:first_stop + 1])
@@ -71,20 +71,14 @@ class IngestTests(unittest.TestCase):
         self.assertEqual([(e["type"], e["data"]) for e in self.events(C2, CONTENT)], [
             ("message.user", {"text": "Use the Bash tool to run exactly this command: touch relay-c2-allow.txt. "
                                       "Then reply with the single word DONE.", "promptId": None}),
-            ("tool.started", {"toolUseId": "toolu_01J2taVBbbYdByw4pgUc7ZYQ", "tool": "Bash",
-                              "summary": "touch relay-c2-allow.txt"}),
-            ("tool.finished", {"toolUseId": "toolu_01J2taVBbbYdByw4pgUc7ZYQ", "tool": "Bash", "ok": True,
-                               "error": None}),
             ("message.assistant", {"text": "DONE"})])
-        # Claude Code's "needs your permission" notification is the open request, which screens already show.
-        self.assertEqual(self.events(C2, ("notice",)), [])
-        # The rest of the session: the question tool has no summary.
+        # A tool step, a permission or a question, from a program an earlier Relay started with hooks for them, is
+        # Claude's apps' to show: it makes no event, and no request waits on a screen.
+        self.assertEqual(self.events(C2, ("notice", "tool.started", "tool.finished", "request.opened")), [])
         self.spool(records[first_stop + 1:])
         self.ingest.poll()
-        started = [e["data"] for e in self.events(C2, ("tool.started",))]
-        self.assertEqual(started[-1], {"toolUseId": "toolu_013JhGhopjWvStrPwppthvcL", "tool": "AskUserQuestion",
-                                       "summary": ""})
         self.assertEqual(self.events(C2, ("message.assistant",))[-1]["data"], {"text": "BLUE"})
+        self.assertNotIn("needs_you", self.states(C2))
 
     def test_states_follow_the_hooks(self):
         self.spool(fixture(C2))
@@ -116,46 +110,6 @@ class IngestTests(unittest.TestCase):
                     self.record("SessionStart", t + 4.7, source="compact", model="claude-haiku-5-5")])
         self.ingest.poll()
         self.assertEqual(self.state_of(C2), "running")
-        # A held request makes the session need you; its tool finishing sets it running again.
-        self.spool([self.record("UserPromptSubmit", t + 5, prompt="ls please"),
-                    self.record("PreToolUse", t + 6, tool_name="Bash", tool_input={"command": "ls"},
-                                tool_use_id="toolu_ls")])
-        self.write_request("rid-1", C2, "permission", "Bash", {"command": "ls"}, t + 7)
-        self.spool([dict(self.record("PermissionRequest", t + 7, tool_name="Bash", tool_input={"command": "ls"}),
-                         request="rid-1")])
-        self.ingest.poll()
-        self.assertEqual(self.states(C2)[-2:], ["running", "needs_you"])
-        self.spool([self.record("PostToolUse", t + 8, tool_name="Bash", tool_input={"command": "ls"},
-                                tool_use_id="toolu_ls", tool_response={})])
-        self.ingest.poll()
-        self.assertEqual(self.states(C2)[-1], "running")
-        self.assertEqual(self.db.get("requests", "rid-1")["status"], "expired")  # answered in the terminal
-
-    def write_request(self, rid, session, kind, tool, tool_input, opened):
-        (self.cfg.requests / f"{rid}.json").write_text(json.dumps({
-            "id": rid, "session": session, "kind": kind, "tool": tool, "input": tool_input, "opened": opened,
-            "hold": 1500}))
-
-    def test_a_held_request_opens_and_closes(self):
-        t = 1795269000.0
-        self.spool([self.record("SessionStart", t, source="startup", model="m")])
-        self.write_request("rid-q", C2, "question", "AskUserQuestion", {"questions": []}, t + 1)
-        self.spool([dict(self.record("PreToolUse", t + 1, tool_name="AskUserQuestion", tool_input={"questions": []},
-                                     tool_use_id="toolu_q"), request="rid-q")])
-        self.ingest.poll()
-        (opened,) = self.events(C2, ("request.opened",))
-        self.assertEqual(opened["data"], {"request": {
-            "id": "rid-q", "session": C2, "kind": "question", "tool": "AskUserQuestion", "input": {"questions": []},
-            "status": "open", "opened": t + 1}})
-        self.assertEqual(self.states(C2)[-1], "needs_you")
-        # The hold ran out: Claude's own dialog shows, and screens are told the request is no longer theirs.
-        self.spool([{"t": t + 2, "event": "relay.request_expired", "data": {"request": "rid-q", "session_id": C2}}])
-        self.ingest.poll()
-        (closed,) = self.events(C2, ("request.answered",))
-        self.assertEqual(closed["data"], {"id": "rid-q", "behavior": None, "answers": None, "status": "expired"})
-        self.assertEqual(self.db.get("requests", "rid-q")["status"], "expired")
-        self.assertEqual(self.states(C2)[-1], "needs_you")  # the dialog is still waiting in the terminal
-        self.assertFalse((self.cfg.requests / "rid-q.json").exists())
 
     def test_a_long_paste_matches_its_prompt(self):
         self.db.upsert("prompts", {"id": "p-long", "session": C1, "text": LONG_PROMPT, "status": "sent",

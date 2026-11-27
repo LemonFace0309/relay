@@ -46,8 +46,19 @@ class HostDBTests(unittest.TestCase):
         conn.close()
         row = hostdb.HostDB(path).get("sessions", "s1")
         self.assertEqual({k: row[k] for k in ("remote", "effort", "revived", "last_start")},
-                         {"remote": None, "effort": None, "revived": None, "last_start": None})
+                         {"remote": "window", "effort": None, "revived": None, "last_start": None})
         self.assertEqual(row["last_activity"], 5.0)  # its last change is the best guess at its last prompt or reply
+
+    def test_the_sessions_an_earlier_relay_ran_itself_open_as_chat_windows(self):   # C1 (hunt 2B)
+        # The chat window's sessions, and the conversations an earlier Relay listed from the Claude home, have no kind
+        # of their own: each time the store opens they become chat windows, the one kind of session Relay runs now.
+        # A host rolled back can add one, so it isn't only when the column is added.
+        for sid, remote in (("own", None), ("listed", None), ("served", "server"), ("windowed", "window")):
+            self.db.upsert("sessions", {"id": sid, "state": "parked", "created": 1.0, "updated": 1.0, "remote": remote})
+        self.db.close()
+        reopened = hostdb.HostDB(self.tmp / "host" / "host.db")
+        self.assertEqual({row["id"]: row["remote"] for row in reopened.rows("sessions")},
+                         {"own": "window", "listed": "window", "served": "server", "windowed": "window"})
 
     def test_a_folder_an_older_host_added_gets_the_window_its_server_runs_in(self):
         # Rolled back, an older host adds a folder with no window of its own, and runs its server in rc-<name>.
@@ -96,7 +107,7 @@ class HostDBTests(unittest.TestCase):
         self.assertEqual(cfg.host, root / "host")
         self.assertEqual(cfg.store_root, root / "relay")
         self.assertEqual(cfg.shared_home, root / "home")
-        for path in (cfg.spool, cfg.requests, cfg.control, cfg.db_path, cfg.overlay):
+        for path in (cfg.spool, cfg.logs, cfg.db_path, cfg.rc_settings):
             self.assertEqual(path.parent, cfg.host)
         self.assertEqual(cfg.api_port, 7788)
         self.assertTrue(cfg.socket.startswith("relay-"))  # never the mini's own server

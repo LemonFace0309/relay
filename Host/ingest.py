@@ -1,9 +1,9 @@
 """Ingest: the hooks' spool becomes numbered events and session states.
 
 Each poll reads the spool lines written since the last one (byte offsets live in settings, in the same transaction
-as the events they produce, so no line is read twice even across a crash) and the request files the held hooks
-wrote. Content comes from the hooks only: the prompt, each tool call and its result, requests and Claude's final
-reply. A record that can't be handled is logged and skipped, so one bad line never stalls ingest.
+as the events they produce, so no line is read twice even across a crash). Content comes from the hooks and the
+status line only: the prompt, the plan's usage, and Claude's final reply. A record that can't be handled is logged
+and skipped, so one bad line never stalls ingest.
 """
 from __future__ import annotations
 
@@ -17,18 +17,12 @@ from typing import Optional
 
 from Contracts.c1_prompt_delivery import WRAPPER
 from Host.config import HostConfig
-from Host.db import HostDB, request_object, rest_state, session_object, set_state, update_session
+from Host.db import HostDB, rest_state, session_object, set_state, update_session
 
 log = logging.getLogger("relay.host")
 
-FILE_TOOLS = {"Read": "file_path", "Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path",
-              "NotebookEdit": "notebook_path"}
-PATTERN_TOOLS = {"Glob": "pattern", "Grep": "pattern", "WebFetch": "url"}
-EXPIRED = "relay.request_expired"
 LIMIT_FALLBACK = 300.0  # how long a plan counts as limited after a rate_limit failure when no window shows why
 TITLE_CHARS = 60
-REQUEST_FALLBACK_AGE = 2.0  # a request file with no spool line yet is opened only once it's this old
-NOT_RUN = "No result: the tool didn't run."
 EFFORTS = ("low", "medium", "high", "xhigh", "max")  # the levels `claude --effort` takes
 # What Relay pastes to carry on a turn that a move, a restart or a crash cut off (Host.sessions). Ingest knows it so
 # that a prompt of Charles's own fails one still waiting (Ruling 19), and Relay's own is never taken for his.
@@ -54,18 +48,6 @@ def cut_title(text: str) -> str:
     """A title from what was asked: its first line, cut short with an ellipsis that shows it was cut."""
     line = " ".join(next((line for line in text.splitlines() if line.strip()), "").split())
     return line if len(line) <= TITLE_CHARS else line[:TITLE_CHARS - 1].rstrip() + "…"
-
-
-def summary(tool, tool_input) -> str:
-    """tool.started's summary, from the tool's input."""
-    if not isinstance(tool_input, dict):
-        return ""
-    if tool == "Bash":
-        lines = str(tool_input.get("command") or "").strip().splitlines()
-        return lines[0][:120] if lines else ""
-    field = FILE_TOOLS.get(tool) or PATTERN_TOOLS.get(tool)
-    value = tool_input.get(field) if field else None
-    return str(value) if value else ""
 
 
 def usage_from(limits: dict, now: float) -> dict:
@@ -103,59 +85,16 @@ def _same_usage(a: Optional[dict], b: Optional[dict]) -> bool:
     return all(a.get(k) == b.get(k) for k in ("fiveHour", "sevenDay", "limitedUntil"))
 
 
-def _alive(pid) -> bool:
-    if not isinstance(pid, int) or pid < 2:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
-def open_requests(db: HostDB, sid: str) -> list:
-    return db.rows("requests", "session = ? AND status = 'open'", (sid,), order="opened")
-
-
-def close_request(db: HostDB, cfg: HostConfig, request: dict, status: str = "expired", restate: bool = False,
-                  cancel: bool = True) -> None:
-    """A request is no longer waiting on a screen: answered in the terminal, its turn over, or its hold run out."""
-    rid = request["id"]
-    db.upsert("requests", {"id": rid, "status": status, "answered": time.time()})
-    db.add_event(request.get("session"), "request.answered",
-                 {"id": rid, "behavior": None, "answers": None, "status": status})
-    info = request.get("data") or {}
-    if cancel and _alive(info.get("pid")):
-        try:  # a hook still waiting on it stops now, with no answer
-            (Path(cfg.control) / f"{rid}.cancel").touch()
-        except OSError:
-            pass
-    for leftover in (Path(cfg.requests) / f"{rid}.json", Path(cfg.control) / f"{rid}.decision.json"):
-        try:
-            leftover.unlink()
-        except OSError:
-            pass
-    if restate:
-        session = db.get("sessions", request.get("session"))
-        if session and session.get("state") == "needs_you" and not open_requests(db, session["id"]):
-            set_state(db, session["id"], "running")
-
-
 class Ingest:
     def __init__(self, db: HostDB, cfg: HostConfig):
         self.db = db
         self.cfg = cfg
         self._lock = threading.RLock()
-        self._pending = {}  # session -> {tool_use_id: tool} for tool calls with no result yet
 
     def poll(self) -> int:
         """Read everything new. Returns how many spool records were handled."""
         with self._lock, self.db.transaction():
-            count = self._read_spool()
-            self._scan_requests()
-        return count
+            return self._read_spool()
 
     # Reading
 
@@ -276,7 +215,6 @@ class Ingest:
         if data.get("source") == "compact" and s.get("state") != "starting":
             return  # auto-compaction starts the session again mid-turn; the turn carries on
         if not self._stale(s, t):
-            self._pending.pop(s["id"], None)
             set_state(self.db, s["id"], "idle")
 
     def _on_UserPromptSubmit(self, s, data, t, record, plan):
@@ -298,7 +236,6 @@ class Ingest:
         if not self._stale(s, t):
             if normalize(text) != normalize(CONTINUE):
                 self._moved_on(s, t)
-            self._end_turn(s["id"])  # after an interrupt (Escape sends no Stop) the old turn ends here
             set_state(self.db, s["id"], "running")
 
     def _moved_on(self, s: dict, t: float) -> None:
@@ -311,42 +248,6 @@ class Ingest:
             self.db.add_event(s["id"], "prompt.status", {"id": prompt["id"], "status": "failed"})
             log.info("ingest: %s got a prompt of Charles's own, so its continue message failed", s["id"])
 
-    def _on_PreToolUse(self, s, data, t, record, plan):
-        tool, tid = data.get("tool_name"), data.get("tool_use_id")
-        self.db.add_event(s["id"], "tool.started", {"toolUseId": tid, "tool": tool,
-                                                    "summary": summary(tool, data.get("tool_input"))})
-        if tid:
-            self._pending.setdefault(s["id"], {})[tid] = tool
-        fields = self._mode(data)
-        if fields:
-            update_session(self.db, s["id"], **fields)
-        if record.get("request"):
-            self._open_request(s, record["request"], t, data)
-
-    def _on_PermissionRequest(self, s, data, t, record, plan):
-        if record.get("request"):
-            self._open_request(s, record["request"], t, data)
-
-    def _on_PostToolUse(self, s, data, t, record, plan, ok=True):
-        tool, tid = data.get("tool_name"), data.get("tool_use_id")
-        error = None
-        if not ok:
-            raw = data.get("error")
-            error = (str(raw) if raw is not None else "The tool failed.")[:500]
-        self.db.add_event(s["id"], "tool.finished", {"toolUseId": tid, "tool": tool, "ok": ok, "error": error})
-        if tid:
-            self._pending.get(s["id"], {}).pop(tid, None)
-        # The request this tool waited on is over, whether a screen or the terminal answered it.
-        for request in self._open_requests(s["id"]):
-            info = request.get("data") or {}
-            if (tid and info.get("toolUseId") == tid) or (
-                    request.get("kind") == "permission" and info.get("tool") == tool
-                    and info.get("input") == data.get("tool_input")):
-                self._close_request(request, restate=True)
-
-    def _on_PostToolUseFailure(self, s, data, t, record, plan):
-        self._on_PostToolUse(s, data, t, record, plan, ok=False)
-
     def _on_Stop(self, s, data, t, record, plan):
         self.db.add_event(s["id"], "message.assistant", {"text": str(data.get("last_assistant_message") or "")})
         fields = self._effort(data)
@@ -355,14 +256,12 @@ class Ingest:
         if fields:
             update_session(self.db, s["id"], **fields)
         if not self._stale(s, t):
-            self._end_turn(s["id"])
             set_state(self.db, s["id"], "idle")
 
     def _on_StopFailure(self, s, data, t, record, plan):
         error = str(data.get("error") or "unknown")
         if self._stale(s, t):
             return
-        self._end_turn(s["id"])
         set_state(self.db, s["id"], "error", error=error)
         if error == "rate_limit":
             self._mark_limited(plan, t)
@@ -370,14 +269,7 @@ class Ingest:
     def _on_SessionEnd(self, s, data, t, record, plan):
         if self._stale(s, t):
             return
-        self._end_turn(s["id"])
         set_state(self.db, s["id"], rest_state(s.get("state")))
-
-    def _on_relay_request_expired(self, s, data, t, record, plan):
-        request = self.db.get("requests", str(data.get("request") or ""))
-        # An answer written after the hook's last look never reached Claude, so that request expired too.
-        if request is not None and request.get("status") in ("open", "answered"):
-            self._close_request(request, cancel=False)
 
     # Status line
 
@@ -416,7 +308,7 @@ class Ingest:
         self.db.upsert("plans", {"id": plan_id, "usage": usage})
         self.db.add_event(None, "plan.usage", {"plan": plan_id, "usage": usage})
 
-    # Prompts, requests and turns
+    # Prompts and turns
 
     @staticmethod
     def _mode(data) -> dict:
@@ -444,53 +336,3 @@ class Ingest:
             if normalize(strip_wrapper(prompt.get("text") or "")) == target:
                 return prompt
         return None
-
-    def _open_requests(self, sid: str) -> list:
-        return open_requests(self.db, sid)
-
-    def _open_request(self, s: dict, rid: str, t: float, data: Optional[dict] = None) -> None:
-        if self.db.get("requests", rid) is not None:
-            return
-        try:
-            info = json.loads((Path(self.cfg.requests) / f"{rid}.json").read_text())
-        except (OSError, ValueError):
-            info = {}
-        data = data or {}
-        kind = info.get("kind") if info.get("kind") in ("permission", "question", "plan") else "permission"
-        self.db.upsert("requests", {
-            "id": rid, "session": s["id"], "kind": kind, "status": "open", "opened": info.get("opened") or t,
-            "data": {"tool": info.get("tool") or data.get("tool_name"),
-                     "input": info.get("input") if "input" in info else data.get("tool_input"),
-                     "toolUseId": info.get("toolUseId") or data.get("tool_use_id"),
-                     "hold": info.get("hold"), "pid": info.get("pid")}})
-        self.db.add_event(s["id"], "request.opened", {"request": request_object(self.db.get("requests", rid))})
-        set_state(self.db, s["id"], "needs_you")
-
-    def _close_request(self, request: dict, status: str = "expired", restate: bool = False, cancel: bool = True):
-        close_request(self.db, self.cfg, request, status, restate, cancel)
-
-    def _end_turn(self, sid: str, note_tools: bool = True) -> None:
-        """A turn ended: what it was waiting on is over, and a tool that never reported a result didn't run."""
-        for request in self._open_requests(sid):
-            self._close_request(request)
-        pending = self._pending.pop(sid, {})
-        if note_tools:
-            for tid, tool in pending.items():
-                self.db.add_event(sid, "tool.finished", {"toolUseId": tid, "tool": tool, "ok": False,
-                                                         "error": NOT_RUN})
-
-    def _scan_requests(self) -> None:
-        """A request file whose spool line never came (the hook died between the two writes) still opens."""
-        now = time.time()
-        for path in Path(self.cfg.requests).glob("*.json"):
-            if self.db.get("requests", path.stem) is not None:
-                continue
-            try:
-                if now - path.stat().st_mtime < REQUEST_FALLBACK_AGE:
-                    continue
-                info = json.loads(path.read_text())
-            except (OSError, ValueError):
-                continue
-            session = self.db.get("sessions", str(info.get("session") or ""))
-            if session is not None and session.get("state") in ("running", "needs_you", "starting", "idle"):
-                self._open_request(session, path.stem, info.get("opened") or now)

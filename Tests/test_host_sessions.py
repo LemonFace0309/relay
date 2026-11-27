@@ -215,7 +215,6 @@ class SessionsTests(unittest.TestCase):
     def setUp(self):
         self.cfg = host_fakes.make_host(self)
         self.db = HostDB(self.cfg.db_path)
-        overlay.write_overlay(self.cfg)
         self.tmux = HostTmux(self.cfg)
         self.plans = Plans(self.db, self.cfg, self.tmux)
         self.plans.add("a", "Plan A")
@@ -289,13 +288,16 @@ class SessionsTests(unittest.TestCase):
         """What the session's programs were sent, in order."""
         return [c["text"] for c in host_fakes.calls(self.cfg, "prompt") if c["env"]["RELAY_SESSION"] == sid]
 
-    def test_create_runs_claude_under_the_plans_config_dir(self):
-        sid = self.sessions.create(self.project, model="opus", permission_mode="acceptEdits")
+    def test_a_chat_window_runs_claude_under_the_plans_config_dir(self):
+        sid = host_fakes.chat_window(self.sessions, self.project, model="opus")
         row = self.db.get("sessions", sid)
-        self.assertEqual((row["plan"], row["cwd"], row["state"]), ("a", str(self.project.resolve()), "starting"))
+        self.assertEqual((row["plan"], row["cwd"], row["state"], row["remote"]),
+                         ("a", str(self.project.resolve()), "starting", "window"))
         (call,) = host_fakes.wait_until(lambda: host_fakes.calls(self.cfg, "session"))
-        self.assertEqual(call["argv"], ["--session-id", sid, "--settings", str(self.cfg.overlay),
-                                        "--model", "opus", "--permission-mode", "acceptEdits"])
+        # A conversation Claude Code has no record of yet gets the model chosen for it.
+        self.assertEqual(call["argv"], ["--session-id", sid, "--remote-control", "--permission-mode",
+                                        "bypassPermissions", "--settings", str(self.cfg.rc_settings), "--model",
+                                        "opus"])
         self.assertEqual(call["env"]["CLAUDE_CONFIG_DIR"], str(self.cfg.plan_dir("a")))
         self.assertEqual(call["env"]["RELAY_SESSION"], sid)
         self.assertLessEqual(set(call["env"]), ALLOWED_ENV)  # a clean environment, no inherited sign-in
@@ -303,21 +305,19 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(row["pid"], call["pid"])
         self.assertTrue(row["pid_start"])
         self.wait_state(sid, "idle")
-        (created,) = [e for e in self.db.events_after(0, 1000) if e["type"] == "session.created"]
-        session = created["data"]["session"]
-        self.assertEqual({k: session[k] for k in ("id", "plan", "project", "title", "state", "model",
-                                                  "permissionMode")},
-                         {"id": sid, "plan": "a", "project": "gleam", "title": None, "state": "starting",
-                          "model": "opus", "permissionMode": "acceptEdits"})
         trusted = json.loads((self.cfg.plan_dir("a") / ".claude.json").read_text())["projects"]
         self.assertTrue(trusted[str(self.project.resolve())]["hasTrustDialogAccepted"])
-        for bad in (dict(cwd=self.cfg.test_tmp / "missing"), dict(cwd=self.project, permission_mode="bypassPermissions"),
-                    dict(cwd=self.project, plan="nope")):
-            with self.subTest(bad=bad), self.assertRaises(HostError):
-                self.sessions.create(**bad)
+        # A folder that has gone, or a plan Relay doesn't have, is refused before anything starts.
+        self.assertTrue(self.sessions.stop(sid))
+        self.db.upsert("sessions", {"id": "moved-away", "plan": "a", "cwd": str(self.cfg.test_tmp / "missing"),
+                                    "state": "parked", "created": 1.0, "updated": 1.0, "remote": "window"})
+        for chat, plan in (("moved-away", None), (sid, "nope")):
+            with self.subTest(chat=chat, plan=plan), self.assertRaises(HostError):
+                self.sessions.resume(chat, plan)
+        self.assertEqual(len(host_fakes.calls(self.cfg, "session")), 1)
 
     def test_a_repeated_prompt_id_is_queued_once(self):
-        sid = self.sessions.create(self.project)
+        sid = host_fakes.chat_window(self.sessions, self.project)
         self.wait_state(sid, "idle")
         first = self.sessions.queue_prompt(sid, "p1", "Fix the lesson list")
         self.assertEqual(first, {"id": "p1", "status": "queued"})
@@ -339,7 +339,7 @@ class SessionsTests(unittest.TestCase):
 
     def test_a_prompt_waits_for_idle(self):
         host_fakes.set_mode(self.cfg, hold_turn=True)
-        sid = self.sessions.create(self.project)
+        sid = host_fakes.chat_window(self.sessions, self.project)
         self.sessions.queue_prompt(sid, "p1", "first\nwith a second line")
         self.sessions.deliver()  # still starting: nothing is pasted yet
         self.assertEqual(self.db.get("prompts", "p1")["status"], "queued")
@@ -360,7 +360,7 @@ class SessionsTests(unittest.TestCase):
     def test_a_waiting_prompt_never_starts_a_session_at_rest(self):
         # Only a resume by hand starts one again. The prompts Relay pastes are its own continue messages, and one left
         # waiting for a program that has ended belonged to that program.
-        sid = self.sessions.create(self.project, model="opus")
+        sid = host_fakes.chat_window(self.sessions, self.project, model="opus")
         self.wait_state(sid, "idle")
         self.assertTrue(self.sessions.stop(sid))
         self.assertEqual(self.state(sid), "parked")
@@ -376,12 +376,11 @@ class SessionsTests(unittest.TestCase):
         # The model is chosen for a new conversation; a resumed one keeps the model Claude Code saved with it.
         self.assertEqual(["--model" in argv for argv in launches], [True, False])
 
-    def test_a_conversation_an_earlier_relay_listed_waits_for_another_program_to_close_it(self):
-        # An earlier Relay listed the Claude home's conversations as sessions of its own, and Relay may never have run
-        # one. Brought back by hand while another program has it open, or while Relay can't check, it's refused, so it
-        # never has two writers. The command says why, and nothing else does.
-        self.db.upsert("sessions", {"id": "listed", "plan": "a", "cwd": str(self.project), "state": "parked",
-                                    "created": 1.0, "updated": 1.0, "imported": time.time()})
+    def test_a_chat_brought_back_by_hand_waits_for_another_program_to_close_it(self):
+        # One an earlier Relay listed from the Claude home, say, which the mini's Claude app has open. Brought back by
+        # hand while another program has it, or while Relay can't check, it's refused, so it never has two writers.
+        # The command says why, and nothing else does.
+        self.remote_chat("listed", state="parked", imported=time.time())
         for holder, refused in ((4242, (HELD, 409)), (UNLISTED, (UNCHECKED, 503))):
             with self.subTest(holder=holder), \
                     mock.patch.object(self.sessions, "holder", lambda claude_id: holder if claude_id == "listed" else None):
@@ -390,13 +389,12 @@ class SessionsTests(unittest.TestCase):
                 self.assertEqual((str(caught.exception), caught.exception.status), refused)
         self.assertEqual([e for e in self.db.events_after(0, 10000) if e["type"] == "notice"], [])
         self.assertEqual(self.launches("listed"), [])
-        # Closed there, it starts, and from then on it's Relay's to move.
+        # Closed there, it starts.
         self.sessions.resume("listed")
-        self.assertEqual(len(self.launches("listed", 1)), 1)
-        self.assertIsNotNone(self.db.get("sessions", "listed")["history_until"])
+        self.assertEqual(self.launches("listed", 1)[0]["argv"][:3], ["--resume", "listed", "--remote-control"])
 
     def test_stop_confirms_the_process_is_gone(self):
-        sid = self.sessions.create(self.project)
+        sid = host_fakes.chat_window(self.sessions, self.project)
         self.wait_state(sid, "idle")
         pid = self.db.get("sessions", sid)["pid"]
         self.assertTrue(self.sessions.stop(sid))
@@ -405,7 +403,7 @@ class SessionsTests(unittest.TestCase):
         row = self.db.get("sessions", sid)
         self.assertEqual((row["pid"], row["state"]), (None, "parked"))
         # One conversation never has two programs: a session whose program runs can't be started again.
-        other = self.sessions.create(self.project)
+        other = host_fakes.chat_window(self.sessions, self.project)
         self.wait_state(other, "idle")
         with self.assertRaises(HostError) as raised:
             self.sessions.resume(other)
@@ -413,22 +411,23 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(len(host_fakes.calls(self.cfg, "session")), 2)
         # A program that ignores SIGTERM is killed, and only then is the stop confirmed.
         host_fakes.set_mode(self.cfg, ignore_term=True)
-        stubborn = self.sessions.create(self.project)
+        stubborn = host_fakes.chat_window(self.sessions, self.project)
         self.wait_state(stubborn, "idle")
         stubborn_pid = self.db.get("sessions", stubborn)["pid"]
         self.assertTrue(self.sessions.stop(stubborn, timeout=1.0))
         with self.assertRaises(ProcessLookupError):
             os.kill(stubborn_pid, 0)
 
-    def test_a_program_that_ends_is_parked_or_stopped(self):
-        idle = self.sessions.create(self.project)
+    def test_a_chat_from_more_than_a_day_ago_whose_program_ends_rests(self):
+        idle = host_fakes.chat_window(self.sessions, self.project)
         self.wait_state(idle, "idle")
         host_fakes.set_mode(self.cfg, hold_turn=True)
-        busy = self.sessions.create(self.project)
+        busy = host_fakes.chat_window(self.sessions, self.project)
         self.wait_state(busy, "idle")
         self.sessions.queue_prompt(busy, "p1", "long job")
         self.wait_state(busy, "running")
         for sid in (idle, busy):
+            self.last_active(sid, 30 * 3600)
             os.kill(self.db.get("sessions", sid)["pid"], signal.SIGKILL)
         host_fakes.wait_until(lambda: not self.tmux.alive(idle) and not self.tmux.alive(busy))
         self.sessions.reap()
@@ -461,7 +460,7 @@ class SessionsTests(unittest.TestCase):
     def test_a_lost_prompt_is_checked_against_the_transcript(self):
         self.sessions.confirm_seconds = 0.5
         host_fakes.set_mode(self.cfg, drop_prompts=True)  # it reaches the transcript, but no hook says so
-        sid = self.sessions.create(self.project)
+        sid = host_fakes.chat_window(self.sessions, self.project)
         self.wait_state(sid, "idle")
         self.sessions.queue_prompt(sid, "p1", "in the transcript")
         self.wait_prompt("p1", "delivered")
@@ -506,17 +505,14 @@ class SessionsTests(unittest.TestCase):
         self.tmux.send_keys("unanswered", "Escape")
         host_fakes.wait_until(lambda: "\u276f Count to three thousand" in self.tmux.capture("unanswered", lines=0))
         self.remote_chat("served")  # its server runs it, so it ends with the server, never on its own
-        own = self.sessions.create(self.project)  # Relay's own session
-        self.wait_state(own, "idle")
-        for sid, days in (("quiet", 3.1), ("recent", 2.9), ("busy", 4), ("unanswered", 4), ("served", 4), (own, 4)):
+        for sid, days in (("quiet", 3.1), ("recent", 2.9), ("busy", 4), ("unanswered", 4), ("served", 4)):
             self.last_active(sid, days * 86400)
         self.assertEqual(self.sessions.close_idle(), ["quiet", "unanswered"])
         self.assertEqual((self.state("quiet"), self.state("unanswered")), ("parked", "parked"))
         self.assertFalse(alive(pids["quiet"]) or alive(pids["unanswered"]))
         self.assertIsNone(self.tmux.window("quiet"))  # its window is closed
-        self.assertEqual([self.state(sid) for sid in ("recent", "busy", "served", own)],
-                         ["idle", "running", "idle", "idle"])
-        self.assertTrue(all(self.tmux.alive(sid) for sid in ("recent", "busy", own)))
+        self.assertEqual([self.state(sid) for sid in ("recent", "busy", "served")], ["idle", "running", "idle"])
+        self.assertTrue(all(self.tmux.alive(sid) for sid in ("recent", "busy")))
         self.last_active("quiet", 4 * 86400)
         self.assertEqual(self.sessions.close_idle(), [])  # once parked, it's left alone
         # The conversation stays on disk, and Resume brings it back in Remote Control, its three days begun again.
@@ -556,6 +552,42 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(self.sessions.close_idle(), ["stopped"])
         self.assertEqual(self.state("stopped"), "parked")
         self.assertIsNone(self.tmux.window("stopped"))
+
+    def test_the_chat_windows_sessions_come_back_as_chat_windows(self):   # C1 (hunt 2B)
+        # One of the sessions the chat window started, at rest, as an older host left it: no Remote Control row, in
+        # a permission mode of its own.
+        self.remote_chat("own", state="parked", remote=None, permission_mode="acceptEdits")
+        HostDB(self.cfg.db_path)  # the upgraded host opens the store
+        self.assertEqual(self.db.get("sessions", "own")["remote"], "window")
+        # Brought back by hand, it's a Remote Control chat window, as every session Relay runs is now.
+        self.sessions.resume("own")
+        (launch,) = self.launches("own", 1)
+        self.assertEqual(launch["argv"], ["--resume", "own", "--remote-control", "--permission-mode",
+                                          "bypassPermissions", "--settings", str(self.cfg.rc_settings)])
+        self.wait_state("own", "idle")
+        # A turn Charles stops from his phone is over, as in any chat window, so nothing carries it on.
+        self.stop_turn_from_the_phone("own", "Delete the old migrations")
+        self.assertFalse(self.sessions.turn_open(self.db.get("sessions", "own")))
+        self.assertEqual(self.state("own"), "idle")
+        # Three days with nothing from him, and its window closes.
+        self.last_active("own", 3.1 * 86400)
+        self.assertEqual(self.sessions.close_idle(), ["own"])
+        self.assertEqual(self.state("own"), "parked")
+
+    def test_a_session_the_chat_window_started_waits_for_charles_as_any_chat_does(self):   # C1 (hunt 2B)
+        # Its program, which an earlier Relay started, ended mid-turn while the host was being upgraded, two days after
+        # its last prompt: as a chat window, it rests stopped, and every screen is told how to bring it back.
+        self.remote_chat("own", state="running", age=2 * 86400, remote=None, permission_mode="acceptEdits")
+        HostDB(self.cfg.db_path)  # the upgraded host opens the store
+        self.assertEqual(self.sessions.revive(), [])
+        self.assertEqual(self.state("own"), "stopped")
+        self.assertEqual(self.host_notices(), [
+            "Claude Code stopped mid-turn in gleam. Bring it back on the mini with: python3 -m Host resume own"])
+        self.assertEqual(self.waiting(), ["own"])
+        # Brought back by hand, in Remote Control, it waits no more.
+        self.sessions.resume("own")
+        self.assertEqual(self.launches("own", 1)[0]["argv"][:3], ["--resume", "own", "--remote-control"])
+        self.assertEqual(self.waiting(), [])
 
     def from_another_program(self, sid, event, **data):
         """A hook for this conversation from a program other than Relay's window for it, such as one of Relay's

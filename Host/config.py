@@ -11,7 +11,6 @@ from Host import REPO
 
 ROOT_ENV = "RELAY_HOST_ROOT"
 DEFAULT_PORT = 7788
-HOLD_SECONDS = 1500.0      # how long a held approval waits for a screen before Claude's own dialog takes over
 HEARTBEAT_SECONDS = 15.0   # the event stream's ": ping"
 POLL_SECONDS = 0.25        # the daemon loop and the event stream's database poll
 PYTHON = "/usr/bin/python3"
@@ -28,8 +27,7 @@ class HostConfig:
                  store_root: Optional[Path] = None, shared_home: Optional[Path] = None,
                  socket: Optional[str] = None, api_port: int = DEFAULT_PORT, claude_bin: Optional[str] = None,
                  tmux_bin: Optional[str] = None, projects_root: Optional[Path] = None,
-                 hold_seconds: float = HOLD_SECONDS, heartbeat: float = HEARTBEAT_SECONDS,
-                 poll_interval: float = POLL_SECONDS, python: str = PYTHON,
+                 heartbeat: float = HEARTBEAT_SECONDS, poll_interval: float = POLL_SECONDS, python: str = PYTHON,
                  launch_agents: Optional[Path] = None):
         self.root = Path(root) if root is not None else None
         if self.root is None and (host is None or store_root is None or shared_home is None):
@@ -38,11 +36,8 @@ class HostConfig:
         self.store_root = Path(store_root) if store_root is not None else self.root / "relay"
         self.shared_home = Path(shared_home) if shared_home is not None else self.root / "home"
         self.spool = self.host / "spool"
-        self.requests = self.host / "requests"
-        self.control = self.host / "control"
         self.logs = self.host / "logs"
         self.db_path = self.host / "host.db"
-        self.overlay = self.host / "overlay.json"
         self.rc_settings = self.host / "rc-settings.json"
         self.check_root = self.host / "check"
         self.releases = self.host / "claude"
@@ -53,7 +48,6 @@ class HostConfig:
         self.claude_bin = claude_bin
         self.tmux_bin = tmux_bin or shutil.which("tmux") or TMUX_FALLBACK
         self.projects_root = Path(projects_root) if projects_root is not None else Path.home() / "Developer"
-        self.hold_seconds = float(hold_seconds)
         self.heartbeat = float(heartbeat)
         self.poll_interval = float(poll_interval)
         self.python = python
@@ -81,7 +75,7 @@ class HostConfig:
         return self.store_root / "profiles" / plan_id
 
     def ensure(self) -> "HostConfig":
-        for path in (self.host, self.spool, self.requests, self.control, self.logs):
+        for path in (self.host, self.spool, self.logs):
             path.mkdir(mode=0o700, parents=True, exist_ok=True)
         return self
 

@@ -36,7 +36,8 @@ class CLITests(unittest.TestCase):
         return code, out.getvalue()
 
     def test_ls_lists_sessions_with_their_states(self):
-        self.assertEqual(self.run_cli("ls"), (0, "No sessions yet. Start one with: python3 -m Host new <folder>\n"))
+        self.assertEqual(self.run_cli("ls"), (0, "No sessions yet. Start a chat from Claude's apps, in a folder Relay "
+                                                 "serves.\n"))
         self.db.upsert("sessions", {"id": "7f3c9a1e-0000-4000-8000-000000000001", "plan": "a", "state": "running",
                                     "cwd": "/Users/charles/Developer/gleam", "title": "Fix the lesson list",
                                     "created": 1.0, "updated": 2.0})
@@ -133,7 +134,7 @@ class CLITests(unittest.TestCase):
         self.assertNotIn("bad-code", out)
 
     @unittest.skipIf(shutil.which("tmux") is None, "tmux not installed")
-    def test_plans_new_transfer_and_attach_from_the_command_line(self):
+    def test_plans_resume_transfer_and_attach_from_the_command_line(self):
         for plan_id in ("a", "b"):
             self.run_cli("plans", "add", plan_id, f"Plan {plan_id.upper()}")
         code, out = self.run_cli("plans", "login", "a", stdin="good-code\n")
@@ -148,10 +149,19 @@ class CLITests(unittest.TestCase):
         self.assertRegex(out, r"(?m)^  b\s+Plan B\s+ok\b")
         project = self.cfg.test_tmp / "projects" / "gleam"
         project.mkdir(parents=True)
+        # Chats start in Claude's apps now, so the command line starts none (C1, hunt 2B).
         code, out = self.run_cli("new", str(project))
-        self.assertEqual(code, 0)
-        sid = out.split()[-1]
-        host_fakes.wait_until(lambda: host_fakes.calls(self.cfg, "session"))
+        self.assertEqual(code, 2)
+        self.assertTrue(out.startswith("Unknown command: new\n"))
+        self.assertNotIn(" new ", cli.USAGE)
+        # One at rest comes back by hand, in Remote Control.
+        sid = "7f3c9a1e-0000-4000-8000-000000000001"
+        self.db.upsert("sessions", {"id": sid, "plan": "a", "cwd": str(project), "state": "parked", "created": 1.0,
+                                    "updated": 1.0, "remote": "window"})
+        code, out = self.run_cli("resume", sid[:8])
+        self.assertEqual((code, out), (0, f"Started {sid} again on plan a.\n"))
+        (launch,) = host_fakes.wait_until(lambda: host_fakes.calls(self.cfg, "session"))
+        self.assertEqual(launch["argv"][:3], ["--session-id", sid, "--remote-control"])
         code, out = self.run_cli("transfer", "b")
         self.assertEqual(code, 0)
         self.assertIn("Moved to Plan B", out)
@@ -241,18 +251,20 @@ class CLITests(unittest.TestCase):
         project = self.cfg.test_tmp / "projects" / "gleam"
         project.mkdir(parents=True)
         host_fakes.set_mode(self.cfg, hold_turn=True)
-        idle, busy = app.sessions.create(project), app.sessions.create(project)
+        idle, busy = host_fakes.chat_window(app.sessions, project), host_fakes.chat_window(app.sessions, project)
         host_fakes.wait_until(lambda: app.tick() or (app.db.get("sessions", idle)["state"] == "idle"
                                                      and app.db.get("sessions", busy)["state"] == "idle"))
         app.sessions.queue_prompt(busy, "p1", "long job")
         host_fakes.wait_until(lambda: app.tick() or app.db.get("sessions", busy)["state"] == "running")
+        for sid in (idle, busy):  # from more than a day ago, so neither comes back on its own
+            app.db.upsert("sessions", {"id": sid, "last_activity": time.time() - 30 * 3600})
         Tmux(socket=self.cfg.socket, binary=self.cfg.tmux_bin).kill_server()  # the mini restarts
         restarted = daemon.HostApp(self.cfg)
         restarted.startup()
         self.assertEqual(restarted.db.get("sessions", idle)["state"], "parked")
         self.assertEqual(restarted.db.get("sessions", busy)["state"], "stopped")
         self.assertEqual(restarted.db.setting("claude_version"), "2.1.330")
-        self.assertTrue(self.cfg.overlay.exists())
+        self.assertTrue(self.cfg.rc_settings.exists())
         self.assertIsNotNone(restarted.tmux.window("relay"))  # the server is back
         # A second daemon on the same root refuses to start.
         lock = daemon._single(self.cfg)

@@ -1,5 +1,4 @@
 import json
-import os
 from pathlib import Path
 import shlex
 import shutil
@@ -11,7 +10,6 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from Contracts.recorder import permission_output, plan_output, question_output  # noqa: E402
 from Host import config, overlay  # noqa: E402
 
 HOOK = ROOT / "Host" / "hook.py"
@@ -72,29 +70,6 @@ class HookTests(unittest.TestCase):
         path = self.root / "spool" / f"{name}.jsonl"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
-    def wait_until(self, condition, timeout=5.0):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            value = condition()
-            if value:
-                return value
-            time.sleep(0.02)
-        self.fail("condition never became true")
-
-    def request_file(self):
-        def found():
-            files = sorted((self.root / "requests").glob("*.json"))
-            return files[0] if files else None
-        path = self.wait_until(found)
-        return path.stem, json.loads(path.read_text())
-
-    def decide(self, rid, decision):
-        control = self.root / "control"
-        control.mkdir(parents=True, exist_ok=True)
-        tmp = control / f".{rid}.tmp"
-        tmp.write_text(json.dumps(decision))
-        os.replace(tmp, control / f"{rid}.decision.json")
-
     def test_hook_appends_to_the_sessions_spool_and_returns(self):
         for payload in (STOP, PRE_BASH):
             code, out, err, took = self.run_hook("hook", payload)
@@ -111,56 +86,19 @@ class HookTests(unittest.TestCase):
         self.run_hook("hook", STOP, env=env)
         self.assertEqual(self.spool(CLAUDE_SESSION)[0]["relay"], None)
 
-    def test_a_permission_request_waits_for_its_decision(self):
-        proc = self.start("hook", PERMISSION)
-        rid, request = self.request_file()
-        self.assertTrue(rid.startswith("relay-1-"))
-        self.assertEqual((request["id"], request["session"], request["kind"], request["tool"], request["input"]),
-                         (rid, "relay-1", "permission", "Bash", BASH))
-        record = self.wait_until(lambda: self.spool())[0]
-        self.assertEqual((record["event"], record["request"]), ("PermissionRequest", rid))
-        time.sleep(0.5)
-        self.assertIsNone(proc.poll(), "the hook must hold the request open")
-        self.decide(rid, {"behavior": "deny", "message": "Charles denied this from the Relay app."})
-        code, out, _ = self.finish(proc)
-        self.assertEqual(code, 0)
-        self.assertEqual(json.loads(out), permission_output("deny", "Charles denied this from the Relay app."))
-        self.assertFalse((self.root / "control" / f"{rid}.decision.json").exists())
-
-    def test_an_unanswered_request_returns_nothing(self):
-        code, out, err, took = self.run_hook("hook", PERMISSION, "--hold", "0.6")
-        self.assertEqual((code, out, err), (0, "", ""))  # nothing, so Claude Code shows its own dialog
-        self.assertGreaterEqual(took, 0.6)
-        records = self.spool()
-        self.assertEqual([r["event"] for r in records], ["PermissionRequest", "relay.request_expired"])
-        self.assertEqual(records[1]["data"]["request"], records[0]["request"])
-        # A request the host closed (it was answered in the terminal) ends the wait early, also with nothing.
-        proc = self.start("hook", dict(PERMISSION, tool_input={"command": "ls"}))
-        rid = self.wait_until(lambda: [r for r in self.spool() if r.get("request") != records[0]["request"]
-                                       and r.get("request")])[0]["request"]
-        (self.root / "control").mkdir(parents=True, exist_ok=True)
-        (self.root / "control" / f"{rid}.cancel").touch()
-        self.assertEqual(self.finish(proc)[:2], (0, ""))
-
-    def test_a_question_returns_the_answers(self):
-        proc = self.start("hook", QUESTION)
-        rid, request = self.request_file()
-        self.assertEqual((rid, request["kind"]), ("relay-1-toolu_013JhGhopjWvStrPwppthvcL", "question"))
-        self.decide(rid, {"answers": ["Blue"]})
-        self.assertEqual(json.loads(self.finish(proc)[1]), question_output(QUESTION_INPUT, ["Blue"]))
-        for decision, expected in (({"behavior": "allow"}, plan_output(PLAN["tool_input"])),
-                                   ({"behavior": "deny", "message": "Not yet."},
-                                    {"hookSpecificOutput": {"hookEventName": "PreToolUse",
-                                                            "permissionDecision": "deny",
-                                                            "permissionDecisionReason": "Not yet."}})):
-            with self.subTest(decision=decision):
-                for old in (self.root / "requests").glob("*.json"):
-                    old.unlink()
-                proc = self.start("hook", PLAN)
-                rid, request = self.request_file()
-                self.assertEqual(request["kind"], "plan")
-                self.decide(rid, decision)
-                self.assertEqual(json.loads(self.finish(proc)[1]), expected)
+    def test_an_approval_or_a_question_never_waits(self):   # C1 (hunt 2B)
+        # A program an earlier Relay started still runs that Relay's overlay, whose hooks asked for each approval and
+        # question to be held for 25 minutes, for a screen that no longer answers. The hook spools it and returns at
+        # once with nothing to say, so Claude Code asks in its own dialog, in Claude's apps and the terminal.
+        for payload in (PERMISSION, QUESTION, PLAN):
+            with self.subTest(event=payload.get("tool_name")):
+                done = subprocess.run(["/usr/bin/python3", "-I", str(HOOK), "hook", "--root", str(self.root),
+                                       "--hold", "1500"], input=json.dumps(payload), capture_output=True, text=True,
+                                      env=self.env, timeout=5)
+                self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+        self.assertEqual([r["event"] for r in self.spool()], ["PermissionRequest", "PreToolUse", "PreToolUse"])
+        self.assertFalse(any("request" in r for r in self.spool()))
+        self.assertFalse((self.root / "requests").exists())
 
     def test_statusline_records_rate_limits_and_prints_a_line(self):
         limits = {"five_hour": {"used_percentage": 12, "resets_at": 1764030000},
@@ -186,36 +124,20 @@ class HookTests(unittest.TestCase):
         self.assertEqual(self.spool()[0]["data"], {"raw": "this is not json"})
 
 
-class OverlayTests(unittest.TestCase):
+class SettingsTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.cfg = config.HostConfig(self.tmp / "Claude Relay dev")  # a space, as in Application Support
 
-    def test_overlay_hooks_every_event(self):
-        path = overlay.write_overlay(self.cfg)
-        self.assertEqual(path, self.cfg.overlay)
-        data = json.loads(path.read_text())
-        self.assertEqual(set(data["hooks"]), {
-            "SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse",
-            "PostToolUseFailure", "Notification", "Stop", "StopFailure", "SubagentStop", "PreCompact",
-            "SessionEnd"})
-        for event, groups in data["hooks"].items():
-            with self.subTest(event=event):
-                (group,) = groups
-                (hook,) = group["hooks"]
-                self.assertEqual(shlex.split(hook["command"]),
-                                 ["/usr/bin/python3", "-I", str(HOOK), "hook", "--root", str(self.cfg.host),
-                                  "--hold", "1500"])
-                self.assertEqual(group.get("matcher"), "*" if "Tool" in event or event == "PermissionRequest"
-                                 else None)
-                if event in ("PreToolUse", "PermissionRequest"):
-                    self.assertGreater(hook["timeout"], self.cfg.hold_seconds)
+    def test_the_hook_runs_as_claude_code_runs_it(self):
+        data = overlay.rc_settings(self.cfg)
         self.assertEqual(shlex.split(data["statusLine"]["command"]),
                          ["/usr/bin/python3", "-I", str(HOOK), "statusline", "--root", str(self.cfg.host)])
-        self.assertNotIn("autoContinueAtUsageLimit", data)  # Claude Code's default: a chat a limit stopped carries on
-        # The command runs as Claude Code runs it, through a shell, even with a space in the path.
+        # The command runs through a shell, as Claude Code runs it, even with a space in the path.
         command = data["hooks"]["Stop"][0]["hooks"][0]["command"]
+        self.assertEqual(shlex.split(command), ["/usr/bin/python3", "-I", str(HOOK), "hook", "--root",
+                                                str(self.cfg.host)])
         result = subprocess.run(command, shell=True, input=json.dumps(STOP), text=True, capture_output=True,
                                 env={"PATH": "/usr/bin:/bin"}, timeout=10)
         self.assertEqual((result.returncode, result.stdout), (0, ""))

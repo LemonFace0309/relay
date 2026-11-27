@@ -9,10 +9,8 @@ Ruling 30).
 """
 from __future__ import annotations
 
-import argparse
 import hashlib
 import os
-from pathlib import Path
 import secrets
 import sys
 import time
@@ -30,11 +28,9 @@ USAGE = """usage: python3 -m Host <command>
   plans                          list the plans, their sign-in and usage
   plans add <id> <label>         add a plan: one Claude subscription
   plans login <id>               sign a plan in: open the link it prints, then paste the code here
-  new <folder> [--plan P] [--model M] [--permission-mode default|acceptEdits|plan]
-                                 start a session in a project folder
   ls                             list the sessions and their states
   attach <id>                    open a session's terminal (tmux: detach with Ctrl-b d)
-  resume <id>                    start a stopped session again
+  resume <id>                    bring a session back in Remote Control, in a window of its own
   transfer <plan>                move every session to another plan
   claude check                   try Claude Code's latest release now, and use it if it passes
   claude use <version>           use a Claude Code version Relay keeps, such as the one before
@@ -128,25 +124,11 @@ def plans(cfg, args, out, stdin) -> int:
     return 2
 
 
-def new(cfg, args, out, stdin) -> int:
-    parser = argparse.ArgumentParser(prog="python3 -m Host new")
-    parser.add_argument("folder")
-    parser.add_argument("--plan")
-    parser.add_argument("--model")
-    parser.add_argument("--permission-mode", dest="permission_mode")
-    parsed = parser.parse_args(args)
-    app = _app(cfg)
-    sid = app.sessions.create(Path(parsed.folder).expanduser(), parsed.plan, parsed.model, parsed.permission_mode)
-    row = app.db.get("sessions", sid)
-    out.write(f"Started a session in {session_object(row)['project']} on plan {row['plan']}: {sid}\n")
-    return 0
-
-
 def ls(cfg, args, out, stdin) -> int:
     app = _app(cfg)
     rows = [session_object(r) for r in app.db.rows("sessions", "archived = 0", order="created")]
     if not rows:
-        out.write("No sessions yet. Start one with: python3 -m Host new <folder>\n")
+        out.write("No sessions yet. Start a chat from Claude's apps, in a folder Relay serves.\n")
         return 0
     width = max(len(r["id"]) for r in rows)
     out.write(f"{'ID':<{width}}  {'STATE':<10} {'PLAN':<8} {'PROJECT':<16} TITLE\n")
@@ -265,7 +247,7 @@ def install(cfg, args, out, stdin) -> int:
     return 0
 
 
-COMMANDS = {"serve": serve, "plans": plans, "new": new, "ls": ls, "attach": attach, "resume": resume,
+COMMANDS = {"serve": serve, "plans": plans, "ls": ls, "attach": attach, "resume": resume,
             "transfer": transfer, "claude": claude, "pair": pair, "doctor": doctor, "install": install}
 
 

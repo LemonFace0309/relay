@@ -2,23 +2,22 @@
 
 A target that's signed out, whose sign-in has expired, or that has no room is refused before anything stops. One
 journal row covers the whole transfer, and each step is written to it before it happens:
-1. the journal: the target, the Claude Code it starts everything on, and each session's ID, state and plan, and
-   whether it's a Remote Control chat;
+1. the journal: the target, the Claude Code it starts everything on, and each live session's ID, state and plan,
+   and whether a server runs it;
 2. the Remote Control servers stop, and the chats they started with them; then every other program is stopped, and
    each is confirmed gone by pid and start time;
 3. rc-settings.json is brought up to date, now that no server holds it, the current plan becomes the target, and the
    servers start under it;
-4. each session's program starts again with `claude --resume` in its own window, under the target. A Remote Control
-   chat comes back with Remote Control, only when it had a prompt or a reply in the last day, and only once no other
-   program has its conversation open: a moment is given for one finishing, then it's left where it is;
+4. each chat with a prompt or a reply in the last day starts again with `claude --resume … --remote-control` in its
+   own window, under the target, once no other program has its conversation open: a moment is given for one
+   finishing, then it's left where it is. Any other stays on disk, at rest;
 5. each session that was mid-turn when Relay stopped its program gets the continue message once its turn was
    really running (Ruling 21): its window showed "esc to interrupt" just before the stop, or Claude had begun to
-   answer its last prompt, both kept in the journal. Not a Remote Control chat whose turn Charles stopped in
-   Claude's apps, which its transcript says (Sessions.turn_open) with a mark older than the moment Relay began
-   stopping its program, also kept: a mark from that stop, or from the program after it, isn't his. A turn stopped
-   before Claude's first reply leaves no mark, so one that shows neither isn't sent on, and Charles is told. One
-   that had ended in an API error isn't either, and nothing is said, unless a usage limit stopped it (Ruling 28,
-   Sessions.carry_on);
+   answer its last prompt, both kept in the journal. Not a chat whose turn Charles stopped in Claude's apps, which
+   its transcript says (Sessions.turn_open) with a mark older than the moment Relay began stopping its program,
+   also kept: a mark from that stop, or from the program after it, isn't his. A turn stopped before Claude's first
+   reply leaves no mark, so one that shows neither isn't sent on, and Charles is told. One that had ended in an API
+   error isn't either, and nothing is said, unless a usage limit stopped it (Ruling 28, Sessions.carry_on);
 6. session.moved for each session, then one notice.
 
 A relaunch runs the same journal with the current plan as the target, so that a new Claude Code release, or a change
@@ -37,7 +36,7 @@ import uuid
 
 from Host import HostError
 from Host.config import HostConfig
-from Host.db import HostDB, LIVE_STATES, rest_state, set_state, update_session
+from Host.db import HostDB, LIVE_STATES, rest_state, set_state
 from Host.ingest import exhausted, number
 from Host.overlay import write_rc_settings
 from Host.plans import Plans
@@ -47,7 +46,7 @@ from Host.transcripts import api_error, reply_began, turn_stopped
 
 log = logging.getLogger("relay.host")
 
-CARRY_SECONDS = 24 * 3600  # a Remote Control chat with a prompt or a reply this recent is carried to the target
+CARRY_SECONDS = 24 * 3600  # a chat with a prompt or a reply this recent is carried to the target
 RELEASE_WAIT = 10.0  # how long a move waits for another program to let go of a chat it carries
 
 
@@ -130,21 +129,15 @@ class Transfer:
             now = time.time()
             entries = []
             for row in self.db.rows("sessions", "archived = 0", order="created"):
-                if row.get("imported") and row.get("history_until") is None:
-                    continue   # a conversation Relay hasn't run yet starts on the current plan whenever it does
-                live = row.get("state") in LIVE_STATES or self.sessions.running(row)
-                remote = row.get("remote")
-                if remote and not live:
-                    continue   # a Remote Control chat that has ended stays on disk, under the plan it ran on
-                entry = {"id": row["id"], "state": row.get("state"), "plan": row.get("plan"), "live": live,
-                         "midTurn": self.sessions.turn_open(row),
-                         # Already running on the target: nothing to move, unless everything starts again.
-                         "stay": live and row.get("plan") == target and not relaunch, "remote": remote}
-                if remote:
-                    # Its program stops either way; it comes back on the target only with a prompt or a reply in
-                    # the last day.
-                    entry["carry"] = now - (row.get("last_activity") or 0) <= CARRY_SECONDS
-                entries.append(entry)
+                if row.get("state") not in LIVE_STATES and not self.sessions.running(row):
+                    continue   # a chat that has ended stays on disk, under the plan it ran on
+                entries.append({"id": row["id"], "state": row.get("state"), "plan": row.get("plan"),
+                                "midTurn": self.sessions.turn_open(row),
+                                # Already running on the target: nothing to move, unless everything starts again.
+                                "stay": row.get("plan") == target and not relaunch, "remote": row.get("remote"),
+                                # Its program stops either way; it comes back on the target only with a prompt or a
+                                # reply in the last day.
+                                "carry": now - (row.get("last_activity") or 0) <= CARRY_SECONDS})
             tid = "tr_" + uuid.uuid4().hex[:12]
             try:
                 binary = self.cfg.claude()  # which a pin waiting to go out reads, once this has finished (Host.updater)
@@ -229,7 +222,7 @@ class Transfer:
                             continue
                     elif row.get("state") in LIVE_STATES:
                         set_state(self.db, entry["id"], rest_state(row.get("state")))  # as if its hooks said so
-                elif entry["live"] or self.sessions.running(row):
+                else:
                     if "stoppingAt" not in entry:  # once, before its program is told to stop
                         if self.sessions.running(row):  # where its turn stands, by its hooks and on its screen
                             entry["midTurn"] = self.sessions.turn_open(row)
@@ -255,19 +248,17 @@ class Transfer:
             for entry in entries:
                 if entry.get("resumed") or entry.get("stay") or entry.get("failed"):
                     continue
-                if entry.get("remote") and not entry.get("carry"):
+                if not entry.get("carry"):
                     continue  # nothing from it in the last day: it stays on disk
                 row = self.db.get("sessions", entry["id"])
-                if not entry["live"]:
-                    update_session(self.db, entry["id"], plan=target)  # it starts on the target when it next runs
-                elif row.get("remote") != "server" and self.sessions.running(row):  # a server's chat stopped with it
+                if row.get("remote") != "server" and self.sessions.running(row):  # a server's chat stopped with it
                     if row.get("plan") != target:
                         entry["failed"] = "Its old program is still running."
                         self._save(tid, data)
                         continue
                     # The new program started just before the host died: it's the target's already.
                 else:
-                    held = self.sessions.still_held(row, release_by) if entry.get("remote") else None
+                    held = self.sessions.still_held(row, release_by)
                     if held:  # it's never started on top of another program
                         entry["failed"] = held
                         self._save(tid, data)
@@ -277,10 +268,7 @@ class Transfer:
                         entry["apiError"] = api_error(row.get("transcript"))
                         self._save(tid, data)
                     try:
-                        if entry.get("remote"):
-                            self.sessions.resume_remote(entry["id"], target)
-                        else:
-                            self.sessions.resume(entry["id"], target)
+                        self.sessions.resume_remote(entry["id"], target)
                     except HostError as error:
                         entry["failed"] = str(error)
                         self._save(tid, data)
@@ -290,12 +278,12 @@ class Transfer:
 
             self._save(tid, data, "continuing")
             for entry in entries:
-                if not (entry.get("resumed") and entry.get("live") and entry.get("midTurn")):
+                if not (entry.get("resumed") and entry.get("midTurn")):
                     continue
                 row = self.db.get("sessions", entry["id"]) or {"id": entry["id"]}  # a notice names it at least
                 # Charles stopped it after the journal was written, before Relay stopped it: it stays stopped.
                 stopping = entry.get("stoppingAt", data.get("stoppingAt"))
-                if row.get("remote") and turn_stopped(row.get("transcript"), stopping):
+                if turn_stopped(row.get("transcript"), stopping):
                     entry["midTurn"] = False
                     self._save(tid, data)
                     continue
