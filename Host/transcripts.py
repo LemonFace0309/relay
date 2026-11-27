@@ -111,24 +111,11 @@ def reply_blocks(path: Optional[str], text: str, strict: bool = False) -> list:
     return found
 
 
-def _synthetic(line: dict) -> bool:
-    """Whether an assistant record is Claude Code's own, not Claude's: "No response requested.", which it writes where a
-    prompt got no answer, just before the next message, or an API error's."""
-    return line["message"].get("model") == SYNTHETIC
-
-
-def _usage_limit(line: dict) -> bool:
-    """Whether an assistant record is Claude Code's for a usage limit ("You've hit your weekly limit · resets …")."""
-    return bool(line.get("isApiErrorMessage")) and line.get("error") == "rate_limit"
-
-
-def reply_began(path: Optional[str], strict: bool = False) -> bool:
-    """Whether Claude had begun to answer the transcript's last prompt: an assistant record of Claude's follows the
-    last user line that asks something. Claude Code records each block of a reply once it's whole (thinking, a tool
-    call, text). A turn stopped before its first block leaves the prompt last, with no stop mark (2.1.330 and 2.1.332),
-    so a prompt with nothing after it may be a turn still thinking or one Charles stopped. Claude Code's own records
-    are read past, as they aren't Claude answering, except a usage limit's: the turn it stopped carries on once a move
-    finds room."""
+def _answer(path: Optional[str], strict: bool = False) -> Optional[dict]:
+    """The record that answers the transcript's last prompt, read back from its end: the last block of Claude's reply
+    after it, or Claude Code's record of the API error that ended its turn (isApiErrorMessage, with the error's kind).
+    None while nothing answers it. Claude Code's other records of its own are read past: it writes "No response
+    requested." where a prompt got no answer, just before the next message."""
     for raw in reversed(_tail(path, strict)):
         try:
             line = json.loads(raw)
@@ -136,11 +123,33 @@ def reply_began(path: Optional[str], strict: bool = False) -> bool:
             continue
         if not isinstance(line, dict) or not isinstance(line.get("message"), dict):
             continue
-        if line.get("type") == "assistant" and (not _synthetic(line) or _usage_limit(line)):
-            return True
+        if line.get("type") == "assistant":
+            if line["message"].get("model") == SYNTHETIC and not line.get("isApiErrorMessage"):
+                continue
+            return line
         if line.get("type") == "user" and _turn_mark(line) == "asked":
-            return False
-    return False
+            return None
+    return None
+
+
+def reply_began(path: Optional[str], strict: bool = False) -> bool:
+    """Whether Claude had begun to answer the transcript's last prompt: a block of Claude's reply is its answer
+    (_answer), not an API error's record. Claude Code records each block once it's whole (thinking, a tool call, text).
+    A turn stopped before its first block leaves the prompt last, with no stop mark (2.1.330 and 2.1.332), so a
+    prompt with nothing after it may be a turn still thinking or one Charles stopped."""
+    answer = _answer(path, strict)
+    return answer is not None and not answer.get("isApiErrorMessage")
+
+
+def api_error(path: Optional[str], strict: bool = False) -> Optional[str]:
+    """The kind of API error that ended the transcript's last turn, from Claude Code's record of it (_answer):
+    "rate_limit" for a usage limit, "server_error" when the API couldn't be reached or the connection dropped,
+    "invalid_request" when a request was blocked, or "" when it names none. None when no API error ended the turn:
+    one Claude answered after, as a retry does, didn't."""
+    answer = _answer(path, strict)
+    if answer is None or not answer.get("isApiErrorMessage"):
+        return None
+    return answer["error"] if isinstance(answer.get("error"), str) else ""
 
 
 def _when(line: dict) -> Optional[float]:

@@ -737,6 +737,13 @@ def begin_turn(transcript: Path, prompt: str, replied: bool = True, at: Optional
     _write_turn(transcript, lines, at)
 
 
+def fail_turn(transcript: Path, kind: str, text: str) -> None:
+    """Claude Code's record of the API error that ended a turn, as its transcripts hold it: a synthetic assistant record
+    with the error's kind ("rate_limit" for a usage limit, "server_error", "invalid_request") and what it showed."""
+    _write_turn(transcript, [{"type": "assistant", "isApiErrorMessage": True, "error": kind,
+                              "message": {"model": "<synthetic>", "content": [{"type": "text", "text": text}]}}])
+
+
 def stop_turn(transcript: Path, prompt: str, tool_use: bool = False) -> None:
     """What Claude Code 2.1.330 writes to a transcript when a turn whose reply has begun is stopped from Claude's
     apps: the prompt, the reply so far (for a turn stopped during a tool call, the call and its refused result), then

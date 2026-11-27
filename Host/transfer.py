@@ -15,7 +15,9 @@ journal row covers the whole transfer, and each step is written to it before it 
    answer its last prompt, both kept in the journal. Not a Remote Control chat whose turn Charles stopped in
    Claude's apps, which its transcript says (Sessions.turn_open) with a mark older than the moment Relay began
    stopping its program, also kept: a mark from that stop, or from the program after it, isn't his. A turn stopped
-   before Claude's first reply leaves no mark, so one that shows neither isn't sent on, and Charles is told;
+   before Claude's first reply leaves no mark, so one that shows neither isn't sent on, and Charles is told. One
+   that had ended in an API error isn't either, and nothing is said, unless a usage limit stopped it (Ruling 28,
+   Sessions.carry_on);
 6. session.moved for each session, then one notice.
 
 A relaunch runs the same journal with the current plan as the target, so that a new Claude Code release, or a change
@@ -39,8 +41,8 @@ from Host.ingest import exhausted, number
 from Host.overlay import write_rc_settings
 from Host.plans import Plans
 from Host.servers import Servers
-from Host.sessions import CONTINUE, Sessions, continue_id, exclusive
-from Host.transcripts import reply_began, turn_stopped
+from Host.sessions import CONTINUE, Sessions, carry_on, continue_id, exclusive
+from Host.transcripts import api_error, reply_began, turn_stopped
 
 log = logging.getLogger("relay.host")
 
@@ -192,6 +194,7 @@ class Transfer:
                     row = self.db.get("sessions", entry["id"]) if entry.get("remote") == "server" else None
                     if row is not None and not entry.get("stay"):
                         entry["midTurn"] = self.sessions.turn_open(row)
+                        entry["errored"] = row.get("state") == "error"
                 data["serverTurnsRead"] = True
                 self._save(tid, data)
             if "stuckServers" not in data:  # once: a second run would stop the target's servers too
@@ -225,6 +228,7 @@ class Transfer:
                     if "stoppingAt" not in entry:  # once, before its program is told to stop
                         if self.sessions.running(row):  # where its turn stands, by its hooks and on its screen
                             entry["midTurn"] = self.sessions.turn_open(row)
+                            entry["errored"] = row.get("state") == "error"
                             entry["underWay"] = entry["midTurn"] and self.sessions.shows_turn(entry["id"])
                         entry["stoppingAt"] = time.time()
                         self._save(tid, data)
@@ -266,6 +270,7 @@ class Transfer:
                         continue
                     if entry.get("midTurn") and "replied" not in entry:  # its old program is gone: what it wrote
                         entry["replied"] = reply_began(row.get("transcript"))
+                        entry["apiError"] = api_error(row.get("transcript"))
                         self._save(tid, data)
                     try:
                         if entry.get("remote"):
@@ -291,10 +296,14 @@ class Transfer:
                     entry["midTurn"] = False
                     self._save(tid, data)
                     continue
-                replied = entry["replied"] if "replied" in entry else reply_began(row.get("transcript"))
-                if entry.get("underWay") or replied:
+                transcript = row.get("transcript")
+                carry = carry_on(entry["errored"] if "errored" in entry else entry.get("state") == "error",
+                                 entry["apiError"] if "apiError" in entry else api_error(transcript),
+                                 bool(entry.get("underWay")),
+                                 entry["replied"] if "replied" in entry else reply_began(transcript))
+                if carry:
                     self.sessions.queue_prompt(entry["id"], continue_id(tid, entry["id"]), CONTINUE)
-                elif not entry.get("told"):
+                elif carry is False and not entry.get("told"):
                     with self.db.transaction():  # told once, however often the journal is finished
                         self.sessions.tell_unanswered(row, "restart" if relaunch else "move")
                         entry["told"] = True

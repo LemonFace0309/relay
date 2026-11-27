@@ -466,6 +466,40 @@ class TransferTests(unittest.TestCase):
         shown = {e["id"]: (e["underWay"], e["replied"]) for e in journal["sessions"]}
         self.assertEqual(shown, {"thinking": (True, False), "unanswered": (False, False)})
 
+    def test_only_a_usage_limit_carries_a_failed_turn_on_after_a_move(self):   # Ruling 28
+        folder = self.serve("gleam")
+        failed = (("limited", "Run the migration", False, "rate_limit",
+                   "You've hit your weekly limit · resets Nov 6 at 5am"),
+                  ("dropped", "Fix the coupon bug", True, "server_error", "API Error: Connection dropped (ECONNRESET)"),
+                  ("blocked", "Fix the login screen", False, "invalid_request",
+                   "API Error: Request blocked before it reached the API"))
+        for sid, prompt, replied, kind, text in failed:  # each turn ended in an API error, its hook said so
+            self.adopt(sid, folder, time.time() - 60, ("UserPromptSubmit", {"prompt": prompt}),
+                       ("StopFailure", {"error": kind}), replied=replied)
+            host_fakes.fail_turn(self.transcript(sid), kind, text)
+        # And one in a window of Relay's own, idle on its screen once its API failed partway through a reply.
+        self.adopt("windowed", folder, time.time() - 60)
+        set_state(self.db, "windowed", "parked")  # its server ended it
+        self.sessions.resume("windowed")
+        self.wait(lambda: self.state("windowed") == "idle", "the chat window never started")
+        transcript = Path(self.db.get("sessions", "windowed")["transcript"])
+        host_fakes.begin_turn(transcript, "Rename the lesson files")
+        host_fakes.fail_turn(transcript, "server_error", "API Error: Can't reach the API server")
+        host_fakes.spool_hook(self.cfg, "windowed", "StopFailure", error="server_error")
+        self.ingest.poll()
+        self.assertEqual({self.state(sid) for sid in ("limited", "dropped", "blocked", "windowed")}, {"error"})
+        self.assertEqual(sorted(self.transfer.run("b")["moved"]), ["blocked", "dropped", "limited", "windowed"])
+        # Only the turn a usage limit stopped carries on, on the plan with room. The others had ended, as Claude's
+        # apps showed: nothing was cut, so nothing is sent and nothing more is said.
+        self.wait(lambda: self.prompts() == [("limited", CONTINUE)], "the limited turn never carried on")
+        self.wait(lambda: {self.state(sid) for sid in ("dropped", "blocked", "windowed")} == {"idle"},
+                  "the moved chats never started")
+        for _ in range(10):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual(self.prompts(), [("limited", CONTINUE)])
+        self.assertEqual(self.host_notices(), ["Moved to Plan B"])
+
     def test_a_servers_chat_carries_on_only_once_claude_had_begun_to_answer(self):   # Ruling 21
         folder = self.serve("gleam")
         for sid, prompt, replied in (("answering", "Run the migration", True),

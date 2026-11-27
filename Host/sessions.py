@@ -39,7 +39,8 @@ from Host.overlay import write_overlay, write_rc_settings
 from Host.plans import Plans, claude_command
 from Host.screen import asking, prompt_up, turn_under_way
 from Host.tmux import HostTmux
-from Host.transcripts import REMOTE_ACTIVE, asked_since, remote_said, reply_began, transcript_has, turn_stopped
+from Host.transcripts import (REMOTE_ACTIVE, api_error, asked_since, remote_said, reply_began, transcript_has,
+                              turn_stopped)
 
 log = logging.getLogger("relay.host")
 
@@ -119,6 +120,18 @@ def continue_id(transfer_id: str, session_id: str) -> str:
     """The continue message's prompt ID for a session a transfer carried, the same however often its journal is
     finished, so it's queued once."""
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"relay-continue:{transfer_id}:{session_id}"))
+
+
+def carry_on(errored: bool, error: Optional[str], under_way: bool, replied: bool) -> Optional[bool]:
+    """Whether a turn under way when its program stopped or ended carries on, once Charles hadn't stopped it himself:
+    True to send the continue message; False when nothing shows it was running, its window's screen (`under_way`) or
+    Claude's answer begun (`replied`), as one he stopped before Claude's first block leaves no mark, so he's told
+    instead (Ruling 21); None when it had already ended in an API error (`errored`, the hooks' StopFailure, or the
+    transcript's `error`), which Claude's apps showed him, so nothing was cut and nothing more is said, unless that
+    was a usage limit: a move to a plan with room is how he gets round one, so that turn carries on (Ruling 28)."""
+    if errored or error is not None:
+        return True if error == "rate_limit" else None
+    return bool(under_way or replied)
 
 
 def chat_name(row: dict) -> str:
@@ -578,14 +591,18 @@ class Sessions:
         One cut off mid-turn gets the continue message, as after a move, once Claude had begun to answer: with no
         screen left to read, only an answer in the transcript shows the turn was running, and not stopped by Charles
         before Claude's first reply, which leaves no mark. One that hadn't comes back without it, and Charles is
-        told (Ruling 21). Nor does one that already came back on its own with nothing typed in it since: a turn that
-        keeps ending its program waits for Resume, stopped. One that ends again within minutes of coming back waits
-        too. Nothing comes back on its own while a transfer runs, which carries what it moves. A turn Charles
-        stopped himself is over, and nothing carries it on."""
+        told (Ruling 21). One that had ended in an API error comes back without it too, unless a usage limit stopped
+        it (carry_on, Ruling 28). Nor does one that already came back on its own with nothing typed in it since: a
+        turn that keeps ending its program waits for Resume, stopped. One that ends again within minutes of coming
+        back waits too. Nothing comes back on its own while a transfer runs, which carries what it moves. A turn
+        Charles stopped himself is over, and nothing carries it on."""
         sid, plan_id = row["id"], self.plans.current()
         in_turn = self.turn_open(row)
         row = self.db.get("sessions", sid) or row  # a turn found stopped has just been set idle
-        cut_off = in_turn and reply_began(row.get("transcript"))
+        transcript = row.get("transcript")
+        carry = carry_on(row.get("state") == "error", api_error(transcript), False,
+                         reply_began(transcript)) if in_turn else None
+        cut_off = bool(carry)
         active, revived = row.get("last_activity") or 0, row.get("revived")
         if plan_id is None or self._transfer_unfinished() or now - active > REVIVE_SECONDS:
             self._rest(row)
@@ -623,7 +640,7 @@ class Sessions:
             return False
         if cut_off:
             self.queue_prompt(sid, str(uuid.uuid4()), CONTINUE)
-        elif in_turn:
+        elif carry is False:
             self.tell_unanswered(row, "end")
         log.info("brought %s back under plan %s%s", sid, plan_id, " to carry on its turn" if cut_off else "")
         return True

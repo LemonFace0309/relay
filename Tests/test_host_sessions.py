@@ -24,7 +24,7 @@ from Host.plans import Plans  # noqa: E402
 from Host.sessions import (CONTINUE, DIALOG_HOLD, RC_WAIT, REVIVE_AGAIN_SECONDS, Sessions, continue_id,  # noqa: E402
                            turn_stopped)
 from Host.tmux import HostTmux  # noqa: E402
-from Host.transcripts import asked_since, reply_began  # noqa: E402
+from Host.transcripts import api_error, asked_since, reply_began  # noqa: E402
 
 # What a session's environment may hold: Contracts.claude's short list and the four Relay sets. The rest are added
 # by the fake itself, not Relay: macOS adds __CF_USER_TEXT_ENCODING, /usr/bin/python3 (Xcode's shim) adds the
@@ -136,11 +136,27 @@ class TranscriptTests(unittest.TestCase):
                    self.user([{"type": "tool_result", "tool_use_id": "t1", "content": "app.py"}]),
                    self.NO_RESPONSE, self.user(self.NOTIFICATION))
         self.assertTrue(reply_began(str(self.path)))
-        # A usage limit's record is kept: the turn it stopped carries on once a move finds room (Ruling 28).
-        self.path.unlink()
-        self.write(self.user("Fix the login screen"),
-                   self.api_error("rate_limit", "You've hit your weekly limit · resets Nov 6 at 5am"))
-        self.assertTrue(reply_began(str(self.path)))
+
+    def test_an_api_error_that_ended_a_turn_is_read_by_its_kind(self):   # Ruling 28
+        self.assertIsNone(api_error(None))
+        limit = self.api_error("rate_limit", "You've hit your weekly limit · resets Nov 6 at 5am")
+        dropped = self.api_error("server_error", "API Error: Connection dropped (ECONNRESET)")
+        blocked = self.api_error("invalid_request", "API Error: Request blocked before it reached the API")
+        reply = self.assistant({"type": "text", "text": "The form posts twice"})
+        unnamed = {"type": "assistant", "isApiErrorMessage": True,
+                   "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "API Error"}]}}
+        for lines, kind in (([limit], "rate_limit"),
+                            ([limit, self.NO_RESPONSE, self.user(self.NOTIFICATION)], "rate_limit"),
+                            ([reply, dropped], "server_error"),  # it ended the turn, though Claude had begun
+                            ([blocked], "invalid_request"), ([unnamed], ""),
+                            ([dropped, reply], None),  # Claude answered after it: no error ended the turn
+                            ([limit, self.user("keep going")], None), ([], None)):
+            with self.subTest(lines=lines, kind=kind):
+                self.path.unlink(missing_ok=True)
+                self.write(self.user("Fix the login screen"), *lines)
+                self.assertEqual(api_error(str(self.path)), kind)
+                # An error's record isn't Claude answering: whether its turn carries on is the error's to say.
+                self.assertEqual(reply_began(str(self.path)), lines[-1:] == [reply])
 
     @staticmethod
     def at(t):
@@ -955,6 +971,26 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(self.launches("old"), [])
         self.sessions.resume("old")
         self.assertEqual(self.launches("old", 1)[0]["argv"][:3], ["--resume", "old", "--remote-control"])
+
+    def test_only_a_usage_limit_carries_a_failed_turn_on_when_its_chat_comes_back(self):   # Ruling 28
+        Folders(self.db, self.cfg).add(str(self.project))
+        failed = (("limited", False, "rate_limit", "You've hit your 5-hour limit · resets 2:30pm"),
+                  ("dropped", True, "server_error", "API Error: Connection refused"),
+                  ("blocked", False, "invalid_request", "API Error: Request blocked before it reached the API"))
+        for sid, replied, kind, text in failed:  # each turn ended in an API error before its server ended
+            self.remote_chat(sid, state="error", age=600, title="Run the migration")
+            transcript = Path(self.db.get("sessions", sid)["transcript"])
+            host_fakes.begin_turn(transcript, "Run the migration", replied=replied)
+            host_fakes.fail_turn(transcript, kind, text)
+        self.assertEqual(sorted(self.sessions.revive(servers={str(self.project): None})),
+                         ["blocked", "dropped", "limited"])
+        self.wait(lambda: self.prompts_to("limited") == [CONTINUE], "the limited turn never carried on")
+        self.wait(lambda: {self.state(sid) for sid in ("dropped", "blocked")} == {"idle"}, "the chats never came back")
+        for _ in range(10):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual((self.prompts_to("dropped"), self.prompts_to("blocked")), ([], []))
+        self.assertEqual(self.host_notices(), [])
 
     def test_a_chat_whose_folder_has_a_hash_in_its_name_starts_in_that_folder(self):
         # tmux reads #S in a start folder as its session's name, and starts in the home folder when that isn't there.
