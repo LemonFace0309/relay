@@ -193,10 +193,14 @@ class UsageProbe:
             time.sleep(0.2)
 
     def _store(self, plan_id: str, usage: dict, now: float) -> None:
-        plan = self.db.get("plans", plan_id) or {}
-        old = plan.get("usage") or {}
-        if number(old.get("limitedUntil")) and old["limitedUntil"] > now:
-            usage["limitedUntil"] = old["limitedUntil"]  # a rate_limit failure counts until its time passes
-        self.db.upsert("plans", {"id": plan_id, "usage": usage})
-        if not _same_usage(old, usage):
-            self.db.add_event(None, "plan.usage", {"plan": plan_id, "usage": usage})
+        """Store a reading, and announce it whenever its time moves on, though its numbers be the last ones: a screen
+        says how old the reading it shows is, and one it never heard of would read as missed. The read and the write
+        are one, so a limit ingest notes meanwhile isn't lost."""
+        with self.db.transaction():
+            plan = self.db.get("plans", plan_id) or {}
+            old = plan.get("usage") or {}
+            if number(old.get("limitedUntil")) and old["limitedUntil"] > now:
+                usage["limitedUntil"] = old["limitedUntil"]  # a rate_limit failure counts until its time passes
+            self.db.upsert("plans", {"id": plan_id, "usage": usage})
+            if not _same_usage(old, usage) or usage.get("observedAt") != old.get("observedAt"):
+                self.db.add_event(None, "plan.usage", {"plan": plan_id, "usage": usage})

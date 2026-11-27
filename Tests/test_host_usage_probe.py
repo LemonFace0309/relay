@@ -3,7 +3,9 @@ import json
 from pathlib import Path
 import shutil
 import sys
+import threading
 import unittest
+from unittest import mock
 from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,7 +14,9 @@ sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
 from Contracts.tmux_session import Tmux  # noqa: E402
 from Host import usage_probe  # noqa: E402
+from Host import ingest as ingest_module  # noqa: E402
 from Host.db import HostDB  # noqa: E402
+from Host.ingest import Ingest  # noqa: E402
 from Host.plans import Plans  # noqa: E402
 from Host.tmux import HostTmux  # noqa: E402
 
@@ -72,11 +76,15 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(len(host_fakes.calls(self.cfg, "usage")), 2)
         self.assertEqual(self.probe.tick(self.now + 600), [])
         self.assertEqual(len(host_fakes.calls(self.cfg, "usage")), 2)
-        # Half an hour on, the same windows are read again through the same idle claude, and nothing new is announced.
-        self.assertEqual(self.probe.tick(self.now + usage_probe.USAGE_SECONDS + 1), ["a", "b"])
+        # Half an hour on, the same windows are read again through the same idle claude. Their numbers are the same,
+        # and each reading is announced all the same, with its time, so a screen says how fresh it is (E6).
+        later = self.now + usage_probe.USAGE_SECONDS + 1
+        self.assertEqual(self.probe.tick(later), ["a", "b"])
         self.assertEqual(len(host_fakes.calls(self.cfg, "idle")), 2)
         self.assertEqual(len(host_fakes.calls(self.cfg, "usage")), 4)
-        self.assertEqual(len([e for e in self.db.events_after(0) if e["type"] == "plan.usage"]), 2)
+        events = [e["data"] for e in self.db.events_after(0) if e["type"] == "plan.usage"]
+        self.assertEqual([(e["plan"], e["usage"]["observedAt"]) for e in events[2:]], [("a", later), ("b", later)])
+        self.assertEqual([e["usage"]["sevenDay"] for e in events[2:]], [e["usage"]["sevenDay"] for e in events[:2]])
 
     def test_a_tmux_server_that_went_away_is_started_again_for_the_next_reading(self):
         self.assertEqual(self.probe.tick(self.now), ["a", "b"])
@@ -91,6 +99,31 @@ class ProbeTests(unittest.TestCase):
         usage = self.db.get("plans", "a")["usage"]
         self.assertEqual(usage["limitedUntil"], self.now + 3600)
         self.assertEqual(usage["sevenDay"]["usedPercentage"], 42.0)
+
+    def test_a_limit_noted_while_a_reading_is_stored_is_kept(self):   # final review: E6's _store
+        # A chat's StopFailure says the plan hit its limit at the moment the probe has read the plan's row and not
+        # yet written its reading back.
+        read, noted = self.db.get, []
+        ingest = Ingest(HostDB(self.cfg.db_path), self.cfg)  # its own connection, as the daemon's loop has
+
+        def mark_limited():  # as Ingest.poll handles a StopFailure: in its one transaction
+            with ingest.db.transaction():
+                ingest._mark_limited("a", self.now)
+
+        def get(table, row_id):
+            row = read(table, row_id)
+            if table == "plans" and not noted:
+                noted.append(threading.Thread(target=mark_limited))
+                noted[0].start()
+                noted[0].join(0.5)  # it waits for the probe's write, when the two are one
+            return row
+        with mock.patch.object(self.db, "get", side_effect=get):
+            self.probe._store("a", {"fiveHour": None, "sevenDay": {"usedPercentage": 42.0, "resetsAt": None},
+                                    "observedAt": self.now}, self.now)
+        noted[0].join()
+        usage = self.db.get("plans", "a")["usage"]
+        self.assertEqual((usage["sevenDay"]["usedPercentage"], usage["limitedUntil"]),
+                         (42.0, self.now + ingest_module.LIMIT_FALLBACK))
 
     def test_a_panel_that_never_shows_keeps_the_old_numbers_and_retries_soon(self):
         old = {"fiveHour": None, "sevenDay": {"usedPercentage": 5.0, "resetsAt": None}, "observedAt": 1.0}
