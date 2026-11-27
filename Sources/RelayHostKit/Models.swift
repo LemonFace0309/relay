@@ -397,8 +397,8 @@ public struct HostState: Codable, Hashable, Sendable {
     public var folders: [ServedFolder]
     /// Nil from a host from before Relay pinned its own Claude Code.
     public var claude: ClaudeStatus?
-    /// The notices of the chats that wait for Charles, from the last day, as the events that brought them: what a
-    /// screen that wasn't connected then still needs to hear.
+    /// The warnings of the last day that no screen was told to forget, the chats that wait for Charles among them, as
+    /// the events that brought them: what a screen that wasn't connected then still needs to hear.
     public var notices: [Event]
     /// The move or restart under way, as its `transfer` event carried it. Nil while none is, and from a host from
     /// before the state said.

@@ -272,6 +272,12 @@ class APITests(unittest.TestCase):
         # The other runs again: it no longer waits.
         set_state(self.db, "7f3c9a1e-stopped", "starting")
         self.assertEqual(self.request("GET", "/v1/state")[1]["notices"], [])
+        # Every other warning of the last day is kept for a screen that connects later too, until it's dismissed.
+        seq = self.db.add_event(None, "notice", {"level": "warn", "text": "Relay restarted gleam before Claude "
+                                                 "answered its last prompt, so it didn't send it on."})
+        self.assertEqual([n["seq"] for n in self.request("GET", "/v1/state")[1]["notices"]], [seq])
+        self.assertEqual(self.request("DELETE", f"/v1/notices/{seq}"), (200, {}))
+        self.assertEqual(self.request("GET", "/v1/state")[1]["notices"], [])
 
     def test_a_plan_is_signed_in_again_as_itself(self):   # E7 (hunt 2B I5, probe_signin)
         status, body = self.request("POST", "/v1/plans", {"label": "work"})

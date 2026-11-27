@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS transfers(id TEXT PRIMARY KEY, target TEXT, phase TEX
                                      finished REAL);
 CREATE TABLE IF NOT EXISTS folders(name TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE,
                                    spawn TEXT NOT NULL DEFAULT 'same-dir', added REAL);
+CREATE TABLE IF NOT EXISTS dismissed(seq INTEGER PRIMARY KEY, t REAL);
 """
 
 TABLES = ("sessions", "plans", "prompts", "devices", "transfers")
@@ -149,17 +150,28 @@ class HostDB:
         return {"seq": row["seq"], "t": row["t"], "session": row["session"], "type": row["type"],
                 "data": _load(row["data"])}
 
-    def events_of(self, seqs: list) -> list:
-        """These events, oldest first."""
-        marks = ", ".join("?" for _ in seqs)
-        rows = self.conn().execute(f"SELECT * FROM events WHERE seq IN ({marks}) ORDER BY seq",
-                                   [int(seq) for seq in seqs]).fetchall() if seqs else []
-        return [self._event(row) for row in rows]
-
     def events_after(self, seq: int, limit: int = 500) -> list:
         rows = self.conn().execute("SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?",
                                    (int(seq), int(limit))).fetchall()
         return [self._event(row) for row in rows]
+
+    def warnings_since(self, t: float) -> list:
+        """The host-wide warn notices stored at or after t that Charles hasn't dismissed (dismiss_warning), oldest
+        first."""
+        rows = self.conn().execute("SELECT * FROM events WHERE session IS NULL AND type = 'notice' AND t >= ? AND "
+                                   "seq NOT IN (SELECT seq FROM dismissed) ORDER BY seq", (float(t),)).fetchall()
+        return [event for event in map(self._event, rows) if (event["data"] or {}).get("level") == "warn"]
+
+    def dismiss_warning(self, seq: int) -> bool:
+        """Note that Charles dismissed the host-wide warn notice `seq`. False when it's no such notice, or one he
+        dismissed already."""
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM events WHERE seq = ? AND session IS NULL AND type = 'notice' AND "
+                               "seq NOT IN (SELECT seq FROM dismissed)", (int(seq),)).fetchone()
+            if row is None or (self._event(row)["data"] or {}).get("level") != "warn":
+                return False
+            conn.execute("INSERT INTO dismissed(seq, t) VALUES (?, ?)", (int(seq), time.time()))
+            return True
 
     def last_seq(self) -> int:
         row = self.conn().execute("SELECT MAX(seq) FROM events").fetchone()
@@ -230,7 +242,7 @@ def rest_state(state: Optional[str]) -> str:
 
 def set_state(db: HostDB, session_id: str, state: str, error: Optional[str] = None) -> bool:
     """Change a session's state and store its session.state event. `updated` is when the state last changed. One that
-    runs again, whatever started it, no longer waits for Charles (Sessions.waiting)."""
+    runs again, whatever started it, no longer waits for Charles (Sessions.notices)."""
     with db.transaction():
         row = db.get("sessions", session_id)
         if row is None or (row.get("state") == state and error is None):

@@ -656,7 +656,7 @@ class SessionsTests(unittest.TestCase):
 
     def waiting(self):
         """The chats whose notices a screen that connects now is shown: those that wait for Charles."""
-        return [notice["data"]["chat"] for notice in self.sessions.waiting()]
+        return [notice["data"]["chat"] for notice in self.sessions.notices() if notice["data"].get("chat")]
 
     def test_a_chat_another_program_takes_up_is_left_to_it(self):
         self.window_chat("taken")
@@ -1551,7 +1551,7 @@ class SessionsTests(unittest.TestCase):
             set_state(self.db, sid, "running")
             with self.assertLogs("relay.host", "WARNING"):
                 self.sessions.reap()
-        first, second = self.sessions.waiting()
+        first, second = self.sessions.notices()
         self.assertEqual([(n["type"], n["session"], n["data"]["level"], n["data"]["chat"]) for n in (first, second)],
                          [("notice", None, "warn", "first"), ("notice", None, "warn", "second")])
         self.assertEqual(first["data"]["text"], "Claude Code stopped mid-turn in gleam. Bring it back on the mini "
@@ -1563,10 +1563,42 @@ class SessionsTests(unittest.TestCase):
             self.sessions.dismiss(second["seq"])
         self.assertEqual(gone.exception.status, 404)
         # A day on, a screen that connects isn't told of it: python3 -m Host ls still lists it.
-        self.assertEqual(self.sessions.waiting(now=first["t"] + WAITING_SECONDS + 1), [])
+        self.assertEqual(self.sessions.notices(now=first["t"] + WAITING_SECONDS + 1), [])
         # Once it runs again, whatever starts it, nothing waits.
         set_state(self.db, "first", "idle")
-        self.assertEqual(self.sessions.waiting(), [])
+        self.assertEqual(self.sessions.notices(), [])
+
+
+    def test_every_warning_reaches_a_screen_that_connects_later_until_its_dismissed(self):   # E12
+        # A revival at night cuts a turn Claude hadn't begun to answer, and another program takes up a chat while
+        # Relay's window for it won't close: no screen is connected to hear either.
+        self.sessions.tell_unanswered({"id": "7f3c9a1e", "cwd": str(self.project), "title": "Fix the login screen"},
+                                      "end")
+        self.db.add_event(None, "notice", {"text": "Moved to Plan B", "level": "info"})  # said once, as it happens
+        self.remote_chat("taken", state="running")
+        self.db.upsert("sessions", {"id": "taken", "pid": 4242})
+        with mock.patch.object(self.tmux, "stop", return_value=False):
+            with self.assertLogs("relay.host", "WARNING"):
+                self.assertFalse(self.sessions.yield_window(self.db.get("sessions", "taken")))
+        texts = [notice["data"]["text"] for notice in self.sessions.notices()]
+        self.assertEqual(texts, [
+            "gleam: Fix the login screen ended before Claude answered its last prompt, so Relay didn't send it on "
+            "when it came back. Send it again if you still want it.",
+            "gleam was opened in another program on the mini, but Relay's own window for it won't close, so both "
+            "have it open. Relay keeps trying. See it with: python3 -m Host attach taken"])
+        # Charles dismisses one on any screen: no screen is shown it again, nor can it be dismissed twice.
+        unanswered, _ = self.sessions.notices()
+        self.sessions.dismiss(unanswered["seq"])
+        self.assertEqual(len(self.sessions.notices()), 1)
+        for seq in (unanswered["seq"], self.db.last_seq() + 1):
+            with self.assertRaises(HostError) as refused:
+                self.sessions.dismiss(seq)
+            self.assertEqual(refused.exception.status, 404)
+        info = next(e for e in self.db.events_after(0, 1000) if e["data"].get("level") == "info")
+        with self.assertRaises(HostError):
+            self.sessions.dismiss(info["seq"])  # nothing keeps an info notice for later
+        # A day on, a screen that connects isn't told of it.
+        self.assertEqual(self.sessions.notices(now=time.time() + WAITING_SECONDS + 1), [])
 
 
 if __name__ == "__main__":

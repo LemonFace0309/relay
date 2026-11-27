@@ -50,7 +50,7 @@ REVIVE_SECONDS = 24 * 3600      # a Remote Control chat active this recently com
 REVIVE_AGAIN_SECONDS = 5 * 60   # one that ends again this soon after coming back waits, so it can't loop
 REVIVE_GRACE = 90.0             # how long a server started again has to bring back its own chats before Relay does
 REVIVE_UNSERVED = 300.0         # how long a folder's chats wait for a server that serves before they come back
-WAITING_SECONDS = 24 * 3600     # how long a screen that connects later is shown a chat that waits for Charles
+WAITING_SECONDS = 24 * 3600     # how long a screen that connects later is shown a warning it missed
 HELD = "This conversation is open in another program on the mini. Close it there first."
 UNLISTED = -1  # holder() when the mini's programs can't be listed: not a pid, but held all the same
 UNCHECKED = ("Relay couldn't check whether another program on the mini has this conversation open. Try again in a "
@@ -227,25 +227,28 @@ class Sessions:
 
     def _wait_for_charles(self, sid: str, text: str) -> None:
         """The chat waits for Charles to bring it back by hand: he's told on every screen, and the notice stays noted
-        on the chat, so a screen that connects later is told too (waiting), until it runs again or he dismisses it."""
+        on the chat, so a screen that connects later is told too (notices), until it runs again or he dismisses it."""
         with self.db.transaction():  # a screen's snapshot sees both or neither
             seq = self.db.add_event(None, "notice", {"level": "warn", "text": text, "chat": sid})
             self.db.upsert("sessions", {"id": sid, "waiting": seq})
 
-    def waiting(self, now: Optional[float] = None) -> list:
-        """The notices of the chats that wait for Charles, from the last day, oldest first: GET /v1/state's
-        `notices`, for a screen that wasn't connected when they came. Older ones are left to python3 -m Host ls."""
+    def notices(self, now: Optional[float] = None) -> list:
+        """The warnings of the last day that a screen connecting now is still to be shown, oldest first: GET
+        /v1/state's `notices`, for a screen that wasn't connected when they came, as a Mac asleep at night misses a
+        revival's. Each stays until Charles dismisses it, and one that says how to bring a chat back
+        (_wait_for_charles) only while that chat still waits for him. Older ones are left to python3 -m Host ls."""
         since = (time.time() if now is None else now) - WAITING_SECONDS
-        rows = self.db.rows("sessions", "archived = 0 AND waiting IS NOT NULL")
-        return [event for event in self.db.events_of([row["waiting"] for row in rows]) if event["t"] >= since]
+        waits = {row["waiting"] for row in self.db.rows("sessions", "archived = 0 AND waiting IS NOT NULL")}
+        return [event for event in self.db.warnings_since(since)
+                if not (event["data"] or {}).get("chat") or event["seq"] in waits]
 
     def dismiss(self, seq: int) -> None:
-        """Charles dismissed a chat's notice that it waits for him: no screen is shown it again."""
-        rows = self.db.rows("sessions", "waiting = ?", (int(seq),))
-        if not rows:
-            raise HostError("No chat waits with that notice.", 404)
-        for row in rows:
-            self.db.upsert("sessions", {"id": row["id"], "waiting": None})
+        """Charles dismissed a warning: no screen is shown it again, and a chat it was for no longer waits for him."""
+        with self.db.transaction():
+            if not self.db.dismiss_warning(seq):
+                raise HostError("There's no such notice to dismiss.", 404)
+            for row in self.db.rows("sessions", "waiting = ?", (int(seq),)):
+                self.db.upsert("sessions", {"id": row["id"], "waiting": None})
 
     # Programs
 

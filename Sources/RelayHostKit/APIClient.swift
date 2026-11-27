@@ -91,7 +91,7 @@ public struct APIClient: Sendable {
         let _: JSONValue = try await send("DELETE", ["v1", "folders", name], timeout: 75)
     }
 
-    /// Forgets a chat's notice that it waits for Charles, so no screen is shown it again.
+    /// Forgets a warning Charles dismissed, so no screen is shown it again.
     public func dismissNotice(_ seq: Int) async throws {
         let _: JSONValue = try await send("DELETE", ["v1", "notices", String(seq)])
     }

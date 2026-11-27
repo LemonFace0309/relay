@@ -206,7 +206,7 @@ private func sessionObject(_ id: String, title: String?, archived: Bool = false)
     #expect(store.notices.map(\.id) == [4, 2])
 }
 
-@Test @MainActor func dismissingAChatsNoticeTellsTheHostSoNoScreenShowsItAgain() async throws {
+@Test @MainActor func dismissingAWarningTellsTheHostSoNoScreenShowsItAgain() async throws {
     let (store, transport) = offlineStore()
     await transport.on("DELETE /v1/notices/40") { _, _ in (200, "{}") }
     var loaded = state(lastSeq: 42)
@@ -214,15 +214,20 @@ private func sessionObject(_ id: String, title: String?, archived: Bool = false)
     store.load(loaded)
     store.apply(event(43, "notice", #"{"text": "Restarted Claude Code on Plan A", "level": "info"}"#, session: nil))
 
+    // A warning about no chat in particular is kept for a screen that connects later too.
+    await transport.on("DELETE /v1/notices/44") { _, _ in (200, "{}") }
+    store.apply(event(44, "notice", #"{"text": "Relay restarted gleam before Claude answered its last prompt, so it didn't send it on.", "level": "warn"}"#, session: nil))
     store.dismissNotice(43)  // said once, as it happened: nothing for the host to forget
     store.dismissNotice(40)
+    store.dismissNotice(44)
     #expect(store.notices.isEmpty)
     let deadline = ContinuousClock.now + .seconds(3)
-    while await transport.requests(to: "DELETE /v1/notices/40").isEmpty, ContinuousClock.now < deadline {
+    while await transport.requests.count < 2, ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(5))
     }
     #expect(await transport.requests(to: "DELETE /v1/notices/40").count == 1)
-    #expect(await transport.requests.count == 1)
+    #expect(await transport.requests(to: "DELETE /v1/notices/44").count == 1)
+    #expect(await transport.requests.count == 2)
 }
 
 @Test @MainActor func theClaudeCodeTheMiniRunsFollowsItsEvent() throws {

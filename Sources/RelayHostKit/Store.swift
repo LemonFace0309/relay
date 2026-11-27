@@ -153,7 +153,8 @@ public final class HostStore {
             notices = []
         }
         lastSeq = state.lastSeq
-        // The chats that wait for Charles since before this snapshot, as if this Mac had been connected then.
+        // The warnings of the last day this Mac missed, the chats that wait for Charles among them, as if it had been
+        // connected then.
         for event in state.notices where !notices.contains(where: { $0.id == event.seq }) {
             if case .notice(let notice) = event.data { notices.append(HostNotice(event.seq, notice)) }
         }
@@ -281,12 +282,12 @@ public final class HostStore {
         problem = nil
     }
 
-    /// Takes a notice off. One that a chat waits for Charles is the host's to forget too, so no screen shows it again:
-    /// if the host can't be told now, it comes back when this Mac next connects, as the chat still waits.
+    /// Takes a notice off. A warning is the host's to forget too, as it keeps each for a screen that connects later,
+    /// so no screen shows it again: if the host can't be told now, it comes back when this Mac next connects.
     public func dismissNotice(_ id: Int) {
-        let waiting = notices.contains { $0.id == id && $0.chat != nil }
+        let kept = notices.contains { $0.id == id && $0.level == .warn }
         notices.removeAll { $0.id == id }
-        if waiting { Task { [client] in try? await client.dismissNotice(id) } }
+        if kept { Task { [client] in try? await client.dismissNotice(id) } }
     }
 
     // MARK: Plumbing

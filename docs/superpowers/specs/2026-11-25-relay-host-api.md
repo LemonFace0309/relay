@@ -63,9 +63,9 @@ The rest of Relay Host's record of each chat goes out too, with the chat's ID in
 
 Some notices ask Charles to bring a chat back by hand, on the mini, and end with the command that does it ("Claude Code stopped mid-turn in gleam: Fix the login screen. Bring it back on the mini with: python3 -m Host resume 7f3c9a1e"): a chat that stopped mid-turn, one Relay couldn't start again, one another program on the mini has open, one Relay couldn't check, and one whose Remote Control didn't start. Each is a `warn` notice whose `chat` names the chat.
 
-- `GET /v1/state` lists them in `notices`, as the events that brought them, from the last day, oldest first, so a screen that wasn't connected then still shows them. Older ones are left to `python3 -m Host ls`.
-- A chat stops waiting once it runs again, whatever started it: a resume by hand, a move or a revival (a `session.state` with `starting`, `idle`, `running`, `needs_you` or `error`). An archived chat stops waiting too.
-- `DELETE /v1/notices/{seq}` forgets one Charles dismissed, so no screen shows it again.
+- `GET /v1/state` lists them in `notices`, as the events that brought them, from the last day, oldest first, so a screen that wasn't connected then still shows them, with every other `warn` notice of the last day that Charles hasn't dismissed: a cut-off turn that didn't carry on, as after a revival at night, or a window Relay couldn't close. Older ones are left to `python3 -m Host ls`.
+- A chat stops waiting once it runs again, whatever started it: a resume by hand, a move or a revival (a `session.state` with `starting`, `idle`, `running`, `needs_you` or `error`). An archived chat stops waiting too, and its notice leaves `notices`.
+- `DELETE /v1/notices/{seq}` forgets a `warn` notice Charles dismissed, so no screen shows it again.
 
 ## Folders
 
@@ -90,14 +90,14 @@ Relay launches its own copy of Claude Code, pinned in the mini's `host/claude/<v
 
 | Method and path | Body | Response |
 |---|---|---|
-| `GET /v1/state` | | `{"plans": [Plan], "folders": [Folder], "claude": Claude, "notices": [Event], "transfer": {"id": "…", "target": "b", "phase": "started", "reason": "button", "relaunch": false}, "lastSeq": 42, "host": {"version": "1", "claudeVersion": "2.1.332"}}`; `claudeVersion` is `claude.version`, `notices` are the chats that wait for Charles, and `transfer` is the move or restart under way, as its `transfer` event carries it, or `null` while none is, so a screen that connects mid-move knows of it |
+| `GET /v1/state` | | `{"plans": [Plan], "folders": [Folder], "claude": Claude, "notices": [Event], "transfer": {"id": "…", "target": "b", "phase": "started", "reason": "button", "relaunch": false}, "lastSeq": 42, "host": {"version": "1", "claudeVersion": "2.1.332"}}`; `claudeVersion` is `claude.version`, `notices` are the warnings a screen that connects now still needs (below), and `transfer` is the move or restart under way, as its `transfer` event carries it, or `null` while none is, so a screen that connects mid-move knows of it |
 | `GET /v1/events` | `Last-Event-ID: 42` header or `?after=42` | `text/event-stream`, described below |
 | `POST /v1/transfer` | `{"plan": "b"}` | `202 {"transfer": {"id": "…", "target": "b", "phase": "started"}}`. `409` before anything stops when the plan is signed out ("Plan B is signed out."), its sign-in has expired ("Plan B's sign-in expired. Sign in again first.") or it's limited ("Plan B has no room until 3:40 PM."), is already current, or another transfer is running; `404` for an unknown plan |
 | `POST /v1/plans` | `{"label": "work"}`, or `{"id": "b", "label": "work"}` to sign plan b in again | `201 {"plan": Plan, "signin": {"url": "https://…"}}`. With `id`, the plan the mini has under it keeps its place and gets a new link: the panel's Sign in again… on a plan that's signed out or whose sign-in runs out within a week, and its sheet's every retry, so no try makes another plan |
 | `POST /v1/plans/{id}/code` | `{"code": "…"}` | `200 {"plan": Plan}`. `409` once that sign-in has ended, as a wrong code ends it ("This sign-in has ended. For a new link, choose Sign in again… on the plan in Relay for Mac, or run on the mini: python3 -m Host plans login b") |
 | `POST /v1/folders` | `{"path": "/Users/charles/Developer/relay", "spawn": "same-dir"}` | `201 {"folder": Folder}`; `spawn` is `same-dir` (the default) or `worktree`. `400` for a path that isn't a folder, `409` when a folder with that name is already served |
 | `DELETE /v1/folders/{name}` | | `{name}` is the folder's name, percent-encoded (`My%20App`, `caf%C3%A9`; a `+` may stay as it is). `200 {}` once that folder's server and the chats it ran have stopped, which can take up to a minute while a chat finishes (a server gives its chats 30 s). Those chats rest, and `python3 -m Host resume <short id>` on the mini brings one back. `404` for a name Relay doesn't serve, `409` when the server wouldn't stop |
-| `DELETE /v1/notices/{seq}` | | `200 {}` once no chat waits with that notice, so no screen shows it again; `404` when none did |
+| `DELETE /v1/notices/{seq}` | | `200 {}` once no screen is shown that `warn` notice again, and no chat waits with it; `404` for a seq that's no `warn` notice, or one dismissed already |
 | `GET /v1/projects` | | `{"root": "/Users/charles/Developer", "projects": [{"name": "relay", "path": "/Users/charles/Developer/relay"}]}` |
 | `GET /v1/doctor` | | `{"checks": [{"name": "Plan b signed in", "ok": false, "detail": "Signed out. To sign it in again, choose Sign in again… on the plan in Relay for Mac, or run on the mini: python3 -m Host plans login b"}]}` |
 

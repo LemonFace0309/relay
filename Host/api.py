@@ -76,7 +76,7 @@ def state(h, app, query, body):
         plans = app.plans.objects()
         claude = app.updater.status()
         folders = app.servers.states()
-        notices = app.sessions.waiting()  # what a screen that wasn't connected then still needs to hear
+        notices = app.sessions.notices()  # what a screen that wasn't connected then still needs to hear
         transfer = app.transfer.under_way()
     return 200, {"plans": plans, "folders": folders, "lastSeq": last,
                  "host": {"version": VERSION, "claudeVersion": claude["version"]}, "claude": claude,
