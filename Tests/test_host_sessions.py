@@ -23,8 +23,9 @@ from Host.folders import Folders  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
 from Host.locks import exclusive  # noqa: E402
 from Host.plans import Plans  # noqa: E402
-from Host.sessions import (CONTINUE, DIALOG_HOLD, FIRST_THINK, HELD, RC_WAIT, REVIVE_AGAIN_SECONDS,  # noqa: E402
-                           UNCHECKED, UNLISTED, WAITING_SECONDS, Sessions, continue_id, turn_stopped)
+from Host.sessions import (CONTINUE, DIALOG_HOLD, ENDED_WAIT, FIRST_THINK, HELD, RC_WAIT,  # noqa: E402
+                           REVIVE_AGAIN_SECONDS, UNCHECKED, UNLISTED, WAITING_SECONDS, Sessions, continue_id,
+                           turn_stopped)
 from Host.tmux import HostTmux  # noqa: E402
 from Host.transcripts import (_records, api_error, asked_since, entered_plan_mode, reply_began,  # noqa: E402
                               transcript_has, turn_finished, waits_for_charles)
@@ -1582,11 +1583,12 @@ class SessionsTests(unittest.TestCase):
                     self.assertEqual(self.state(sid), "stopped")
         # Told to end, by a restart of the mini or tmux going: a window's chat is left for the reaper to bring back, as
         # after a crash, and so is a server's chat once that server has gone with it. A server's chat its server ends
-        # while it serves on, as one archived in Claude's apps, rests.
+        # while it serves on, as one archived in Claude's apps, rests once it's clear that server isn't stopping (G1).
         self.remote_chat("window-told", state="running", remote="window")
         ended("window-told", reason="other")
         self.remote_chat("archived", state="idle")
         ended("archived", reason="other")
+        self.assertEqual(self.sessions.rest_ended(now=time.time() + ENDED_WAIT), ["archived"])
         self.tmux.stop(server)
         self.remote_chat("server-gone", state="running")
         ended("server-gone", reason="other")

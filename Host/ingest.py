@@ -22,7 +22,7 @@ from typing import Optional
 from Contracts.c1_prompt_delivery import WRAPPER
 from Host.config import HostConfig
 from Host.db import HostDB, LIVE_STATES, rest_state, session_object, set_state, update_session
-from Host.folders import Folders, folder_of, server_window
+from Host.folders import Folders
 from Host.tmux import HostTmux
 
 log = logging.getLogger("relay.host")
@@ -291,7 +291,8 @@ class Ingest:
     # Hooks
 
     def _on_SessionStart(self, s, data, t, record, plan):
-        fields = {"last_start": t}  # a chat its server brings back after a restart says so here
+        # A chat its server brings back after a restart says so here, and one that runs again ended for nothing.
+        fields = {"last_start": t, "ended": None}
         if data.get("transcript_path"):
             fields["transcript"] = str(data["transcript_path"])
         if isinstance(data.get("model"), str) and data["model"]:
@@ -355,29 +356,23 @@ class Ingest:
         """The chat's program ended. Charles ended it, with /exit, /clear or a sign-out, so it rests. Claude Code
         2.1.330 says "other" when its program was told to end, by SIGTERM or SIGHUP, as a restart of the mini or tmux
         going does: then a Remote Control chat is left as it was, and Sessions.reap and revive find its program gone
-        and bring it back, as after a crash. Relay's own stops set the state themselves. A server's chat its server
-        ends while it serves on, as one archived in Claude's apps, rests too: that server was its program's. Not one
-        an earlier server left running, which Relay ends once the folder's next server serves (Servers.left_over):
-        its own server has gone (_server_runs)."""
+        and bring it back, as after a crash. Relay's own stops set the state themselves. A server's chat whose own
+        server still runs (Folders.own_server_runs) is left as it was too, with when it ended: a server that's stopping
+        ends its chats first, and exits a moment later, so whether the chat comes back with the server's others or
+        rests, as one ended or archived in Claude's apps, is Sessions.rest_ended's to say once that moment has passed.
+        Not one an earlier server left running, which Relay ends once the folder's next server serves
+        (Servers.left_over): its own server has gone, and it's left for revive."""
         if self._stale(s, t):
             return
         if data.get("reason") == "other":
             remote = s.get("remote")
-            if remote == "window" or (remote == "server" and not self._server_runs(s)):
+            if remote == "window":
+                return
+            if remote == "server":
+                if Folders(self.db, self.cfg).own_server_runs(s, HostTmux(self.cfg)):
+                    update_session(self.db, s["id"], ended=t)
                 return
         set_state(self.db, s["id"], rest_state(s.get("state")))
-
-    def _server_runs(self, s: dict) -> bool:
-        """Whether the server that ran a server's chat still runs: the server of the folder it ran in, unless that
-        server started after the chat last did, as Sessions.revive tells them apart. A chat that started first was an
-        earlier server's. When Relay can't tell when the server started, the folder's server running counts."""
-        folders = Folders(self.db, self.cfg)
-        served = {Path(row["path"]).resolve(): row for row in folders.rows()}
-        folder = folder_of(s.get("cwd"), list(served))
-        if folder is None or not HostTmux(self.cfg).alive(server_window(served[folder])):
-            return False
-        started = folders.server_started(served[folder]["name"])
-        return started is None or (s.get("last_start") or 0) >= started
 
     # Status line
 

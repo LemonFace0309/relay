@@ -59,7 +59,9 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   --settings file, asks to enable Remote Control until <plan>/rc-enabled exists, then logs rc-server, prints the Ready
   screen (the Connected one with {"rc_connected": true}, only after a wait with {"rc_ready_after": seconds}, never
   with {"rc_never_connects": true}, and scrolled away by a Reconnecting line {"rc_drops_after": seconds} later) and
-  waits for SIGTERM or SIGINT, then exits ({"rc_stop_after": seconds} later). As Claude Code 2.1.330 does, it keeps
+  waits for SIGTERM or SIGINT, then exits ({"rc_stop_after": seconds} later). Told to stop, it ends its chats first,
+  each on SIGTERM, and exits a second later ({"rc_exit_after_chats": seconds}), as 2.1.332 did on the mini: a chat's
+  SessionEnd comes while its server still runs. As Claude Code 2.1.330 does, it keeps
   the settings file's hash from its start: each chat asked for from Claude's apps (ask_for_chat) starts, logging
   rc-chat, while the file's content is what it started on, and is refused, on its screen ("Session failed: … has
   changed since Remote Control started …"), while it isn't. A folder named in fake-mode.json's
@@ -176,8 +178,33 @@ if args[:1] == ["remote-control"]:
     bound = settings_hash()  # what its chats are held to
     log("rc-start", settings=bound)
     folder = os.path.basename(os.getcwd())
+    stopping = []
+
+    def chats():
+        """The programs under this server: the chats it started."""
+        listed = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True).stdout.split()
+        parents = {int(pid): int(parent) for pid, parent in zip(listed[::2], listed[1::2])}
+        found, below = [], [os.getpid()]
+        while below:
+            parent = below.pop()
+            for pid, of in parents.items():
+                if of == parent and pid not in found:
+                    found.append(pid)
+                    below.append(pid)
+        return found
 
     def stop(*_):
+        if stopping:  # told again while it stops: it carries on stopping
+            return
+        stopping.append(time.time())
+        ended = chats()  # as 2.1.330 and 2.1.332 do, it ends its chats first, then exits a second later
+        for pid in ended:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        if ended:
+            time.sleep(mode().get("rc_exit_after_chats", 1.0))
         time.sleep(mode().get("rc_stop_after", 0))  # its chats finishing, say
         log("rc-stop")
         sys.exit(0)
@@ -769,8 +796,8 @@ def serve_with_chats(cfg: HostConfig, linger: Optional[float], folder: Optional[
     With `sessions`, the next server started has a chat for each of those conversations instead, which runs the
     server's hooks for it as a real chat runs its own: SessionStart as it starts, with its transcript where the fake
     keeps a session's, and SessionEnd with reason "other" once it's told to end (SIGTERM), as 2.1.330 does, before it
-    exits. Through SIGINT and SIGHUP it runs on, so it outlives its server until it's told. Later servers' chats are
-    as above."""
+    exits: by its server as that stops, or by itself, as one ended in Claude's apps is. Through SIGINT and SIGHUP it
+    runs on, so a server that dies without stopping, killed, leaves it running. Later servers' chats are as above."""
     timeline = cfg.fake_dir / "timeline.jsonl"
     claim = cfg.fake_dir / "chat-sessions.json"  # the conversations named, until a server's chat takes them
     if sessions:

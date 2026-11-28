@@ -279,6 +279,17 @@ class HostApp:
             due = self.servers.left_over(due)
             return self.sessions.revive(servers=due) if due else []
 
+    def rest_ended(self) -> list:
+        """The chats ended in Claude's apps, which rest once it's clear their server isn't stopping
+        (Sessions.rest_ended). Skipped while another thread stops or starts a server: one Relay stops ends its chats
+        first, as any server does, and where those go is the stop's to say, a move's journal or a folder's removal."""
+        if not self.servers.lock.acquire(blocking=False):
+            return []
+        try:
+            return self.sessions.rest_ended()
+        finally:
+            self.servers.lock.release()
+
     def tick(self) -> None:
         self.ingest.poll()
         self.sessions.deliver()
@@ -292,6 +303,7 @@ class HostApp:
             self.plans.check_statuses()
             self.serve_folders()
             self.revive_served()
+            self.rest_ended()
         if now - self._last["refresh"] >= REFRESH_SECONDS:
             self._last["refresh"] = now
             self.plans.refresh()

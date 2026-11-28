@@ -50,6 +50,11 @@ REVIVE_SECONDS = 24 * 3600      # a Remote Control chat active this recently com
 REVIVE_AGAIN_SECONDS = 5 * 60   # one that ends again this soon after coming back waits, so it can't loop
 REVIVE_GRACE = 90.0             # how long a server started again has to bring back its own chats before Relay does
 REVIVE_UNSERVED = 300.0         # how long a folder's chats wait for a server that serves before they come back
+# How long a server's chat that ended, told to, while its own server still ran waits for that server to go before it
+# rests (rest_ended). A server that's stopping ends its chats first and exits: 2.1.332 did a second or two later on the
+# mini, and 2.1.330 gives a chat that won't end 30 s at most. A server still running as it was after that ended the
+# chat for Claude's apps, where Charles ended or archived it. Any longer, and a move in the wait carries such a chat.
+ENDED_WAIT = 30.0
 WAITING_SECONDS = 24 * 3600     # how long a screen that connects later is shown a warning it missed
 HELD = "This conversation is open in another program on the mini. Close it there first."
 UNLISTED = -1  # holder() when the mini's programs can't be listed: not a pid, but held all the same
@@ -302,7 +307,7 @@ class Sessions:
         set_state(self.db, sid, "starting")
         launched = time.time()  # what Relay queues for this program from now on is this program's (settle_sent)
         self.db.upsert("sessions", {"id": sid, "plan": plan_id, "updated": launched, "launched": launched,
-                                    "remote": "window", "rc_pending": launched})
+                                    "remote": "window", "rc_pending": launched, "ended": None})
         try:
             pid = self.tmux.open(sid, argv, Path(row["cwd"]))
         except (TmuxError, OSError) as error:
@@ -649,6 +654,28 @@ class Sessions:
                 elif self._bring_back(row, now):
                     revived.append(row["id"])
         return revived
+
+    def rest_ended(self, now: Optional[float] = None) -> list:
+        """Each server's chat whose program ended, told to, while its own server still ran (Ingest notes when), once
+        ENDED_WAIT has passed and that server still runs as it did: it ended the chat for Claude's apps, where Charles
+        ended or archived it, so the chat rests, and nothing is said. One whose server has exited or started again
+        since ended with that server, and stays as it was, for revive to bring it back with the server's others.
+        Nothing is decided while a transfer runs: its journal says where each of its chats goes. The caller makes sure
+        no server is being stopped meanwhile (HostApp.rest_ended). The chats that rested."""
+        now = time.time() if now is None else now
+        rested = []
+        with exclusive(self.cfg, blocking=False) as held:
+            if not held or self._transfer_unfinished():
+                return rested
+            folders = Folders(self.db, self.cfg)
+            for row in self.db.rows("sessions", f"archived = 0 AND remote = 'server' AND ended IS NOT NULL AND "
+                                                f"{LIVE_SQL}", order="created"):
+                if now - row["ended"] < ENDED_WAIT or not folders.own_server_runs(row, self.tmux):
+                    continue
+                self._rest(row, tell=False)
+                self.db.upsert("sessions", {"id": row["id"], "ended": None})
+                rested.append(row["id"])
+        return rested
 
     def rest_folder(self, path: str, served: list) -> list:
         """The chats a folder's server ran, once that server has stopped for good, as when the folder is removed:

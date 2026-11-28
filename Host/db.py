@@ -41,7 +41,7 @@ TABLES = ("sessions", "plans", "prompts", "devices", "transfers")
 # Columns added since a table was first made, and the column a database from an older host fills one from, if any.
 ADDED_COLUMNS = {"sessions": (("remote", "TEXT"), ("effort", "TEXT"), ("revived", "REAL"), ("last_start", "REAL"),
                             ("last_activity", "REAL", "updated"), ("rc_pending", "REAL"), ("launched", "REAL"),
-                            ("waiting", "INTEGER")),
+                            ("waiting", "INTEGER"), ("ended", "REAL")),
                  "folders": (("window", "TEXT"),)}
 # Columns an older host leaves empty in the rows it adds, filled from the row each time the store opens, so that a host
 # rolled back and then forward finds them. A folder that host added runs its server in rc-<name>, where it ran before
