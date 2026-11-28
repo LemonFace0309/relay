@@ -401,6 +401,21 @@ class ListingTests(unittest.TestCase):
         self.addCleanup(db.close)
         self.sessions = Sessions(db, cfg)
 
+    def test_a_program_the_tests_didnt_make_never_holds_a_chat(self):
+        # The Mac's own programs (Claude's apps and sessions) have words like `auto` and `open` in their arguments,
+        # which a test's short chat ID collides with. One that no test made, an orphan of launchd's, doesn't hold it.
+        script = Path(tempfile.mkdtemp()) / "claude"
+        self.addCleanup(shutil.rmtree, script.parent, True)
+        script.write_text("import time\ntime.sleep(60)\n")
+        shown = subprocess.run(["/bin/sh", "-c", f"{sys.executable} {script} --resume zz-foreign >/dev/null 2>&1 & echo $!"],
+                               capture_output=True, text=True, check=True)
+        foreign = int(shown.stdout)
+        self.addCleanup(lambda: os.kill(foreign, signal.SIGKILL))
+        host_fakes.wait_until(lambda: any(found.pid == foreign for found in processes.listing()))
+        self.assertIsNone(self.sessions.holder("zz-foreign"))
+        held = host_fakes.hold_conversation(self, "zz-ours")
+        self.assertEqual(self.sessions.holder("zz-ours"), held.pid)
+
     def test_a_pass_over_many_chats_lists_the_minis_programs_once(self):   # /simplify D6
         with mock.patch.object(processes, "listing", wraps=processes.listing) as listing:
             self.sessions.holder("a")

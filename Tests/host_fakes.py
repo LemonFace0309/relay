@@ -109,6 +109,7 @@ if str(ROOT) not in sys.path:
 
 from Contracts.tmux_session import Tmux  # noqa: E402
 from Host.config import HostConfig  # noqa: E402
+from Host.sessions import Sessions  # noqa: E402
 
 FAKE_CLAUDE = r'''#!/usr/bin/python3
 import json, os, re, select, signal, subprocess, sys, time
@@ -746,6 +747,40 @@ while True:
 
 _counter = itertools.count()
 
+# The tmux sockets of the tests running now, so a listing of the Mac's programs can tell the ones a test made.
+_SOCKETS: set = set()
+_real_programs = Sessions._programs
+
+
+def _mine(listed: list) -> list:
+    """The programs a test made, of all those listed: this process and everything that descends from it, and from a
+    tmux server on one of the tests' sockets. A program a test starts in a tmux window is a child of that server,
+    which detaches from the test (its parent becomes launchd), so descent from this process alone would miss it."""
+    parent = {found.pid: found.parent for found in listed}
+    args = {found.pid: found.args.split() for found in listed}
+    served = {pid for pid, words in args.items() if "-L" in words[:-1] and words[words.index("-L") + 1] in _SOCKETS}
+    roots = {os.getpid()} | served
+
+    def descends(pid: int) -> bool:
+        seen = set()
+        while pid > 1 and pid not in seen:
+            if pid in roots:
+                return True
+            seen.add(pid)
+            pid = parent.get(pid, 0)
+        return False
+
+    return [found for found in listed if descends(found.pid)]
+
+
+def _own_programs(self) -> list:
+    """Sessions._programs as a test sees it: only the programs the tests made, never the Mac's own. Claude's apps and
+    Claude Code sessions here have words like `auto` and `open` in their arguments, which the tests' short chat IDs
+    would collide with, so Sessions.holder read a chat as open in a program that has nothing to do with it. A listing
+    that fails still fails (the real one runs first, through ps on PATH), and a pass's one listing (one_listing) is
+    still the one it made; only what holder reads of it is narrowed. Servers' own looks for their chats are not."""
+    return _mine(_real_programs(self))
+
 
 def write_fake_claude(directory: Path) -> Path:
     directory = Path(directory)
@@ -776,6 +811,11 @@ def make_host(test, **overrides) -> HostConfig:
     cfg.test_tmp = tmp
     cfg.fake_dir = fake.parent
     test.addCleanup(end_tmux, Tmux(socket=socket, binary=cfg.tmux_bin))
+    _SOCKETS.add(socket)
+    test.addCleanup(_SOCKETS.discard, socket)
+    own = mock.patch.object(Sessions, "_programs", _own_programs)
+    own.start()
+    test.addCleanup(own.stop)
     return cfg
 
 
