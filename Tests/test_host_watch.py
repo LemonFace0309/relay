@@ -523,6 +523,14 @@ class SourceTests(unittest.TestCase):
             closed = taken.getsockname()[1]
         self.assertFalse(watch.host_answers(HostConfig(self.cfg.root, socket="x", api_port=closed)))
 
+    def test_a_host_that_takes_the_request_but_never_answers_holds_the_screen_up_a_moment_at_most(self):
+        with socket.socket() as mute:
+            mute.bind(("127.0.0.1", 0))
+            mute.listen(1)  # the connection is made, and nothing ever answers it
+            started = time.monotonic()
+            self.assertFalse(watch.host_answers(HostConfig(self.cfg.root, socket="x", api_port=mute.getsockname()[1])))
+            self.assertLess(time.monotonic() - started, 0.6)  # keys wait no longer than this
+
 
 ESCAPES = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()][0-9A-Za-z]|[=>78DEHMNOZc])")
 
@@ -726,8 +734,79 @@ class WatchingTests(unittest.TestCase):
                               message="a watch run in Relay's own tmux never watched")
         session = tmux(self.cfg, "list-clients", "-F", "#{client_session}", "-f", "#{client_readonly}")
         tmux(self.cfg, "detach-client", "-s", "=" + session)
-        host_fakes.wait_until(lambda: "the watch ended 0" in self.relay.capture("shell", lines=0),
+        host_fakes.wait_until(lambda: "the watch ended None" in self.relay.capture("shell", lines=0),  # as q ends it
                               message="the watch never came back from tmux")
+
+    def assert_nothing_of_the_watchs(self, watching):
+        self.assertEqual(tmux(self.cfg, "list-sessions", "-F", "#{session_name}"), "relay")
+        for n in range(len(self.lives)):
+            self.assertEqual(tmux(self.cfg, "list-keys", "-T", f"{self.base}-{n}"), "")
+        self.assertEqual(tmux(self.cfg, "list-clients"), "")  # the control client went with them
+        self.assertIsNone(watching.anchor)
+        self.assertEqual(tmux(self.cfg, "display", "-p", "-t", "=relay:", "#{window_id}"), self.current)
+
+    def failing_once_open(self, watching, error):
+        """Watching's tmux, raising `error` once the sessions exist and the control client is attaching, as a tmux
+        that hangs, a tmux gone, or a signal (SystemExit, from _leave) would."""
+        real = watching._tmux
+
+        def tmux_then_error(*args):
+            if args[0] == "list-clients":
+                raise error
+            return real(*args)
+        return mock.patch.object(watching, "_tmux", side_effect=tmux_then_error)
+
+    def test_a_failure_or_a_signal_while_opening_leaves_nothing_of_the_watchs(self):
+        for error in (subprocess.TimeoutExpired(["tmux"], 15), OSError("tmux is gone"), SystemExit(0)):
+            with self.subTest(error=type(error).__name__):
+                watching = watch.Watching(self.cfg, self.lives, start=0)
+                with self.failing_once_open(watching, error), self.assertRaises(type(error)):
+                    watching.open()
+                self.assert_nothing_of_the_watchs(watching)
+
+    def test_live_says_why_the_view_didnt_open_or_stopped_and_leaves_nothing_of_the_watchs(self):
+        watching = watch.Watching(self.cfg, self.lives, start=0)
+        left = []
+        with self.failing_once_open(watching, OSError("tmux is gone")):
+            self.assertEqual(watch.live(watching, lambda: left.append(True)), "tmux couldn't open it: tmux is gone")
+        self.assertEqual(left, [])  # the list kept the terminal
+        self.assert_nothing_of_the_watchs(watching)
+        watching = watch.Watching(self.cfg, self.lives, start=0)
+        real_open = watching.open
+
+        def open_then_lose_the_session():
+            session = real_open()
+            tmux(self.cfg, "kill-session", "-t", "=" + session)  # killed by someone else before the client attached
+            return session
+        with mock.patch.object(watching, "open", side_effect=open_then_lose_the_session):
+            said = watch.live(watching, lambda: left.append(True))
+        self.assertEqual(said, f"tmux stopped showing it: can't find session: {self.base}-0")
+        self.assertEqual(left, [True])
+        self.assert_nothing_of_the_watchs(watching)
+
+    def test_a_watch_never_starts_relays_tmux_server(self):
+        cfg = HostConfig(self.cfg.root, socket=self.cfg.socket + "-none", tmux_bin=self.cfg.tmux_bin)
+        self.addCleanup(tmux, cfg, "kill-server")
+        server = Path(os.environ.get("TMUX_TMPDIR") or "/tmp") / f"tmux-{os.getuid()}" / cfg.socket
+        with self.assertRaises(watch.WatchError) as refused:
+            watch.Watching(cfg, self.lives, start=0).open()
+        self.assertEqual(str(refused.exception), "Relay's tmux server isn't running, so there's nothing to watch.")
+        self.assertFalse(server.exists())  # no tmux server was started there, for however short a time
+
+    def test_a_signal_while_closing_waits_till_everything_is_closed(self):
+        watching = watch.Watching(self.cfg, self.lives, start=0)
+        watching.open()
+        before = signal.signal(signal.SIGTERM, watch._leave)
+        self.addCleanup(signal.signal, signal.SIGTERM, before)
+        real_end = watching._end
+
+        def end_then_signal(name):
+            real_end(name)
+            if name.endswith("-0"):
+                os.kill(os.getpid(), signal.SIGTERM)  # a second signal, as Terminal closing its window sends
+        with mock.patch.object(watching, "_end", side_effect=end_then_signal), self.assertRaises(SystemExit):
+            watching.close()  # acted on once everything is closed
+        self.assert_nothing_of_the_watchs(watching)
 
     def test_what_a_watch_that_ended_unclosed_left_is_cleared_and_another_watchs_is_not(self):
         ended = subprocess.Popen([sys.executable, "-c", "pass"])
@@ -784,7 +863,8 @@ class LiveScreenTests(unittest.TestCase):
         screen.read(0.3)
         mark = len(screen.read(0))
         screen.type(b"q")
-        screen.until(" quit", "Run ls with Bash, write ok", after=mark)  # the list again
+        shown = screen.until(" quit", "Run ls with Bash, write ok", after=mark)  # the list again
+        self.assertNotIn("tmux stopped showing it", shown[mark:])  # q is how it ends, with nothing to say
         host_fakes.wait_until(lambda: tmux(self.cfg, "list-sessions", "-F", "#{session_name}") == "relay",
                               message="the watch's sessions stayed")
         screen.type(b"q")

@@ -12,6 +12,7 @@ Enter watches a chat or a folder's server live, read-only (Watching), and q or E
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import curses
 import http.client
 import json
@@ -26,7 +27,7 @@ import sqlite3
 import subprocess
 import threading
 import time
-from typing import Callable, NamedTuple, Optional
+from typing import Callable, Iterator, NamedTuple, Optional
 import unicodedata
 from urllib.parse import quote
 
@@ -531,9 +532,10 @@ def tmux_windows(cfg: HostConfig) -> dict:
     return found
 
 
-def host_answers(cfg: HostConfig, timeout: float = 1.0) -> bool:
+def host_answers(cfg: HostConfig, timeout: float = 0.3) -> bool:
     """Whether Relay Host's API answers: any answer to a request with no token, which it refuses before it reads
-    anything (Host.api.Handler._authorized)."""
+    anything (Host.api.Handler._authorized). It answers one in milliseconds; one that takes the request and says
+    nothing holds the screen's keys up `timeout` at most."""
     connection = http.client.HTTPConnection("127.0.0.1", cfg.api_port, timeout=timeout)
     try:
         connection.request("GET", "/v1/state")
@@ -685,8 +687,12 @@ class Watching:
         return f"{self.base}-{n}"
 
     def _tmux(self, *args: str) -> subprocess.CompletedProcess:
-        return subprocess.run([self.cfg.tmux_bin, "-L", self.cfg.socket, *args], capture_output=True, text=True,
-                              timeout=15)
+        return subprocess.run([*self._client(), *args], capture_output=True, text=True, timeout=15)
+
+    def _client(self) -> list:
+        """tmux on Relay's socket, with -N: no command of the watch's starts Relay's tmux server, as new-session would
+        with none running."""
+        return [self.cfg.tmux_bin, "-N", "-L", self.cfg.socket]
 
     def commands(self) -> list:
         """tmux's commands for every session, as one command line, `;` between them."""
@@ -709,56 +715,72 @@ class Watching:
 
     def open(self) -> str:
         """Make the sessions, and attach the control client that keeps the windows' size. The session to attach to.
-        WatchError when that can't be done, with nothing of it left."""
+        WatchError when that can't be done. However it ends short, that or any other error, or a signal, nothing of
+        it is left (close)."""
         self.clear()
-        made = self._tmux(*self.commands())
-        if made.returncode != 0:
-            self.close()
-            raise WatchError("Relay's tmux server isn't running, so there's nothing to watch."
-                             if self._tmux("has-session", "-t", "=" + self.cfg.tmux_session).returncode != 0
-                             else f"tmux couldn't open it: {made.stderr.strip()[-200:]}")
-        self.anchor = subprocess.Popen([self.cfg.tmux_bin, "-L", self.cfg.socket, "-C", "attach-session", "-f",
-                                        "no-output", "-t", "=" + self.name(0)], env=unnested(),
-                                       stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            self.anchor.stdin.write(f"refresh-client -C {self.size[0]}x{self.size[1]}\n".encode())
-            self.anchor.stdin.flush()
-        except OSError:
-            pass  # it has ended already, which the wait below finds
-        deadline = time.monotonic() + 5.0
-        sized = f"1 {self.size[0]}"
-        while sized not in self._tmux("list-clients", "-t", "=" + self.name(0), "-F",
-                                      "#{client_control_mode} #{client_width}").stdout.splitlines():
-            if time.monotonic() > deadline or self.anchor.poll() is not None:
-                self.close()
-                raise WatchError("Relay's windows couldn't be held at their size, so the live view didn't open.")
-            time.sleep(0.02)
-        return self.name(self.start)
+            made = self._tmux(*self.commands())
+            if made.returncode != 0:
+                raise WatchError("Relay's tmux server isn't running, so there's nothing to watch."
+                                 if self._tmux("has-session", "-t", "=" + self.cfg.tmux_session).returncode != 0
+                                 else f"tmux couldn't open it: {made.stderr.strip()[-200:]}")
+            self.anchor = subprocess.Popen([*self._client(), "-C", "attach-session", "-f", "no-output", "-t",
+                                            "=" + self.name(0)], env=unnested(), stdin=subprocess.PIPE,
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                self.anchor.stdin.write(f"refresh-client -C {self.size[0]}x{self.size[1]}\n".encode())
+                self.anchor.stdin.flush()
+            except OSError:
+                pass  # it has ended already, which the wait below finds
+            deadline = time.monotonic() + 5.0
+            sized = f"1 {self.size[0]}"
+            while sized not in self._tmux("list-clients", "-t", "=" + self.name(0), "-F",
+                                          "#{client_control_mode} #{client_width}").stdout.splitlines():
+                if time.monotonic() > deadline or self.anchor.poll() is not None:
+                    raise WatchError("Relay's windows couldn't be held at their size, so the live view didn't open.")
+                time.sleep(0.02)
+            return self.name(self.start)
+        except BaseException:
+            self.close()
+            raise
 
     def attach_argv(self) -> list:
         """The command that watches: tmux attached read-only, its size ignored, to the session of the item chosen."""
-        return [self.cfg.tmux_bin, "-L", self.cfg.socket, "attach-session", "-f", "read-only,ignore-size", "-t",
-                "=" + self.name(self.start)]
+        return [*self._client(), "attach-session", "-f", "read-only,ignore-size", "-t", "=" + self.name(self.start)]
 
-    def attach(self) -> int:
-        """Watch, in this terminal, until q or Esc."""
-        return subprocess.run(self.attach_argv(), env=unnested()).returncode
+    def attach(self) -> Optional[str]:
+        """Watch, in this terminal, until q or Esc. None once tmux came back as it does then; else what to say on the
+        list, in tmux's words, as when the session had gone before it could attach. One killed while it's watched
+        ends as q does: tmux says [exited] and nothing else."""
+        done = subprocess.run(self.attach_argv(), env=unnested(), stderr=subprocess.PIPE)
+        if done.returncode == 0:
+            return None
+        said = " ".join(done.stderr.decode("utf-8", "replace").split())[-200:]
+        return f"tmux stopped showing it: {said}" if said else f"tmux stopped showing it (status {done.returncode})."
 
     def close(self) -> None:
-        """Kill the sessions and their key tables, and so detach the control client."""
-        for n in range(len(self.lives)):
-            self._end(self.name(n))
-        if self.anchor is not None:
-            try:
-                self.anchor.stdin.close()
-            except OSError:
-                pass
-            try:
-                self.anchor.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.anchor.kill()
-                self.anchor.wait()
-            self.anchor = None
+        """Kill the sessions and their key tables, and so detach the control client: each step tried whatever the one
+        before did, but no more of tmux's once it has hung (the next watch clears what's left), and SIGHUP and SIGTERM
+        held till it's done (held_signals)."""
+        with held_signals():
+            for n in range(len(self.lives)):
+                try:
+                    self._end(self.name(n))
+                except subprocess.TimeoutExpired:
+                    break
+                except (OSError, subprocess.SubprocessError):
+                    continue
+            if self.anchor is not None:
+                try:
+                    self.anchor.stdin.close()
+                except OSError:
+                    pass
+                try:
+                    self.anchor.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    self.anchor.kill()
+                    self.anchor.wait()
+                self.anchor = None
 
     def clear(self) -> None:
         """Kill what a watch that ended without closing left, a crash say, and what this process's own last one did:
@@ -772,6 +794,47 @@ class Watching:
     def _end(self, name: str) -> None:
         self._tmux("kill-session", "-t", "=" + name)
         self._tmux("unbind-key", "-a", "-T", name)
+
+
+def live(watching: Watching, leave: Callable[[], None]) -> Optional[str]:
+    """Watch live until q or Esc, once `leave` has given the terminal over to tmux (curses.endwin). None, or what to
+    say on the list once back: why the view didn't open, or why tmux stopped showing it. However it ends, an error or
+    a signal, nothing of the watch's stays in Relay's tmux."""
+    try:
+        watching.open()  # which closes what it made when it fails
+    except WatchError as error:
+        return str(error)
+    except (OSError, subprocess.SubprocessError) as error:
+        return f"tmux couldn't open it: {error}"
+    try:
+        leave()
+        return watching.attach()
+    except (OSError, subprocess.SubprocessError) as error:
+        return f"tmux couldn't show it: {error}"
+    finally:
+        watching.close()
+
+
+TERMINATING = (signal.SIGHUP, signal.SIGTERM)
+
+
+@contextmanager
+def held_signals() -> Iterator[None]:
+    """SIGHUP and SIGTERM held back while the block runs, and sent again after it, to the handler that was there: a
+    second signal, as Terminal closing its window sends, can't cut clean-up short, and isn't lost either. Only the
+    main thread can set handlers, so elsewhere nothing is held."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    came = []
+    before = {sig: signal.signal(sig, lambda signum, frame: came.append(signum)) for sig in TERMINATING}
+    try:
+        yield
+    finally:
+        for sig, handler in before.items():
+            signal.signal(sig, signal.SIG_DFL if handler is None else handler)
+        for sig in dict.fromkeys(came):
+            os.kill(os.getpid(), sig)
 
 
 def unnested() -> dict:
@@ -922,21 +985,15 @@ class Screen:
             self.say(note)
             self.draw()
             curses.napms(NOTE_PAUSE)
-        watching = Watching(self.cfg, found, start, plain=not self.utf8)
         try:
-            watching.open()
-        except WatchError as error:
-            self.say(str(error))
-            return
-        curses.endwin()
-        try:
-            watching.attach()
+            said = live(Watching(self.cfg, found, start, plain=not self.utf8), curses.endwin)
         finally:
-            watching.close()
-            self.note = None
             self.due = 0.0  # read afresh once back
             self.window.clear()
             self.window.refresh()
+        self.note = None
+        if said:
+            self.say(said)
 
     def draw(self) -> None:
         height, width = self.window.getmaxyx()
