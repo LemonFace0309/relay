@@ -219,6 +219,23 @@ class ReleaseCheckTests(unittest.TestCase):
         self.assertEqual(self.transcripts(), [])
         self.assertEqual(self.check_windows(), [])
 
+    def test_the_chat_started_in_manual_is_closed_once_its_step_has_its_answer(self):   # G re-review, Minor
+        # Its question waits for Charles, unanswered, as Relay's settings leave Claude's questions to him: its window,
+        # and so its session in Claude's apps, ends with the chat step, so the question can't linger there through the
+        # move and /usage.
+        self.second_plan()
+        seen = {}
+
+        def watched(step, original):
+            def run(check, run_, deadline):
+                seen[step] = self.check_windows()
+                return original(check, run_, deadline)
+            return run
+        with mock.patch.object(ReleaseCheck, "_move", watched("move", ReleaseCheck._move)), \
+                mock.patch.object(ReleaseCheck, "_usage", watched("usage", ReleaseCheck._usage)):
+            self.assertTrue(self.run_check().passed)
+        self.assertEqual(seen, {"move": [], "usage": []})
+
     def test_a_server_that_never_connects_fails_at_server(self):
         self.mode(rc_never_connects=True)
         started = time.monotonic()
