@@ -1908,16 +1908,25 @@ class DaemonMoveTests(unittest.TestCase):
             self.check()
         self.assertEqual((self.state("windowed"), self.daemon.tmux.alive("windowed")), ("idle", True))
 
-    def test_a_chat_window_whose_screen_says_it_was_ended_in_claudes_apps_is_parked(self):   # G3
+    def test_a_chat_window_that_only_shows_or_hits_a_disconnect_runs_on(self):   # G fix round, review I2 and I3
+        # Its screen quoting the line, as a chat at work on Relay itself can, says nothing: Claude Code records the real
+        # one. Nor does a disconnect Charles didn't cause, as a failure of the connection, which Claude Code offers to
+        # reconnect: the chat's at work, and stopping it would lose it with nothing said.
         host_fakes.set_mode(self.cfg, say=host_fakes.DISCONNECTED)  # below its Remote Control's line, and not recorded
-        spool_chat(self.cfg, "shown", self.folder, time.time() - 60)
+        for sid in ("quoting", "reconnecting"):
+            spool_chat(self.cfg, sid, self.folder, time.time() - 60)
         self.daemon.ingest.poll()
-        set_state(self.daemon.db, "shown", "parked")
-        self.daemon.sessions.resume("shown")
-        self.remote_on("shown")
-        self.check()
-        self.assertEqual((self.state("shown"), self.daemon.tmux.window("shown"), self.host_notices()),
-                         ("parked", None, []))
+        for sid in ("quoting", "reconnecting"):
+            set_state(self.daemon.db, sid, "parked")
+            self.daemon.sessions.resume(sid)
+            self.remote_on(sid)
+        for said in (host_fakes.WENT_STALE, host_fakes.NOT_ACTIVE_WORKER, host_fakes.MOVED_REGION):
+            host_fakes.end_in_apps(Path(self.daemon.db.get("sessions", "reconnecting")["transcript"]), said=said)
+        for _ in range(2):
+            self.check()
+        for sid in ("quoting", "reconnecting"):
+            with self.subTest(sid=sid):
+                self.assertEqual((self.state(sid), self.daemon.tmux.alive(sid)), ("idle", True))
 
     def test_a_chat_ended_in_claudes_apps_whose_program_then_ends_isnt_brought_back(self):   # G3
         self.chats()

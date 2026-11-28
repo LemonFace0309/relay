@@ -35,7 +35,7 @@ from Host.ingest import CONTINUE
 from Host.locks import exclusive
 from Host.overlay import write_rc_settings
 from Host.plans import Plans, claude_command
-from Host.screen import ENABLE_ASK, REMOTE_ACTIVE, asking, prompt_up, shows_ended_in_apps, turn_under_way
+from Host.screen import ENABLE_ASK, REMOTE_ACTIVE, asking, prompt_up, turn_under_way
 from Host.servers import END_WAIT, STOP_GRACE
 from Host.tmux import HostTmux
 from Host.transcripts import (api_error, asked_since, background_work, ended_in_apps, remote_said, reply_began,
@@ -647,8 +647,8 @@ class Sessions:
     def park_ended_in_apps(self) -> list:
         """Each chat window whose chat Charles ended or archived in Claude's apps since its program started: 2.1.332
         only disconnects such a chat's Remote Control (code 4090), and its program runs on, where a move or a restart
-        would bring the chat back to his phone. Its transcript says so, or its screen does (_ended_in_apps), once its
-        Remote Control has come on: before that it's watch_remote's. Its program stops and the chat parks, and nothing
+        would bring the chat back to his phone. Its transcript says so (_ended_in_apps), once its Remote Control has
+        come on: before that it's watch_remote's. Its program stops and the chat parks, and nothing
         is said, as Charles did it himself: a continue message waiting for it fails with it. It's never carried or
         brought back on its own (_bring_back), and a resume by hand brings it back. Nothing parks while a transfer
         runs, which parks first (Transfer.begin). The chats parked."""
@@ -672,25 +672,23 @@ class Sessions:
         return parked
 
     def _ended_in_apps(self, row: dict) -> bool:
-        """Whether the chat window's chat was ended or archived in Claude's apps since its program started: its
-        transcript says so (Host.transcripts.ended_in_apps), or its screen shows it below its Remote Control's line
-        (Host.screen.shows_ended_in_apps). A transcript read with no word of it isn't read again while it stays as it
-        was, for the same program."""
+        """Whether the chat window's chat was ended or archived in Claude's apps since its program started, as its
+        transcript says (Host.transcripts.ended_in_apps): never its screen, which can show Claude, or a tool, quoting
+        the line. A transcript read with no word of it isn't read again while it stays as it was, for the same
+        program."""
         transcript, launched = row.get("transcript"), row.get("launched") or 0
         try:
             found = os.stat(transcript) if transcript else None
         except OSError:
             found = None
         seen = (found.st_size, found.st_mtime_ns, found.st_ino, launched) if found else None
-        if seen is None or self._unended.get(row["id"]) != seen:
-            if ended_in_apps(transcript, launched):
-                return True
-            if seen is not None:
-                self._unended[row["id"]] = seen
-        try:
-            return shows_ended_in_apps(self.tmux.capture(row["id"], lines=0))
-        except TmuxError:
+        if seen is not None and self._unended.get(row["id"]) == seen:
             return False
+        if ended_in_apps(transcript, launched):
+            return True
+        if seen is not None:
+            self._unended[row["id"]] = seen
+        return False
 
     def close_idle(self, now: Optional[float] = None) -> list:
         """Close each chat window that has had no prompt or reply in Claude's apps for three days. Ending or

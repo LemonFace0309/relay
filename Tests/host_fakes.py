@@ -1032,12 +1032,23 @@ def refuse_tool(transcript: Path, name: str) -> None:
 # What 2.1.332 writes and shows when a chat window's chat is ended or archived in Claude's apps (the mini, 28 November).
 DISCONNECTED = ("Remote Control disconnected — this session was ended or archived from another device or app "
                 "(code 4090)")
+# 2.1.330's other lines with code 4090: Charles deleted the chat, or opened it on another device, both his doing; it
+# moved region with its organization; and two failures of the connection, which Claude Code offers to reconnect.
+DELETED = ("Remote Control disconnected — the server no longer reports this session — it may have been deleted "
+           "from another device or app (code 4090)")
+TAKEN_OVER = ("Remote Control disconnected — another connection took over this session (usually another device or "
+              "Claude Code session) — this device is standing down (code 4090)")
+MOVED_REGION = "Remote Control disconnected — this session moved to another region with its organization (code 4090)"
+WENT_STALE = ("Remote Control disconnected — Transport closed: the session worker registration went stale — no "
+              "active worker holds it (code 4090) — run /remote-control to reconnect")
+NOT_ACTIVE_WORKER = ("Remote Control disconnected — Transport closed: this connection is no longer the active worker "
+                     "for the session (code 4090) — run /remote-control to reconnect")
 
 
-def end_in_apps(transcript: Path, at: Optional[float] = None) -> None:
+def end_in_apps(transcript: Path, at: Optional[float] = None, said: str = DISCONNECTED) -> None:
     """What 2.1.332 records when a chat window's chat is ended or archived in Claude's apps: only its Remote Control
-    disconnects, and its program runs on."""
-    _write_turn(transcript, [{"type": "system", "subtype": "informational", "content": DISCONNECTED,
+    disconnects, and its program runs on. With `said`, another of its disconnect lines."""
+    _write_turn(transcript, [{"type": "system", "subtype": "informational", "content": said,
                               "isMeta": False, "level": "warning"}], at)
 
 

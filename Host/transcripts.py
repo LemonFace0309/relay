@@ -20,7 +20,13 @@ CACHE_FILES = 2      # and how many at once: a decision reads one chat's transcr
 STOPPED_MARK = "[Request interrupted by user"  # how Claude Code 2.1.330 marks a turn stopped by hand, in its transcript
 SYNTHETIC = "<synthetic>"  # the model Claude Code names on an assistant record of its own, not Claude's
 FINISHED = ("stop_hook_summary", "turn_duration")  # what Claude Code records as a turn ends (2.1.330, 2.1.332)
-ENDED_IN_APPS = "(code 4090)"  # how 2.1.332 ends its record of a chat ended or archived in Claude's apps
+# The reasons 2.1.330 gives with code 4090 that are Charles's own doing in Claude's apps: he ended, archived or deleted
+# the chat there, or opened it on another device. Not its others, the session moving region with its organization and
+# two failures of the connection ("Transport closed: …"), which it offers to reconnect.
+ENDED_IN_APPS = ("this session was ended or archived from another device or app (code 4090)",
+                 "it may have been deleted from another device or app (code 4090)",
+                 "another connection took over this session")
+RECONNECT = "run /remote-control to reconnect"  # how 2.1.330 ends a disconnect it offers to undo
 # The background task a call's result names (2.1.314, 2.1.330): "Command running in background with ID: bdtaoz5og." or
 # "… was moved to the background (ID: b2vee2dby).", and Claude Code's notification once it's over, which names it.
 BACKGROUND_ID = re.compile(r"\bbackground (?:with ID: |\(ID: )([\w-]+)")
@@ -249,11 +255,13 @@ def remote_said(path: Optional[str], since: float, strict: bool = False) -> list
 
 
 def ended_in_apps(path: Optional[str], since: float = 0.0, strict: bool = False) -> bool:
-    """Whether Claude Code recorded, at or after `since`, that the chat was ended or archived in Claude's apps, with no
+    """Whether Claude Code recorded, at or after `since`, that Charles ended the chat in Claude's apps, with no
     bridge_status after it: 2.1.332 only disconnects such a chat's Remote Control, with a system record, "Remote
     Control disconnected — this session was ended or archived from another device or app (code 4090)", and its
-    program runs on. A run that connects again records a bridge_status (remote_said). With `since`, a line with no
-    time can't be placed, so it doesn't count."""
+    program runs on; so for a chat deleted there, or opened on another device (ENDED_IN_APPS). Never one it offers to
+    reconnect, a failure of the connection. A run that connects again records a bridge_status (remote_said). With
+    `since`, a line with no time can't be placed, so it doesn't count. Only Claude Code's own record counts: what
+    Claude says or a tool prints is never a system record."""
     ended = False
     for line in _records(path, strict, need_message=False):
         if line.get("type") != "system" or not isinstance(line.get("content"), str):
@@ -262,9 +270,14 @@ def ended_in_apps(path: Optional[str], since: float = 0.0, strict: bool = False)
             continue
         if line.get("subtype") == "bridge_status":
             ended = False
-        elif ENDED_IN_APPS in line["content"]:
+        elif _ended_line(line["content"]):
             ended = True
     return ended
+
+
+def _ended_line(said: str) -> bool:
+    """Whether Claude Code's disconnect line says Charles ended the chat in Claude's apps (ENDED_IN_APPS)."""
+    return "(code 4090)" in said and RECONNECT not in said and any(reason in said for reason in ENDED_IN_APPS)
 
 
 def turn_stopped(path: Optional[str], before: Optional[float] = None, strict: bool = False) -> bool:

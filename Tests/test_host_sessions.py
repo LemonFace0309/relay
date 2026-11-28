@@ -94,6 +94,14 @@ class TranscriptTests(unittest.TestCase):
         self.assertFalse(ended_in_apps(path, since=now - 20))  # before the program that runs now started
         self.write(active(now - 10))  # resumed: its Remote Control connects again
         self.assertFalse(ended_in_apps(path))
+        # Only what Charles did in Claude's apps: ended, archived or deleted it there, or opened it on another device.
+        # Not the session moving region, nor a failure of the connection, which Claude Code offers to reconnect.
+        for said, ends in ((host_fakes.DELETED, True), (host_fakes.TAKEN_OVER, True), (host_fakes.MOVED_REGION, False),
+                           (host_fakes.WENT_STALE, False), (host_fakes.NOT_ACTIVE_WORKER, False)):
+            with self.subTest(said=said):
+                self.path.unlink()
+                self.write(active(now - 60), system("informational", said, now - 30))
+                self.assertEqual(ended_in_apps(path), ends)
 
     def test_background_work_runs_until_claude_code_says_it_finished(self):   # G5
         path, now = str(self.path), time.time()
