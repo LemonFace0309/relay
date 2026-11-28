@@ -1,8 +1,9 @@
 """Usage from `/usage`: Remote Control chats probably don't run Relay's status line, so each signed-in plan keeps one
 idle interactive `claude` in its own window (`usage-<plan>`) that is asked for `/usage` every 30 minutes. The panel
-costs no model call. Its numbers are stored the way the status line's are (Host.ingest), with `limitedUntil` kept.
-Nothing is typed into a window that isn't at Claude's own prompt, and only the panel drawn for this `/usage`, with the
-numbers it fetched, is a reading. The idle claude never turns Remote Control on, whatever the shared settings say.
+costs no model call. Its numbers are stored the way the status line's are (Host.ingest), with `limitedUntil` kept, and
+as the screen's own reading too: only it and a usage-limit failure make a plan full (Ruling 38). Nothing is typed into
+a window that isn't at Claude's own prompt, and only the panel drawn for this `/usage`, with the numbers it fetched, is
+a reading. The idle claude never turns Remote Control on, whatever the shared settings say.
 """
 from __future__ import annotations
 
@@ -194,12 +195,15 @@ class UsageProbe:
             time.sleep(0.2)
 
     def _store(self, plan_id: str, usage: dict, now: float) -> None:
-        """Store a reading, and announce it whenever its time moves on, though its numbers be the last ones: a screen
-        says how old the reading it shows is, and one it never heard of would read as missed. The read and the write
-        are one, so a limit ingest notes meanwhile isn't lost."""
+        """Store a reading, as the numbers the panel shows and as the screen's own (`screen`), which says whether the
+        plan is full and which a status line's coming after it doesn't replace (Ruling 38). Announce it whenever its
+        time moves on, though its numbers be the last ones: a screen says how old the reading it shows is, and one it
+        never heard of would read as missed. The read and the write are one, so a limit ingest notes meanwhile isn't
+        lost."""
         with self.db.transaction():
             plan = self.db.get("plans", plan_id) or {}
             old = plan.get("usage") or {}
+            usage["screen"] = {name: usage.get(name) for name in ("fiveHour", "sevenDay", "observedAt")}
             if number(old.get("limitedUntil")) and old["limitedUntil"] > now:
                 usage["limitedUntil"] = old["limitedUntil"]  # a rate_limit failure counts until its time passes
             self.db.upsert("plans", {"id": plan_id, "usage": usage})

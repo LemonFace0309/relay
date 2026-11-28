@@ -92,14 +92,34 @@ def exhausted(usage: Optional[dict], now: float) -> list:
     return found
 
 
+def full_windows(usage: Optional[dict], now: float) -> list:
+    """Every window at 100% or more that hasn't reset, the latest reading's and the /usage screen's. Once a usage-limit
+    failure or the screen has made a plan full (limit_ends), these say when it has room again."""
+    return exhausted(usage, now) + exhausted(usage.get("screen") if isinstance(usage, dict) else None, now)
+
+
+def limit_ends(usage: Optional[dict], now: float) -> list:
+    """When each thing that makes a plan full ends, or None where Claude Code didn't say (Ruling 38): a usage-limit
+    failure, at its limitedUntil, and each window the /usage screen read at 100% or more that hasn't reset. A status
+    line's 100% makes no plan full by itself: one read a week as full four minutes after /usage read it at 62%, and
+    the plan wasn't."""
+    if not isinstance(usage, dict):
+        return []
+    ends = [window.get("resetsAt") for window in exhausted(usage.get("screen"), now)]
+    until = usage.get("limitedUntil")
+    if number(until) and until > now:
+        ends.append(until)
+    return ends
+
+
 def is_limited(usage: Optional[dict], now: float) -> bool:
-    until = usage.get("limitedUntil") if isinstance(usage, dict) else None
-    return bool(exhausted(usage, now)) or (number(until) and until > now)
+    """Whether the plan is full (limit_ends): what a move refuses, the release check holds for and the panel shows."""
+    return bool(limit_ends(usage, now))
 
 
 def _same_usage(a: Optional[dict], b: Optional[dict]) -> bool:
     a, b = a or {}, b or {}
-    return all(a.get(k) == b.get(k) for k in ("fiveHour", "sevenDay", "limitedUntil"))
+    return all(a.get(k) == b.get(k) for k in ("fiveHour", "sevenDay", "limitedUntil", "screen"))
 
 
 def _signature(found: os.stat_result) -> tuple:
@@ -408,6 +428,8 @@ class Ingest:
         usage = usage_from(limits, t)
         if number(old.get("limitedUntil")) and old["limitedUntil"] > t:
             usage["limitedUntil"] = old["limitedUntil"]  # a rate_limit failure counts until its time passes
+        if isinstance(old.get("screen"), dict):
+            usage["screen"] = old["screen"]  # only the /usage screen's next reading replaces its last (Ruling 38)
         changed = not _same_usage(old, usage)
         self.db.upsert("plans", {"id": plan_id, "usage": usage})
         if changed:
@@ -418,7 +440,8 @@ class Ingest:
         if plan is None:
             return
         usage = dict(plan.get("usage") or {"fiveHour": None, "sevenDay": None, "observedAt": None})
-        resets = [w["resetsAt"] for w in exhausted(usage, t) if number(w.get("resetsAt"))]
+        # A real failure: every window at 100% says when it ends, a status line's too, which the failure bears out.
+        resets = [w["resetsAt"] for w in full_windows(usage, t) if number(w.get("resetsAt"))]
         usage["limitedUntil"] = max(resets) if resets else t + LIMIT_FALLBACK
         self.db.upsert("plans", {"id": plan_id, "usage": usage})
         self.db.add_event(None, "plan.usage", {"plan": plan_id, "usage": usage})

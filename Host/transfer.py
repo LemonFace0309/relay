@@ -45,7 +45,7 @@ import uuid
 from Host import HostError
 from Host.config import HostConfig
 from Host.db import HostDB, LIVE_STATES, rest_state, set_state
-from Host.ingest import exhausted, number
+from Host.ingest import full_windows, is_limited, limit_ends, number
 from Host.locks import exclusive
 from Host.notices import chat_name
 from Host.overlay import write_rc_settings
@@ -120,12 +120,9 @@ class Transfer:
 
     @staticmethod
     def _room_at(row: dict) -> Optional[float]:
-        """When a limited plan has room again: the last of its exhausted windows' resets and the limit Relay noted.
+        """When a limited plan has room again: once the last of what makes it full has ended (Host.ingest.limit_ends).
         None when Claude Code didn't say when a window resets."""
-        usage, now = row.get("usage") if isinstance(row.get("usage"), dict) else {}, time.time()
-        times = [window.get("resetsAt") for window in exhausted(usage, now)]
-        if number(usage.get("limitedUntil")) and usage["limitedUntil"] > now:
-            times.append(usage["limitedUntil"])
+        times = limit_ends(row.get("usage"), time.time())
         return max(times) if times and all(number(t) for t in times) else None
 
     def begin(self, target: str, relaunch: bool = False, reason: str = "button", servers_only: bool = False,
@@ -395,9 +392,13 @@ class Transfer:
                 "failed": [e["id"] for e in entries if e.get("failed")]}
 
     def _reset(self, plan_id: Optional[str]) -> Optional[float]:
-        """When a limited plan's exhausted windows reset, from Claude Code's own numbers only."""
+        """When a limited plan's windows at 100% reset, from Claude Code's own numbers only. Only for a plan that's
+        full (Host.ingest.is_limited): a status line's 100% alone names no reset (Ruling 38)."""
         row = self.plans.get(plan_id) if plan_id else None
-        resets = [w["resetsAt"] for w in exhausted((row or {}).get("usage"), time.time()) if number(w.get("resetsAt"))]
+        usage, now = (row or {}).get("usage"), time.time()
+        if not is_limited(usage, now):
+            return None
+        resets = [w["resetsAt"] for w in full_windows(usage, now) if number(w.get("resetsAt"))]
         return max(resets) if resets else None
 
     def _notice(self, source: Optional[str], target: str, entries: list, relaunch: bool = False,

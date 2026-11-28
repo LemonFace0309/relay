@@ -824,6 +824,14 @@ def sign_in(cfg: HostConfig, plan_id: str, email: str = "charles@example.com", *
     (plan_dir / "fake-auth.json").write_text(json.dumps(auth))
 
 
+def full_until(resets_at: float) -> dict:
+    """A plan's usage once its /usage screen read the five-hour window at 100%, as the usage probe stores it: the plan
+    has no room until resets_at. A status line's 100% alone wouldn't make it full (Ruling 38)."""
+    reading = {"fiveHour": {"usedPercentage": 100.0, "resetsAt": resets_at}, "sevenDay": None,
+               "observedAt": time.time()}
+    return dict(reading, screen=dict(reading))
+
+
 def spool_hook(cfg: HostConfig, sid: str, event: str, plan_id: str = "a", **data) -> None:
     """One hook event of a session Relay started, as Host/hook.py appends it to the spool."""
     record = {"t": time.time(), "event": event, "relay": sid, "config": str(cfg.plan_dir(plan_id)),

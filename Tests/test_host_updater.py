@@ -72,9 +72,7 @@ class UpdaterTests(unittest.TestCase):
         return [e["data"]["claude"] for e in self.db.events_after(0, 100000) if e["type"] == "claude.status"]
 
     def limit(self, plan_id):
-        self.db.upsert("plans", {"id": plan_id, "usage": {
-            "fiveHour": {"usedPercentage": 100.0, "resetsAt": time.time() + 3600}, "sevenDay": None,
-            "observedAt": time.time()}})
+        self.db.upsert("plans", {"id": plan_id, "usage": host_fakes.full_until(time.time() + 3600)})
 
     def test_the_first_start_pins_the_claude_in_use_in_relays_own_folder(self):
         # Copied out of the installer's folder, which deletes old versions, and checked by --version.

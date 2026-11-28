@@ -353,8 +353,7 @@ class ReleaseCheckTests(unittest.TestCase):
         self.assertEqual(check._other_plan("a")["id"], "b")
         self.plans.cool("b")  # a move to it failed a minute ago: a move by hand still takes it
         self.assertEqual(check._other_plan("a")["id"], "b")
-        limited = {"fiveHour": {"usedPercentage": 100.0, "resetsAt": time.time() + 3600}, "sevenDay": None,
-                   "observedAt": time.time()}
+        limited = host_fakes.full_until(time.time() + 3600)
         for case, auth, usage in (("signed out", {"loggedIn": False}, None),
                                   ("expired", {"loginExpiresAt": "2026-01-01T00:00:00.000Z"}, None),
                                   ("limited", {}, limited)):

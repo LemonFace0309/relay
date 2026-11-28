@@ -29,6 +29,7 @@ from Host.tmux import HostTmux  # noqa: E402
 from Host.daemon import REFRESH_SECONDS, HostApp  # noqa: E402
 from Host.transfer import Transfer, clock  # noqa: E402
 from Host.transcripts import turn_stopped  # noqa: E402
+from Host.usage_probe import UsageProbe  # noqa: E402
 
 FUTURE = time.time() + 3 * 3600
 
@@ -369,8 +370,7 @@ class TransferTests(unittest.TestCase):
         self.assertEqual((str(refused.exception), refused.exception.status), ("Plan B is signed out.", 409))
         host_fakes.sign_in(self.cfg, "b")
         self.plans.refresh()
-        self.db.upsert("plans", {"id": "b", "usage": {"fiveHour": {"usedPercentage": 100.0, "resetsAt": FUTURE},
-                                                      "sevenDay": None, "observedAt": time.time()}})
+        self.db.upsert("plans", {"id": "b", "usage": host_fakes.full_until(FUTURE)})
         with self.assertRaises(HostError) as refused:
             self.transfer.run("b")
         self.assertEqual((str(refused.exception), refused.exception.status),
@@ -380,6 +380,27 @@ class TransferTests(unittest.TestCase):
         self.assertEqual((self.plans.current(), self.state(sid), self.state("recent")), ("a", "idle", "idle"))
         self.assertTrue(self.tmux.alive(sid))
         self.assertEqual(len(self.launches(sid)), 1)
+
+    def test_a_status_line_at_100_percent_alone_never_keeps_a_move_away_nor_names_a_reset(self):   # Ruling 38
+        # The old app's record of one account: its status line read the week at 100% four minutes after the /usage
+        # screen read it at 62%, and the account wasn't full.
+        now = time.time()
+        week = now + 3 * 86400
+        screen = {"fiveHour": None, "sevenDay": {"usedPercentage": 62.0, "resetsAt": week}, "observedAt": now - 240}
+        UsageProbe(self.db, self.cfg, self.tmux, self.plans)._store("b", screen, now - 240)
+        limits = {"seven_day": {"used_percentage": 100, "resets_at": week}}
+        line = {"t": now, "event": "statusline", "relay": None, "config": str(self.cfg.plan_dir("b")),
+                "data": {"session_id": "chat-b", "rate_limits": limits}}
+        with open(self.cfg.spool / "chat-b.jsonl", "a") as stream:
+            stream.write(json.dumps(line) + "\n")
+        self.ingest.poll()
+        self.assertEqual(self.plans.get("b")["usage"]["sevenDay"]["usedPercentage"], 100.0)  # as the panel shows it
+        self.assertEqual(self.transfer.run("b")["phase"], "done")
+        self.assertEqual(self.plans.current(), "b")
+        # Moving away from it names no reset either, as it wasn't full.
+        self.assertEqual(self.transfer.run("a")["phase"], "done")
+        notice = [e["data"] for e in self.events("notice") if e["session"] is None][-1]
+        self.assertEqual(notice, {"text": "Moved to Plan A", "level": "info"})
 
     def test_a_move_to_a_plan_whose_sign_in_expired_stops_nothing(self):   # Ruling 16
         folder = self.serve()
@@ -1163,8 +1184,7 @@ class TransferTests(unittest.TestCase):
         self.assertEqual((str(refused.exception), refused.exception.status), ("Plan B isn't the current plan.", 409))
         self.assertEqual(self.db.rows("transfers"), [])
         # Nothing moves, so a plan without room doesn't hold it up: everything carries on where it was.
-        self.db.upsert("plans", {"id": "a", "usage": {"fiveHour": {"usedPercentage": 100.0, "resetsAt": FUTURE},
-                                                      "sevenDay": None, "observedAt": now}})
+        self.db.upsert("plans", {"id": "a", "usage": host_fakes.full_until(FUTURE)})
         result = self.transfer.relaunch()
         self.assertEqual((result["target"], result["phase"], result["failed"]), ("a", "done", []))
         self.assertEqual(self.plans.current(), "a")
