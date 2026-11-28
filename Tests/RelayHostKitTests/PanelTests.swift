@@ -304,6 +304,32 @@ private func claude(_ result: ReleaseResult?, candidate: String? = "2.1.340", st
     #expect(store.releaseNews == nil)
 }
 
+@Test @MainActor func releaseNewsDismissedStaysDismissedAfterARelaunch() throws {
+    let suite = "RelayHostKitTests.news.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let failed = claude(.failed, step: "move", detail: "The chat resumed under Plan B didn't reply within 60 seconds.")
+    func launch(_ defaults: UserDefaults?) -> HostStore {
+        let store = HostStore(client: APIClient(baseURL: URL(string: "http://127.0.0.1:7788")!, token: "t"),
+                              defaults: defaults)
+        store.load(HostState(plans: [], lastSeq: 1, claude: failed))
+        return store
+    }
+    let first = launch(defaults)
+    #expect(first.releaseNews == failed.news)
+    first.dismissReleaseNews()
+
+    // Relay for Mac opens again, as at the next login: the release it dismissed stays dismissed.
+    let again = launch(defaults)
+    #expect(again.releaseNews == nil)
+    // What a later look finds that's different is news again.
+    let newer = claude(.failed, candidate: "2.1.341", step: "chat", detail: "The chat didn't reply within 60 seconds.")
+    again.apply(Event(seq: 2, t: 1_764_020_000, session: nil, data: .claudeStatus(ClaudeStatusChange(claude: newer))))
+    #expect(again.releaseNews == newer.news)
+    // A store with nowhere to keep it, as in a test, forgets it when it goes.
+    #expect(launch(nil).releaseNews == failed.news)
+}
+
 // MARK: The foot
 
 @Test @MainActor func theFootSaysTheMiniIsConnectedAndWhichClaudeCodeItRuns() {
@@ -350,17 +376,29 @@ private func claude(_ result: ReleaseResult?, candidate: String? = "2.1.340", st
         help: "https://charless-mac-mini-m6.tailb7fddc.ts.net\nPair again with a new token from the mini."))
 }
 
-@Test @MainActor func onTheMiniItselfTheFootNamesRelayHost() {
-    let store = HostStore(client: APIClient(baseURL: URL(string: "http://127.0.0.1:7788")!, token: "t"))
-    store.load(HostState(plans: [], lastSeq: 1, host: HostInfo(version: "1", claudeVersion: "2.1.332")))
+@Test @MainActor func onTheMiniItselfTheFootSaysThisMacAndTheClaudeCodeItRuns() {
+    let local = URL(string: "http://127.0.0.1:7788")!
+    let store = HostStore(client: APIClient(baseURL: local, token: "t"))
+    store.load(HostState(plans: [], lastSeq: 1, host: HostInfo(version: "1", claudeVersion: "2.1.332"),
+                         claude: claude(.current, candidate: nil, checkedAgo: 4 * 3600)))
     store.handle(.open)
-    #expect(store.footLine(at: now).text == "Relay Host connected · Claude Code 2.1.332")
+    // The accounts and the Claude Code are this Mac's own, so the line names it, as the MacBook's names the mini.
+    #expect(store.footLine(at: now) == FootLine(
+        text: "This Mac · Claude Code 2.1.332", short: "Connected", tone: .quiet,
+        help: "http://127.0.0.1:7788\nRelay looked for a newer Claude Code 4h ago"))
+    // A host that hasn't pinned a Claude Code yet says only that it's there.
+    let bare = HostStore(client: APIClient(baseURL: local, token: "t"))
+    bare.load(HostState(plans: [], lastSeq: 1))
+    bare.handle(.open)
+    #expect(bare.footLine(at: now).text == "Relay Host connected")
     store.handle(.dropped(.closed, retryIn: .seconds(1), failures: 1))
     #expect(store.footLine(at: now).text == "Reconnecting to Relay Host…")
+    // Out of reach on this Mac, it has stopped or doesn't answer.
     store.handle(.dropped(.failed("Could not connect to the server."), retryIn: .seconds(8), failures: 3))
-    #expect(store.footLine(at: now).text == "Relay Host not connected")
-    #expect(store.footLine(at: now).help == "http://127.0.0.1:7788\nCould not connect to the server.\nCheck that Relay "
-            + "Host is running on this Mac. Relay for Mac keeps trying.")
+    #expect(store.footLine(at: now) == FootLine(
+        text: "Relay Host not answering", short: "Not answering", tone: .warning,
+        help: "http://127.0.0.1:7788\nCould not connect to the server.\nCheck that Relay Host is running on this Mac. "
+            + "Relay for Mac keeps trying."))
     store.handle(.unauthorized)
     #expect(store.footLine(at: now).text == "Relay Host refused this Mac's token")
     #expect(store.footLine(at: now).help == "http://127.0.0.1:7788\nPair again with a new token from Relay Host.")

@@ -196,6 +196,11 @@ public struct ReleaseNews: Hashable, Sendable {
         self.detail = detail
         self.tone = tone
     }
+
+    /// What it says, which tells one piece of news from another: its headline, and the host's words after it.
+    var words: String {
+        [headline, detail].compactMap { $0 }.joined(separator: "\n")
+    }
 }
 
 extension ClaudeStatus {
@@ -323,23 +328,32 @@ extension HostStore {
         }
     }
 
-    /// "Mini connected · Claude Code 2.1.332", or where the connection stands, with the host's address and the rest in
-    /// its tooltip.
+    /// "Mini connected · Claude Code 2.1.332", or on the mini itself "This Mac · Claude Code 2.1.332", or where the
+    /// connection stands, with the host's address and the rest in its tooltip.
     public func footLine(at date: Date) -> FootLine {
-        let name = Self.isLocal(hostURL) ? "Relay Host" : "Mini"
+        let local = Self.isLocal(hostURL)
+        let name = local ? "Relay Host" : "Mini"
         let trouble = [hostURL.absoluteString, connectionDetail, connectionAdvice].compactMap { $0 }
             .joined(separator: "\n")
         switch connection {
         case .live:
-            let version = (claude?.version ?? host?.claudeVersion).map { " · Claude Code \($0)" } ?? ""
+            let version = claude?.version ?? host?.claudeVersion
             let help = [hostURL.absoluteString, claude?.lastCheck(at: date)].compactMap { $0 }.joined(separator: "\n")
-            return FootLine(text: "\(name) connected\(version)", short: "Connected", tone: .quiet, help: help)
+            // On the mini the accounts and the Claude Code are this Mac's own, so the line names it, as the MacBook's
+            // names the mini; a host on the same Mac is there unless it has stopped, which the line says in amber.
+            let text = local ? version.map { "This Mac · Claude Code \($0)" } ?? "Relay Host connected"
+                : "Mini connected" + (version.map { " · Claude Code \($0)" } ?? "")
+            return FootLine(text: text, short: "Connected", tone: .quiet, help: help)
         case .connecting:
             return FootLine(text: "Connecting to \(place)…", short: "Connecting…", tone: .working, help: trouble)
         case .reconnecting:
             return FootLine(text: "Reconnecting to \(place)…", short: "Reconnecting…", tone: .working, help: trouble)
         case .offline:
-            return FootLine(text: "\(name) not connected", short: "Not connected", tone: .warning, help: trouble)
+            // On this Mac, Relay Host has stopped or doesn't answer: "not connected" would read as if it had lost
+            // a connection of its own.
+            return local
+                ? FootLine(text: "Relay Host not answering", short: "Not answering", tone: .warning, help: trouble)
+                : FootLine(text: "Mini not connected", short: "Not connected", tone: .warning, help: trouble)
         case .unauthorized:
             // The refusal is the whole story: why an earlier attempt failed no longer matters.
             let help = [hostURL.absoluteString, connectionAdvice].compactMap { $0 }.joined(separator: "\n")

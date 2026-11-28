@@ -103,6 +103,34 @@ private func weekday(in seconds: Double) -> String {
     #expect(earlier.last?.reset == "resets " + weekday(in: 2 * 86_400))
 }
 
+@Test func aLimitedAccountWithNoMeterToShowSaysLimitedInAmber() {
+    // A usage limit that still counts, whose windows have all reset since their reading: no meter shows, and the line
+    // says why the account can't take a switch, rather than that it has no usage.
+    let reset = account(five: window(100, resetsIn: -60), seven: window(40, resetsIn: -60), status: .limited)
+    #expect(reset.meters(at: now).isEmpty)
+    #expect(reset.usageNote(at: now) == UsageNote(text: "Limited", warns: true))
+    var unread = account(five: nil, seven: nil, status: .limited)
+    unread.usage = nil
+    #expect(unread.usageNote(at: now) == UsageNote(text: "Limited", warns: true))
+    // An account that isn't limited, with nothing to show, says so quietly.
+    #expect(account(five: window(64, resetsIn: -60), seven: nil).usageNote(at: now)
+            == UsageNote(text: "No usage reported yet", warns: false))
+    // A meter that shows says the rest, in amber when it's the window that holds the account.
+    #expect(account(five: window(100, resetsIn: 3600), seven: nil, status: .limited).usageNote(at: now) == nil)
+    #expect(account(five: window(3, resetsIn: 3600), seven: nil).usageNote(at: now) == nil)
+}
+
+@Test func onlyTheHostSaysAnAccountIsLimited() {
+    // The host decides "limited" itself (a usage-limit failure that still counts, or its /usage screen at 100%), and a
+    // chat's status line at 100% alone doesn't make an account full: its row warns, but it can still take a switch.
+    let full = account(five: window(100, resetsIn: 3600), seven: window(100, resetsIn: 2 * 86_400))
+    #expect(full.takesMoves(at: now))
+    #expect(full.meters(at: now).map(\.warns) == [true, true])
+    #expect(full.usageNote(at: now) == nil)
+    // And the host's word holds whatever the reading: limited at 40% takes no switch.
+    #expect(!account(five: window(40, resetsIn: 3600), seven: nil, status: .limited).takesMoves(at: now))
+}
+
 @Test func aResetSaysHowLongWithinADayAndWhichDayAfterThat() {
     func reset(in seconds: Double) -> String? { window(95, resetsIn: seconds).shortReset(at: now) }
     #expect(reset(in: 30) == "resets <1m")

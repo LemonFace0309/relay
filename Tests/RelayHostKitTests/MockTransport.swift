@@ -1,4 +1,5 @@
 import Foundation
+import Testing
 @testable import RelayHostKit
 
 /// A transport with scripted answers, so the client, the stream and the store run without a network.
@@ -26,6 +27,13 @@ actor MockTransport: HTTPTransport {
 
     func queueStream(_ script: StreamScript) {
         scripts.append(script)
+    }
+
+    /// Sends these chunks down every stream held open, as a host does with what happens next.
+    func push(_ chunks: [String]) {
+        for continuation in heldOpen {
+            for chunk in chunks { continuation.yield(Data(chunk.utf8)) }
+        }
     }
 
     func requests(to route: String) -> [URLRequest] {
@@ -87,4 +95,17 @@ func body(of request: URLRequest) -> [String: JSONValue] {
 func sseEvent(_ seq: Int, session: String? = nil, type: String, data: String) -> String {
     let sessionField = session.map { "\"\($0)\"" } ?? "null"
     return "id: \(seq)\nevent: \(type)\ndata: {\"seq\":\(seq),\"t\":\(1764020000 + seq),\"session\":\(sessionField),\"type\":\"\(type)\",\"data\":\(data)}\n\n"
+}
+
+/// Waits until `condition` holds, or records that it never did.
+@MainActor
+func waitUntil(_ what: String, timeout: Duration = .seconds(3), _ condition: () -> Bool) async throws {
+    let deadline = ContinuousClock.now + timeout
+    while !condition() {
+        guard ContinuousClock.now < deadline else {
+            Issue.record("Timed out waiting until \(what)")
+            return
+        }
+        try await Task.sleep(for: .milliseconds(5))
+    }
 }

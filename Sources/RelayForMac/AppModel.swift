@@ -1,43 +1,59 @@
 import Foundation
 import Observation
 import RelayHostKit
+import ServiceManagement
 
-/// The paired host and the store that follows it.
+/// The host Relay for Mac follows, and the store that follows it: the one PairingPolicy picks at launch, or one paired
+/// by hand. And whether Relay for Mac opens at login.
 @Observable
 final class AppModel {
-    private(set) var store: HostStore?
-    private(set) var hostURL: URL?
+    let connector: HostConnector
+    let openAtLogin = OpenAtLogin(service: MainAppLoginItem(), defaults: .standard)
 
     private enum Keys {
         static let host = "hostURL"
     }
 
     init() {
-        if let saved = UserDefaults.standard.string(forKey: Keys.host).flatMap(URL.init(string:)),
-           let token = Keychain.token(for: saved) {
-            connect(to: saved, token: token)
+        connector = HostConnector(localToken: Self.readLocalToken) { link in
+            HostStore(client: APIClient(baseURL: link.url, token: link.token), defaults: .standard)
         }
-        pairFromEnvironment()
-    }
-
-    /// A development aid. With RELAY_FOR_MAC_HOST and RELAY_FOR_MAC_TOKEN set, the app pairs at launch as the
-    /// pairing window would, so a build can run against scripts/mock-host.py without typing into it.
-    private func pairFromEnvironment() {
         let environment = ProcessInfo.processInfo.environment
-        guard let host = environment["RELAY_FOR_MAC_HOST"], let token = environment["RELAY_FOR_MAC_TOKEN"] else { return }
-        Task {
-            do {
-                try await pair(host: host, token: token, fromEnvironment: true)
-            } catch {
-                FileHandle.standardError.write(Data("Pairing with \(host) failed: \(error.localizedDescription)\n".utf8))
-            }
+        let link = PairingPolicy.link(environment: environment, paired: Self.pairing(),
+                                      localToken: Self.readLocalToken())
+        if environment["RELAY_FOR_MAC_HOST"] != nil, link?.source != .environment {
+            let warning = "RELAY_FOR_MAC_HOST needs RELAY_FOR_MAC_TOKEN too, and an http(s) address.\n"
+            FileHandle.standardError.write(Data(warning.utf8))
         }
+        if let link { connector.connect(link) }
+        openAtLogin.launched()
     }
 
-    /// Checks the address and token against the host, then connects. A pairing typed in is kept, in the Keychain
-    /// and the defaults, and replaces the host paired before. One from the environment lasts for this run only, so a
-    /// build pointed at a mock host leaves the real pairing as it was.
-    func pair(host: String, token: String, fromEnvironment: Bool = false) async throws {
+    var store: HostStore? { connector.store }
+    /// The host it follows, and where its token came from.
+    var link: HostLink? { connector.link }
+    var hostURL: URL? { connector.link?.url }
+
+    /// The pairing this Mac keeps: the host's address in the defaults, and its token in the Keychain.
+    private static func pairing() -> HostLink? {
+        guard let host = pairedHost, let token = Keychain.token(for: host) else { return nil }
+        return HostLink(url: host, token: token, source: .paired)
+    }
+
+    private static var pairedHost: URL? {
+        UserDefaults.standard.string(forKey: Keys.host).flatMap(URL.init(string:))
+    }
+
+    /// The token Relay Host keeps for a screen on this Mac, as the file holds it now: the file is its source, and the
+    /// host makes a new one when it loses the file or its device.
+    private static func readLocalToken() -> String? {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        return PairingPolicy.localToken(in: PairingPolicy.localTokenFile(home: home))
+    }
+
+    /// Checks the address and token against the host, then connects. The pairing is kept, in the Keychain and the
+    /// defaults, in place of the one before, and comes before Relay Host's own token at the next launch.
+    func pair(host: String, token: String) async throws {
         guard let url = APIClient.hostURL(from: host) else { throw PairingError.badAddress }
         let token = token.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !token.isEmpty else { throw PairingError.noToken }
@@ -46,31 +62,19 @@ final class AppModel {
         } catch APIError.unauthorized {
             throw PairingError.refused
         }
-        if !fromEnvironment {
-            try Keychain.save(token, for: url)
-            UserDefaults.standard.set(url.absoluteString, forKey: Keys.host)
-        }
-        if let forgotten = PairingPolicy.tokenToForget(previous: hostURL, new: url, fromEnvironment: fromEnvironment) {
+        try Keychain.save(token, for: url)
+        if let forgotten = PairingPolicy.tokenToForget(previous: Self.pairedHost, new: url) {
             Keychain.delete(for: forgotten)
         }
-        connect(to: url, token: token)
+        UserDefaults.standard.set(url.absoluteString, forKey: Keys.host)
+        connector.connect(HostLink(url: url, token: token, source: .paired))
     }
 
-    /// Forgets the host and its token.
+    /// Forgets the pairing and its token, and disconnects.
     func unpair() {
-        store?.stop()
-        store = nil
-        if let hostURL { Keychain.delete(for: hostURL) }
-        hostURL = nil
+        connector.disconnect()
+        if let host = Self.pairedHost { Keychain.delete(for: host) }
         UserDefaults.standard.removeObject(forKey: Keys.host)
-    }
-
-    private func connect(to url: URL, token: String) {
-        store?.stop()
-        let store = HostStore(client: APIClient(baseURL: url, token: token))
-        store.start()
-        self.store = store
-        hostURL = url
     }
 }
 
@@ -84,4 +88,13 @@ enum PairingError: LocalizedError {
         case .refused: "The host didn't accept this token. Run python3 -m Host pair on the mini again and paste the new one."
         }
     }
+}
+
+/// Relay for Mac itself as a login item, through SMAppService. It needs nothing in the app's Info.plist.
+struct MainAppLoginItem: LoginItemService {
+    var isEnabled: Bool { SMAppService.mainApp.status == .enabled }
+    /// Only an app opens at login: a build run bare, from swift run, has no app around it to register.
+    var isAvailable: Bool { Bundle.main.bundleURL.pathExtension == "app" }
+    func register() throws { try SMAppService.mainApp.register() }
+    func unregister() throws { try SMAppService.mainApp.unregister() }
 }

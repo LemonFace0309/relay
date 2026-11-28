@@ -61,6 +61,13 @@ public struct UsageMeter: Hashable, Sendable, Identifiable {
     public var amount: String { "\(Int(percent.rounded(.down)))%" }
 }
 
+/// What an account's row says in place of its meters, when no window shows: "No usage reported yet", or "Limited".
+public struct UsageNote: Hashable, Sendable {
+    public var text: String
+    /// Amber: the host says the account is full.
+    public var warns: Bool
+}
+
 extension Plan {
     /// From this share used, a window is close enough to running out to say when it resets.
     static let nearlyUsedUp: Double = 90
@@ -81,6 +88,15 @@ extension Plan {
             meters[fullest].reset = windows.first { $0.0 == meters[fullest].window }?.1.shortReset(at: date)
         }
         return meters
+    }
+
+    /// What its row says in place of its meters when none shows: "Limited" in amber while the host says it's full, as
+    /// after a usage limit that still counts whose windows have all reset since their reading, or "No usage reported
+    /// yet". Nil while a meter shows. Only the host's status says it's limited: the host decides that itself.
+    public func usageNote(at date: Date) -> UsageNote? {
+        guard meters(at: date).isEmpty else { return nil }
+        return status == .limited ? UsageNote(text: "Limited", warns: true)
+            : UsageNote(text: "No usage reported yet", warns: false)
     }
 
     /// The row's tooltip: who it signs in as and on what, when each window it shows resets, and how old an old reading

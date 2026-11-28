@@ -385,8 +385,10 @@ struct SettingsView: View {
                         model.unpair()
                         openPairing()
                     }
-                    .disabled(model.store == nil)
-                    .help("Removes this Mac's token from the Keychain and disconnects.")
+                    // Only a pairing typed in has a token here: Relay Host keeps the mini's own.
+                    .disabled(model.link?.source != .paired)
+                    .help(model.link?.source == .local ? "Relay Host on this Mac keeps its token, so there's none here."
+                          : "Removes this Mac's token from the Keychain and disconnects.")
                 }
             }
         }

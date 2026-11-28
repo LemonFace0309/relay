@@ -32,15 +32,19 @@ struct PillButtonStyle: ButtonStyle {
     var prominent = false
     /// A smaller pill for an action inside a row.
     var compact = false
+    /// Points above and below the pill that take a click too, for a small one on a short line. A button takes a click
+    /// anywhere in its own frame, so they're part of it, and the caller lays the pill out no taller than its line.
+    var reach: CGFloat = 0
 
     func makeBody(configuration: Configuration) -> some View {
-        Pill(configuration: configuration, prominent: prominent, compact: compact)
+        Pill(configuration: configuration, prominent: prominent, compact: compact, reach: reach)
     }
 
     private struct Pill: View {
         let configuration: Configuration
         let prominent: Bool
         let compact: Bool
+        let reach: CGFloat
         @Environment(\.isEnabled) private var isEnabled
         @State private var hovering = false
 
@@ -54,6 +58,7 @@ struct PillButtonStyle: ButtonStyle {
                 .contentShape(Capsule())
                 // Keyboard focus follows the pill's own shape.
                 .contentShape(.focusEffect, Capsule())
+                .padding(.vertical, reach)
                 .opacity(isEnabled ? 1 : 0.4)
                 .scaleEffect(configuration.isPressed ? 0.96 : 1)
                 .animation(Theme.quick, value: configuration.isPressed)

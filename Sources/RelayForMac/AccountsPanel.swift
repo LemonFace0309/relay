@@ -56,7 +56,7 @@ struct AccountsPanel: View {
             } else {
                 Unpaired { open(PanelWindow.pairing) }
             }
-            Foot(store: model.store, open: open)
+            Foot(store: model.store, openAtLogin: model.openAtLogin, open: open)
                 .padding(.trailing, overflows && model.store?.isLoaded == true ? Scrollers.shared.width : 0)
         }
         // With the rows' own padding, the first and last words sit as far from the panel's top and foot.
@@ -70,6 +70,8 @@ struct AccountsPanel: View {
         .background(PanelOpenings { screen in
             openings += 1
             if let screen { screenHeight = screen.visibleFrame.height }
+            // System Settings can turn it on or off meanwhile.
+            model.openAtLogin.refresh()
         })
     }
 
@@ -497,13 +499,15 @@ private struct MessageRow: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(Theme.muted)
-                    .frame(width: 20, height: 20)
+                    .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressStyle())
-            // As tall as the words' line, so a one-line message is no taller than its words; it reaches past them.
-            .padding(.vertical, -3.5)
-            .padding(.trailing, -6)
+            // Laid out as tall as the words' line and 14 points wide, so a one-line message is no taller than its words
+            // and they keep their room; it takes a click 24 points square, past both.
+            .padding(.vertical, -5.5)
+            .padding(.leading, -2)
+            .padding(.trailing, -8)
             .centeredOnCapHeight(of: 11)
             .accessibilityLabel("Dismiss")
         }
@@ -621,9 +625,10 @@ private struct Connecting: View {
 // MARK: The foot
 
 /// One quiet line for where the host stands and the Claude Code it runs, and the menu for pairing, the host's
-/// checks, settings and quitting.
+/// checks, opening at login, settings and quitting.
 private struct Foot: View {
     let store: HostStore?
+    let openAtLogin: OpenAtLogin
     let open: (String) -> Void
     @Environment(\.openSettings) private var openSettings
     @State private var hoveringGear = false
@@ -647,6 +652,7 @@ private struct Foot: View {
                     Button("Host checks…") { open(PanelWindow.checks) }
                 }
                 Divider()
+                Toggle("Open at login", isOn: Binding(get: { openAtLogin.isOn }, set: { openAtLogin.set($0) }))
                 Button("Settings…") {
                     openSettings()
                     NSApp.activate()
@@ -670,7 +676,7 @@ private struct Foot: View {
             .animation(.easeOut(duration: 0.15), value: hoveringGear)
             // The glyph, not its hit area, ends on the panel's edge.
             .offset(x: 8)
-            .help("Pairing, the host's checks, settings and quitting")
+            .help("Pairing, the host's checks, opening at login, settings and quitting")
             .accessibilityLabel("Relay for Mac menu")
         }
         .padding(.horizontal, PanelGrid.edge)

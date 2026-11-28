@@ -154,6 +154,14 @@ private func event(_ type: String, _ data: String, session: String? = nil) throw
     #expect(data.chat == "7f3c9a1e-5b2d")
 }
 
+@Test func noticeDismissedSaysWhichNotice() throws {
+    let dismissed = try event("notice.dismissed", #"{"seq": 40}"#)
+    #expect(dismissed.data == .noticeDismissed(NoticeDismissed(seq: 40)))
+    #expect(dismissed.type == "notice.dismissed")
+    let copy = try JSONDecoder().decode(Event.self, from: JSONEncoder().encode(dismissed))
+    #expect(copy == dismissed)
+}
+
 @Test func claudeStatusCarriesTheClaudeCodeAsItIsNow() throws {
     guard case .claudeStatus(let data) = try event("claude.status", "{\"claude\": \(claudeJSON)}", session: nil).data else {
         Issue.record("claude.status didn't decode"); return

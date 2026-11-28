@@ -77,13 +77,13 @@ struct AccountRow: View {
         if let note, note.replacesUsage {
             noteLine(note)
         } else {
-            let meters = plan.meters(at: now)
-            if meters.isEmpty {
-                Text("No usage reported yet")
+            // "Limited" in amber, or "No usage reported yet", when no window shows.
+            if let empty = plan.usageNote(at: now) {
+                Text(empty.text)
                     .font(Theme.small)
-                    .foregroundStyle(Theme.muted)
+                    .foregroundStyle(empty.warns ? Theme.signal : Theme.muted)
             } else {
-                UsageLine(meters: meters, stale: plan.usage?.isStale(at: now) == true)
+                UsageLine(meters: plan.meters(at: now), stale: plan.usage?.isStale(at: now) == true)
             }
             if let note { noteLine(note) }
         }
@@ -96,9 +96,14 @@ struct AccountRow: View {
                 .foregroundStyle(note.warns ? Theme.signal : Theme.muted)
             Text(verbatim: "·")
                 .foregroundStyle(Theme.muted)
-            Button("Sign in again…", action: signIn)
+            // The main way back for an account: it takes a click 24 points tall, 5 above and below its words, which are
+            // part of its frame, and is laid out as tall as they are, so the line stays as it was.
+            Button(action: signIn) {
+                Text("Sign in again…").padding(.vertical, 5)
+            }
                 .buttonStyle(QuietButtonStyle(font: Theme.small))
                 .fixedSize()
+                .padding(.vertical, -5)
                 .disabled(store.connection != .live)
                 .help("Sign \(plan.displayName) in again with its Claude account. It keeps its name and place.")
         }
@@ -119,8 +124,9 @@ struct AccountRow: View {
             .transition(.opacity)
         case .available, .unavailable:
             let shown = hovering || switchFocused
+            // It takes a click 28 points tall, the panel's height to click, from the row's top edge down.
             Button("Switch", action: switchHere)
-                .buttonStyle(PillButtonStyle(compact: true))
+                .buttonStyle(PillButtonStyle(compact: true, reach: 3))
                 .disabled(offer != .available)
                 .focused($switchFocused)
                 .opacity(shown ? 1 : 0)
