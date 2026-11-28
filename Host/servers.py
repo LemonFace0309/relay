@@ -33,6 +33,9 @@ BLOCKED_RETRY = 300.0
 STOP_GRACE = 45.0  # a stopping server gives its chats 30 s to end, then archives them: Relay waits that and more
 END_WAIT = 5.0     # after the grace, for what's left to go on SIGTERM, then on SIGKILL
 STABLE = 60.0  # a server that has served this long before it exits starts the backoff again
+# How long after a folder's server died unseen a start refused as served by a terminal, with no such server on the mini,
+# is the dead server's registration with Claude's service, which 2.1.332 kept about three minutes after a kill -9.
+REGISTERED_FOR = 10 * 60.0
 DOWN = "server_down:"  # the setting, per folder, for when it lost its server
 LEFT = "server_left:"  # and, beside it, what its servers that ended unseen ran, as Relay last saw it: {pid: start}
 # In the arguments of each chat a server starts, whatever binary runs it: 2.1.330 starts them with `--print --sdk-url
@@ -487,7 +490,7 @@ class Servers:
                 "failures": 0, "next": None, "served_since": None, "answered": False, "waiting": None,
                 "state": None, "url": None, "detail": "", "started": None, "taken_over": False, "down_since": down,
                 "refusals": 0, "refusing": None, "relays_bytes": None, "reached": None, "family": {}, "pane": None,
-                "read": None}
+                "read": None, "died": None}
         if not Path(folder["path"]).is_dir():
             record.update(next=None)
             self._down(name, record, now)
@@ -500,6 +503,7 @@ class Servers:
             self._set(folder, record, "starting", "", "", now, changed)
         else:
             self._lost(name, record)  # its window has gone, and its server with it
+            self._died(record, now)
             self._down(name, record, now)
             try:
                 self.plans.trust(Path(self.plans.require(self.plan_id)["config"]), folder["path"])
@@ -584,6 +588,7 @@ class Servers:
     def _exited(self, folder: dict, record: dict, screen: str, now: float, changed: list) -> None:
         name = folder["name"]
         self._lost(name, record)
+        self._died(record, now)
         self._down(name, record, now)
         status, signalled = DEAD.search(screen), SIGNALLED.search(screen)
         exited = (f"the server for {name} exited with status {status.group(1)}" if status else
@@ -598,8 +603,16 @@ class Servers:
                       f"off for it there, and Relay serves it again within {plural(BLOCKED_RETRY / 60, 'minute')}.",
                       now, changed)
             return
-        if SERVED_BY_TERMINAL in screen and self._wait_for_holder(folder, record, now, changed, exited):
-            return
+        if SERVED_BY_TERMINAL in screen:
+            if self._wait_for_holder(folder, record, now, changed, exited):
+                return
+            if record["died"] is not None and now - record["died"] < REGISTERED_FOR:
+                self._later(record, now)
+                log.info("%s: nothing on the mini serves %s, so its last server is still registered with Claude, and "
+                         "Relay tries again in %s", exited, name, plural(record["next"] - now, "second"))
+                self._set(folder, record, "starting", "", f"{name}'s last server is still registered with Claude, so "
+                          "Relay serves it again within a few minutes.", now, changed)
+                return
         code = f" with status {status.group(1)}" if status else ""
         detail = f"Remote Control exited{code}. Relay will start it again."
         if record["served_since"] is not None and now - record["served_since"] >= STABLE:
@@ -659,6 +672,13 @@ class Servers:
             if where == path:
                 return found.pid, _under(found.pid, server, parents)
         return (None, False) if unread else None
+
+    @staticmethod
+    def _died(record: dict, now: float) -> None:
+        """The folder's server that served has ended unseen, a crash or a kill, now: Claude's service can keep its
+        registration a while (REGISTERED_FOR)."""
+        if record["served_since"] is not None:
+            record["died"] = now
 
     def _down(self, name: str, record: dict, now: float) -> None:
         """The folder has no server that serves, from now if it hadn't already."""

@@ -15,8 +15,9 @@ journal row covers the whole transfer, and each step is written to it before it 
    really running (Ruling 21): its window showed "esc to interrupt" just before the stop, or Claude had begun to
    answer its last prompt, both kept in the journal. Not a chat whose turn Charles stopped in Claude's apps, which
    its transcript says (Sessions.turn_open) with a mark older than the moment Relay began stopping its program,
-   also kept: a mark from that stop, or from the program after it, isn't his. A turn stopped before Claude's first
-   reply leaves no mark, so one that shows neither isn't sent on, and Charles is told. One that had ended in an API
+   also kept: a mark from that stop, or from the program after it, isn't his. A turn stopped with a local Escape
+   before Claude's first reply leaves no mark (a stop from Claude's apps does leave one), so one that shows neither
+   isn't sent on, and Charles is told. One that had ended in an API
    error isn't either, and nothing is said, unless a usage limit stopped it (Ruling 28, Sessions.carry_on). Nor is
    one that had finished, though its Stop hook never reached Relay: Claude Code recorded it ending, even as Relay
    stopped it, or its window showed Claude idle at its prompt just before the stop. Nor one that was waiting for

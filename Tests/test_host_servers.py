@@ -334,6 +334,29 @@ class ServersTests(unittest.TestCase):
         self.servers.check(now=time.time() + BLOCKED_RETRY + 1)
         host_fakes.wait_until(lambda: len(host_fakes.calls(self.cfg, "rc-start")) == starts + 1)
 
+    def test_a_folder_whose_last_server_died_is_still_registered_with_claude_not_served_elsewhere(self):   # G6
+        # After kill -9 of a server, 2.1.332 refused every start for about three minutes as "already served by a
+        # terminal claude remote-control on this device", though nothing on the mini served the folder: Claude's
+        # service still had the dead server's registration, and served the folder again once it expired.
+        registered = ("pathlete's last server is still registered with Claude, so Relay serves it again within a few "
+                      "minutes.")
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        host_fakes.set_mode(self.cfg, rc_served_by_terminal=["pathlete"])
+        (server,) = host_fakes.calls(self.cfg, "rc-server")
+        os.kill(server["pid"], signal.SIGKILL)
+        self.wait(lambda: len(host_fakes.calls(self.cfg, "rc-start")) == 2 and self.detail("pathlete"))  # refused
+        self.assertEqual((self.state("pathlete"), self.detail("pathlete")), ("starting", registered))
+        host_fakes.set_mode(self.cfg)  # it expires
+        self.servers.check(now=time.time() + 300)
+        self.wait(lambda: self.state("pathlete") == "serving")
+        # A folder whose server didn't die is served elsewhere, or Relay can't tell: none of that is said for it.
+        self.servers.stop_all()
+        host_fakes.set_mode(self.cfg, rc_served_by_terminal=["pathlete"])
+        self.servers.start_all("a")
+        self.wait(lambda: self.tmux.pane_dead(self.window("pathlete")) and self.state("pathlete") == "error")
+        self.assertEqual(self.detail("pathlete"), "Remote Control exited with status 69. Relay will start it again.")
+
     def test_a_failing_start_backs_off_instead_of_retrying_every_check(self):
         with mock.patch.object(self.tmux, "open", side_effect=TmuxError("no such binary")) as opened:
             self.servers.start_all("a")

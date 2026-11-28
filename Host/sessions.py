@@ -69,7 +69,8 @@ RC_WAIT = 60.0  # how long a chat window has to show Remote Control active befor
 DIALOG_HOLD = 120.0  # how long after a chat window starts a continue message waits for Claude's prompt
 # How long a server's chat whose last prompt has nothing after it counts as Claude still at its first think. Claude
 # Code records a block only once it's whole, so a long think writes nothing for minutes; a quarter of an hour without
-# a block is far past one, and the turn is one Charles stopped before Claude's first reply, which leaves no mark.
+# a block is far past one, and the turn is one stopped before Claude's first reply. A stop from Claude's apps marks
+# even that one (2.1.332, the mini), so this is for what doesn't: a turn that ended unrecorded, say.
 FIRST_THINK = 15 * 60.0
 ENDED_IN_APPS = "it was ended or archived in Claude's apps (code 4090)"  # why a chat window parks, as the log says it
 
@@ -485,9 +486,10 @@ class Sessions:
         Charles stopped in Claude's apps, nor one Claude Code recorded as over though its Stop hook never reached
         Relay (a full disk, say). Claude Code runs no hook for a stopped turn, so the chat's hooks still say running;
         its transcript ends the turn with Claude Code's mark instead, or, for a finished one, with its records of the
-        turn ending (turn_finished), and the chat is set idle here, as its turn is over. A turn stopped before
-        Claude's first reply gets no mark, so whether a cut turn carries on is decided once its program is gone, by
-        what its screen showed and what Claude had written (_bring_back, Transfer.finish)."""
+        turn ending (turn_finished), and the chat is set idle here, as its turn is over. A turn stopped with a local
+        Escape before Claude's first reply gets no mark, though one stopped from Claude's apps does, so whether a cut
+        turn carries on is decided once its program is gone, by what its screen showed and what Claude had written
+        (_bring_back, Transfer.finish)."""
         if not self.mid_turn(row):
             return False
         transcript = row.get("transcript")
@@ -524,9 +526,9 @@ class Sessions:
         return background_work(row.get("transcript"), since or 0)
 
     def _idle_on_screen(self, row: dict) -> bool:
-        """Whether a chat window shows Claude idle at its prompt. Charles stopping a turn before Claude's first reply
-        leaves no hook and no stop mark (Claude Code 2.1.330 and 2.1.332 put the prompt back in the box), so only the
-        screen says that turn is over. A chat a server runs has no window of Relay's."""
+        """Whether a chat window shows Claude idle at its prompt. A local Escape before Claude's first reply leaves
+        no hook and no stop mark (Claude Code 2.1.330 and 2.1.332 put the prompt back in the box), so only the screen
+        says that turn is over; a stop from Claude's apps marks it. A chat a server runs has no window of Relay's."""
         return row.get("remote") != "server" and self.turn_on_screen(row["id"]) == "idle"
 
     @staticmethod
@@ -551,9 +553,9 @@ class Sessions:
 
     def tell_unanswered(self, row: dict, cause: str) -> None:
         """Tell Charles that a turn under way when its program stopped didn't carry on, as Claude hadn't begun to
-        answer its prompt: he may have stopped it there, which leaves no mark, and in bypass mode sending it again
-        could do what he stopped (Ruling 21). The cause is "move", "restart", or "end" for a program that ended on
-        its own."""
+        answer its prompt: it may have been stopped there with a local Escape, which leaves no mark (a stop from
+        Claude's apps leaves one, and turn_open reads it), and in bypass mode sending it again could do what was
+        stopped (Ruling 21). The cause is "move", "restart", or "end" for a program that ended on its own."""
         self.db.notice(notices.unanswered(row, cause))
 
     def tell_kept(self, row: dict, cause: str) -> None:
@@ -568,10 +570,10 @@ class Sessions:
         brings it back by hand (notices.by_hand). True once it has started.
 
         One cut off mid-turn gets the continue message, as after a move, once Claude had begun to answer: with no
-        screen left to read, only an answer in the transcript shows the turn was running, and not stopped by Charles
-        before Claude's first reply, which leaves no mark. One that hadn't comes back without it, and Charles is
-        told (Ruling 21). One that had ended in an API error comes back without it too, unless a usage limit stopped
-        it (carry_on, Ruling 28). So does one that was waiting for him, and he's told (kept_from_carrying), whatever
+        screen left to read, only an answer in the transcript shows the turn was running, and not stopped before
+        Claude's first reply with a local Escape, which leaves no mark. One that hadn't comes back without it, and
+        Charles is told (Ruling 21). One that had ended in an API error comes back without it too, unless a usage
+        limit stopped it (carry_on, Ruling 28). So does one that was waiting for him, and he's told (kept_from_carrying), whatever
         mode it ran in otherwise (Ruling 36). Nor does one that already came back on its own with nothing typed in it
         since: a turn that keeps ending its program waits, stopped, to be brought back by hand. One that ends again
         within minutes of coming back waits too. Nothing comes back on its own while a transfer runs, which carries
@@ -692,7 +694,7 @@ class Sessions:
         """Close each chat window that has had no prompt or reply in Claude's apps for three days. Ending or
         archiving a chat there only disconnects it, so its program would run on. The program stops and the row
         rests, parked unless it never got going, and a resume by hand brings the conversation back. A turn under way
-        is left alone, unless Charles stopped it in Claude's apps: by its mark, or, before Claude's first reply, which
+        is left alone, unless it was stopped: by its mark, or, for a local Escape before Claude's first reply, which
         leaves none, by a screen showing Claude idle at its prompt. So is a chat a server runs, which ends with its
         server. Nothing closes while a transfer runs."""
         now = time.time() if now is None else now

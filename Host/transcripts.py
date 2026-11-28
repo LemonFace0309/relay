@@ -199,8 +199,9 @@ def _answer(path: Optional[str], strict: bool = False) -> Optional[dict]:
 def reply_began(path: Optional[str], strict: bool = False) -> bool:
     """Whether Claude had begun to answer the transcript's last prompt: a block of Claude's reply is its answer
     (_answer), not an API error's record. Claude Code records each block once it's whole (thinking, a tool call, text).
-    A turn stopped before its first block leaves the prompt last, with no stop mark (2.1.330 and 2.1.332), so a
-    prompt with nothing after it may be a turn still thinking or one Charles stopped."""
+    A turn stopped with a local Escape before its first block leaves the prompt last, with no stop mark (2.1.330 and
+    2.1.332), so a prompt with nothing after it may be a turn still thinking or one stopped so. A stop from Claude's
+    apps writes "[Request interrupted by user]" there even then (2.1.332, the mini), which turn_stopped reads."""
     answer = _answer(path, strict)
     return answer is not None and not answer.get("isApiErrorMessage")
 
@@ -310,8 +311,8 @@ def turn_finished(path: Optional[str], strict: bool = False) -> bool:
 def unanswered_since(path: Optional[str], strict: bool = False) -> Optional[float]:
     """When the transcript's last prompt was asked, by Claude Code's own time for it, while nothing has come after it:
     no block of Claude's, no API error, no stop mark and no record of the turn ending. None otherwise, or when its
-    line has no time. A turn stopped before Claude's first block leaves the transcript so (2.1.330 and 2.1.332), as
-    does one still thinking."""
+    line has no time. A turn stopped with a local Escape before Claude's first block leaves the transcript so (2.1.330
+    and 2.1.332), as does one still thinking; one stopped from Claude's apps gets its stop mark even then (2.1.332)."""
     for line in _records(path, strict, reverse=True, need_message=False):
         if line.get("type") == "system" and line.get("subtype") in FINISHED:
             return None
