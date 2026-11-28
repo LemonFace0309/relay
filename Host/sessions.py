@@ -71,6 +71,7 @@ DIALOG_HOLD = 120.0  # how long after a chat window starts a continue message wa
 # Code records a block only once it's whole, so a long think writes nothing for minutes; a quarter of an hour without
 # a block is far past one, and the turn is one Charles stopped before Claude's first reply, which leaves no mark.
 FIRST_THINK = 15 * 60.0
+ENDED_IN_APPS = "it was ended or archived in Claude's apps (code 4090)"  # why a chat window parks, as the log says it
 
 
 def continue_id(transfer_id: str, session_id: str) -> str:
@@ -96,6 +97,27 @@ def kept_from_carrying(state: Optional[str], asking: bool = False) -> bool:
     in the bypass Relay brings every chat back in: Rulings 34 and 36
     (.superpowers/sdd/2026-11-26-relay-on-remote-control/progress.md)."""
     return state == "needs_you" or asking
+
+
+# What cut a turn off, as Relay Host's log says it (log_carry).
+_AFTER = {"end": "after its program ended", "move": "after the move", "restart": "after the restart"}
+
+
+def log_carry(sid: str, cause: str, carry: Optional[bool], kept: bool) -> None:
+    """Say in Relay Host's log what became of a turn its program's stop cut off, and why (carry_on,
+    kept_from_carrying): the continue message, a notice, or neither. `cause` is "move", "restart", or "end" for a
+    program that ended on its own."""
+    after = _AFTER[cause]
+    if carry and not kept:
+        log.info("%s carries its cut-off turn on %s: Claude had begun to answer, so Relay sends its continue message",
+                 sid, after)
+    elif kept:
+        log.info("%s's cut-off turn doesn't carry on %s: Claude was waiting for Charles, who's told", sid, after)
+    elif carry is False:
+        log.info("%s's cut-off turn doesn't carry on %s: Claude hadn't begun to answer, so Charles is told", sid,
+                 after)
+    else:
+        log.info("%s's cut-off turn doesn't carry on %s: an API error had ended it, so nothing is said", sid, after)
 
 
 def chat_args(conversation: str, settings: Path, effort: Optional[str] = None, new: bool = False,
@@ -359,7 +381,9 @@ class Sessions:
                 return False
             self.db.upsert("sessions", {"id": sid, "pid": None, "pid_start": None})
             self.settle_sent(sid, tell, stopped=cause)
-            set_state(self.db, sid, state or rest_state(row.get("state")))
+            state = state or rest_state(row.get("state"))
+            set_state(self.db, sid, state)
+            log.info("stopped %s's program for a %s, so it rests as %s", sid, cause, state)
             return True
 
     @staticmethod
@@ -432,11 +456,15 @@ class Sessions:
         fresh = [self.db.get("sessions", row["id"]) for row in found]
         return [row for row in fresh if row is not None and gone(row)]
 
-    def _rest(self, row: dict, state: Optional[str] = None, error: Optional[str] = None, tell: bool = True) -> None:
+    def _rest(self, row: dict, state: Optional[str] = None, error: Optional[str] = None, tell: bool = True,
+              why: Optional[str] = None) -> None:
         """A session whose program ended without Charles ending it: parked if it was idle, or stopped mid-turn, unless
         `state` says otherwise, and Charles is told, on every screen, when it's stopped, with how to bring it back, and
-        of a continue message that won't go in (settle_sent), unless the caller tells him why itself."""
+        of a continue message that won't go in (settle_sent), unless the caller tells him why itself. Relay Host's log
+        says `why`, when the caller hasn't said it there itself."""
         state = state or rest_state(row.get("state"))
+        if why:
+            log.info("%s rests as %s: %s", row["id"], state, why)
         self.db.upsert("sessions", {"id": row["id"], "pid": None, "pid_start": None})
         self.settle_sent(row["id"], tell)
         set_state(self.db, row["id"], state, error=error)
@@ -540,7 +568,7 @@ class Sessions:
         back, Charles gets one notice for it, its cut-off turn included."""
         sid, plan_id = row["id"], self.plans.current()
         if row.get("remote") == "window" and ended_in_apps(row.get("transcript"), row.get("launched") or 0):
-            self._rest(row, "parked", tell=False)  # Charles ended it in Claude's apps (park_ended_in_apps)
+            self._rest(row, "parked", tell=False, why=ENDED_IN_APPS)  # Charles ended it there (park_ended_in_apps)
             return False
         in_turn = self.turn_open(row)
         row = self.db.get("sessions", sid) or row  # a turn found stopped has just been set idle
@@ -551,7 +579,9 @@ class Sessions:
         cut_off = bool(carry) and not kept
         active, revived = row.get("last_activity") or 0, row.get("revived")
         if plan_id is None or self._transfer_unfinished() or now - active > REVIVE_SECONDS:
-            self._rest(row)
+            self._rest(row, why="no plan is current" if plan_id is None else
+                       "a move or a restart is under way, which carries what it moves" if self._transfer_unfinished()
+                       else "no prompt or reply in the last day")
             return False
         if revived and now - revived < REVIVE_AGAIN_SECONDS:
             log.warning("%s ended again %.0f seconds after it came back, so it waits to be brought back by hand", sid,
@@ -588,13 +618,15 @@ class Sessions:
             return False
         if unsent:
             self._cut_short(self.db.get("sessions", sid) or row, unsent)
+        log.info("brought %s back under plan %s", sid, plan_id)
+        if in_turn:
+            log_carry(sid, "end", carry, kept)
         if cut_off:
             self.queue_continue(sid, str(uuid.uuid4()))
         elif kept:
             self.tell_kept(row, "end")
         elif carry is False:
             self.tell_unanswered(row, "end")
-        log.info("brought %s back under plan %s%s", sid, plan_id, " to carry on its turn" if cut_off else "")
         return True
 
     def park_ended_in_apps(self) -> list:
@@ -620,6 +652,7 @@ class Sessions:
                     continue
                 self.tmux.kill_window(row["id"])
                 self._unended.pop(row["id"], None)
+                log.info("parked %s: %s", row["id"], ENDED_IN_APPS)
                 parked.append(row["id"])
         return parked
 
@@ -668,6 +701,7 @@ class Sessions:
                     log.warning("close_idle: the program for %s wouldn't stop", row["id"])
                     continue
                 self.tmux.kill_window(row["id"])
+                log.info("closed %s's window: no prompt or reply in Claude's apps for three days", row["id"])
                 closed.append(row["id"])
         return closed
 
@@ -722,7 +756,7 @@ class Sessions:
                                                 f"{LIVE_SQL}", order="created"):
                 if now - row["ended"] < ENDED_WAIT or not folders.own_server_runs(row, self.tmux):
                     continue
-                self._rest(row, tell=False)
+                self._rest(row, tell=False, why="it was ended in Claude's apps, as its server serves on")
                 self.db.upsert("sessions", {"id": row["id"], "ended": None})
                 rested.append(row["id"])
         return rested
@@ -746,7 +780,7 @@ class Sessions:
         self.turn_open(row)
         row = self.db.get("sessions", row["id"]) or row
         stopped = rest_state(row.get("state")) == "stopped"
-        self._rest(row, tell=not stopped)
+        self._rest(row, tell=not stopped, why="its folder was removed from Relay")
         if stopped:
             self._wait_for_charles(row["id"], notices.folder_removed(row))
 

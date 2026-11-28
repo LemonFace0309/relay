@@ -57,7 +57,7 @@ cd ~/Developer/relay
 /usr/bin/python3 -m Host doctor
 ```
 
-`install` writes `~/Library/LaunchAgents/dev.relay.host.plist` and starts it. The agent runs only in the logged-in GUI session (`LimitLoadToSessionType Aqua`), is restarted if it stops (`KeepAlive`), and runs as `ProcessType Interactive`. The host launches its own copy of Claude Code, kept in `host/claude/<version>/claude` and pinned there on its first start, never the one Claude Code's installer updates (see Claude Code updates below). Logs go to `host/logs/host.log`. Running `install` again after an update restarts the host; the sessions keep running in tmux.
+`install` writes `~/Library/LaunchAgents/dev.relay.host.plist` and starts it. The agent runs only in the logged-in GUI session (`LimitLoadToSessionType Aqua`), is restarted if it stops (`KeepAlive`), and runs as `ProcessType Interactive`. The host launches its own copy of Claude Code, kept in `host/claude/<version>/claude` and pinned there on its first start, never the one Claude Code's installer updates (see Claude Code updates below). Logs go to `host/logs/host.log`: each server's start, exit and block, each chat that ends, rests, parks or comes back and why, and what became of each cut-off turn, by ID, never what was asked or answered. A command writes there too, each line marked with it, such as `[python3 -m Host transfer]`. Running `install` again after an update restarts the host; the sessions keep running in tmux.
 
 Then publish the API to your tailnet (HTTPS, tailnet only, nothing on the public internet):
 

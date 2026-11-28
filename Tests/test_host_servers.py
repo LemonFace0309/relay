@@ -591,6 +591,23 @@ class ServersTests(unittest.TestCase):
         self.assertEqual(chats.rest_ended(now=time.time() + ENDED_WAIT), ["archived"])
         self.assertEqual([(row["state"], row["ended"]) for row in rows()], [("running", None), ("parked", None)])
 
+    def test_host_log_says_what_each_server_did_and_why(self):   # G4
+        with self.assertLogs("relay.host", "INFO") as logged:
+            self.servers.start_all("a")
+            self.wait(lambda: self.state("pathlete") == "serving")
+            host_fakes.set_mode(self.cfg, rc_served_by_app=["pathlete"])
+            (server,) = host_fakes.calls(self.cfg, "rc-server")
+            os.kill(server["pid"], signal.SIGTERM)  # it exits on its own, and is started again, and is refused
+            self.wait(lambda: self.state("pathlete") == "blocked")
+        said = "\n".join(logged.output)
+        for line in ("started the server for pathlete under plan a",
+                     "the server for pathlete serves https://claude.ai/code?environment=env_fakepathlete",
+                     "the server for pathlete exited with status 0, so Relay starts it again in 1 second",
+                     "the server for pathlete exited with status 69",
+                     "pathlete is blocked: the Claude app on the mini serves it"):
+            with self.subTest(line=line):
+                self.assertIn(line, said)
+
     def served_by_another_terminal(self, tool, script):
         """The folder's server exits as already served by a terminal, while `tool` runs the script: Relay can't tell
         whose server holds the folder, and never takes that for nobody's. It waits rather than starting over it."""

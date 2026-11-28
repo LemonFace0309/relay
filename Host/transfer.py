@@ -49,7 +49,7 @@ from Host.notices import chat_name
 from Host.overlay import write_rc_settings
 from Host.plans import Plans, plural
 from Host.servers import Servers
-from Host.sessions import Sessions, carry_on, continue_id, kept_from_carrying
+from Host.sessions import Sessions, carry_on, continue_id, kept_from_carrying, log_carry
 from Host.transcripts import api_error, reply_began, turn_finished, turn_stopped, waits_for_charles
 
 log = logging.getLogger("relay.host")
@@ -334,6 +334,7 @@ class Transfer:
                                  bool(entry.get("idle")))
                 kept = kept_from_carrying(entry.get("state"),
                                           entry["asking"] if "asking" in entry else waits_for_charles(transcript))
+                log_carry(entry["id"], "restart" if relaunch else "move", carry, kept)
                 if carry and not kept:
                     self.sessions.queue_continue(entry["id"], continue_id(tid, entry["id"]))
                 elif carry is not None and not entry.get("told"):

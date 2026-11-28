@@ -348,6 +348,7 @@ class Ingest:
         error = str(data.get("error") or "unknown")
         if self._stale(s, t):
             return
+        log.info("ingest: %s's turn failed (%s)", s["id"], error)
         set_state(self.db, s["id"], "error", error=error)
         if error == "rate_limit":
             self._mark_limited(plan, t)
@@ -364,15 +365,25 @@ class Ingest:
         (Servers.left_over): its own server has gone, and it's left for revive."""
         if self._stale(s, t):
             return
-        if data.get("reason") == "other":
+        sid, reason = s["id"], data.get("reason")
+        if reason == "other":
             remote = s.get("remote")
             if remote == "window":
+                log.info("ingest: %s ended (other): it was told to end, so it comes back once its program has gone",
+                         sid)
                 return
             if remote == "server":
                 if Folders(self.db, self.cfg).own_server_runs(s, HostTmux(self.cfg)):
-                    update_session(self.db, s["id"], ended=t)
+                    update_session(self.db, sid, ended=t)
+                    log.info("ingest: %s ended (other) while its server still runs: it rests unless that server is "
+                             "stopping", sid)
+                else:
+                    log.info("ingest: %s ended (other) after its server had gone: it comes back with that server's "
+                             "others", sid)
                 return
-        set_state(self.db, s["id"], rest_state(s.get("state")))
+        state = rest_state(s.get("state"))
+        log.info("ingest: %s ended (%s), so it rests as %s", sid, reason or "no reason given", state)
+        set_state(self.db, sid, state)
 
     # Status line
 

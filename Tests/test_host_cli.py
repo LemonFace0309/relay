@@ -219,6 +219,31 @@ class CLITests(unittest.TestCase):
                                           "prompt, so it didn't send it on. Send it again if you still want it.\n"
                                           "Moved to Plan B\n1 session(s) moved, 0 couldn't move.\n"))
 
+    def test_a_move_from_the_command_line_writes_to_relay_hosts_log(self):   # G4
+        for plan_id in ("a", "b"):
+            self.run_cli("plans", "add", plan_id, f"Plan {plan_id.upper()}")
+            host_fakes.sign_in(self.cfg, plan_id)
+        from Host import daemon
+        daemon.HostApp(self.cfg).plans.refresh()
+        project = self.cfg.test_tmp / "projects" / "gleam"
+        project.mkdir(parents=True)
+        transcript = self.cfg.plan_dir("a") / "projects" / "fake-project" / "asked.jsonl"
+        transcript.parent.mkdir(parents=True)
+        host_fakes.begin_turn(transcript, "Fix the login screen", replied=False)
+        now = time.time()
+        self.db.upsert("sessions", {"id": "asked", "plan": "a", "cwd": str(project), "state": "running",
+                                    "created": now, "updated": now, "last_activity": now, "remote": "server",
+                                    "title": "Fix the login screen", "transcript": str(transcript)})
+        self.assertEqual(self.run_cli("transfer", "b")[0], 0)
+        lines = (self.cfg.logs / "host.log").read_text().splitlines()
+        self.assertTrue(lines)
+        self.assertTrue(all("[python3 -m Host transfer]" in line for line in lines), lines)
+        said = "\n".join(lines)
+        self.assertRegex(said, r"transfer tr_\w+: to b, 1 sessions")
+        self.assertIn("asked's cut-off turn doesn't carry on after the move: Claude hadn't begun to answer, so "
+                      "Charles is told", said)
+        self.assertNotIn("Fix the login screen", said)
+
     def updating(self):
         """The host as `python3 -m Host claude …` builds it, with plan a and Claude Code 2.1.332 pinned, Claude's
         release server offering 2.1.340, and the release test a fake."""

@@ -1548,6 +1548,38 @@ class SessionsTests(unittest.TestCase):
             with self.subTest(sid=sid):
                 self.assertEqual((self.state(sid), len(self.launches(sid))), ("parked", 1))
 
+    def test_host_log_says_what_happened_to_each_chat_and_why(self):   # G4
+        for sid in ("busy", "asked", "waiting", "exited", "aged"):
+            self.window_chat(sid)
+        for sid, prompt in (("busy", "Fix the coupon bug"), ("asked", "Rename the lesson files"),
+                            ("waiting", "Drop the old tables")):
+            transcript = Path(self.db.get("sessions", sid)["transcript"])
+            host_fakes.begin_turn(transcript, prompt, replied=sid != "asked")
+            if sid == "waiting":
+                host_fakes.call_tool(transcript, "AskUserQuestion")
+            host_fakes.spool_hook(self.cfg, sid, "UserPromptSubmit", prompt=prompt, permission_mode="auto")
+        self.last_active("aged", 30 * 3600)
+        host_fakes.spool_hook(self.cfg, "exited", "SessionEnd", reason="prompt_input_exit")
+        with self.assertLogs("relay.host", "INFO") as logged:
+            self.ingest.poll()
+            for sid in ("busy", "asked", "waiting", "aged"):
+                self.end_program(sid)
+            self.sessions.reap()
+        said = "\n".join(logged.output)
+        for line in ("ingest: exited ended (prompt_input_exit), so it rests as parked",
+                     "aged rests as parked: no prompt or reply in the last day",
+                     "brought busy back under plan a", "brought asked back under plan a",
+                     "busy carries its cut-off turn on after its program ended: Claude had begun to answer, so Relay "
+                     "sends its continue message",
+                     "asked's cut-off turn doesn't carry on after its program ended: Claude hadn't begun to answer, so "
+                     "Charles is told",
+                     "waiting's cut-off turn doesn't carry on after its program ended: Claude was waiting for "
+                     "Charles, who's told"):
+            with self.subTest(line=line):
+                self.assertIn(line, said)
+        for asked in ("Fix the coupon bug", "Rename the lesson files", "Drop the old tables"):
+            self.assertNotIn(asked, said)  # what Charles said never goes in the log
+
     def test_a_restart_of_the_mini_brings_its_chats_back(self):   # E1 (hunt 2A §1)
         pids = {sid: self.window_chat(sid) for sid in ("calm", "busy")}
         host_fakes.set_mode(self.cfg, hold_turn=True)  # Claude has begun to answer, and the turn runs on
