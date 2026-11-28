@@ -607,6 +607,7 @@ class Servers:
             if self._wait_for_holder(folder, record, now, changed, exited):
                 return
             if record["died"] is not None and now - record["died"] < REGISTERED_FOR:
+                record["served_since"] = None  # it died once: a refusal now isn't a death that starts the wait again
                 self._later(record, now)
                 log.info("%s: nothing on the mini serves %s, so its last server is still registered with Claude, and "
                          "Relay tries again in %s", exited, name, plural(record["next"] - now, "second"))

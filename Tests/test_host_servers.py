@@ -357,6 +357,24 @@ class ServersTests(unittest.TestCase):
         self.wait(lambda: self.tmux.pane_dead(self.window("pathlete")) and self.state("pathlete") == "error")
         self.assertEqual(self.detail("pathlete"), "Remote Control exited with status 69. Relay will start it again.")
 
+    def test_the_registration_copy_runs_out(self):   # G fix round, review Minor 4
+        # A folder whose server served and is then refused as served by a terminal, with nothing on the mini serving
+        # it, reads as that server's registration at first. Refused so for longer than a registration lasts, it's
+        # an error again: something else is wrong.
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        folder, record = self.folders.get("pathlete"), self.servers._records["pathlete"]
+        refused = ("Error: This folder is already served by a terminal `claude remote-control` on this device. Stop it "
+                   "first.\nPane is dead (status 69, Sat Nov 28 22:11:05 2026)")
+        now = time.time()
+        with mock.patch.object(self.servers, "_holder", return_value=None):
+            self.servers._exited(folder, record, refused, now, [])
+            self.assertEqual(self.state("pathlete"), "starting")
+            for later in (60, 300, servers.REGISTERED_FOR + 1):
+                self.servers._exited(folder, record, refused, now + later, [])
+        self.assertEqual((self.state("pathlete"), self.detail("pathlete")),
+                         ("error", "Remote Control exited with status 69. Relay will start it again."))
+
     def test_a_failing_start_backs_off_instead_of_retrying_every_check(self):
         with mock.patch.object(self.tmux, "open", side_effect=TmuxError("no such binary")) as opened, \
                 self.assertLogs("relay.host", "WARNING") as logged:
