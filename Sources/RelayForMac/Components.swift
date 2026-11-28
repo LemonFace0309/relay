@@ -32,15 +32,19 @@ struct PillButtonStyle: ButtonStyle {
     var prominent = false
     /// A smaller pill for an action inside a row.
     var compact = false
+    /// Points above and below the pill that take a click too, for a small one on a short line. A button takes a click
+    /// anywhere in its own frame, so they're part of it, and the caller lays the pill out no taller than its line.
+    var reach: CGFloat = 0
 
     func makeBody(configuration: Configuration) -> some View {
-        Pill(configuration: configuration, prominent: prominent, compact: compact)
+        Pill(configuration: configuration, prominent: prominent, compact: compact, reach: reach)
     }
 
     private struct Pill: View {
         let configuration: Configuration
         let prominent: Bool
         let compact: Bool
+        let reach: CGFloat
         @Environment(\.isEnabled) private var isEnabled
         @State private var hovering = false
 
@@ -54,8 +58,9 @@ struct PillButtonStyle: ButtonStyle {
                 .contentShape(Capsule())
                 // Keyboard focus follows the pill's own shape.
                 .contentShape(.focusEffect, Capsule())
+                .padding(.vertical, reach)
                 .opacity(isEnabled ? 1 : 0.4)
-                .scaleEffect(configuration.isPressed ? 0.97 : 1)
+                .scaleEffect(configuration.isPressed ? 0.96 : 1)
                 .animation(Theme.quick, value: configuration.isPressed)
                 .animation(Theme.quick, value: hovering)
                 .onHover { hovering = $0 }
@@ -68,17 +73,19 @@ struct PillButtonStyle: ButtonStyle {
     }
 }
 
-/// Text that acts, for adding or a quiet next step: secondary at rest, primary under the pointer.
+/// Text that acts, for adding or a quiet next step: `rest` at rest, primary under the pointer.
 struct QuietButtonStyle: ButtonStyle {
     var font = Theme.control
+    var rest = Theme.secondary
 
     func makeBody(configuration: Configuration) -> some View {
-        Quiet(label: configuration.label, font: font, pressed: configuration.isPressed)
+        Quiet(label: configuration.label, font: font, rest: rest, pressed: configuration.isPressed)
     }
 
     struct Quiet<Label: View>: View {
         let label: Label
         var font = Theme.control
+        var rest = Theme.secondary
         var pressed = false
         @Environment(\.isEnabled) private var isEnabled
         @State private var hovering = false
@@ -86,7 +93,7 @@ struct QuietButtonStyle: ButtonStyle {
         var body: some View {
             label
                 .font(font)
-                .foregroundStyle(hovering && isEnabled ? Theme.primary : Theme.secondary)
+                .foregroundStyle(hovering && isEnabled ? Theme.primary : rest)
                 .opacity(isEnabled ? (pressed ? 0.7 : 1) : 0.4)
                 .contentShape(Rectangle())
                 .onHover { hovering = $0 }

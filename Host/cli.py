@@ -1,6 +1,7 @@
 """python3 -m Host <command>: Relay Host from a terminal on the mini.
 
-Commands work on the host's store and tmux server directly, so they work with the daemon up or down. Over SSH, a
+Commands work on the host's store and tmux server directly, so they work with the daemon up or down, and each but
+`serve` writes what it does to Relay Host's log, host.log, its lines marked with the command. Over SSH, a
 command that needs Relay's tmux server refuses to start it (Host.tmux.NOT_RUNNING), and so does `serve`: every program
 Relay starts would run under it, in the SSH login, where Claude Code can't reach the Keychain. In the mini's GUI
 session (Terminal, or Screen Sharing) a command starts it if it must. Once the LaunchAgent runs, tmux is already up, and every command is
@@ -11,6 +12,7 @@ Ruling 30).
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import secrets
 import sys
@@ -39,6 +41,30 @@ USAGE = """usage: python3 -m Host <command>
   doctor                         check the host's health
   install                        install and start the LaunchAgent (on the mini)
 """
+
+
+def _logging_to_host(cfg: HostConfig, command: str):
+    """Write what the command does to Relay Host's own log, host.log, as the daemon writes what it does there, each line
+    marked as the command line's: a move from a terminal is told with the moves from the panel. Its warnings still
+    reach the terminal too. What stops it, once the command is done."""
+    logger = logging.getLogger("relay.host")
+    cfg.logs.mkdir(mode=0o700, parents=True, exist_ok=True)
+    to_log = logging.FileHandler(cfg.logs / "host.log", delay=True)
+    to_log.setFormatter(logging.Formatter(f"%(asctime)s %(levelname)s %(name)s [python3 -m Host {command}] "
+                                          "%(message)s"))
+    to_terminal = logging.StreamHandler(sys.stderr)
+    to_terminal.setLevel(logging.WARNING)
+    level = logger.level
+    logger.setLevel(logging.INFO)
+    logger.addHandler(to_log)
+    logger.addHandler(to_terminal)
+
+    def stop() -> None:
+        logger.removeHandler(to_log)
+        logger.removeHandler(to_terminal)
+        logger.setLevel(level)
+        to_log.close()
+    return stop
 
 
 def _app(cfg: HostConfig):
@@ -276,8 +302,13 @@ def main(argv: list, cfg: Optional[HostConfig] = None, out=None, stdin=None) -> 
     if handler is None:
         out.write(f"Unknown command: {argv[0]}\n\n{USAGE}")
         return 2
+    cfg = cfg or load()
+    stop_logging = _logging_to_host(cfg, argv[0]) if handler is not serve else None  # serve logs as the daemon
     try:
-        return handler(cfg or load(), argv[1:], out, stdin)
+        return handler(cfg, argv[1:], out, stdin)
     except HostError as error:
         out.write(f"{error}\n")
         return 1
+    finally:
+        if stop_logging is not None:
+            stop_logging()

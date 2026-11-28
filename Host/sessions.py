@@ -35,9 +35,10 @@ from Host.ingest import CONTINUE
 from Host.locks import exclusive
 from Host.overlay import write_rc_settings
 from Host.plans import Plans, claude_command
-from Host.screen import ENABLE_ASK, asking, prompt_up, turn_under_way
+from Host.screen import ENABLE_ASK, REMOTE_ACTIVE, asking, prompt_up, turn_under_way
+from Host.servers import END_WAIT, STOP_GRACE
 from Host.tmux import HostTmux
-from Host.transcripts import (REMOTE_ACTIVE, api_error, asked_since, entered_plan_mode, remote_said, reply_began,
+from Host.transcripts import (api_error, asked_since, background_work, ended_in_apps, remote_said, reply_began,
                               transcript_has, turn_finished, turn_stopped, unanswered_since, waits_for_charles)
 
 log = logging.getLogger("relay.host")
@@ -50,6 +51,12 @@ REVIVE_SECONDS = 24 * 3600      # a Remote Control chat active this recently com
 REVIVE_AGAIN_SECONDS = 5 * 60   # one that ends again this soon after coming back waits, so it can't loop
 REVIVE_GRACE = 90.0             # how long a server started again has to bring back its own chats before Relay does
 REVIVE_UNSERVED = 300.0         # how long a folder's chats wait for a server that serves before they come back
+# How long a server's chat that ended, told to, while its own server still ran waits for that server to go before it
+# rests (rest_ended). A server that's stopping ends its chats first and exits: 2.1.332 did a second or two later on the
+# mini, and 2.1.330 gives a chat that won't end 30 s at most, which Relay allows a server it stops STOP_GRACE and then
+# END_WAIT. A server still running as it was after that ended the chat for Claude's apps, where Charles ended or
+# archived it. A move or a restart decides such a chat at once, before its journal (Transfer.begin).
+ENDED_WAIT = STOP_GRACE + END_WAIT
 WAITING_SECONDS = 24 * 3600     # how long a screen that connects later is shown a warning it missed
 HELD = "This conversation is open in another program on the mini. Close it there first."
 UNLISTED = -1  # holder() when the mini's programs can't be listed: not a pid, but held all the same
@@ -64,8 +71,10 @@ RC_WAIT = 60.0  # how long a chat window has to show Remote Control active befor
 DIALOG_HOLD = 120.0  # how long after a chat window starts a continue message waits for Claude's prompt
 # How long a server's chat whose last prompt has nothing after it counts as Claude still at its first think. Claude
 # Code records a block only once it's whole, so a long think writes nothing for minutes; a quarter of an hour without
-# a block is far past one, and the turn is one Charles stopped before Claude's first reply, which leaves no mark.
+# a block is far past one, and the turn is one stopped before Claude's first reply. A stop from Claude's apps marks
+# even that one (2.1.332, the mini), so this is for what doesn't: a turn that ended unrecorded, say.
 FIRST_THINK = 15 * 60.0
+ENDED_IN_APPS = "it was ended or archived in Claude's apps (code 4090)"  # why a chat window parks, as the log says it
 
 
 def continue_id(transfer_id: str, session_id: str) -> str:
@@ -85,28 +94,46 @@ def carry_on(errored: bool, error: Optional[str], under_way: bool, replied: bool
     return bool(under_way or replied)
 
 
-def kept_from_carrying(state: Optional[str], mode: Optional[str], asking: bool = False,
-                       planning: bool = False) -> Optional[str]:
-    """Why a cut-off turn mustn't carry on in bypass, which Relay brings every chat back in: "waiting" for Charles, or
-    "outside" bypass; None to carry on: Ruling 34 (.superpowers/sdd/2026-11-26-relay-on-remote-control/progress.md)."""
-    if state == "needs_you" or asking:
-        return "waiting"
-    if planning or (mode or REMOTE_PERMISSION) != REMOTE_PERMISSION:
-        return "outside"
-    return None
+def kept_from_carrying(state: Optional[str], asking: bool = False) -> bool:
+    """Whether a cut-off turn mustn't carry on: it was waiting for Charles, on a question or a plan to approve
+    (`asking`), or on an approval an earlier Relay held (needs_you). Otherwise it carries on whatever mode it ran in,
+    in the bypass Relay brings every chat back in: Rulings 34 and 36
+    (.superpowers/sdd/2026-11-26-relay-on-remote-control/progress.md)."""
+    return state == "needs_you" or asking
+
+
+# What cut a turn off, as Relay Host's log says it (log_carry).
+_AFTER = {"end": "after its program ended", "move": "after the move", "restart": "after the restart"}
+
+
+def log_carry(sid: str, cause: str, carry: Optional[bool], kept: bool) -> None:
+    """Say in Relay Host's log what became of a turn its program's stop cut off, and why (carry_on,
+    kept_from_carrying): the continue message, a notice, or neither. `cause` is "move", "restart", or "end" for a
+    program that ended on its own."""
+    after = _AFTER[cause]
+    if carry and not kept:
+        log.info("%s carries its cut-off turn on %s: Claude had begun to answer, so Relay sends its continue message",
+                 sid, after)
+    elif kept:
+        log.info("%s's cut-off turn doesn't carry on %s: Claude was waiting for Charles, who's told", sid, after)
+    elif carry is False:
+        log.info("%s's cut-off turn doesn't carry on %s: Claude hadn't begun to answer, so Charles is told", sid,
+                 after)
+    else:
+        log.info("%s's cut-off turn doesn't carry on %s: an API error had ended it, so nothing is said", sid, after)
 
 
 def chat_args(conversation: str, settings: Path, effort: Optional[str] = None, new: bool = False,
-              name: Optional[str] = None, model: Optional[str] = None) -> list:
+              name: Optional[str] = None, model: Optional[str] = None, mode: str = REMOTE_PERMISSION) -> list:
     """claude's arguments for a Remote Control chat as Relay starts one (_launch): the conversation resumed, with Remote
     Control on, in bypass with the settings, at the effort it last ran with, which Claude Code doesn't keep. A resumed
     conversation keeps the model Claude Code saved with it. Relay's release check starts its own chats with these too
-    (Host.release_check), so what it tests is what Relay runs: one `new`, begun with that ID and `name`, and each on a
-    `model` of the check's."""
+    (Host.release_check), so what it tests is what Relay runs: one `new`, begun with that ID and `name`, in another
+    `mode`, as Claude's apps can start one, and each on a `model` of the check's."""
     args = ["--session-id" if new else "--resume", conversation, "--remote-control"]
     if name:
         args += ["--name", name]
-    args += ["--permission-mode", REMOTE_PERMISSION, "--settings", str(settings)]
+    args += ["--permission-mode", mode, "--settings", str(settings)]
     if model:
         args += ["--model", model]
     if effort:
@@ -133,6 +160,11 @@ class Sessions:
         self._enabled: dict = {}
         # A pass over many chats on this thread, and the mini's programs as it listed them (one_listing).
         self._pass = threading.local()
+        # Each chat window's transcript, as Relay last read it with no word of its chat ended in Claude's apps, and its
+        # program's start then: one that hasn't changed since isn't read again (_ended_in_apps).
+        self._unended: dict = {}
+        # Each chat's background work as last read, with its transcript and its program's start then (background).
+        self._background: dict = {}
 
     # Rows
 
@@ -240,12 +272,14 @@ class Sessions:
                 if not (event["data"] or {}).get("chat") or event["seq"] in waits]
 
     def dismiss(self, seq: int) -> None:
-        """Charles dismissed a warning: no screen is shown it again, and a chat it was for no longer waits for him."""
+        """Charles dismissed a warning: no screen is shown it again, and a chat it was for no longer waits for him. A
+        notice.dismissed event, stored in the same write, takes it off every screen that shows it now."""
         with self.db.transaction():
             if not self.db.dismiss_warning(seq):
                 raise HostError("There's no such notice to dismiss.", 404)
             for row in self.db.rows("sessions", "waiting = ?", (int(seq),)):
                 self.db.upsert("sessions", {"id": row["id"], "waiting": None})
+            self.db.add_event(None, "notice.dismissed", {"seq": int(seq)})
 
     # Programs
 
@@ -302,7 +336,7 @@ class Sessions:
         set_state(self.db, sid, "starting")
         launched = time.time()  # what Relay queues for this program from now on is this program's (settle_sent)
         self.db.upsert("sessions", {"id": sid, "plan": plan_id, "updated": launched, "launched": launched,
-                                    "remote": "window", "rc_pending": launched})
+                                    "remote": "window", "rc_pending": launched, "ended": None})
         try:
             pid = self.tmux.open(sid, argv, Path(row["cwd"]))
         except (TmuxError, OSError) as error:
@@ -341,18 +375,22 @@ class Sessions:
             return False
         return processes.same_start(now, started) if started else None
 
-    def stop(self, sid: str, timeout: float = 10.0, tell: bool = True, cause: str = "stop") -> bool:
+    def stop(self, sid: str, timeout: float = 10.0, tell: bool = True, cause: str = "stop",
+             state: Optional[str] = None) -> bool:
         """Stop the session's program and confirm it's gone: SIGTERM to its process group, SIGKILL after `timeout`,
         then the pid and start time Relay recorded are checked too. False if anything survived. A continue message
         still waiting fails with it, and Charles is told that Relay stopped it, for a "move", a "restart" or a plain
-        "stop" (`cause`), unless `tell` is False for a caller that tells him itself (settle_sent)."""
+        "stop" (`cause`), unless `tell` is False for a caller that tells him itself (settle_sent). It rests as `state`
+        says, or else parked, or stopped mid-turn."""
         with exclusive(self.cfg):
             row = self.require(sid)
             if not self.tmux.stop(sid, timeout=timeout) or not self._kill_recorded(row, timeout):
                 return False
             self.db.upsert("sessions", {"id": sid, "pid": None, "pid_start": None})
             self.settle_sent(sid, tell, stopped=cause)
-            set_state(self.db, sid, rest_state(row.get("state")))
+            state = state or rest_state(row.get("state"))
+            set_state(self.db, sid, state)
+            log.info("stopped %s's program for a %s, so it rests as %s", sid, cause, state)
             return True
 
     @staticmethod
@@ -425,11 +463,15 @@ class Sessions:
         fresh = [self.db.get("sessions", row["id"]) for row in found]
         return [row for row in fresh if row is not None and gone(row)]
 
-    def _rest(self, row: dict, state: Optional[str] = None, error: Optional[str] = None, tell: bool = True) -> None:
+    def _rest(self, row: dict, state: Optional[str] = None, error: Optional[str] = None, tell: bool = True,
+              why: Optional[str] = None) -> None:
         """A session whose program ended without Charles ending it: parked if it was idle, or stopped mid-turn, unless
         `state` says otherwise, and Charles is told, on every screen, when it's stopped, with how to bring it back, and
-        of a continue message that won't go in (settle_sent), unless the caller tells him why itself."""
+        of a continue message that won't go in (settle_sent), unless the caller tells him why itself. Relay Host's log
+        says `why`, when the caller hasn't said it there itself."""
         state = state or rest_state(row.get("state"))
+        if why:
+            log.info("%s rests as %s: %s", row["id"], state, why)
         self.db.upsert("sessions", {"id": row["id"], "pid": None, "pid_start": None})
         self.settle_sent(row["id"], tell)
         set_state(self.db, row["id"], state, error=error)
@@ -450,9 +492,10 @@ class Sessions:
         Charles stopped in Claude's apps, nor one Claude Code recorded as over though its Stop hook never reached
         Relay (a full disk, say). Claude Code runs no hook for a stopped turn, so the chat's hooks still say running;
         its transcript ends the turn with Claude Code's mark instead, or, for a finished one, with its records of the
-        turn ending (turn_finished), and the chat is set idle here, as its turn is over. A turn stopped before
-        Claude's first reply gets no mark, so whether a cut turn carries on is decided once its program is gone, by
-        what its screen showed and what Claude had written (_bring_back, Transfer.finish)."""
+        turn ending (turn_finished), and the chat is set idle here, as its turn is over. A turn stopped with a local
+        Escape before Claude's first reply gets no mark, though one stopped from Claude's apps does, so whether a cut
+        turn carries on is decided once its program is gone, by what its screen showed and what Claude had written
+        (_bring_back, Transfer.finish)."""
         if not self.mid_turn(row):
             return False
         transcript = row.get("transcript")
@@ -462,25 +505,51 @@ class Sessions:
             set_state(self.db, row["id"], "idle")
         return False
 
-    def turns_under_way(self) -> list:
+    def turns_under_way(self, servers_only: bool = False) -> list:
         """The sessions in a turn, or about to be: running or waiting on you, or with a continue message, pasted and
         not yet reported by Claude Code, or waiting to carry a cut-off turn on. Not a chat whose turn Charles stopped
         in Claude's apps (turn_open sets it idle), nor one stopped before Claude's first reply, whatever its hooks
         say: a chat window whose screen shows Claude idle at its prompt, or a server's chat whose prompt has had
-        nothing after it for longer than a first think takes (FIRST_THINK)."""
+        nothing after it for longer than a first think takes (FIRST_THINK). And each with background work still
+        running (background), which a stop of its program would cut, whatever its turn. With `servers_only`, only the
+        chats a server runs, which are all a release's restart stops (Ruling 35)."""
         busy = []
-        for row in self.db.rows("sessions", f"archived = 0 AND {LIVE_SQL}", order="rowid"):
+        where = f"archived = 0 AND {LIVE_SQL}" + (" AND remote = 'server'" if servers_only else "")
+        for row in self.db.rows("sessions", where, order="rowid"):
             if self.continues(row["id"]):
                 busy.append(row["id"])
             elif (row.get("state") in MID_TURN and self.turn_open(row) and not self._idle_on_screen(row)
                   and not self._stopped_early(row)):
                 busy.append(row["id"])
+            elif self.background(row):
+                busy.append(row["id"])
         return busy
 
+    def background(self, row: dict) -> list:
+        """The background work the chat's program runs, a shell or an agent Claude started there
+        (Host.transcripts.background_work): only since that program started, as what an earlier program ran ended
+        with it. A chat window's started when Relay started it; a server's chat's at its last SessionStart. A
+        transcript that hasn't changed since it was last read, for the same program, isn't read again: a restart that
+        waits on it looks every few seconds."""
+        since = (row.get("launched") if row.get("remote") == "window" else row.get("last_start")) or 0
+        transcript = row.get("transcript")
+        try:
+            found = os.stat(transcript) if transcript else None
+        except OSError:
+            found = None
+        seen = (found.st_size, found.st_mtime_ns, found.st_ino, since) if found else None
+        kept = self._background.get(row["id"])
+        if seen is not None and kept is not None and kept[0] == seen:
+            return kept[1]
+        work = background_work(transcript, since)
+        if seen is not None:
+            self._background[row["id"]] = (seen, work)
+        return work
+
     def _idle_on_screen(self, row: dict) -> bool:
-        """Whether a chat window shows Claude idle at its prompt. Charles stopping a turn before Claude's first reply
-        leaves no hook and no stop mark (Claude Code 2.1.330 and 2.1.332 put the prompt back in the box), so only the
-        screen says that turn is over. A chat a server runs has no window of Relay's."""
+        """Whether a chat window shows Claude idle at its prompt. A local Escape before Claude's first reply leaves
+        no hook and no stop mark (Claude Code 2.1.330 and 2.1.332 put the prompt back in the box), so only the screen
+        says that turn is over; a stop from Claude's apps marks it. A chat a server runs has no window of Relay's."""
         return row.get("remote") != "server" and self.turn_on_screen(row["id"]) == "idle"
 
     @staticmethod
@@ -505,17 +574,16 @@ class Sessions:
 
     def tell_unanswered(self, row: dict, cause: str) -> None:
         """Tell Charles that a turn under way when its program stopped didn't carry on, as Claude hadn't begun to
-        answer its prompt: he may have stopped it there, which leaves no mark, and in bypass mode sending it again
-        could do what he stopped (Ruling 21). The cause is "move", "restart", or "end" for a program that ended on
-        its own."""
+        answer its prompt: it may have been stopped there with a local Escape, which leaves no mark (a stop from
+        Claude's apps leaves one, and turn_open reads it), and in bypass mode sending it again could do what was
+        stopped (Ruling 21). The cause is "move", "restart", or "end" for a program that ended on its own."""
         self.db.notice(notices.unanswered(row, cause))
 
-    def tell_kept(self, row: dict, cause: str, why: str) -> None:
+    def tell_kept(self, row: dict, cause: str) -> None:
         """Tell Charles that a cut-off turn didn't carry on, though Claude had begun to answer, as it was waiting for
-        him or ran outside bypass (kept_from_carrying, `why`): Relay brought the chat back in bypass, where carrying
-        it on would do what he hadn't approved or answered. The cause is "move", "restart", or "end" for a program
-        that ended on its own."""
-        self.db.notice(notices.kept(row, cause, why))
+        him (kept_from_carrying): carrying it on would go past what he hadn't answered or approved. The cause is
+        "move", "restart", or "end" for a program that ended on its own."""
+        self.db.notice(notices.kept(row, cause))
 
     def _bring_back(self, row: dict, now: float) -> bool:
         """Start again, in a window of its own under the current plan, a Remote Control chat whose program ended
@@ -523,27 +591,31 @@ class Sessions:
         brings it back by hand (notices.by_hand). True once it has started.
 
         One cut off mid-turn gets the continue message, as after a move, once Claude had begun to answer: with no
-        screen left to read, only an answer in the transcript shows the turn was running, and not stopped by Charles
-        before Claude's first reply, which leaves no mark. One that hadn't comes back without it, and Charles is
-        told (Ruling 21). One that had ended in an API error comes back without it too, unless a usage limit stopped
-        it (carry_on, Ruling 28). So does one that was waiting for him or ran outside bypass, and he's told
-        (kept_from_carrying, Ruling 34). Nor does one that already came back on its own with nothing typed in it
+        screen left to read, only an answer in the transcript shows the turn was running, and not stopped before
+        Claude's first reply with a local Escape, which leaves no mark. One that hadn't comes back without it, and
+        Charles is told (Ruling 21). One that had ended in an API error comes back without it too, unless a usage
+        limit stopped it (carry_on, Ruling 28). So does one that was waiting for him, and he's told (kept_from_carrying), whatever
+        mode it ran in otherwise (Ruling 36). Nor does one that already came back on its own with nothing typed in it
         since: a turn that keeps ending its program waits, stopped, to be brought back by hand. One that ends again
         within minutes of coming back waits too. Nothing comes back on its own while a transfer runs, which carries
         what it moves. A turn Charles stopped himself is over, and nothing carries it on. Whatever keeps it from coming
         back, Charles gets one notice for it, its cut-off turn included."""
         sid, plan_id = row["id"], self.plans.current()
+        if row.get("remote") == "window" and ended_in_apps(row.get("transcript"), row.get("launched") or 0):
+            self._rest(row, "parked", tell=False, why=ENDED_IN_APPS)  # Charles ended it there (park_ended_in_apps)
+            return False
         in_turn = self.turn_open(row)
         row = self.db.get("sessions", sid) or row  # a turn found stopped has just been set idle
         transcript = row.get("transcript")
         carry = carry_on(row.get("state") == "error", api_error(transcript), False,
                          reply_began(transcript)) if in_turn else None
-        kept = kept_from_carrying(row.get("state"), row.get("permission_mode"), waits_for_charles(transcript),
-                                  entered_plan_mode(transcript)) if carry else None
-        cut_off = bool(carry) and kept is None
+        kept = bool(carry) and kept_from_carrying(row.get("state"), waits_for_charles(transcript))
+        cut_off = bool(carry) and not kept
         active, revived = row.get("last_activity") or 0, row.get("revived")
         if plan_id is None or self._transfer_unfinished() or now - active > REVIVE_SECONDS:
-            self._rest(row)
+            self._rest(row, why="no plan is current" if plan_id is None else
+                       "a move or a restart is under way, which carries what it moves" if self._transfer_unfinished()
+                       else "no prompt or reply in the last day")
             return False
         if revived and now - revived < REVIVE_AGAIN_SECONDS:
             log.warning("%s ended again %.0f seconds after it came back, so it waits to be brought back by hand", sid,
@@ -559,7 +631,8 @@ class Sessions:
         if holder:  # one notice says why it waits, and of its cut-off turn
             continuing = self.continues(sid)
             if holder == UNLISTED:  # the mini's programs couldn't be listed: another may have it open
-                self._rest(row, error="unlisted", tell=False)
+                self._rest(row, error="unlisted", tell=False,
+                           why="Relay couldn't list the mini's programs to see whether another has it open")
                 text = notices.unchecked(row, continuing)
             else:
                 log.warning("%s is open in another program on the mini (pid %s), so it waits to be brought back by "
@@ -580,20 +653,68 @@ class Sessions:
             return False
         if unsent:
             self._cut_short(self.db.get("sessions", sid) or row, unsent)
+        log.info("brought %s back under plan %s", sid, plan_id)
+        if in_turn:
+            log_carry(sid, "end", carry, kept)
         if cut_off:
             self.queue_continue(sid, str(uuid.uuid4()))
-        elif kept is not None:
-            self.tell_kept(row, "end", kept)
+        elif kept:
+            self.tell_kept(row, "end")
         elif carry is False:
             self.tell_unanswered(row, "end")
-        log.info("brought %s back under plan %s%s", sid, plan_id, " to carry on its turn" if cut_off else "")
         return True
+
+    def park_ended_in_apps(self) -> list:
+        """Each chat window whose chat Charles ended or archived in Claude's apps since its program started: 2.1.332
+        only disconnects such a chat's Remote Control (code 4090), and its program runs on, where a move or a restart
+        would bring the chat back to his phone. Its transcript says so (_ended_in_apps), once its Remote Control has
+        come on: before that it's watch_remote's. Its program stops and the chat parks, and nothing
+        is said, as Charles did it himself: a continue message waiting for it fails with it. It's never carried or
+        brought back on its own (_bring_back), and a resume by hand brings it back. Nothing parks while a transfer
+        runs, which parks first (Transfer.begin). The chats parked."""
+        parked = []
+        with exclusive(self.cfg, blocking=False) as held:
+            if not held or self._transfer_unfinished():
+                return parked
+            rows = self.db.rows("sessions", f"archived = 0 AND remote = 'window' AND rc_pending IS NULL AND "
+                                            f"{LIVE_SQL}", order="created")
+            for row in rows:
+                if not self.tmux.alive(row["id"]) or not self._ended_in_apps(row):
+                    continue  # a program that ended is the reaper's
+                if not self.stop(row["id"], tell=False, state="parked"):
+                    log.warning("the program for %s wouldn't stop, though its chat was ended in Claude's apps",
+                                row["id"])
+                    continue
+                self.tmux.kill_window(row["id"])
+                self._unended.pop(row["id"], None)
+                log.info("parked %s: %s", row["id"], ENDED_IN_APPS)
+                parked.append(row["id"])
+        return parked
+
+    def _ended_in_apps(self, row: dict) -> bool:
+        """Whether the chat window's chat was ended or archived in Claude's apps since its program started, as its
+        transcript says (Host.transcripts.ended_in_apps): never its screen, which can show Claude, or a tool, quoting
+        the line. A transcript read with no word of it isn't read again while it stays as it was, for the same
+        program."""
+        transcript, launched = row.get("transcript"), row.get("launched") or 0
+        try:
+            found = os.stat(transcript) if transcript else None
+        except OSError:
+            found = None
+        seen = (found.st_size, found.st_mtime_ns, found.st_ino, launched) if found else None
+        if seen is not None and self._unended.get(row["id"]) == seen:
+            return False
+        if ended_in_apps(transcript, launched):
+            return True
+        if seen is not None:
+            self._unended[row["id"]] = seen
+        return False
 
     def close_idle(self, now: Optional[float] = None) -> list:
         """Close each chat window that has had no prompt or reply in Claude's apps for three days. Ending or
         archiving a chat there only disconnects it, so its program would run on. The program stops and the row
         rests, parked unless it never got going, and a resume by hand brings the conversation back. A turn under way
-        is left alone, unless Charles stopped it in Claude's apps: by its mark, or, before Claude's first reply, which
+        is left alone, unless it was stopped: by its mark, or, for a local Escape before Claude's first reply, which
         leaves none, by a screen showing Claude idle at its prompt. So is a chat a server runs, which ends with its
         server. Nothing closes while a transfer runs."""
         now = time.time() if now is None else now
@@ -613,6 +734,7 @@ class Sessions:
                     log.warning("close_idle: the program for %s wouldn't stop", row["id"])
                     continue
                 self.tmux.kill_window(row["id"])
+                log.info("closed %s's window: no prompt or reply in Claude's apps for three days", row["id"])
                 closed.append(row["id"])
         return closed
 
@@ -650,6 +772,31 @@ class Sessions:
                     revived.append(row["id"])
         return revived
 
+    def rest_ended(self, now: Optional[float] = None, wait: Optional[float] = None) -> list:
+        """Each server's chat whose program ended, told to, while its own server still ran (Ingest notes when), once
+        `wait` has passed, ENDED_WAIT unless the caller says, and that server still runs as it did: it ended the chat
+        for Claude's apps, where Charles ended or archived it, so the chat rests, and nothing is said. One whose server
+        has exited or started again since ended with that server, and stays as it was, for revive to bring it back
+        with the server's others. Nothing is decided while a transfer runs: its journal says where each of its chats
+        goes, and so a move or a restart decides first, with no wait (Transfer.begin), as it would otherwise carry
+        such a chat back to Claude's apps. The caller makes sure no server is being stopped meanwhile
+        (HostApp.rest_ended, Transfer._rest_ended). The chats that rested."""
+        now = time.time() if now is None else now
+        wait = ENDED_WAIT if wait is None else wait
+        rested = []
+        with exclusive(self.cfg, blocking=False) as held:
+            if not held or self._transfer_unfinished():
+                return rested
+            folders = Folders(self.db, self.cfg)
+            for row in self.db.rows("sessions", f"archived = 0 AND remote = 'server' AND ended IS NOT NULL AND "
+                                                f"{LIVE_SQL}", order="created"):
+                if now - row["ended"] < wait or not folders.own_server_runs(row, self.tmux):
+                    continue
+                self._rest(row, tell=False, why="it was ended in Claude's apps, as its server serves on")
+                self.db.upsert("sessions", {"id": row["id"], "ended": None})
+                rested.append(row["id"])
+        return rested
+
     def rest_folder(self, path: str, served: list) -> list:
         """The chats a folder's server ran, once that server has stopped for good, as when the folder is removed:
         each rests, and a resume by hand brings it back. `served` is every served folder, this one among them, so a
@@ -669,7 +816,7 @@ class Sessions:
         self.turn_open(row)
         row = self.db.get("sessions", row["id"]) or row
         stopped = rest_state(row.get("state")) == "stopped"
-        self._rest(row, tell=not stopped)
+        self._rest(row, tell=not stopped, why="its folder was removed from Relay")
         if stopped:
             self._wait_for_charles(row["id"], notices.folder_removed(row))
 

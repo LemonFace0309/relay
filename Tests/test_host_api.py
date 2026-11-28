@@ -6,6 +6,8 @@ from pathlib import Path
 import secrets
 import shutil
 import socket
+import sqlite3
+import stat
 import sys
 import threading
 import time
@@ -297,6 +299,88 @@ class APITests(unittest.TestCase):
         self.assertEqual([n["seq"] for n in self.request("GET", "/v1/state")[1]["notices"]], [seq])
         self.assertEqual(self.request("DELETE", f"/v1/notices/{seq}"), (200, {}))
         self.assertEqual(self.request("GET", "/v1/state")[1]["notices"], [])
+
+    def start_host(self, app=None):
+        """Relay Host starting, as its LaunchAgent starts it, with no folder to serve."""
+        self.db.set_setting("folders_seeded", True)
+        (app or HostApp(self.cfg)).startup(refresh=False)
+
+    def test_a_screen_on_the_mini_connects_with_the_token_relay_host_keeps_for_it(self):
+        with self.assertLogs("relay.host", "INFO") as logged:
+            self.start_host(self.app)
+        path = self.cfg.host / "local-token"
+        token = path.read_text()
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        device = self.db.get("devices", "local")
+        self.assertEqual((device["name"], device["token_hash"]),
+                         ("This Mac", hashlib.sha256(token.encode()).hexdigest()))
+        status, state = self.request("GET", "/v1/state", token=token)
+        self.assertEqual(status, 200)
+        # The file alone holds it: no response, line of the log or store does.
+        self.assertNotIn(token, json.dumps(state))
+        self.assertEqual([line for line in logged.output if token in line], [])
+        self.db.close()
+        self.assertNotIn(token.encode(), b"".join(p.read_bytes() for p in self.cfg.host.glob("host.db*")))
+        self.assertEqual(sorted(p.name for p in self.cfg.host.iterdir() if "local-token" in p.name), ["local-token"])
+
+    def test_a_token_file_kept_across_a_restart_is_made_private_again(self):   # wave H review, Minor 1
+        # Restored from a backup, say, readable by every user: the host keeps its token, so an app on the mini stays
+        # connected, and the file is Charles's alone again.
+        self.start_host(self.app)
+        path = self.cfg.host / "local-token"
+        token = path.read_text()
+        path.chmod(0o644)
+        self.start_host()
+        self.assertEqual((path.read_text(), stat.S_IMODE(path.stat().st_mode)), (token, 0o600))
+        self.assertEqual(self.request("GET", "/v1/state", token=token)[0], 200)
+
+    def test_this_macs_token_survives_a_restart_and_a_lost_one_is_made_anew(self):
+        self.start_host(self.app)
+        path = self.cfg.host / "local-token"
+        token = path.read_text()
+        self.start_host()  # the host starts again: an app on the mini keeps its token
+        self.assertEqual(path.read_text(), token)
+        self.assertEqual(self.request("GET", "/v1/state", token=token)[0], 200)
+        # A token file deleted gets a new token, and the old one stops working.
+        path.unlink()
+        self.start_host()
+        fresh = path.read_text()
+        self.assertNotEqual(fresh, token)
+        self.assertEqual((self.request("GET", "/v1/state", token=token)[0],
+                          self.request("GET", "/v1/state", token=fresh)[0]), (401, 200))
+        # So does a device that's gone from the store.
+        self.db.delete("devices", "local")
+        self.start_host()
+        self.assertNotEqual(path.read_text(), fresh)
+        self.assertEqual((self.request("GET", "/v1/state", token=fresh)[0],
+                          self.request("GET", "/v1/state", token=path.read_text())[0]), (401, 200))
+        # And a file whose token isn't the device's, as a start cut short between the two could leave.
+        path.write_text("not-the-token")
+        self.start_host()
+        self.assertNotEqual(path.read_text(), "not-the-token")
+        self.assertEqual(self.request("GET", "/v1/state", token=path.read_text())[0], 200)
+        self.assertEqual([d["id"] for d in self.db.rows("devices", order="id")], ["local", "macbook"])
+
+    def test_a_notice_dismissed_on_one_screen_leaves_every_other(self):
+        seq = self.db.notice("Relay restarted gleam before Claude answered its last prompt, so it didn't send it on.")
+        other = self.stream(f"/v1/events?after={seq}")  # another screen, showing it
+        self.assertEqual(self.request("DELETE", f"/v1/notices/{seq}"), (200, {}))
+        self.db.notice("Moved to Plan B", "info")  # whatever comes next
+        _, kind, event = self.next_event(other)
+        self.assertEqual((kind, event["session"], event["data"]), ("notice.dismissed", None, {"seq": seq}))
+        # Once only, and never for a notice that's gone already or never was.
+        last = self.db.last_seq()
+        self.assertEqual(self.request("DELETE", f"/v1/notices/{seq}")[0], 404)
+        self.assertEqual(self.request("DELETE", f"/v1/notices/{seq + 1000}")[0], 404)
+        self.assertEqual(self.db.last_seq(), last)
+        dismissed = [e["data"] for e in self.db.events_after(0, 100000) if e["type"] == "notice.dismissed"]
+        self.assertEqual(dismissed, [{"seq": seq}])
+        # The event and the dismissal are one write: a screen is never told of one the host didn't keep.
+        kept = self.db.notice("Relay couldn't close gleam's window.")
+        with mock.patch.object(self.db, "add_event", side_effect=sqlite3.OperationalError("disk I/O error")):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.app.sessions.dismiss(kept)
+        self.assertEqual([n["seq"] for n in self.request("GET", "/v1/state")[1]["notices"]], [kept])
 
     def test_a_plan_is_signed_in_again_as_itself(self):   # E7 (hunt 2B I5, probe_signin)
         status, body = self.request("POST", "/v1/plans", {"label": "work"})

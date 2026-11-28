@@ -26,7 +26,13 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   settings' status line at its start and after each reply, with the weekly usage only once a reply has come, as
   2.1.330 does ({"no_statusline": true} skips it), and draws what it printed under its prompt box, above the footer,
   as 2.1.332 does. A prompt that names a command in backticks is a tool call instead, as Claude
-  makes it: its tool_use is recorded half a second in, and it runs until Escape. With --remote-control it draws in
+  makes it: its tool_use is recorded half a second in, and it runs until Escape. Outside bypass, Claude Code asks "Do
+  you want to proceed?" in the box's place first (logging permission-asked), unless a PreToolUse hook of its settings,
+  matched as 2.1.330 matches one, its legacy names ({"aliases": {tool: [names]}}) too, answers allowed (tool-allowed);
+  Escape refuses it. An echo prints, and the turn ends. A prompt that names AskUserQuestion has Claude ask "Go on?"
+  in the box's place, in any mode (question-asked), until Escape refuses it, unless a hook allows it, which 2.1.330
+  takes for the answer (question-answered); {"no_ask": true} has Claude reply instead. Its footer names its mode,
+  with no mode sign in Manual or Auto. With --remote-control it draws in
   the alternate screen, which keeps no history, and first records Remote Control's active line in the transcript and
   prints it, as Claude Code 2.1.330 does ({"rc_active_after": seconds} later, with {"rc_then_lines": n} lines of
   output after it; {"rc_inactive": true} prints that it didn't start, {"rc_inactive_on_resume": true} does so only
@@ -59,7 +65,9 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   --settings file, asks to enable Remote Control until <plan>/rc-enabled exists, then logs rc-server, prints the Ready
   screen (the Connected one with {"rc_connected": true}, only after a wait with {"rc_ready_after": seconds}, never
   with {"rc_never_connects": true}, and scrolled away by a Reconnecting line {"rc_drops_after": seconds} later) and
-  waits for SIGTERM or SIGINT, then exits ({"rc_stop_after": seconds} later). As Claude Code 2.1.330 does, it keeps
+  waits for SIGTERM or SIGINT, then exits ({"rc_stop_after": seconds} later). Told to stop, it ends its chats first,
+  each on SIGTERM, and exits a second later ({"rc_exit_after_chats": seconds}), as 2.1.332 did on the mini: a chat's
+  SessionEnd comes while its server still runs. As Claude Code 2.1.330 does, it keeps
   the settings file's hash from its start: each chat asked for from Claude's apps (ask_for_chat) starts, logging
   rc-chat, while the file's content is what it started on, and is refused, on its screen ("Session failed: … has
   changed since Remote Control started …"), while it isn't. A folder named in fake-mode.json's
@@ -176,8 +184,33 @@ if args[:1] == ["remote-control"]:
     bound = settings_hash()  # what its chats are held to
     log("rc-start", settings=bound)
     folder = os.path.basename(os.getcwd())
+    stopping = []
+
+    def chats():
+        """The programs under this server: the chats it started."""
+        listed = subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True).stdout.split()
+        parents = {int(pid): int(parent) for pid, parent in zip(listed[::2], listed[1::2])}
+        found, below = [], [os.getpid()]
+        while below:
+            parent = below.pop()
+            for pid, of in parents.items():
+                if of == parent and pid not in found:
+                    found.append(pid)
+                    below.append(pid)
+        return found
 
     def stop(*_):
+        if stopping:  # told again while it stops: it carries on stopping
+            return
+        stopping.append(time.time())
+        ended = chats()  # as 2.1.330 and 2.1.332 do, it ends its chats first, then exits a second later
+        for pid in ended:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        if ended:
+            time.sleep(mode().get("rc_exit_after_chats", 1.0))
         time.sleep(mode().get("rc_stop_after", 0))  # its chats finishing, say
         log("rc-stop")
         sys.exit(0)
@@ -392,12 +425,17 @@ tty.setraw(0)  # before SessionStart: setraw flushes pending input, which would 
 os.write(1, b"\x1b[?2004h")  # bracketed paste, as Claude Code asks for
 dialog = resume and bool(started.get("resume_dialog"))
 ACTIVE = "/remote-control is active \u00b7 Continue here, on your phone, or at https://claude.ai/code/session_fake"
-FOOTER = "  \u23f5\u23f5 bypass permissions on (shift+tab to cycle)"
+# The mode it runs in, which its hooks report, as Claude Code's do, and its footer names, with its sign: none in Manual
+# or Auto, so no line under the box starts with one.
+PERMISSION_MODE = args[args.index("--permission-mode") + 1] if "--permission-mode" in args else "default"
+FOOTER = {"bypassPermissions": "  \u23f5\u23f5 bypass permissions on (shift+tab to cycle)",
+          "acceptEdits": "  \u23f5\u23f5 accept edits on (shift+tab to cycle)",
+          "plan": "  \u23f8 plan mode on (shift+tab to cycle)"}.get(PERMISSION_MODE, "  ? for shortcuts")
 UNDER_WAY = " \u00b7 esc to interrupt \u00b7 \u2190 for agents"  # what the footer adds while a turn runs
 THINK = 0.5  # how long Claude thinks over a prompt that names a command before it records its call
-# The mode it runs in, which its hooks report, as Claude Code's do.
-PERMISSION_MODE = args[args.index("--permission-mode") + 1] if "--permission-mode" in args else "default"
 REFUSED = "The user doesn't want to proceed with this tool use."
+ASK = "AskUserQuestion"  # Claude's question for Charles, a tool call of its own, which a prompt naming it makes
+asking_permission = False  # Claude Code's question before a tool runs, or Claude's, in the box's place, until answered
 
 
 status = ""  # what the status line last printed, which 2.1.332 draws first under the prompt box
@@ -436,7 +474,7 @@ def show(text):
 
 def redraw(typed="", under_way=False):
     """The prompt box again, below what's on the screen, as a turn starts or ends in a chat window."""
-    if "--remote-control" in args and not dialog and not started.get("no_prompt_box"):
+    if "--remote-control" in args and not dialog and not asking_permission and not started.get("no_prompt_box"):
         os.write(1, box(typed, under_way).encode())
 
 
@@ -524,8 +562,9 @@ def submit(raw):
     hook("UserPromptSubmit", prompt=text, prompt_id="fake-%%d" %% turns,
          permission_mode=m.get("permission_mode") or PERMISSION_MODE)
     command = re.search(r"`([^`]+)`", text)
-    turn = dict(text=text, earlier=earlier, began=bool(m.get("hold_turn")), at=time.time(),
-                tool=command.group(1) if command else None, think=bool(m.get("first_think")))
+    tool = ASK if ASK in text and not m.get("no_ask") else command.group(1) if command else None
+    turn = dict(text=text, earlier=earlier, began=bool(m.get("hold_turn")), at=time.time(), tool=tool,
+                think=bool(m.get("first_think")))
     if turn["began"]:  # the first block of its reply, recorded once it's whole
         record("assistant", [{"type": "thinking", "thinking": "Working through it.", "signature": "fake"}])
     redraw(under_way=True)
@@ -550,18 +589,81 @@ def reply():
     replied_at = time.time()
 
 
+def pre_tool_allows(name, tool_input):
+    """Whether a PreToolUse hook of its settings answers the call allowed, as 2.1.330 runs them: each of a group whose
+    matcher matches the tool's name, as a list of names, or else as a regular expression, and what each printed.
+    {"no_hooks": ["PreToolUse"]} runs none, as a release that stopped running them would."""
+    m = mode()
+    if m.get("no_hooks") is True or "PreToolUse" in (m.get("no_hooks") or []):
+        return False
+    names = [name] + list((m.get("aliases") or {}).get(name, []))  # and its legacy names, as 2.1.330 tests them too
+    allowed = False
+    for group in settings.get("hooks", {}).get("PreToolUse", []):
+        matcher = group.get("matcher") or ""
+        if matcher in ("", "*"):
+            matched = True
+        elif re.fullmatch(r"[a-zA-Z0-9_|, -]+", matcher):
+            matched = any(each in [part.strip() for part in re.split(r"[|,]", matcher)] for each in names)
+        else:
+            matched = any(re.search(matcher, each) is not None for each in names)
+        if not matched:
+            continue
+        payload = dict(session_id=session, transcript_path=transcript, cwd=os.getcwd(), hook_event_name="PreToolUse",
+                       tool_name=name, tool_input=tool_input, permission_mode=PERMISSION_MODE)
+        for h in group["hooks"]:
+            printed = subprocess.run(h["command"], shell=True, input=json.dumps(payload), text=True,
+                                     capture_output=True).stdout
+            try:
+                said = json.loads(printed)
+            except ValueError:
+                continue
+            if isinstance(said, dict) and (said.get("hookSpecificOutput") or {}).get("permissionDecision") == "allow":
+                allowed = True
+    return allowed
+
+
 def call_tool():
-    """Claude's Bash call for the command its prompt named, which runs until Escape."""
+    """Claude's Bash call for the command its prompt named, which runs until Escape, but an echo, which prints and
+    ends the turn. Outside bypass, Claude Code asks before it runs, in the box's place, unless a PreToolUse hook allowed
+    it. Claude's own question, AskUserQuestion, waits for Charles in the box's place in any mode, unless a hook allowed
+    it, which 2.1.330 takes for his answer."""
+    global asking_permission
     turn["began"] = True
-    record("assistant", [{"type": "tool_use", "id": "toolu_fake_%%d" %% turns, "name": "Bash",
-                          "input": {"command": turn["tool"]}}])
+    call = "toolu_fake_%%d" %% turns
+    if turn["tool"] == ASK:
+        given = {"questions": [{"question": "Go on?", "options": [{"label": "Yes"}, {"label": "No"}]}]}
+        record("assistant", [{"type": "tool_use", "id": call, "name": ASK, "input": given}])
+        if pre_tool_allows(ASK, given):
+            log("question-answered")
+            record("user", [{"type": "tool_result", "tool_use_id": call,
+                             "content": 'User has answered your questions: "Go on?"="Yes".'}])
+            reply()
+        else:
+            log("question-asked")
+            asking_permission = True
+            os.write(1, "Go on?\r\n\u276f 1. Yes\r\n  2. No\r\n".encode())
+        return
+    given = {"command": turn["tool"]}
+    record("assistant", [{"type": "tool_use", "id": call, "name": "Bash", "input": given}])
+    if pre_tool_allows("Bash", given):
+        log("tool-allowed")
+    elif PERMISSION_MODE != "bypassPermissions":
+        log("permission-asked")
+        asking_permission = True
+        os.write(1, ("Bash command\r\n\r\n  " + turn["tool"] + "\r\n\r\nDo you want to proceed?\r\n"
+                     "\u276f 1. Yes\r\n  2. No, and tell Claude what to do differently (esc)\r\n").encode())
+        return
+    if turn["tool"].startswith("echo "):
+        record("user", [{"type": "tool_result", "tool_use_id": call, "content": turn["tool"][5:], "is_error": False}])
+        reply()
 
 
 def interrupt():
     """Escape, as 2.1.330 takes it: a turn whose reply has begun stops, with its mark in the transcript and no hook,
-    and a tool it was running is refused first. Before that, nothing is marked: the prompt goes back in the box."""
-    global turn, draft
-    stopped, turn = turn, None
+    and a tool it was running, or asking to run, is refused first. Before that, nothing is marked: the prompt goes
+    back in the box."""
+    global turn, draft, asking_permission
+    stopped, turn, asking_permission = turn, None, False
     if stopped is None:
         return
     if not stopped["began"]:
@@ -722,6 +824,14 @@ def sign_in(cfg: HostConfig, plan_id: str, email: str = "charles@example.com", *
     (plan_dir / "fake-auth.json").write_text(json.dumps(auth))
 
 
+def full_until(resets_at: float) -> dict:
+    """A plan's usage once its /usage screen read the five-hour window at 100%, as the usage probe stores it: the plan
+    has no room until resets_at. A status line's 100% alone wouldn't make it full (Ruling 38)."""
+    reading = {"fiveHour": {"usedPercentage": 100.0, "resetsAt": resets_at}, "sevenDay": None,
+               "observedAt": time.time()}
+    return dict(reading, screen=dict(reading))
+
+
 def spool_hook(cfg: HostConfig, sid: str, event: str, plan_id: str = "a", **data) -> None:
     """One hook event of a session Relay started, as Host/hook.py appends it to the spool."""
     record = {"t": time.time(), "event": event, "relay": sid, "config": str(cfg.plan_dir(plan_id)),
@@ -769,8 +879,8 @@ def serve_with_chats(cfg: HostConfig, linger: Optional[float], folder: Optional[
     With `sessions`, the next server started has a chat for each of those conversations instead, which runs the
     server's hooks for it as a real chat runs its own: SessionStart as it starts, with its transcript where the fake
     keeps a session's, and SessionEnd with reason "other" once it's told to end (SIGTERM), as 2.1.330 does, before it
-    exits. Through SIGINT and SIGHUP it runs on, so it outlives its server until it's told. Later servers' chats are
-    as above."""
+    exits: by its server as that stops, or by itself, as one ended in Claude's apps is. Through SIGINT and SIGHUP it
+    runs on, so a server that dies without stopping, killed, leaves it running. Later servers' chats are as above."""
     timeline = cfg.fake_dir / "timeline.jsonl"
     claim = cfg.fake_dir / "chat-sessions.json"  # the conversations named, until a server's chat takes them
     if sessions:
@@ -951,6 +1061,63 @@ def refuse_tool(transcript: Path, name: str) -> None:
              "content": "The user doesn't want to proceed with this tool use."}]}},
         {"type": "user", "message": {"role": "user", "content": [
             {"type": "text", "text": "[Request interrupted by user for tool use]"}]}}])
+
+
+# What 2.1.332 writes and shows when a chat window's chat is ended or archived in Claude's apps (the mini, 28 November).
+DISCONNECTED = ("Remote Control disconnected — this session was ended or archived from another device or app "
+                "(code 4090)")
+# 2.1.330's other lines with code 4090: Charles deleted the chat, or opened it on another device, both his doing; it
+# moved region with its organization; and two failures of the connection, which Claude Code offers to reconnect.
+DELETED = ("Remote Control disconnected — the server no longer reports this session — it may have been deleted "
+           "from another device or app (code 4090)")
+TAKEN_OVER = ("Remote Control disconnected — another connection took over this session (usually another device or "
+              "Claude Code session) — this device is standing down (code 4090)")
+MOVED_REGION = "Remote Control disconnected — this session moved to another region with its organization (code 4090)"
+WENT_STALE = ("Remote Control disconnected — Transport closed: the session worker registration went stale — no "
+              "active worker holds it (code 4090) — run /remote-control to reconnect")
+NOT_ACTIVE_WORKER = ("Remote Control disconnected — Transport closed: this connection is no longer the active worker "
+                     "for the session (code 4090) — run /remote-control to reconnect")
+
+
+def end_in_apps(transcript: Path, at: Optional[float] = None, said: str = DISCONNECTED) -> None:
+    """What 2.1.332 records when a chat window's chat is ended or archived in Claude's apps: only its Remote Control
+    disconnects, and its program runs on. With `said`, another of its disconnect lines."""
+    _write_turn(transcript, [{"type": "system", "subtype": "informational", "content": said,
+                              "isMeta": False, "level": "warning"}], at)
+
+
+def run_in_background(transcript: Path, task: str, at: Optional[float] = None, agent: bool = False) -> None:
+    """Claude starting background work, as 2.1.330 records it: its Bash call with run_in_background, and the result
+    that names the task ("Command running in background with ID: …", with toolUseResult.backgroundTaskId); or, with
+    `agent`, an agent it started in the background, whose result names the agent (isAsync, agentId)."""
+    call = f"toolu_bg_{task}"
+    name, given = ("Agent", {"description": "Check the build", "prompt": "Check it", "run_in_background": True}) \
+        if agent else ("Bash", {"command": "npm run dev", "description": "Start the dev server",
+                                "run_in_background": True})
+    result = ({"isAsync": True, "status": "async_launched", "agentId": task} if agent else
+              {"stdout": "", "stderr": "", "interrupted": False, "backgroundTaskId": task})
+    said = (f"Async agent launched successfully. agentId: {task}" if agent else
+            f"Command running in background with ID: {task}. Output is being written to: /private/tmp/tasks/{task}.output")
+    _write_turn(transcript, [
+        {"type": "assistant", "message": {"role": "assistant", "model": "claude-opus-5-5", "content": [
+            {"type": "tool_use", "id": call, "name": name, "input": given}]}},
+        {"type": "user", "message": {"role": "user", "content": [
+            {"tool_use_id": call, "type": "tool_result", "content": said, "is_error": False}]},
+         "toolUseResult": result}], at)
+
+
+def background_done(transcript: Path, task: str, status: str = "completed", how: str = "queued") -> None:
+    """Claude Code's notification that background work has finished, as 2.1.330 records it: queued for Claude's next
+    turn (a queue-operation), attached to a turn under way (a queued_command attachment), or as a turn of its own (a
+    user message). A resumed conversation gets one with status stopped for the work its last program left."""
+    note = (f"<task-notification>\n<task-id>{task}</task-id>\n<tool-use-id>toolu_bg_{task}</tool-use-id>\n"
+            f"<status>{status}</status>\n<summary>Background command \"Start the dev server\" {status}</summary>\n"
+            "</task-notification>")
+    line = {"queued": {"type": "queue-operation", "operation": "enqueue", "content": note},
+            "attached": {"type": "attachment", "attachment": {"type": "queued_command", "prompt": note,
+                                                              "commandMode": "task-notification"}},
+            "turn": {"type": "user", "message": {"role": "user", "content": note}}}[how]
+    _write_turn(transcript, [line])
 
 
 def fail_turn(transcript: Path, kind: str, text: str) -> None:

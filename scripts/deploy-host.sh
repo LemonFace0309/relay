@@ -6,7 +6,7 @@
 # Needs: the official Tailscale app signed in on this Mac and on the mini, and SSH to the mini
 # (Remote Login, or Tailscale SSH). Copies this repository to ~/Developer/relay on the mini,
 # installs the LaunchAgent, publishes the API to the tailnet over HTTPS, and runs the doctor.
-# It never copies sign-ins: each plan signs in on the mini, from Relay for Mac's Add plan.
+# It never copies sign-ins: each plan signs in on the mini, from Add account… in Relay for Mac.
 set -euo pipefail
 
 MINI="${1:-charless-mac-mini-m6}"

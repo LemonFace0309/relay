@@ -94,6 +94,18 @@ class Folders:
     def set_server_started(self, name: str, started: Optional[float]) -> None:
         self.db.set_setting(STARTED + name, started)
 
+    def own_server_runs(self, row: dict, tmux) -> bool:
+        """Whether the server that ran a server's chat still runs, in its window of `tmux`: the server of the folder
+        the chat ran in, unless that server started after the chat last did, as Sessions.revive tells them apart. A
+        chat that started first was an earlier server's. When Relay can't tell when the server started, the folder's
+        server running counts."""
+        served = {Path(folder["path"]).resolve(): folder for folder in self.rows()}
+        folder = folder_of(row.get("cwd"), list(served))
+        if folder is None or not tmux.alive(server_window(served[folder])):
+            return False
+        started = self.server_started(served[folder]["name"])
+        return started is None or (row.get("last_start") or 0) >= started
+
     def seed(self) -> list:
         """On the first run, serve the default folders that exist. Later runs add nothing, so a removed folder stays gone."""
         if self.db.setting("folders_seeded", False):

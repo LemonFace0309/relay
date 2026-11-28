@@ -11,7 +11,9 @@ public struct PlanStatus: RawRepresentable, Codable, Hashable, Sendable {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
     public static let ok = PlanStatus(rawValue: "ok")
-    /// A window at 100% that hasn't reset.
+    /// The host says the plan is full: a turn failed at a usage limit that still counts, or its /usage screen read a
+    /// window at 100% that hasn't reset. A chat's status line at 100% doesn't make it limited by itself, so the panel
+    /// takes "limited" from this status alone, never from the usage it shows.
     public static let limited = PlanStatus(rawValue: "limited")
     public static let signedOut = PlanStatus(rawValue: "signed_out")
     /// For 2 minutes after a failed transfer.
@@ -207,6 +209,7 @@ public enum EventData: Hashable, Sendable {
     case planStatus(PlanStatusChange)
     case transfer(TransferProgress)
     case notice(Notice)
+    case noticeDismissed(NoticeDismissed)
     case folderState(FolderStateChange)
     case claudeStatus(ClaudeStatusChange)
     case unknown(JSONValue)
@@ -221,6 +224,7 @@ public enum EventData: Hashable, Sendable {
         case .planStatus: "plan.status"
         case .transfer: "transfer"
         case .notice: "notice"
+        case .noticeDismissed: "notice.dismissed"
         case .folderState: "folder.state"
         case .claudeStatus: "claude.status"
         case .unknown: nil
@@ -240,6 +244,7 @@ public enum EventData: Hashable, Sendable {
         case "plan.status": typed(PlanStatusChange.self).map(EventData.planStatus)
         case "transfer": typed(TransferProgress.self).map(EventData.transfer)
         case "notice": typed(Notice.self).map(EventData.notice)
+        case "notice.dismissed": typed(NoticeDismissed.self).map(EventData.noticeDismissed)
         case "folder.state": typed(FolderStateChange.self).map(EventData.folderState)
         case "claude.status": typed(ClaudeStatusChange.self).map(EventData.claudeStatus)
         default: nil
@@ -261,6 +266,7 @@ public enum EventData: Hashable, Sendable {
         case .planStatus(let payload): value(payload)
         case .transfer(let payload): value(payload)
         case .notice(let payload): value(payload)
+        case .noticeDismissed(let payload): value(payload)
         case .folderState(let payload): value(payload)
         case .claudeStatus(let payload): value(payload)
         case .unknown(let json): json
@@ -347,6 +353,13 @@ public struct Notice: Codable, Hashable, Sendable {
         self.level = level
         self.chat = chat
     }
+}
+
+/// `notice.dismissed`'s data: Charles dismissed a warning on one screen, so every screen that shows it takes it off.
+public struct NoticeDismissed: Codable, Hashable, Sendable {
+    /// The `seq` of the event that brought the notice.
+    public var seq: Int
+    public init(seq: Int) { self.seq = seq }
 }
 
 /// A folder the host serves through Remote Control. `url` changes every time its server starts, so take it from

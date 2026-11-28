@@ -17,10 +17,20 @@ from Host.ingest import normalize, parse_iso, strip_wrapper
 TRANSCRIPT_TAIL = 4 * 1024 * 1024
 CACHE_SECONDS = 2.0  # how long a read of a transcript is kept while the file stays as it was (_tail)
 CACHE_FILES = 2      # and how many at once: a decision reads one chat's transcript over and over, then the next's
-REMOTE_ACTIVE = "/remote-control is active"  # what Claude Code 2.1.330 says once a chat's Remote Control is on
 STOPPED_MARK = "[Request interrupted by user"  # how Claude Code 2.1.330 marks a turn stopped by hand, in its transcript
 SYNTHETIC = "<synthetic>"  # the model Claude Code names on an assistant record of its own, not Claude's
 FINISHED = ("stop_hook_summary", "turn_duration")  # what Claude Code records as a turn ends (2.1.330, 2.1.332)
+# The reasons 2.1.330 gives with code 4090 that are Charles's own doing in Claude's apps: he ended, archived or deleted
+# the chat there, or opened it on another device. Not its others, the session moving region with its organization and
+# two failures of the connection ("Transport closed: …"), which it offers to reconnect.
+ENDED_IN_APPS = ("this session was ended or archived from another device or app (code 4090)",
+                 "it may have been deleted from another device or app (code 4090)",
+                 "another connection took over this session")
+RECONNECT = "run /remote-control to reconnect"  # how 2.1.330 ends a disconnect it offers to undo
+# Claude Code's notification once a background task is over, which names it and its status (2.1.314, 2.1.330).
+NOTIFIED = re.compile(r"<task-notification>.*?</task-notification>", re.S)
+TASK_ID = re.compile(r"<task-id>([^<\s]+)</task-id>")
+TASK_DONE = re.compile(r"<status>(?:completed|failed|killed|stopped)</status>")
 ASKS = ("AskUserQuestion", "ExitPlanMode")  # the tools whose call waits for Charles's answer, in any mode
 # The tags Claude Code wraps around what it adds to a conversation that nobody asked, as 4,495 of its transcripts hold
 # them: its reminders and caveats, a command's name, arguments and output, a shell command's input and output, a
@@ -155,6 +165,24 @@ def reply_blocks(path: Optional[str], text: str, strict: bool = False) -> list:
     return found
 
 
+def tool_results(path: Optional[str], text: str, strict: bool = False) -> list:
+    """What each tool Claude called in reply to the prompt's last line in the transcript gave back, as Claude Code
+    recorded its result, until something else was asked: the text of each, in order (Host.release_check)."""
+    target, found, replying = normalize(text), [], False
+    for line in _records(path, strict):
+        if line.get("type") != "user":
+            continue
+        content = line["message"].get("content")
+        if normalize(strip_wrapper(_text_of(content))) == target:
+            found, replying = [], True
+        elif _turn_mark(line) is not None:
+            replying = False
+        elif replying and isinstance(content, list):
+            found += [_text_of(b.get("content")) for b in content
+                      if isinstance(b, dict) and b.get("type") == "tool_result"]
+    return found
+
+
 def turn_ends(path: Optional[str], text: str, strict: bool = False) -> list:
     """What Claude Code recorded of its own after Claude's reply to the prompt's last line in the transcript, until
     something else was asked: the subtype of each `system` record, in order, as stop_hook_summary and turn_duration
@@ -193,8 +221,9 @@ def _answer(path: Optional[str], strict: bool = False) -> Optional[dict]:
 def reply_began(path: Optional[str], strict: bool = False) -> bool:
     """Whether Claude had begun to answer the transcript's last prompt: a block of Claude's reply is its answer
     (_answer), not an API error's record. Claude Code records each block once it's whole (thinking, a tool call, text).
-    A turn stopped before its first block leaves the prompt last, with no stop mark (2.1.330 and 2.1.332), so a
-    prompt with nothing after it may be a turn still thinking or one Charles stopped."""
+    A turn stopped with a local Escape before its first block leaves the prompt last, with no stop mark (2.1.330 and
+    2.1.332), so a prompt with nothing after it may be a turn still thinking or one stopped so. A stop from Claude's
+    apps writes "[Request interrupted by user]" there even then (2.1.332, the mini), which turn_stopped reads."""
     answer = _answer(path, strict)
     return answer is not None and not answer.get("isApiErrorMessage")
 
@@ -241,6 +270,32 @@ def remote_said(path: Optional[str], since: float, strict: bool = False) -> list
     return said
 
 
+def ended_in_apps(path: Optional[str], since: float = 0.0, strict: bool = False) -> bool:
+    """Whether Claude Code recorded, at or after `since`, that Charles ended the chat in Claude's apps, with no
+    bridge_status after it: 2.1.332 only disconnects such a chat's Remote Control, with a system record, "Remote
+    Control disconnected — this session was ended or archived from another device or app (code 4090)", and its
+    program runs on; so for a chat deleted there, or opened on another device (ENDED_IN_APPS). Never one it offers to
+    reconnect, a failure of the connection. A run that connects again records a bridge_status (remote_said). With
+    `since`, a line with no time can't be placed, so it doesn't count. Only Claude Code's own record counts: what
+    Claude says or a tool prints is never a system record."""
+    ended = False
+    for line in _records(path, strict, need_message=False):
+        if line.get("type") != "system" or not isinstance(line.get("content"), str):
+            continue
+        if since and (_when(line) or 0) < since:
+            continue
+        if line.get("subtype") == "bridge_status":
+            ended = False
+        elif _ended_line(line["content"]):
+            ended = True
+    return ended
+
+
+def _ended_line(said: str) -> bool:
+    """Whether Claude Code's disconnect line says Charles ended the chat in Claude's apps (ENDED_IN_APPS)."""
+    return "(code 4090)" in said and RECONNECT not in said and any(reason in said for reason in ENDED_IN_APPS)
+
+
 def turn_stopped(path: Optional[str], before: Optional[float] = None, strict: bool = False) -> bool:
     """Whether the transcript's last turn was stopped by hand: the last user line that either asks something or is
     Claude Code's stop mark is the mark. With `before`, the moment Relay began stopping the chat's program itself,
@@ -285,8 +340,8 @@ def turn_finished(path: Optional[str], strict: bool = False) -> bool:
 def unanswered_since(path: Optional[str], strict: bool = False) -> Optional[float]:
     """When the transcript's last prompt was asked, by Claude Code's own time for it, while nothing has come after it:
     no block of Claude's, no API error, no stop mark and no record of the turn ending. None otherwise, or when its
-    line has no time. A turn stopped before Claude's first block leaves the transcript so (2.1.330 and 2.1.332), as
-    does one still thinking."""
+    line has no time. A turn stopped with a local Escape before Claude's first block leaves the transcript so (2.1.330
+    and 2.1.332), as does one still thinking; one stopped from Claude's apps gets its stop mark even then (2.1.332)."""
     for line in _records(path, strict, reverse=True, need_message=False):
         if line.get("type") == "system" and line.get("subtype") in FINISHED:
             return None
@@ -325,15 +380,48 @@ def waits_for_charles(path: Optional[str], strict: bool = False) -> bool:
     return False
 
 
-def entered_plan_mode(path: Optional[str], strict: bool = False) -> bool:
-    """Whether Claude put the transcript's last turn in plan mode, by its EnterPlanMode call after the last prompt:
-    no hook says when a turn's mode changes, so it may have gone on under approvals since."""
-    for line in _records(path, strict, reverse=True):
-        if line.get("type") == "user" and _turn_mark(line) == "asked":
-            return False
-        content = line["message"].get("content")
-        if line.get("type") == "assistant" and isinstance(content, list) and any(
-                isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "EnterPlanMode"
-                for b in content):
-            return True
-    return False
+def _notes(line: dict) -> Iterator[str]:
+    """The texts of a record that can hold one of Claude Code's own notifications to Claude: a prompt queued for its
+    next turn (a queue-operation), one attached to a turn under way, or a user message."""
+    attachment = line.get("attachment")
+    for text in (line.get("content"), attachment.get("prompt") if isinstance(attachment, dict) else None):
+        if isinstance(text, str):
+            yield text
+    if line.get("type") == "user" and isinstance(line.get("message"), dict):
+        yield _text_of(line["message"].get("content"))
+
+
+def _started_in_background(line: dict) -> Optional[str]:
+    """The background task a tool call's result started, as Claude Code records it: a shell run in the background, or
+    moved there once it ran long (toolUseResult.backgroundTaskId), or an agent started in the background (isAsync, its
+    agentId). Never the result's words: a file Claude read, a search or a diff can hold them, Relay's own code among
+    them, and every such result 2.1.314 to 2.1.330 wrote carries these fields."""
+    result = line.get("toolUseResult")
+    if isinstance(result, dict):
+        task = result.get("backgroundTaskId") or (result.get("agentId") if result.get("isAsync") else None)
+        if isinstance(task, str) and task:
+            return task
+    return None
+
+
+def background_work(path: Optional[str], since: float = 0.0, strict: bool = False) -> list:
+    """The background work Claude started in the chat, at or after `since` by Claude Code's time for the result that
+    names it, that Claude Code hasn't said has finished: a shell, or an agent. It runs in the chat's program, so a stop
+    cuts it. Claude Code tells Claude when each finishes, with a task-notification naming it and its status (2.1.314,
+    2.1.330), and a conversation resumed after its program ended is told so of the work that program left. Their
+    IDs, oldest first. Claude Code's times are to the millisecond, so a second's grace places work started the moment
+    its program did; a line with no time can't be placed, so with `since` it doesn't count."""
+    started, finished = [], set()
+    for line in _records(path, strict, need_message=False):
+        for text in _notes(line):
+            for note in NOTIFIED.findall(text) if "<task-notification>" in text else ():
+                if TASK_DONE.search(note):
+                    finished.update(TASK_ID.findall(note))
+        if line.get("type") != "user" or not isinstance(line.get("message"), dict):
+            continue
+        if since and (_when(line) or 0) < since - 1.0:
+            continue
+        task = _started_in_background(line)
+        if task:
+            started.append(task)
+    return [task for task in dict.fromkeys(started) if task not in finished]

@@ -72,9 +72,7 @@ class UpdaterTests(unittest.TestCase):
         return [e["data"]["claude"] for e in self.db.events_after(0, 100000) if e["type"] == "claude.status"]
 
     def limit(self, plan_id):
-        self.db.upsert("plans", {"id": plan_id, "usage": {
-            "fiveHour": {"usedPercentage": 100.0, "resetsAt": time.time() + 3600}, "sevenDay": None,
-            "observedAt": time.time()}})
+        self.db.upsert("plans", {"id": plan_id, "usage": host_fakes.full_until(time.time() + 3600)})
 
     def test_the_first_start_pins_the_claude_in_use_in_relays_own_folder(self):
         # Copied out of the installer's folder, which deletes old versions, and checked by --version.
@@ -478,6 +476,50 @@ class DaemonTests(unittest.TestCase):
             set_state(self.app.db, "busy", "idle")
             self.app.settle_restarts(now + 24 * 3600 + 1)
         relaunch.assert_called_once_with(reason="update", servers_only=True, version="2.1.340")
+
+    def test_a_release_waits_for_background_work_however_long_it_takes(self):   # G5
+        # A chat at rest with a shell Claude started in the background: its server's restart would cut the shell.
+        transcript = self.cfg.test_tmp / "building.jsonl"
+        started = time.time() - 60
+        self.app.db.upsert("sessions", {"id": "building", "plan": "a", "state": "idle", "remote": "server",
+                                        "cwd": str(self.cfg.projects_root), "created": started, "updated": started,
+                                        "last_activity": started, "last_start": started,
+                                        "transcript": str(transcript)})
+        host_fakes.run_in_background(transcript, "b8x2k4")
+        self.app.updater.tick()
+        now = time.time()
+        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch:
+            for later in (0, daemon.RESTART_WAIT, 24 * 3600):
+                self.app.settle_restarts(now + later)
+            relaunch.assert_not_called()
+            host_fakes.background_done(transcript, "b8x2k4")
+            self.app.settle_restarts(now + 24 * 3600 + 1)
+        relaunch.assert_called_once_with(reason="update", servers_only=True, version="2.1.340")
+
+    def test_a_release_waits_only_for_the_servers_chats_and_says_once_which(self):   # G fix round, review Minor 3
+        # A release restarts the servers alone (Ruling 35): a chat window's turn and background work run on, on the
+        # release before, so they hold nothing up. Relay Host's log says once which chats it waits for.
+        transcript = self.cfg.test_tmp / "watching.jsonl"
+        started = time.time() - 60
+        self.app.db.upsert("sessions", {"id": "watching", "plan": "a", "state": "running", "remote": "window",
+                                        "cwd": str(self.cfg.projects_root), "created": started, "updated": started,
+                                        "last_activity": started, "launched": started, "transcript": str(transcript)})
+        host_fakes.begin_turn(transcript, "Watch the build")
+        host_fakes.run_in_background(transcript, "b-watch")
+        self.busy()
+        self.app.updater.tick()
+        now = time.time()
+        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch, \
+                self.assertLogs("relay.host", "INFO") as logged:
+            for later in (0, 60, 120):
+                self.app.settle_restarts(now + later)
+            relaunch.assert_not_called()
+            set_state(self.app.db, "busy", "idle")
+            self.app.settle_restarts(now + 180)
+        relaunch.assert_called_once_with(reason="update", servers_only=True, version="2.1.340")
+        waits = [line for line in logged.output if "waits to go out" in line]
+        self.assertEqual(waits, ["INFO:relay.host:Claude Code 2.1.340 waits to go out until no turn or background work "
+                                 "is under way in: busy"])
 
     def test_a_settings_restart_waits_so_long_and_no_longer_and_takes_a_release_with_it(self):
         # Servers that refuse chats take no new ones meanwhile, so their restart still waits RESTART_WAIT at most, and

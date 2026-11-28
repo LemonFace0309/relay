@@ -3,7 +3,8 @@
 A target that's signed out, whose sign-in has expired, or that has no room is refused before anything stops. One
 journal row covers the whole transfer, and each step is written to it before it happens:
 1. the journal: the target, the Claude Code it starts everything on, and each live session's ID, state and plan,
-   and whether a server runs it;
+   and whether a server runs it. A chat Charles ended or archived in Claude's apps is never in it: one whose record
+   says so parks, and one its server ended for them, which serves on, rests (Sessions.rest_ended), first;
 2. the Remote Control servers stop, and the chats they started with them; then every other program is stopped, and
    each is confirmed gone by pid and start time;
 3. rc-settings.json is brought up to date, now that no server holds it, the current plan becomes the target, and the
@@ -15,13 +16,14 @@ journal row covers the whole transfer, and each step is written to it before it 
    really running (Ruling 21): its window showed "esc to interrupt" just before the stop, or Claude had begun to
    answer its last prompt, both kept in the journal. Not a chat whose turn Charles stopped in Claude's apps, which
    its transcript says (Sessions.turn_open) with a mark older than the moment Relay began stopping its program,
-   also kept: a mark from that stop, or from the program after it, isn't his. A turn stopped before Claude's first
-   reply leaves no mark, so one that shows neither isn't sent on, and Charles is told. One that had ended in an API
+   also kept: a mark from that stop, or from the program after it, isn't his. A turn stopped with a local Escape
+   before Claude's first reply leaves no mark (a stop from Claude's apps does leave one), so one that shows neither
+   isn't sent on, and Charles is told. One that had ended in an API
    error isn't either, and nothing is said, unless a usage limit stopped it (Ruling 28, Sessions.carry_on). Nor is
    one that had finished, though its Stop hook never reached Relay: Claude Code recorded it ending, even as Relay
    stopped it, or its window showed Claude idle at its prompt just before the stop. Nor one that was waiting for
-   Charles, for an approval, a question or a plan to approve, or that ran outside bypass mode, which carrying on in
-   bypass would go past: he's told instead (Ruling 34, Sessions.kept_from_carrying);
+   Charles, for an approval, a question or a plan to approve, which carrying on would go past: he's told instead
+   (Sessions.kept_from_carrying). Whatever mode a turn ran in, it carries on otherwise (Ruling 36);
 6. session.moved for each session, then one notice.
 
 A relaunch runs the same journal with the current plan as the target, and nothing switches. For a change to
@@ -43,15 +45,14 @@ import uuid
 from Host import HostError
 from Host.config import HostConfig
 from Host.db import HostDB, LIVE_STATES, rest_state, set_state
-from Host.ingest import exhausted, number
+from Host.ingest import full_windows, is_limited, limit_ends, number
 from Host.locks import exclusive
 from Host.notices import chat_name
 from Host.overlay import write_rc_settings
 from Host.plans import Plans, plural
 from Host.servers import Servers
-from Host.sessions import Sessions, carry_on, continue_id, kept_from_carrying
-from Host.transcripts import (api_error, entered_plan_mode, reply_began, turn_finished, turn_stopped,
-                              waits_for_charles)
+from Host.sessions import Sessions, carry_on, continue_id, kept_from_carrying, log_carry
+from Host.transcripts import api_error, reply_began, turn_finished, turn_stopped, waits_for_charles
 
 log = logging.getLogger("relay.host")
 
@@ -119,12 +120,9 @@ class Transfer:
 
     @staticmethod
     def _room_at(row: dict) -> Optional[float]:
-        """When a limited plan has room again: the last of its exhausted windows' resets and the limit Relay noted.
+        """When a limited plan has room again: once the last of what makes it full has ended (Host.ingest.limit_ends).
         None when Claude Code didn't say when a window resets."""
-        usage, now = row.get("usage") if isinstance(row.get("usage"), dict) else {}, time.time()
-        times = [window.get("resetsAt") for window in exhausted(usage, now)]
-        if number(usage.get("limitedUntil")) and usage["limitedUntil"] > now:
-            times.append(usage["limitedUntil"])
+        times = limit_ends(row.get("usage"), time.time())
         return max(times) if times and all(number(t) for t in times) else None
 
     def begin(self, target: str, relaunch: bool = False, reason: str = "button", servers_only: bool = False,
@@ -147,6 +145,8 @@ class Transfer:
                 raise HostError(f"{self._label(target)} isn't the current plan.", 409)
             if source == target and not relaunch:
                 raise HostError(f"{self._label(target)} is already the current plan.", 409)
+            self.sessions.park_ended_in_apps()  # a chat ended in Claude's apps is never carried, however recent
+            self._rest_ended()  # nor one its server ended for them a moment ago, which serves on
             now = time.time()
             entries = []
             windows = self.sessions.tmux.windows()  # listed once: hundreds of chats rest, each with nothing running
@@ -157,7 +157,7 @@ class Transfer:
                 if at_rest and not ((row.get("pid") or row["id"] in windows) and self.sessions.running(row)):
                     continue   # a chat that has ended stays on disk, under the plan it ran on
                 entry = {"id": row["id"], "state": row.get("state"), "plan": row.get("plan"),
-                         "mode": row.get("permission_mode"), "midTurn": self.sessions.turn_open(row),
+                         "midTurn": self.sessions.turn_open(row),
                          # Already running on the target: nothing to move, unless everything starts again.
                          "stay": row.get("plan") == target and not relaunch, "remote": row.get("remote"),
                          # Its program stops either way; it comes back on the target only with a prompt or a reply in
@@ -181,6 +181,19 @@ class Transfer:
                                                      "reason": reason, "relaunch": relaunch})
         log.info("transfer %s: %s %s, %d sessions", tid, "relaunch on" if relaunch else "to", target, len(entries))
         return {"id": tid, "target": target, "phase": "started"}
+
+    def _rest_ended(self) -> None:
+        """Rest, with no wait, each chat its server ended for Claude's apps a moment ago and that serves on
+        (Sessions.rest_ended), as the daemon does: not while another thread stops or starts a server, as a server
+        that stops ends its chats first, and where those go is that stop's to say (HostApp.rest_ended)."""
+        lock = self.servers.lock if self.servers is not None else None
+        if lock is not None and not lock.acquire(blocking=False):
+            return
+        try:
+            self.sessions.rest_ended(wait=0.0)
+        finally:
+            if lock is not None:
+                lock.release()
 
     def run(self, target: str) -> dict:
         return self.finish(self.begin(target)["id"])
@@ -224,7 +237,8 @@ class Transfer:
                     if row is not None and not entry.get("stay"):
                         entry["midTurn"] = self.sessions.turn_open(row)
                         entry["errored"] = row.get("state") == "error"
-                        entry["state"], entry["mode"] = row.get("state"), row.get("permission_mode")
+                        entry["state"] = row.get("state")
+                        entry["background"] = bool(self.sessions.background(row))
                         self._read_wait(entry, row)
                 data["serverTurnsRead"] = True
                 self._save(tid, data)
@@ -260,7 +274,8 @@ class Transfer:
                         if self.sessions.running(row):  # where its turn stands, by its hooks and on its screen
                             entry["midTurn"] = self.sessions.turn_open(row)
                             entry["errored"] = row.get("state") == "error"
-                            entry["state"], entry["mode"] = row.get("state"), row.get("permission_mode")
+                            entry["state"] = row.get("state")
+                            entry["background"] = bool(self.sessions.background(row))
                             self._read_wait(entry, row)
                             shown = self.sessions.turn_on_screen(entry["id"]) if entry["midTurn"] else None
                             entry["underWay"], entry["idle"] = shown == "running", shown == "idle"
@@ -332,15 +347,15 @@ class Transfer:
                                  bool(entry.get("underWay")),
                                  entry["replied"] if "replied" in entry else reply_began(transcript),
                                  bool(entry.get("idle")))
-                kept = kept_from_carrying(entry.get("state"), entry.get("mode"),
-                                          entry["asking"] if "asking" in entry else waits_for_charles(transcript),
-                                          entry["planning"] if "planning" in entry else entered_plan_mode(transcript))
-                if carry and kept is None:
+                kept = kept_from_carrying(entry.get("state"),
+                                          entry["asking"] if "asking" in entry else waits_for_charles(transcript))
+                log_carry(entry["id"], "restart" if relaunch else "move", carry, bool(carry) and kept)
+                if carry and not kept:
                     self.sessions.queue_continue(entry["id"], continue_id(tid, entry["id"]))
                 elif carry is not None and not entry.get("told"):
                     with self.db.transaction():  # told once, however often the journal is finished
                         if carry:
-                            self.sessions.tell_kept(row, "restart" if relaunch else "move", kept)
+                            self.sessions.tell_kept(row, "restart" if relaunch else "move")
                         else:
                             self.sessions.tell_unanswered(row, "restart" if relaunch else "move")
                         entry["told"] = True
@@ -374,16 +389,13 @@ class Transfer:
 
     @staticmethod
     def _read_wait(entry: dict, row: dict, stopped: bool = False) -> None:
-        """Note in a mid-turn chat's entry whether its transcript shows the turn waiting for Charles, or gone into plan
-        mode (Sessions.kept_from_carrying): as the move begins, just before its program stops, and once it's gone.
-        Once it's gone (`stopped`), what was read before counts too: a stop can refuse the question the turn waited
-        on, as Claude Code does a tool call it interrupts, and the transcript then no longer shows the wait."""
+        """Note in a mid-turn chat's entry whether its transcript shows the turn waiting for Charles
+        (Sessions.kept_from_carrying): as the move begins, just before its program stops, and once it's gone. Once
+        it's gone (`stopped`), what was read before counts too: a stop can refuse the question the turn waited on, as
+        Claude Code does a tool call it interrupts, and the transcript then no longer shows the wait."""
         if not entry.get("midTurn"):
             return
-        asking, planning = waits_for_charles(row.get("transcript")), entered_plan_mode(row.get("transcript"))
-        if stopped:
-            asking, planning = asking or bool(entry.get("asking")), planning or bool(entry.get("planning"))
-        entry["asking"], entry["planning"] = asking, planning
+        entry["asking"] = waits_for_charles(row.get("transcript")) or (stopped and bool(entry.get("asking")))
 
     @staticmethod
     def _result(tid: str, target: str, phase: Optional[str], data: dict) -> dict:
@@ -393,9 +405,13 @@ class Transfer:
                 "failed": [e["id"] for e in entries if e.get("failed")]}
 
     def _reset(self, plan_id: Optional[str]) -> Optional[float]:
-        """When a limited plan's exhausted windows reset, from Claude Code's own numbers only."""
+        """When a limited plan's windows at 100% reset, from Claude Code's own numbers only. Only for a plan that's
+        full (Host.ingest.is_limited): a status line's 100% alone names no reset (Ruling 38)."""
         row = self.plans.get(plan_id) if plan_id else None
-        resets = [w["resetsAt"] for w in exhausted((row or {}).get("usage"), time.time()) if number(w.get("resetsAt"))]
+        usage, now = (row or {}).get("usage"), time.time()
+        if not is_limited(usage, now):
+            return None
+        resets = [w["resetsAt"] for w in full_windows(usage, now) if number(w.get("resetsAt"))]
         return max(resets) if resets else None
 
     def _notice(self, source: Optional[str], target: str, entries: list, relaunch: bool = False,
@@ -406,13 +422,21 @@ class Transfer:
                 text += " for a settings change"
         else:
             text, verb = f"Moved to {self._label(target)}", "move"
+        cut = [e for e in entries if e.get("background") and e.get("stopped")]
+        if cut:  # a move's Charles's call, so it isn't refused for this, and it names each chat whose work it cut
+            names = [chat_name(self.db.get("sessions", e["id"]) or {"id": e["id"]}) for e in cut]
+            text += " and stopped background work in " + " and ".join(filter(None, (", ".join(names[:-1]), names[-1])))
+        if not relaunch:
             reset = self._reset(source)
             if reset:
                 text += f" · {self._label(source)} resets {clock(reset)}"
         failed = [e for e in entries if e.get("failed")]
         if failed:  # named, as no screen lists the chats: "gleam: Fix the login screen and 1 other couldn't move: …"
-            first = chat_name(self.db.get("sessions", failed[0]["id"]) or {"id": failed[0]["id"]})
-            others = len(failed) - 1
-            also = f" and {plural(others, 'other')}" if others else ""
-            text += f" · {first}{also} couldn't {verb}: {failed[0]['failed']}"
+            text += f" · {self._named(failed)} couldn't {verb}: {failed[0]['failed']}"
         return text
+
+    def _named(self, entries: list) -> str:
+        """The first of the entries' chats by name, and how many more: "gleam: Fix the login screen and 1 other"."""
+        first = chat_name(self.db.get("sessions", entries[0]["id"]) or {"id": entries[0]["id"]})
+        others = len(entries) - 1
+        return first + (f" and {plural(others, 'other')}" if others else "")

@@ -23,11 +23,12 @@ from Host.folders import Folders  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
 from Host.locks import exclusive  # noqa: E402
 from Host.plans import Plans  # noqa: E402
-from Host.sessions import (CONTINUE, DIALOG_HOLD, FIRST_THINK, HELD, RC_WAIT, REVIVE_AGAIN_SECONDS,  # noqa: E402
-                           UNCHECKED, UNLISTED, WAITING_SECONDS, Sessions, continue_id, turn_stopped)
+from Host.sessions import (CONTINUE, DIALOG_HOLD, ENDED_WAIT, FIRST_THINK, HELD, RC_WAIT,  # noqa: E402
+                           REVIVE_AGAIN_SECONDS, UNCHECKED, UNLISTED, WAITING_SECONDS, Sessions, continue_id,
+                           turn_stopped)
 from Host.tmux import HostTmux  # noqa: E402
-from Host.transcripts import (_records, api_error, asked_since, entered_plan_mode, reply_began,  # noqa: E402
-                              transcript_has, turn_finished, waits_for_charles)
+from Host.transcripts import (_records, api_error, asked_since, background_work, ended_in_apps,  # noqa: E402
+                              reply_began, transcript_has, turn_finished, waits_for_charles)
 from Host.transfer import Transfer  # noqa: E402
 
 # What a session's environment may hold: Contracts.claude's short list and the four Relay sets. The rest are added
@@ -75,6 +76,62 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual(list(_records(str(unreadable))), [])
         with self.assertRaises(OSError):
             list(_records(str(unreadable), strict=True))
+
+    def test_a_chat_ended_in_claudes_apps_says_so_until_its_remote_control_connects_again(self):   # G3
+        def system(subtype, content, at):
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(at)) + ".000Z"
+            return {"type": "system", "subtype": subtype, "content": content, "isMeta": False, "timestamp": stamp}
+        path, now = str(self.path), time.time()
+        active = lambda at: system("bridge_status", "/remote-control is active · Continue here", at)
+        ended = lambda at: system("informational", host_fakes.DISCONNECTED, at)
+        self.write(active(now - 60))
+        self.assertFalse(ended_in_apps(path))
+        self.write(self.user("Remote Control disconnected (code 4090), it says: why?"))  # asked about, not recorded
+        self.assertFalse(ended_in_apps(path))
+        self.write(ended(now - 30))
+        self.assertTrue(ended_in_apps(path))
+        self.assertTrue(ended_in_apps(path, since=now - 40))
+        self.assertFalse(ended_in_apps(path, since=now - 20))  # before the program that runs now started
+        self.write(active(now - 10))  # resumed: its Remote Control connects again
+        self.assertFalse(ended_in_apps(path))
+        # Only what Charles did in Claude's apps: ended, archived or deleted it there, or opened it on another device.
+        # Not the session moving region, nor a failure of the connection, which Claude Code offers to reconnect.
+        for said, ends in ((host_fakes.DELETED, True), (host_fakes.TAKEN_OVER, True), (host_fakes.MOVED_REGION, False),
+                           (host_fakes.WENT_STALE, False), (host_fakes.NOT_ACTIVE_WORKER, False)):
+            with self.subTest(said=said):
+                self.path.unlink()
+                self.write(active(now - 60), system("informational", said, now - 30))
+                self.assertEqual(ended_in_apps(path), ends)
+
+    def test_background_work_runs_until_claude_code_says_it_finished(self):   # G5
+        path, now = str(self.path), time.time()
+        self.write(self.user("Start the dev server and check the build"))
+        host_fakes.run_in_background(self.path, "bdtaoz5og", at=now - 30)  # a shell run in the background
+        host_fakes.run_in_background(self.path, "a71a32e2b6", at=now - 20, agent=True)  # an agent
+        self.write(self.user([{"type": "tool_result", "tool_use_id": "toolu_late", "is_error": False,
+                               "content": "Command did not complete within its 20s timeout and was moved to the "
+                                          "background (ID: b2vee2dby). Output is being written to: …"}],
+                             timestamp=time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now - 10)),
+                             toolUseResult={"stdout": "", "stderr": "", "interrupted": False,
+                                            "backgroundTaskId": "b2vee2dby", "timedOutAfterMs": 20000}))
+        self.assertEqual(background_work(path), ["bdtaoz5og", "a71a32e2b6", "b2vee2dby"])
+        self.assertEqual(background_work(path, since=now - 25), ["a71a32e2b6", "b2vee2dby"])  # what this program ran
+        host_fakes.background_done(self.path, "bdtaoz5og")
+        host_fakes.background_done(self.path, "a71a32e2b6", how="attached")
+        self.assertEqual(background_work(path), ["b2vee2dby"])
+        host_fakes.background_done(self.path, "b2vee2dby", status="stopped", how="turn")  # its program had ended
+        self.assertEqual(background_work(path), [])
+
+    def test_background_work_is_only_what_claude_code_says_it_started(self):   # G fix round, review I4
+        # A file Claude read, a search or a diff can hold the very words of a background task's result, Relay's own
+        # code and notes among them: only Claude Code's own record of the call's result says it started one.
+        self.write(self.user("What does background_work look for?"))
+        self.write(self.user([{"type": "tool_result", "tool_use_id": "toolu_read", "is_error": False,
+                               "content": "   1\t# The background task a call's result names: \"Command running in "
+                                          "background with ID: bdtaoz5og.\" or \"… moved to the background (ID: "
+                                          "b2vee2dby).\""}],
+                             toolUseResult={"type": "text", "file": {"filePath": "/Users/charles/Host/transcripts.py"}}))
+        self.assertEqual(background_work(str(self.path)), [])
 
     def test_a_transcript_read_again_unchanged_is_parsed_once(self):   # /simplify D4
         path = str(self.path)
@@ -187,36 +244,27 @@ class TranscriptTests(unittest.TestCase):
     def calls(name, tool_id="toolu_1"):
         return TranscriptTests.assistant({"type": "tool_use", "id": tool_id, "name": name, "input": {}})
 
-    def test_a_turn_that_waits_for_charles_or_went_into_plan_mode_says_so(self):   # E13 (Ruling 34)
+    def test_a_turn_that_waits_for_charles_says_so(self):   # E13, Ruling 36: a question or a plan, never a mode
         answer = self.user([{"type": "tool_result", "tool_use_id": "toolu_1", "content": "Yes, drop it"}])
         # Claude Code records each call of a message as its own record, and runs the others while a question waits.
         ran = self.user([{"type": "tool_result", "tool_use_id": "toolu_2", "content": "a.db"}])
-        for lines, waiting, planning in (([], False, False),
-                                         ([self.calls("AskUserQuestion")], True, False),
-                                         ([self.calls("ExitPlanMode")], True, False),
-                                         ([self.calls("AskUserQuestion"), self.NO_RESPONSE], True, False),
-                                         ([self.calls("AskUserQuestion"), answer], False, False),  # answered
-                                         ([self.calls("AskUserQuestion"), self.calls("Bash", "toolu_2")], True, False),
-                                         ([self.calls("AskUserQuestion"), self.calls("Bash", "toolu_2"), ran],
-                                          True, False),
-                                         ([self.calls("AskUserQuestion"), self.calls("Bash", "toolu_2"), ran, answer],
-                                          False, False),
-                                         ([self.calls("Bash")], False, False),  # a tool runs: no answer needed
-                                         ([self.calls("AskUserQuestion"), self.user("Never mind")], False, False),
-                                         ([self.calls("EnterPlanMode"), self.assistant({"type": "text",
-                                                                                         "text": "Reading"})],
-                                          False, True),
-                                         ([self.calls("EnterPlanMode"), self.calls("ExitPlanMode", "toolu_2")],
-                                          True, True)):
+        for lines, waiting in (([], False),
+                               ([self.calls("AskUserQuestion")], True),
+                               ([self.calls("ExitPlanMode")], True),
+                               ([self.calls("AskUserQuestion"), self.NO_RESPONSE], True),
+                               ([self.calls("AskUserQuestion"), answer], False),  # answered
+                               ([self.calls("AskUserQuestion"), self.calls("Bash", "toolu_2")], True),
+                               ([self.calls("AskUserQuestion"), self.calls("Bash", "toolu_2"), ran], True),
+                               ([self.calls("AskUserQuestion"), self.calls("Bash", "toolu_2"), ran, answer], False),
+                               ([self.calls("Bash")], False),  # a tool runs: no answer needed
+                               ([self.calls("AskUserQuestion"), self.user("Never mind")], False),
+                               ([self.calls("EnterPlanMode"), self.assistant({"type": "text", "text": "Reading"})],
+                                False),  # planning, which carries on whatever mode it's in
+                               ([self.calls("EnterPlanMode"), self.calls("ExitPlanMode", "toolu_2")], True)):
             with self.subTest(lines=lines):
                 self.path.unlink(missing_ok=True)
                 self.write(self.user("Clean up the old databases"), *lines)
-                self.assertEqual((waits_for_charles(str(self.path)), entered_plan_mode(str(self.path))),
-                                 (waiting, planning))
-        # A plan Claude entered for an earlier prompt says nothing of the turn now.
-        self.path.unlink()
-        self.write(self.user("Plan it"), self.calls("EnterPlanMode"), self.user("Now just do it"))
-        self.assertFalse(entered_plan_mode(str(self.path)))
+                self.assertEqual(waits_for_charles(str(self.path)), waiting)
 
     def test_no_response_requested_isnt_claude_answering(self):   # Ruling 21
         # Claude Code writes "No response requested." where a prompt got no answer, just before the next message:
@@ -939,8 +987,10 @@ class SessionsTests(unittest.TestCase):
         listing_fails = host_fakes.tool(self, "ps", 'case "$1" in -axo) echo "ps: sysctl: Operation timed out" >&2; '
                                                     'exit 1;; esac\nexec /bin/ps "$@"')
         with mock.patch.dict(os.environ, {"PATH": listing_fails + ":" + os.environ["PATH"]}), \
-                self.assertLogs("relay.host", "WARNING"):
+                self.assertLogs("relay.host", "INFO") as logged:
             self.assertEqual(self.sessions.reap(), ["unchecked"])  # it rests instead of coming back
+        self.assertIn("unchecked rests as parked: Relay couldn't list the mini's programs to see whether another has it "
+                      "open", "\n".join(logged.output))  # review, Minor 8
         self.assertEqual((self.state("unchecked"), len(self.launches("unchecked"))), ("parked", 1))
         self.assertEqual(self.db.get("prompts", "p-continue")["status"], "failed")
         # One notice says it all, its cut-off turn too.
@@ -1538,6 +1588,38 @@ class SessionsTests(unittest.TestCase):
             with self.subTest(sid=sid):
                 self.assertEqual((self.state(sid), len(self.launches(sid))), ("parked", 1))
 
+    def test_host_log_says_what_happened_to_each_chat_and_why(self):   # G4
+        for sid in ("busy", "asked", "waiting", "exited", "aged"):
+            self.window_chat(sid)
+        for sid, prompt in (("busy", "Fix the coupon bug"), ("asked", "Rename the lesson files"),
+                            ("waiting", "Drop the old tables")):
+            transcript = Path(self.db.get("sessions", sid)["transcript"])
+            host_fakes.begin_turn(transcript, prompt, replied=sid != "asked")
+            if sid == "waiting":
+                host_fakes.call_tool(transcript, "AskUserQuestion")
+            host_fakes.spool_hook(self.cfg, sid, "UserPromptSubmit", prompt=prompt, permission_mode="auto")
+        self.last_active("aged", 30 * 3600)
+        host_fakes.spool_hook(self.cfg, "exited", "SessionEnd", reason="prompt_input_exit")
+        with self.assertLogs("relay.host", "INFO") as logged:
+            self.ingest.poll()
+            for sid in ("busy", "asked", "waiting", "aged"):
+                self.end_program(sid)
+            self.sessions.reap()
+        said = "\n".join(logged.output)
+        for line in ("ingest: exited ended (prompt_input_exit), so it rests as parked",
+                     "aged rests as parked: no prompt or reply in the last day",
+                     "brought busy back under plan a", "brought asked back under plan a",
+                     "busy carries its cut-off turn on after its program ended: Claude had begun to answer, so Relay "
+                     "sends its continue message",
+                     "asked's cut-off turn doesn't carry on after its program ended: Claude hadn't begun to answer, so "
+                     "Charles is told",
+                     "waiting's cut-off turn doesn't carry on after its program ended: Claude was waiting for "
+                     "Charles, who's told"):
+            with self.subTest(line=line):
+                self.assertIn(line, said)
+        for asked in ("Fix the coupon bug", "Rename the lesson files", "Drop the old tables"):
+            self.assertNotIn(asked, said)  # what Charles said never goes in the log
+
     def test_a_restart_of_the_mini_brings_its_chats_back(self):   # E1 (hunt 2A §1)
         pids = {sid: self.window_chat(sid) for sid in ("calm", "busy")}
         host_fakes.set_mode(self.cfg, hold_turn=True)  # Claude has begun to answer, and the turn runs on
@@ -1582,11 +1664,12 @@ class SessionsTests(unittest.TestCase):
                     self.assertEqual(self.state(sid), "stopped")
         # Told to end, by a restart of the mini or tmux going: a window's chat is left for the reaper to bring back, as
         # after a crash, and so is a server's chat once that server has gone with it. A server's chat its server ends
-        # while it serves on, as one archived in Claude's apps, rests.
+        # while it serves on, as one archived in Claude's apps, rests once it's clear that server isn't stopping (G1).
         self.remote_chat("window-told", state="running", remote="window")
         ended("window-told", reason="other")
         self.remote_chat("archived", state="idle")
         ended("archived", reason="other")
+        self.assertEqual(self.sessions.rest_ended(now=time.time() + ENDED_WAIT), ["archived"])
         self.tmux.stop(server)
         self.remote_chat("server-gone", state="running")
         ended("server-gone", reason="other")
@@ -1716,9 +1799,11 @@ class SessionsTests(unittest.TestCase):
         self.last_active("drafted", 4 * 86400)  # and a window like it, quiet for days, is closed as idle
         self.assertEqual(self.sessions.close_idle(), ["drafted"])
 
-    def test_a_turn_that_waited_for_charles_or_ran_outside_bypass_comes_back_without_carrying_on(self):   # E13
-        cases = {"asking": ("AskUserQuestion", None), "approving": ("ExitPlanMode", None),
-                 "planning": ("EnterPlanMode", None), "accepting": (None, "acceptEdits"), "busy": (None, None)}
+    def test_a_turn_carries_on_whatever_mode_it_ran_in_unless_it_waited_for_charles(self):   # E13, Ruling 36
+        waiting = {"asking": ("AskUserQuestion", None), "approving": ("ExitPlanMode", None)}
+        carried = {"planning": ("EnterPlanMode", None), "plan": (None, "plan"), "accepting": (None, "acceptEdits"),
+                   "auto": (None, "auto"), "manual": (None, "manual"), "busy": (None, None)}
+        cases = {**waiting, **carried}
         for sid, (tool, mode) in cases.items():
             self.window_chat(sid)
             transcript = Path(self.db.get("sessions", sid)["transcript"])
@@ -1730,21 +1815,48 @@ class SessionsTests(unittest.TestCase):
         self.wait(lambda: {self.state(sid) for sid in cases} == {"running"}, "the turns never ran")
         for sid in cases:
             self.end_program(sid)  # a crash, mid-turn
-        self.assertEqual(self.sessions.reap(), [])  # each comes back
-        self.wait(lambda: self.prompts_to("busy") == [CONTINUE], "the bypass turn never carried on")
-        self.wait(lambda: {self.state(sid) for sid in cases if sid != "busy"} == {"idle"}, "the chats never came back")
+        self.assertEqual(self.sessions.reap(), [])  # each comes back, in bypass
+        self.wait(lambda: all(self.prompts_to(sid) == [CONTINUE] for sid in carried), "a cut-off turn never carried on")
+        self.wait(lambda: {self.state(sid) for sid in waiting} == {"idle"}, "the chats never came back")
         for _ in range(10):
             self.pump()
             time.sleep(0.05)
-        self.assertEqual({sid: self.prompts_to(sid) for sid in cases if sid != "busy"},
-                         dict.fromkeys(("asking", "approving", "planning", "accepting"), []))
+        self.assertEqual({sid: self.prompts_to(sid) for sid in cases},
+                         {**dict.fromkeys(waiting, []), **dict.fromkeys(carried, [CONTINUE])})
         waited = ("ended while Claude was waiting for you, so Relay didn't carry it on when it came back. Reply to "
                   "Claude there if you still want it to go on.")
-        bypass = ("ended, and Relay brought it back in bypass mode, so it didn't carry on the turn it was in. Ask "
-                  "Claude to continue if you still want it.")
-        self.assertEqual(sorted(self.host_notices()), sorted([
-            f"gleam: Clean up asking {waited}", f"gleam: Clean up approving {waited}",
-            f"gleam: Clean up planning {bypass}", f"gleam: Clean up accepting {bypass}"]))
+        self.assertEqual(sorted(self.host_notices()), [f"gleam: Clean up approving {waited}",
+                                                       f"gleam: Clean up asking {waited}"])
+
+    def test_a_chat_with_background_work_still_running_counts_as_under_way(self):   # G5
+        # A stop would cut it, as a move did a real chat's shell: a restart Relay chooses the moment of waits for it.
+        self.window_chat("watching")
+        for sid in ("building", "finished", "compacted"):
+            self.remote_chat(sid)
+        for sid in ("watching", "building", "finished", "compacted"):
+            host_fakes.run_in_background(Path(self.db.get("sessions", sid)["transcript"]), f"b-{sid}")
+        host_fakes.background_done(Path(self.db.get("sessions", "finished")["transcript"]), "b-finished")
+        host_fakes.spool_hook(self.cfg, "compacted", "SessionStart", source="compact")  # the same program goes on
+        self.ingest.poll()
+        self.window_chat("resumed")  # its transcript names work its last program started, which ended with it
+        host_fakes.run_in_background(Path(self.db.get("sessions", "resumed")["transcript"]), "b-resumed",
+                                     at=self.db.get("sessions", "resumed")["launched"] - 60)
+        self.assertEqual(sorted(self.sessions.turns_under_way()), ["building", "compacted", "watching"])
+        host_fakes.background_done(Path(self.db.get("sessions", "watching")["transcript"]), "b-watching")
+        self.assertEqual(sorted(self.sessions.turns_under_way()), ["building", "compacted"])
+
+    def test_background_work_is_read_once_while_its_transcript_stays_as_it_was(self):   # G fix round, Minor 3
+        # A release waiting on it looks every 5 s: an unchanged transcript of up to 4 MB isn't parsed again each time.
+        self.remote_chat("building")
+        transcript = Path(self.db.get("sessions", "building")["transcript"])
+        host_fakes.run_in_background(transcript, "b-build")
+        with mock.patch("Host.sessions.background_work", wraps=background_work) as reading:
+            for _ in range(3):
+                self.assertEqual(self.sessions.turns_under_way(), ["building"])
+            self.assertEqual(reading.call_count, 1)
+            host_fakes.background_done(transcript, "b-build")
+            self.assertEqual(self.sessions.turns_under_way(), [])
+            self.assertEqual(reading.call_count, 2)
 
     def test_turns_under_way_are_those_running_or_about_to_carry_on(self):   # Ruling 21 and 22
         for sid in ("running", "unanswered", "continuing", "calm"):

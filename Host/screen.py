@@ -18,9 +18,11 @@ MODE_SIGNS = ("\u23f5\u23f5", "\u23f8")
 # take any key: Relay's Enter would answer one.
 QUESTIONS = {"Resume this conversation?": ("Resume", "Start a new conversation")}
 ENABLE_ASK = "Enable Remote Control? (y/n)"  # asked once per account, at the bottom of the screen
+PERMISSION_ASK = "Do you want to proceed?"  # what Claude Code asks in the box's place before a tool runs, unallowed
 # What the footer adds while a turn runs ("⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt · ← for
 # agents"), and drops once it's over.
 UNDER_WAY = "esc to interrupt"
+REMOTE_ACTIVE = "/remote-control is active"  # what 2.1.330 says once a chat's Remote Control is on, as it records it
 
 
 def _top_rule(line: str) -> bool:
@@ -83,3 +85,4 @@ def asking(screen: str) -> Optional[str]:
 def _option(text: str, label: str) -> bool:
     """Whether the line is a question's option with this label: "❯ 1. Resume", "2. Start a new conversation"."""
     return bool(re.match(r"(?:[\u276f\u203a>]\s*)?(?:\d+\.\s*)?" + re.escape(label) + r"(?:\s|$)", text))
+

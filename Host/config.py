@@ -8,6 +8,7 @@ import shutil
 from typing import Mapping, Optional
 
 from Host import REPO
+from Host.store import find_claude
 
 ROOT_ENV = "RELAY_HOST_ROOT"
 DEFAULT_PORT = 7788
@@ -38,6 +39,7 @@ class HostConfig:
         self.spool = self.host / "spool"
         self.logs = self.host / "logs"
         self.db_path = self.host / "host.db"
+        self.local_token = self.host / "local-token"  # the token of a screen on this Mac (Host.devices)
         self.rc_settings = self.host / "rc-settings.json"
         self.check_root = self.host / "check"
         self.releases = self.host / "claude"
@@ -71,8 +73,7 @@ class HostConfig:
         """The claude binary: the configured one, else $RELAY_CLAUDE_BIN, else the installed one."""
         if self.claude_bin:
             return self.claude_bin
-        import storage  # Engine/storage.py
-        return storage.find_claude()
+        return find_claude()
 
     def plan_dir(self, plan_id: str) -> Path:
         return self.store_root / "profiles" / plan_id

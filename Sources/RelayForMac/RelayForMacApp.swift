@@ -21,7 +21,7 @@ struct RelayForMacApp: App {
         // With nothing paired, there's nothing in the panel yet, so pairing opens by itself.
         .utilityWindow(opensAtLaunch: model.store == nil)
 
-        Window("Add a plan", id: PanelWindow.addPlan) {
+        Window("Add an account", id: PanelWindow.addAccount) {
             HostWindow(model: model) { AddPlanView(store: $0) }
         }
         .utilityWindow()

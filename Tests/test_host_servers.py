@@ -21,6 +21,7 @@ from Host.folders import Folders, window_name  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
 from Host.plans import Plans  # noqa: E402
 from Host.servers import BLOCKED_RETRY, RESTART_BACKOFF, STOP_GRACE, Servers  # noqa: E402
+from Host.sessions import ENDED_WAIT, Sessions  # noqa: E402
 from Host.tmux import HostTmux  # noqa: E402
 
 
@@ -333,8 +334,50 @@ class ServersTests(unittest.TestCase):
         self.servers.check(now=time.time() + BLOCKED_RETRY + 1)
         host_fakes.wait_until(lambda: len(host_fakes.calls(self.cfg, "rc-start")) == starts + 1)
 
+    def test_a_folder_whose_last_server_died_is_still_registered_with_claude_not_served_elsewhere(self):   # G6
+        # After kill -9 of a server, 2.1.332 refused every start for about three minutes as "already served by a
+        # terminal claude remote-control on this device", though nothing on the mini served the folder: Claude's
+        # service still had the dead server's registration, and served the folder again once it expired.
+        registered = ("pathlete's last server is still registered with Claude, so Relay serves it again within a few "
+                      "minutes.")
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        host_fakes.set_mode(self.cfg, rc_served_by_terminal=["pathlete"])
+        (server,) = host_fakes.calls(self.cfg, "rc-server")
+        os.kill(server["pid"], signal.SIGKILL)
+        self.wait(lambda: len(host_fakes.calls(self.cfg, "rc-start")) == 2 and self.detail("pathlete"))  # refused
+        self.assertEqual((self.state("pathlete"), self.detail("pathlete")), ("starting", registered))
+        host_fakes.set_mode(self.cfg)  # it expires
+        self.servers.check(now=time.time() + 300)
+        self.wait(lambda: self.state("pathlete") == "serving")
+        # A folder whose server didn't die is served elsewhere, or Relay can't tell: none of that is said for it.
+        self.servers.stop_all()
+        host_fakes.set_mode(self.cfg, rc_served_by_terminal=["pathlete"])
+        self.servers.start_all("a")
+        self.wait(lambda: self.tmux.pane_dead(self.window("pathlete")) and self.state("pathlete") == "error")
+        self.assertEqual(self.detail("pathlete"), "Remote Control exited with status 69. Relay will start it again.")
+
+    def test_the_registration_copy_runs_out(self):   # G fix round, review Minor 4
+        # A folder whose server served and is then refused as served by a terminal, with nothing on the mini serving
+        # it, reads as that server's registration at first. Refused so for longer than a registration lasts, it's
+        # an error again: something else is wrong.
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        folder, record = self.folders.get("pathlete"), self.servers._records["pathlete"]
+        refused = ("Error: This folder is already served by a terminal `claude remote-control` on this device. Stop it "
+                   "first.\nPane is dead (status 69, Sat Nov 28 22:11:05 2026)")
+        now = time.time()
+        with mock.patch.object(self.servers, "_holder", return_value=None):
+            self.servers._exited(folder, record, refused, now, [])
+            self.assertEqual(self.state("pathlete"), "starting")
+            for later in (60, 300, servers.REGISTERED_FOR + 1):
+                self.servers._exited(folder, record, refused, now + later, [])
+        self.assertEqual((self.state("pathlete"), self.detail("pathlete")),
+                         ("error", "Remote Control exited with status 69. Relay will start it again."))
+
     def test_a_failing_start_backs_off_instead_of_retrying_every_check(self):
-        with mock.patch.object(self.tmux, "open", side_effect=TmuxError("no such binary")) as opened:
+        with mock.patch.object(self.tmux, "open", side_effect=TmuxError("no such binary")) as opened, \
+                self.assertLogs("relay.host", "WARNING") as logged:
             self.servers.start_all("a")
             now = time.time()
             self.assertEqual(self.state("pathlete"), "error")
@@ -344,6 +387,8 @@ class ServersTests(unittest.TestCase):
             self.assertEqual(opened.call_count, 2)
             self.servers.check(now=now + RESTART_BACKOFF[0] + 0.2)
             self.assertEqual(opened.call_count, 2)
+        self.assertEqual([line for line in logged.output if "couldn't start the server" in line],
+                         ["WARNING:relay.host:couldn't start the server for pathlete: no such binary"] * 2)
 
     def test_a_missing_folder_is_an_error_not_a_loop(self):
         self.path.rmdir()
@@ -560,11 +605,12 @@ class ServersTests(unittest.TestCase):
         self.assertTrue(any("ended unseen and left" in line for line in logged.output), logged.output)
         self.assertEqual([pid for pid in chats() if process_exists(pid)], [])
 
-    def test_a_chat_an_earlier_server_left_running_is_left_to_come_back_once_its_told_to_end(self):   # review I1
+    def test_a_chat_an_earlier_server_left_running_is_left_to_come_back_once_its_told_to_end(self):   # review I1, G1
         # Told to end, Claude Code says "other" (E1). While the folder's server serves on, a chat of its own that says
-        # so was ended by it, as one archived in Claude's apps is, and rests. A chat that started before that server
-        # did was an earlier server's, which a crash left running and Relay ends (left_over): it stays as it was, for
-        # its folder's chats to come back (Sessions.revive).
+        # so was ended by it: as one archived in Claude's apps is, or as a stopping server ends its chats before it
+        # exits. It's noted, and rests once that server has clearly served on (Sessions.rest_ended). A chat that
+        # started before that server did was an earlier server's, which a crash left running and Relay ends
+        # (left_over): it stays as it was, for its folder's chats to come back (Sessions.revive).
         ingest, config = Ingest(self.db, self.cfg), str(self.cfg.plan_dir("a"))
 
         def hook(sid, event, t, **data):
@@ -581,8 +627,30 @@ class ServersTests(unittest.TestCase):
         for sid in ("left-behind", "archived"):
             hook(sid, "SessionEnd", time.time(), reason="other")
         ingest.poll()
-        self.assertEqual([self.db.get("sessions", sid)["state"] for sid in ("left-behind", "archived")],
-                         ["running", "parked"])
+        rows = lambda: [self.db.get("sessions", sid) for sid in ("left-behind", "archived")]
+        self.assertEqual([(row["state"], row["ended"] is not None) for row in rows()],
+                         [("running", False), ("idle", True)])
+        chats = Sessions(self.db, self.cfg, self.tmux, self.plans)
+        self.assertEqual(chats.rest_ended(), [])  # its server might be stopping
+        self.assertEqual(chats.rest_ended(now=time.time() + ENDED_WAIT), ["archived"])
+        self.assertEqual([(row["state"], row["ended"]) for row in rows()], [("running", None), ("parked", None)])
+
+    def test_host_log_says_what_each_server_did_and_why(self):   # G4
+        with self.assertLogs("relay.host", "INFO") as logged:
+            self.servers.start_all("a")
+            self.wait(lambda: self.state("pathlete") == "serving")
+            host_fakes.set_mode(self.cfg, rc_served_by_app=["pathlete"])
+            (server,) = host_fakes.calls(self.cfg, "rc-server")
+            os.kill(server["pid"], signal.SIGTERM)  # it exits on its own, and is started again, and is refused
+            self.wait(lambda: self.state("pathlete") == "blocked")
+        said = "\n".join(logged.output)
+        for line in ("started the server for pathlete under plan a",
+                     "the server for pathlete serves https://claude.ai/code?environment=env_fakepathlete",
+                     "the server for pathlete exited with status 0, so Relay starts it again in 1 second",
+                     "the server for pathlete exited with status 69",
+                     "pathlete is blocked: the Claude app on the mini serves it"):
+            with self.subTest(line=line):
+                self.assertIn(line, said)
 
     def served_by_another_terminal(self, tool, script):
         """The folder's server exits as already served by a terminal, while `tool` runs the script: Relay can't tell

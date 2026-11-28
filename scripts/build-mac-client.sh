@@ -13,7 +13,7 @@ mkdir -p "$app_dir/Contents/MacOS" "$app_dir/Contents/Resources" "$icon_dir/Rela
 # Record the SDK it was really built with, so the app gets the current system design (Liquid Glass on macOS 26).
 vtool -set-build-version macos 14.0 "$(xcrun --sdk macosx --show-sdk-version)" -replace \
     -output "$app_dir/Contents/MacOS/RelayForMac" "$binary_dir/RelayForMac"
-# Relay's mark, drawn the way scripts/build.sh draws it for Relay.
+# Relay's mark, drawn by scripts/make-icon.swift.
 swift "$source_dir/scripts/make-icon.swift" "$icon_dir/icon.png"
 for size in 16 32 128 256 512; do
     sips -z "$size" "$size" "$icon_dir/icon.png" --out "$icon_dir/RelayForMac.iconset/icon_${size}x${size}.png" >/dev/null
@@ -47,7 +47,7 @@ with (Path(sys.argv[1]) / 'Contents/Info.plist').open('wb') as f:
     plistlib.dump(info, f)
 PY
 xattr -cr "$app_dir"
-# The same identity as scripts/build.sh: RELAY_SIGNING_IDENTITY, else the first Apple Development one, else ad hoc.
+# RELAY_SIGNING_IDENTITY, else the first Apple Development identity, else ad hoc.
 signing_identity="${RELAY_SIGNING_IDENTITY:-$(security find-identity -v -p codesigning | awk '/Apple Development:/ {print $2; exit}')}"
 codesign --force --timestamp=none --sign "${signing_identity:--}" "$app_dir"
 codesign --verify --deep --strict "$app_dir"

@@ -5,19 +5,23 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from Contracts.c1_prompt_delivery import PROMPTS  # noqa: E402
-from Host import config, db as hostdb, ingest  # noqa: E402
+from Host import HostError, config, db as hostdb, ingest, usage_probe  # noqa: E402
+from Host.plans import Plans  # noqa: E402
+from Host.transfer import Transfer, clock  # noqa: E402
 
 FIXTURE = ROOT / "Tests" / "fixtures" / "host-hooks-2.1.330.jsonl"
 C2 = "2cd7da72-3857-44a0-8900-6826c9ce6178"  # a whole recorded session: two turns, a permission, a question
 C1 = "a3e66106-43fb-427c-879b-2d8bf494f08b"  # C1's long paste
 LONG_PROMPT = PROMPTS[3]
 CONTENT = ("message.user", "message.assistant")
+SIGNED_IN = {"loggedIn": True, "authMethod": "claude.ai"}
 
 
 def fixture(session=None):
@@ -65,6 +69,28 @@ class IngestTests(unittest.TestCase):
 
     def record(self, event, t, session=C2, **data):
         return {"t": t, "event": event, "data": dict(session_id=session, hook_event_name=event, **data)}
+
+    def status_line(self, t, config=None, session=C2, **windows):
+        """A chat's status line at t, under plan a unless `config` names another plan's folder, reporting each window
+        given, five_hour or seven_day, as (used_percentage, resets_at)."""
+        limits = {name: {"used_percentage": used, "resets_at": resets} for name, (used, resets) in windows.items()}
+        self.spool_raw(session, [{"t": t, "event": "statusline", "relay": None, "config": config or self.plan_a,
+                                  "data": {"session_id": session, "rate_limits": limits}}])
+        self.ingest.poll()
+
+    def screen(self, plan_id, t, five_hour=None, seven_day=None):
+        """The plan's /usage screen read at t, stored as the usage probe stores a reading: each window it showed as
+        (used percentage, reset time)."""
+        def window(shown):
+            return None if shown is None else {"usedPercentage": float(shown[0]), "resetsAt": shown[1]}
+        reading = {"fiveHour": window(five_hour), "sevenDay": window(seven_day), "observedAt": t}
+        usage_probe.UsageProbe(self.db, self.cfg, None, None)._store(plan_id, reading, t)
+
+    def signed_in_plans(self):
+        """Plans a and b signed in, so their status says only what their usage does."""
+        for plan_id in ("a", "b"):
+            self.db.upsert("plans", {"id": plan_id, "auth": SIGNED_IN})
+        return Plans(self.db, self.cfg)
 
     def test_an_iso_time_reads_as_unix_seconds_and_anything_else_as_none(self):
         self.assertEqual(ingest.parse_iso("2026-12-18T19:35:26.664Z"), 1797622526.664)
@@ -174,6 +200,104 @@ class IngestTests(unittest.TestCase):
         self.ingest.poll()
         self.assertEqual(self.events(C2, ("session.state",))[-1]["data"], {"state": "error", "error": "rate_limit"})
         self.assertGreater(self.db.get("plans", "a")["usage"]["limitedUntil"], t)
+
+    def test_a_status_line_alone_never_makes_a_plan_full(self):   # Ruling 38
+        # The old app's record of one account: its status line read the week at 100% four minutes after the /usage
+        # screen read it at 62%, and the account wasn't full.
+        plans, now = self.signed_in_plans(), time.time()
+        week = now + 3 * 86400
+        self.screen("a", now - 240, seven_day=(62, week))
+        self.status_line(now, seven_day=(100, week))
+        usage = self.db.get("plans", "a")["usage"]
+        self.assertEqual(usage["sevenDay"], {"usedPercentage": 100.0, "resetsAt": week})  # what the panel shows
+        self.assertEqual(usage["screen"], {"fiveHour": None, "sevenDay": {"usedPercentage": 62.0, "resetsAt": week},
+                                           "observedAt": now - 240})
+        self.assertFalse(ingest.is_limited(usage, now))
+        row = plans.require("a")
+        self.assertEqual((plans.status(row, now), plans.no_room(row, now)), ("ok", None))
+        Transfer(self.db, self.cfg, None, plans)._require_room("a")  # a move to it goes ahead
+
+    def test_the_screen_at_100_percent_makes_a_plan_full_until_that_window_resets(self):   # Ruling 38
+        plans, now = self.signed_in_plans(), time.time()
+        resets, week = now + 3600, now + 3 * 86400
+        self.screen("b", now, five_hour=(100, resets), seven_day=(40, week))
+        # A status line that reads less after it doesn't lift it: only the screen and a usage limit say a plan is full.
+        self.status_line(now + 60, config=self.plan_b, five_hour=(35, resets), seven_day=(40, week))
+        usage = self.db.get("plans", "b")["usage"]
+        self.assertEqual(usage["fiveHour"], {"usedPercentage": 35.0, "resetsAt": resets})  # what the panel shows
+        self.assertTrue(ingest.is_limited(usage, now + 60))
+        row = plans.require("b")
+        self.assertEqual((plans.status(row, now + 60), plans.no_room(row, now + 60)), ("limited", "limited"))
+        with self.assertRaises(HostError) as refused:
+            Transfer(self.db, self.cfg, None, plans)._require_room("b")
+        self.assertEqual((str(refused.exception), refused.exception.status),
+                         (f"Plan B has no room until {clock(resets)}.", 409))
+        self.assertEqual((plans.status(row, resets + 1), ingest.is_limited(usage, resets + 1)), ("ok", False))
+
+    def test_a_usage_limit_failure_still_limits_the_plan_until_a_full_window_resets(self):
+        plans, now = self.signed_in_plans(), time.time()
+        five, week = now + 1800, now + 2 * 86400
+        # The status line says the five-hour window is full, which by itself makes nothing full. The failure that
+        # follows bears it out, and the window says when it ends.
+        self.status_line(now, five_hour=(100, five))
+        self.assertEqual(plans.status(plans.require("a"), now), "ok")
+        self.spool([self.record("StopFailure", now + 1, error="rate_limit")])
+        self.ingest.poll()
+        self.assertEqual(self.db.get("plans", "a")["usage"]["limitedUntil"], five)
+        self.assertEqual(plans.status(plans.require("a"), now + 1), "limited")
+        # A window only the screen read as full counts too: here the week, which the status line after it didn't report.
+        self.screen("b", now - 600, seven_day=(100, week))
+        self.status_line(now, config=self.plan_b, session=C1, five_hour=(30, five))
+        self.spool([self.record("StopFailure", now + 1, session=C1, error="rate_limit")], config=self.plan_b)
+        self.ingest.poll()
+        self.assertEqual(self.db.get("plans", "b")["usage"]["limitedUntil"], week)
+        # With no full window known, it counts for a while all the same.
+        self.db.upsert("plans", {"id": "a", "usage": None})
+        self.spool([self.record("StopFailure", now + 2, error="rate_limit")])
+        self.ingest.poll()
+        self.assertEqual(self.db.get("plans", "a")["usage"]["limitedUntil"], now + 2 + ingest.LIMIT_FALLBACK)
+
+    def test_a_usage_record_an_older_host_left_still_works(self):
+        # An older host kept the latest reading alone, a status line's or the screen's, with any usage limit it noted.
+        plans, now = self.signed_in_plans(), time.time()
+        old = {"fiveHour": {"usedPercentage": 100.0, "resetsAt": now + 3600}, "sevenDay": None,
+               "observedAt": now - 60, "limitedUntil": now + 600}
+        self.db.conn().execute("UPDATE plans SET usage = ? WHERE id = 'a'", (json.dumps(old),))
+        row = Plans(hostdb.HostDB(self.cfg.db_path), self.cfg).require("a")  # opened afresh, by the host after it
+        self.assertEqual(row["usage"], old)
+        self.assertEqual(plans.status(row, now), "limited")  # the limit it noted counts until its time
+        self.assertEqual(Transfer._room_at(row), now + 600)
+        self.assertEqual(plans.status(row, now + 601), "ok")  # and the 100% alone, maybe a status line's, doesn't
+        # Ingest and the usage probe write over it as they write over any other.
+        self.status_line(now, five_hour=(40, now + 3600))
+        usage = self.db.get("plans", "a")["usage"]
+        self.assertEqual((usage["fiveHour"]["usedPercentage"], usage["limitedUntil"], "screen" in usage),
+                         (40.0, now + 600, False))
+        self.screen("a", now + 1, five_hour=(41, now + 3600))
+        usage = self.db.get("plans", "a")["usage"]
+        self.assertEqual((usage["screen"]["fiveHour"]["usedPercentage"], usage["limitedUntil"]), (41.0, now + 600))
+
+    def test_a_chat_relay_rested_before_its_program_ended_is_said_to_stay_as_it_is(self):   # wave G live deploy
+        # Relay parked these chat windows on their 4090 record and stopped their programs, which end with "other". The
+        # log said each would come back, which none does: it says what happens now. One Relay hadn't rested, as at a
+        # restart of the mini, still comes back.
+        t = 1795269000.0
+        rows = (("parked-1", "window", "parked"), ("stopped-1", "server", "stopped"), ("told-1", "window", "idle"))
+        for sid, remote, state in rows:
+            self.db.upsert("sessions", {"id": sid, "plan": "a", "cwd": "/x", "state": state, "remote": remote,
+                                        "created": 1.0, "updated": 1.0})
+        for sid, remote, _ in rows:
+            self.spool([self.record("SessionEnd", t, session=sid, reason="other")],
+                       relay=sid if remote == "window" else None)
+        with self.assertLogs("relay.host", "INFO") as logged:
+            self.ingest.poll()
+        said = [line.split("relay.host:", 1)[1] for line in logged.output]
+        self.assertEqual(said, ["ingest: parked-1 ended (other): it was parked, so it stays parked",
+                                "ingest: stopped-1 ended (other): it was stopped, so it stays stopped",
+                                "ingest: told-1 ended (other): it was told to end, so it comes back once its program "
+                                "has gone"])
+        self.assertEqual([(self.state_of(sid), self.db.get("sessions", sid)["ended"]) for sid, _, _ in rows],
+                         [("parked", None), ("stopped", None), ("idle", None)])
 
     def test_the_effort_a_turn_ran_at_is_kept(self):
         # A Remote Control chat may run no status line, and its Stop says the effort as well.

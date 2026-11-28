@@ -33,6 +33,9 @@ BLOCKED_RETRY = 300.0
 STOP_GRACE = 45.0  # a stopping server gives its chats 30 s to end, then archives them: Relay waits that and more
 END_WAIT = 5.0     # after the grace, for what's left to go on SIGTERM, then on SIGKILL
 STABLE = 60.0  # a server that has served this long before it exits starts the backoff again
+# How long after a folder's server died unseen a start refused as served by a terminal, with no such server on the mini,
+# is the dead server's registration with Claude's service, which 2.1.332 kept about three minutes after a kill -9.
+REGISTERED_FOR = 10 * 60.0
 DOWN = "server_down:"  # the setting, per folder, for when it lost its server
 LEFT = "server_left:"  # and, beside it, what its servers that ended unseen ran, as Relay last saw it: {pid: start}
 # In the arguments of each chat a server starts, whatever binary runs it: 2.1.330 starts them with `--print --sdk-url
@@ -50,6 +53,7 @@ STUCK = ("Its server wouldn't stop to take Relay's settings, so new chats here f
          "try again: python3 -m Host install")
 URL = re.compile(r"https://claude\.ai/code\?environment=\S+")
 DEAD = re.compile(r"Pane is dead \(status (\d+)")
+SIGNALLED = re.compile(r"Pane is dead \(signal (\d+)")  # tmux's note of a program a signal ended
 
 
 def _started(pid: Optional[int]) -> Optional[float]:
@@ -486,17 +490,20 @@ class Servers:
                 "failures": 0, "next": None, "served_since": None, "answered": False, "waiting": None,
                 "state": None, "url": None, "detail": "", "started": None, "taken_over": False, "down_since": down,
                 "refusals": 0, "refusing": None, "relays_bytes": None, "reached": None, "family": {}, "pane": None,
-                "read": None}
+                "read": None, "died": None}
         if not Path(folder["path"]).is_dir():
             record.update(next=None)
             self._down(name, record, now)
+            log.info("%s isn't served: there's no folder at %s", name, folder["path"])
             self._set(folder, record, "error", "", f"Folder not found: {folder['path']}", now, changed)
         elif self.tmux.alive(window):
             self._note_start(name, record, _started(self.tmux.pane_pid(window)))
             record.update(taken_over=True, pane=None)
+            log.info("took over the server already running for %s", name)
             self._set(folder, record, "starting", "", "", now, changed)
         else:
             self._lost(name, record)  # its window has gone, and its server with it
+            self._died(record, now)
             self._down(name, record, now)
             try:
                 self.plans.trust(Path(self.plans.require(self.plan_id)["config"]), folder["path"])
@@ -507,9 +514,11 @@ class Servers:
                 self.tmux.open(window, self.argv(folder, self.plan_id), Path(folder["path"]))
             except (TmuxError, OSError, HostError) as error:
                 self._note_start(name, record, None)
+                log.warning("couldn't start the server for %s: %s", name, error)
                 self._set(folder, record, "error", "", f"Couldn't start Remote Control: {error}", now, changed)
                 self._later(record, now)
                 return
+            log.info("started the server for %s under plan %s", name, self.plan_id)
             record.update(answered=False, next=None, taken_over=False, refusals=0, refusing=None, pane=None)
             self._set(folder, record, "starting", "", "", now, changed)
 
@@ -570,6 +579,7 @@ class Servers:
                 # One taken over serving has served since about when it started, under the host before.
                 record["served_since"] = record["started"] if taken_over and record["started"] else now
                 self._up(folder["name"], record)
+                log.info("the server for %s serves %s", folder["name"], url)
             self._set(folder, record, "serving", url, "", now, changed)
         elif ENABLE_ASK in screen and not record["answered"]:
             record["answered"] = True
@@ -578,43 +588,64 @@ class Servers:
     def _exited(self, folder: dict, record: dict, screen: str, now: float, changed: list) -> None:
         name = folder["name"]
         self._lost(name, record)
+        self._died(record, now)
         self._down(name, record, now)
+        status, signalled = DEAD.search(screen), SIGNALLED.search(screen)
+        exited = (f"the server for {name} exited with status {status.group(1)}" if status else
+                  f"the server for {name} was ended by signal {signalled.group(1)}" if signalled else
+                  f"the server for {name} exited")
         if SERVED_BY_APP in screen:
+            log.info("%s, and %s is blocked: the Claude app on the mini serves it, so Relay tries again in %s", exited,
+                     name, plural(BLOCKED_RETRY / 60, "minute"))
             record["next"] = now + BLOCKED_RETRY
             # The mini's own Claude app: Charles has one on his MacBook and his phone too.
             self._set(folder, record, "blocked", "", f"The Claude app on the mini serves {name}. Turn Remote Control "
                       f"off for it there, and Relay serves it again within {plural(BLOCKED_RETRY / 60, 'minute')}.",
                       now, changed)
             return
-        if SERVED_BY_TERMINAL in screen and self._wait_for_holder(folder, record, now, changed):
-            return
-        status = DEAD.search(screen)
+        if SERVED_BY_TERMINAL in screen:
+            if self._wait_for_holder(folder, record, now, changed, exited):
+                return
+            if record["died"] is not None and now - record["died"] < REGISTERED_FOR:
+                record["served_since"] = None  # it died once: a refusal now isn't a death that starts the wait again
+                self._later(record, now)
+                log.info("%s: nothing on the mini serves %s, so its last server is still registered with Claude, and "
+                         "Relay tries again in %s", exited, name, plural(record["next"] - now, "second"))
+                self._set(folder, record, "starting", "", f"{name}'s last server is still registered with Claude, so "
+                          "Relay serves it again within a few minutes.", now, changed)
+                return
         code = f" with status {status.group(1)}" if status else ""
         detail = f"Remote Control exited{code}. Relay will start it again."
         if record["served_since"] is not None and now - record["served_since"] >= STABLE:
             record["failures"] = 0
         record["served_since"] = None
         self._later(record, now)
+        log.info("%s, so Relay starts it again in %s", exited, plural(record["next"] - now, "second"))
         self._set(folder, record, "error", "", detail, now, changed)
 
-    def _wait_for_holder(self, folder: dict, record: dict, now: float, changed: list) -> bool:
+    def _wait_for_holder(self, folder: dict, record: dict, now: float, changed: list, exited: str) -> bool:
         """Another `claude remote-control` serves the folder. If it's Relay's own, wait for it to exit and then start;
         if it's someone else's, or Relay can't tell whose, the folder is blocked for a while. False when no such
-        process runs."""
+        process runs. `exited` says how the server that was refused ended, for the log."""
         found = self._holder(folder)
         if found is None:
             return False
         pid, ours = found
+        name = folder["name"]
         record["next"] = now + BLOCKED_RETRY
         if ours:
             try:
                 record["waiting"] = (pid, processes.started(pid))
             except processes.Unlisted:
                 record["waiting"] = (pid, None)
-            self._set(folder, record, "starting", "", f"Waiting for the old server for {folder['name']} to stop.",
-                      now, changed)
+            log.info("%s: its old server (pid %s) still serves %s, so Relay waits for it to stop", exited, pid, name)
+            self._set(folder, record, "starting", "", f"Waiting for the old server for {name} to stop.", now,
+                      changed)
         else:
-            self._set(folder, record, "blocked", "", _served_elsewhere(folder["name"], pid is not None), now, changed)
+            whose = f"pid {pid}" if pid is not None else "Relay couldn't tell whose"
+            log.info("%s, and %s is blocked: another claude remote-control on the mini serves it (%s)", exited, name,
+                     whose)
+            self._set(folder, record, "blocked", "", _served_elsewhere(name, pid is not None), now, changed)
         return True
 
     def _holder(self, folder: dict) -> Optional[tuple]:
@@ -642,6 +673,13 @@ class Servers:
             if where == path:
                 return found.pid, _under(found.pid, server, parents)
         return (None, False) if unread else None
+
+    @staticmethod
+    def _died(record: dict, now: float) -> None:
+        """The folder's server that served has ended unseen, a crash or a kill, now: Claude's service can keep its
+        registration a while (REGISTERED_FOR)."""
+        if record["served_since"] is not None:
+            record["died"] = now
 
     def _down(self, name: str, record: dict, now: float) -> None:
         """The folder has no server that serves, from now if it hadn't already."""

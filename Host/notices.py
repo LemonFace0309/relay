@@ -49,16 +49,12 @@ def unanswered(row: dict, cause: str) -> str:
             "still want it.")
 
 
-def kept(row: dict, cause: str, why: str) -> str:
-    """A cut-off turn didn't carry on, though Claude had begun to answer, as it was waiting for Charles ("waiting") or
-    ran outside bypass ("outside"), the mode Relay brought the chat back in (Sessions.tell_kept)."""
-    lead = _lead(chat_name(row), cause)
-    if why == "waiting":
-        so = "Relay didn't carry it on when it came back." if cause == "end" else "it didn't carry on."
-        return f"{lead} while Claude was waiting for you, so {so} Reply to Claude there if you still want it to go on."
-    back = ", and Relay brought it back" if cause == "end" else " and brought it back"
-    return (f"{lead}{back} in bypass mode, so it didn't carry on the turn it was in. Ask Claude to continue if you "
-            "still want it.")
+def kept(row: dict, cause: str) -> str:
+    """A cut-off turn didn't carry on, though Claude had begun to answer, as it was waiting for Charles
+    (Sessions.tell_kept)."""
+    so = "Relay didn't carry it on when it came back." if cause == "end" else "it didn't carry on."
+    return (f"{_lead(chat_name(row), cause)} while Claude was waiting for you, so {so} Reply to Claude there if you "
+            "still want it to go on.")
 
 
 def cut_short(row: dict, cut: str, stopped: Optional[str] = None, lost: bool = False) -> str:

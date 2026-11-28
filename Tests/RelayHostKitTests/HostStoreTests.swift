@@ -26,18 +26,6 @@ private func event(_ seq: Int, _ type: String, _ data: String, session: String? 
 }
 
 @MainActor
-private func waitUntil(_ what: String, timeout: Duration = .seconds(3), _ condition: () -> Bool) async throws {
-    let deadline = ContinuousClock.now + timeout
-    while !condition() {
-        guard ContinuousClock.now < deadline else {
-            Issue.record("Timed out waiting until \(what)")
-            return
-        }
-        try await Task.sleep(for: .milliseconds(5))
-    }
-}
-
-@MainActor
 private func offlineStore() -> (HostStore, MockTransport) {
     let transport = MockTransport()
     let store = HostStore(client: APIClient(baseURL: base, token: "t", transport: transport), configuration: quick)
@@ -291,6 +279,57 @@ private func sessionObject(_ id: String, title: String?, archived: Bool = false)
     #expect(await transport.requests.count == 2)
 }
 
+@Test @MainActor func aWarningDismissedOnAnotherScreenLeavesThisOne() {
+    let (store, _) = offlineStore()
+    var loaded = state(lastSeq: 42)
+    loaded.notices = [waitingNotice(40, chat: "s1"), waitingNotice(41, chat: "s2")]
+    store.load(loaded)
+    store.apply(event(43, "notice", #"{"text": "Relay restarted gleam before Claude answered its last prompt, so it didn't send it on.", "level": "warn"}"#))
+
+    // Charles dismissed two of them on the other Mac: the host says so to every screen.
+    store.apply(event(44, "notice.dismissed", #"{"seq": 40}"#))
+    store.apply(event(45, "notice.dismissed", #"{"seq": 43}"#))
+
+    #expect(store.notices.map(\.id) == [41])
+    #expect(store.lastSeq == 45)
+}
+
+@Test @MainActor func aWarningDismissedHereLeavesAtOnceAndItsEchoChangesNothing() async throws {
+    let (store, transport) = offlineStore()
+    await transport.on("DELETE /v1/notices/40") { _, _ in (200, "{}") }
+    var loaded = state(lastSeq: 42)
+    loaded.notices = [waitingNotice(40, chat: "s1"), waitingNotice(41, chat: "s2")]
+    store.load(loaded)
+
+    store.dismissNotice(40)
+    #expect(store.notices.map(\.id) == [41])  // at once, before the host has answered
+    // A notice that came meanwhile, then the host's word that 40 was dismissed, which this Mac did itself.
+    store.apply(event(43, "notice", #"{"text": "Moved to Plan B", "level": "info"}"#))
+    let shown = store.notices
+    store.apply(event(44, "notice.dismissed", #"{"seq": 40}"#))
+
+    #expect(store.notices == shown)
+    #expect(store.lastSeq == 44)
+}
+
+@Test @MainActor func aWarningDismissedOnAnotherScreenLeavesAsTheStreamSaysSo() async throws {
+    let transport = MockTransport()
+    await transport.on("GET /v1/state") { _, _ in
+        (200, #"{"plans": [], "folders": [], "lastSeq": 42, "notices": [{"seq": 40, "t": 1764020040, "session": null, "type": "notice", "data": {"text": "Claude Code stopped mid-turn in gleam. Bring it back on the mini with: python3 -m Host resume 7f3c9a1e", "level": "warn", "chat": "7f3c9a1e-5b2d"}}]}"#)
+    }
+    await transport.queueStream(.chunks([
+        sseEvent(43, type: "notice", data: #"{"text": "Relay restarted gleam before Claude answered its last prompt, so it didn't send it on.", "level": "warn"}"#),
+        sseEvent(44, type: "notice.dismissed", data: #"{"seq": 40}"#)
+    ], finish: false))
+    let store = HostStore(client: APIClient(baseURL: base, token: "t", transport: transport), configuration: quick)
+
+    store.start()
+    defer { store.stop() }
+    try await waitUntil("the dismissal arrives") { store.lastSeq == 44 }
+
+    #expect(store.notices.map(\.id) == [43])
+}
+
 @Test @MainActor func theClaudeCodeTheMiniRunsFollowsItsEvent() throws {
     let (store, _) = offlineStore()
     var loaded = state()
@@ -369,6 +408,146 @@ private func sessionObject(_ id: String, title: String?, archived: Bool = false)
     #expect(store.plans.first { $0.id == "b" }?.usage?.fiveHour?.usedPercentage == 22)
     #expect(store.plans.first { $0.id == "b" }?.usage?.sevenDay == nil)
     #expect(store.plans.first { $0.id == "a" }?.status == .limited)
+}
+
+// MARK: A switch made on another screen
+
+/// A plan as `plan.status` carries it.
+private func planObject(_ id: String, _ label: String, priority: Int, current: Bool, status: String = "ok") -> String {
+    "{\"id\": \"\(id)\", \"label\": \"\(label)\", \"priority\": \(priority), \"current\": \(current), \"signedIn\": true, \"emailMasked\": null, \"subscription\": \"max\", \"status\": \"\(status)\", \"loginExpiresAt\": null, \"usage\": null}"
+}
+
+/// The events Relay Host stores for a move from plan a to plan b that another screen asked for, in its order
+/// (Host/transfer.py), from seq 43: the transfer starts; the servers stop; `set_current` stores the plan it leaves and
+/// the plan it goes to in one write; the servers start under b; and one last write stores the notice, a failed move's
+/// cooling, and the end.
+private func switchEvents(failing: Bool = false) -> [(type: String, session: String?, data: String)] {
+    let transfer = { (phase: String) in
+        "{\"id\": \"tr_1\", \"target\": \"b\", \"phase\": \"\(phase)\", \"reason\": \"button\", \"relaunch\": false}"
+    }
+    var events: [(type: String, session: String?, data: String)] = [
+        ("transfer", nil, transfer("started")),
+        ("folder.state", nil, "{\"folder\": \(folderJSON("relay", state: "stopped", url: nil))}"),
+        ("session.state", "s1", #"{"state": "parked", "error": null}"#),
+        ("plan.status", nil, "{\"plan\": \(planObject("a", "superhappy", priority: 0, current: false))}"),
+        ("plan.status", nil, "{\"plan\": \(planObject("b", "c597liu", priority: 1, current: true))}"),
+        ("folder.state", nil, "{\"folder\": \(folderJSON("relay", state: "starting", url: nil))}"),
+        ("session.moved", "s1", #"{"from": "a", "to": "b", "reason": "transfer"}"#)
+    ]
+    if failing {
+        events += [
+            ("notice", nil, #"{"text": "Moved to c597liu · gleam: Fix the login screen couldn't move: Its program wouldn't stop.", "level": "warn"}"#),
+            ("plan.status", nil, "{\"plan\": \(planObject("b", "c597liu", priority: 1, current: true, status: "cooling"))}"),
+            ("transfer", nil, transfer("failed"))
+        ]
+    } else {
+        events += [("notice", nil, #"{"text": "Moved to c597liu", "level": "info"}"#), ("transfer", nil, transfer("done"))]
+    }
+    return events
+}
+
+/// The second screen's store, connected, with superhappy current as before the switch.
+@MainActor
+private func secondScreen(lastSeq: Int = 42, transfer: TransferProgress? = nil) -> HostStore {
+    let (store, _) = offlineStore()
+    store.load(HostState(plans: [Plan(id: "a", label: "superhappy", priority: 0, current: true, signedIn: true),
+                                 Plan(id: "b", label: "c597liu", priority: 1, current: false, signedIn: true)],
+                         lastSeq: lastSeq, transfer: transfer))
+    store.handle(.open)
+    return store
+}
+
+/// What each account's row offers, in order.
+@MainActor
+private func offers(_ store: HostStore) -> [SwitchOffer] {
+    store.plans.map { store.switchOffer(for: $0, at: .now) }
+}
+
+@Test @MainActor func aSwitchMadeOnAnotherScreenEndsOnItsAccountWithNothingLeftSwitching() {
+    let store = secondScreen()
+    for (offset, change) in switchEvents().enumerated() {
+        store.apply(event(43 + offset, change.type, change.data, session: change.session))
+        // Every step of the way one account is current, so the dot goes from one row to the next and never off both.
+        #expect(store.plans.filter(\.current).count == 1, "after \(change.type) at \(43 + offset)")
+        // Until the host says c597liu is current, its row says Switching…, as on the screen that asked.
+        if store.transfer != nil, store.currentPlan?.id == "a" {
+            #expect(offers(store) == [.current, .switching], "after \(change.type) at \(43 + offset)")
+        }
+    }
+    #expect(store.currentPlan?.id == "b")
+    #expect(store.move == nil)
+    #expect(offers(store) == [.available, .current])
+    #expect(store.waitReason == nil)
+    #expect(store.notices.map(\.text) == ["Moved to c597liu"])
+}
+
+@Test @MainActor func aSwitchThatFailsOnAnotherScreenEndsWhereTheHostSaysWithNothingLeftSwitching() {
+    let store = secondScreen()
+    for (offset, change) in switchEvents(failing: true).enumerated() {
+        store.apply(event(43 + offset, change.type, change.data, session: change.session))
+        #expect(store.plans.filter(\.current).count == 1, "after \(change.type) at \(43 + offset)")
+    }
+    // The host moved to c597liu before a chat failed to: it's current, cooling, and the warning says what didn't move.
+    #expect(store.currentPlan?.id == "b")
+    #expect(store.currentPlan?.status == .cooling)
+    #expect(store.move == nil)
+    #expect(!offers(store).contains(.switching))
+    #expect(store.waitReason == nil)
+    #expect(store.notices.map(\.level) == [.warn])
+}
+
+@Test @MainActor func aScreenThatConnectsMidSwitchEndsOnItsAccountWithNothingLeftSwitching() {
+    // It loads the state between the servers stopping and the plan changing: the transfer is under way.
+    let store = secondScreen(lastSeq: 45, transfer: TransferProgress(id: "tr_1", target: "b", phase: .started,
+                                                                     reason: "button", relaunch: false))
+    #expect(offers(store) == [.current, .switching])
+
+    for (offset, change) in switchEvents().enumerated().dropFirst(3) {
+        store.apply(event(43 + offset, change.type, change.data, session: change.session))
+        #expect(store.plans.filter(\.current).count == 1, "after \(change.type) at \(43 + offset)")
+    }
+    #expect(store.currentPlan?.id == "b")
+    #expect(store.move == nil)
+    #expect(offers(store) == [.available, .current])
+}
+
+@Test @MainActor func aScreenWhoseStreamDropsMidSwitchCatchesUpAndEndsOnItsAccount() async throws {
+    let transport = MockTransport()
+    func plans(current: String) -> String {
+        "[\(planObject("a", "superhappy", priority: 0, current: current == "a")), \(planObject("b", "c597liu", priority: 1, current: current == "b"))]"
+    }
+    let before = "{\"plans\": \(plans(current: "a")), \"folders\": [], \"lastSeq\": 42}"
+    // At the reconnect the host is further on: the plan changed, and the transfer is still under way.
+    let later = "{\"plans\": \(plans(current: "b")), \"folders\": [], \"lastSeq\": 49, \"transfer\": {\"id\": \"tr_1\", \"target\": \"b\", \"phase\": \"started\", \"reason\": \"button\", \"relaunch\": false}}"
+    await transport.on("GET /v1/state") { _, attempt in (200, attempt == 0 ? before : later) }
+    let events = switchEvents().enumerated().map { offset, change in
+        sseEvent(43 + offset, session: change.session, type: change.type, data: change.data)
+    }
+    // The stream breaks between the plan the host leaves and the plan it goes to, which it stored in one write.
+    await transport.queueStream(.chunks(Array(events.prefix(4)), finish: true))
+    let store = HostStore(client: APIClient(baseURL: base, token: "t", transport: transport), configuration: quick)
+
+    store.start()
+    defer { store.stop() }
+    try await waitUntil("the stream breaks after the plan the host leaves") { store.lastSeq == 46 }
+    let deadline = ContinuousClock.now + .seconds(3)
+    while await transport.streamRequests.count < 2, ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    // Back, with nothing new yet: the dot stays where it was, and c597liu still says Switching….
+    #expect(store.currentPlan?.id == "a")
+    #expect(offers(store) == [.current, .switching])
+
+    await transport.push(Array(events.dropFirst(4)))
+    try await waitUntil("the switch ends") { store.lastSeq == 51 }
+
+    let resumes = await transport.streamRequests.map { $0.value(forHTTPHeaderField: "Last-Event-ID") }
+    #expect(resumes == ["42", "46"])
+    #expect(store.currentPlan?.id == "b")
+    #expect(store.plans.filter(\.current).count == 1)
+    #expect(store.move == nil)
+    #expect(offers(store) == [.available, .current])
+    #expect(store.connection == .live)
 }
 
 // MARK: The live stream

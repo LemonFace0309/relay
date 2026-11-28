@@ -22,7 +22,7 @@ from typing import Optional
 from Contracts.c1_prompt_delivery import WRAPPER
 from Host.config import HostConfig
 from Host.db import HostDB, LIVE_STATES, rest_state, session_object, set_state, update_session
-from Host.folders import Folders, folder_of, server_window
+from Host.folders import Folders
 from Host.tmux import HostTmux
 
 log = logging.getLogger("relay.host")
@@ -92,14 +92,34 @@ def exhausted(usage: Optional[dict], now: float) -> list:
     return found
 
 
+def full_windows(usage: Optional[dict], now: float) -> list:
+    """Every window at 100% or more that hasn't reset, the latest reading's and the /usage screen's. Once a usage-limit
+    failure or the screen has made a plan full (limit_ends), these say when it has room again."""
+    return exhausted(usage, now) + exhausted(usage.get("screen") if isinstance(usage, dict) else None, now)
+
+
+def limit_ends(usage: Optional[dict], now: float) -> list:
+    """When each thing that makes a plan full ends, or None where Claude Code didn't say (Ruling 38): a usage-limit
+    failure, at its limitedUntil, and each window the /usage screen read at 100% or more that hasn't reset. A status
+    line's 100% makes no plan full by itself: one read a week as full four minutes after /usage read it at 62%, and
+    the plan wasn't."""
+    if not isinstance(usage, dict):
+        return []
+    ends = [window.get("resetsAt") for window in exhausted(usage.get("screen"), now)]
+    until = usage.get("limitedUntil")
+    if number(until) and until > now:
+        ends.append(until)
+    return ends
+
+
 def is_limited(usage: Optional[dict], now: float) -> bool:
-    until = usage.get("limitedUntil") if isinstance(usage, dict) else None
-    return bool(exhausted(usage, now)) or (number(until) and until > now)
+    """Whether the plan is full (limit_ends): what a move refuses, the release check holds for and the panel shows."""
+    return bool(limit_ends(usage, now))
 
 
 def _same_usage(a: Optional[dict], b: Optional[dict]) -> bool:
     a, b = a or {}, b or {}
-    return all(a.get(k) == b.get(k) for k in ("fiveHour", "sevenDay", "limitedUntil"))
+    return all(a.get(k) == b.get(k) for k in ("fiveHour", "sevenDay", "limitedUntil", "screen"))
 
 
 def _signature(found: os.stat_result) -> tuple:
@@ -291,7 +311,9 @@ class Ingest:
     # Hooks
 
     def _on_SessionStart(self, s, data, t, record, plan):
-        fields = {"last_start": t}  # a chat its server brings back after a restart says so here
+        # A chat its server brings back after a restart says so here, and one that runs again ended for nothing. A
+        # compaction starts the session again in the program that runs it, whose background work runs on.
+        fields = {"ended": None} if data.get("source") == "compact" else {"last_start": t, "ended": None}
         if data.get("transcript_path"):
             fields["transcript"] = str(data["transcript_path"])
         if isinstance(data.get("model"), str) and data["model"]:
@@ -347,6 +369,7 @@ class Ingest:
         error = str(data.get("error") or "unknown")
         if self._stale(s, t):
             return
+        log.info("ingest: %s's turn failed (%s)", s["id"], error)
         set_state(self.db, s["id"], "error", error=error)
         if error == "rate_limit":
             self._mark_limited(plan, t)
@@ -355,29 +378,37 @@ class Ingest:
         """The chat's program ended. Charles ended it, with /exit, /clear or a sign-out, so it rests. Claude Code
         2.1.330 says "other" when its program was told to end, by SIGTERM or SIGHUP, as a restart of the mini or tmux
         going does: then a Remote Control chat is left as it was, and Sessions.reap and revive find its program gone
-        and bring it back, as after a crash. Relay's own stops set the state themselves. A server's chat its server
-        ends while it serves on, as one archived in Claude's apps, rests too: that server was its program's. Not one
-        an earlier server left running, which Relay ends once the folder's next server serves (Servers.left_over):
-        its own server has gone (_server_runs)."""
+        and bring it back, as after a crash. Relay's own stops set the state themselves: a chat Relay rested before its
+        program ended, as one it parks on its 4090 record (Sessions.park_ended_in_apps), stays so. A server's chat
+        whose own server still runs (Folders.own_server_runs) is left as it was too, with when it ended: a server
+        that's stopping ends its chats first, and exits a moment later, so whether the chat comes back with the
+        server's others or rests, as one ended or archived in Claude's apps, is Sessions.rest_ended's to say once that
+        moment has passed. Not one an earlier server left running, which Relay ends once the folder's next server serves
+        (Servers.left_over): its own server has gone, and it's left for revive."""
         if self._stale(s, t):
             return
-        if data.get("reason") == "other":
+        sid, reason = s["id"], data.get("reason")
+        if reason == "other":
             remote = s.get("remote")
-            if remote == "window" or (remote == "server" and not self._server_runs(s)):
+            if s.get("state") not in LIVE_STATES:  # Relay stopped its program, and rested it as it did
+                log.info("ingest: %s ended (other): it was %s, so it stays %s", sid, s.get("state"), s.get("state"))
                 return
-        set_state(self.db, s["id"], rest_state(s.get("state")))
-
-    def _server_runs(self, s: dict) -> bool:
-        """Whether the server that ran a server's chat still runs: the server of the folder it ran in, unless that
-        server started after the chat last did, as Sessions.revive tells them apart. A chat that started first was an
-        earlier server's. When Relay can't tell when the server started, the folder's server running counts."""
-        folders = Folders(self.db, self.cfg)
-        served = {Path(row["path"]).resolve(): row for row in folders.rows()}
-        folder = folder_of(s.get("cwd"), list(served))
-        if folder is None or not HostTmux(self.cfg).alive(server_window(served[folder])):
-            return False
-        started = folders.server_started(served[folder]["name"])
-        return started is None or (s.get("last_start") or 0) >= started
+            if remote == "window":
+                log.info("ingest: %s ended (other): it was told to end, so it comes back once its program has gone",
+                         sid)
+                return
+            if remote == "server":
+                if Folders(self.db, self.cfg).own_server_runs(s, HostTmux(self.cfg)):
+                    update_session(self.db, sid, ended=t)
+                    log.info("ingest: %s ended (other) while its server still runs: it rests unless that server is "
+                             "stopping", sid)
+                else:
+                    log.info("ingest: %s ended (other) after its server had gone: it comes back with that server's "
+                             "others", sid)
+                return
+        state = rest_state(s.get("state"))
+        log.info("ingest: %s ended (%s), so it rests as %s", sid, reason or "no reason given", state)
+        set_state(self.db, sid, state)
 
     # Status line
 
@@ -401,6 +432,8 @@ class Ingest:
         usage = usage_from(limits, t)
         if number(old.get("limitedUntil")) and old["limitedUntil"] > t:
             usage["limitedUntil"] = old["limitedUntil"]  # a rate_limit failure counts until its time passes
+        if isinstance(old.get("screen"), dict):
+            usage["screen"] = old["screen"]  # only the /usage screen's next reading replaces its last (Ruling 38)
         changed = not _same_usage(old, usage)
         self.db.upsert("plans", {"id": plan_id, "usage": usage})
         if changed:
@@ -411,7 +444,8 @@ class Ingest:
         if plan is None:
             return
         usage = dict(plan.get("usage") or {"fiveHour": None, "sevenDay": None, "observedAt": None})
-        resets = [w["resetsAt"] for w in exhausted(usage, t) if number(w.get("resetsAt"))]
+        # A real failure: every window at 100% says when it ends, a status line's too, which the failure bears out.
+        resets = [w["resetsAt"] for w in full_windows(usage, t) if number(w.get("resetsAt"))]
         usage["limitedUntil"] = max(resets) if resets else t + LIMIT_FALLBACK
         self.db.upsert("plans", {"id": plan_id, "usage": usage})
         self.db.add_event(None, "plan.usage", {"plan": plan_id, "usage": usage})

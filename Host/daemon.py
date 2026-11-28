@@ -1,8 +1,10 @@
 """The Relay Host daemon: one process, run by the LaunchAgent in the mini's GUI session.
 
-At start it starts the tmux server, takes up the Claude Code Relay pinned (pinning the one it finds on a first start:
-Host.updater), catches up on the spool, finishes any journaled transfer, brings rc-settings.json up to date
-(keep_settings), and brings back the chat windows whose programs ended while it was down, or rests them. On a thread of its own it ends what a release check cut short left.
+At start it makes sure a screen on the mini can connect with no pairing (Host.devices), starts the tmux server, takes
+up the Claude Code Relay pinned (pinning the one it finds on a first start: Host.updater), catches up on the spool,
+finishes any journaled transfer, brings rc-settings.json up to date (keep_settings), and brings back the chat windows
+whose programs ended while it was down, or rests them. On a thread of its own it ends what a release check cut short
+left.
 Then it loops every 0.25 s: ingest, deliver, and every few seconds the reaper, the chat windows whose Remote Control
 hasn't come on yet, the plans' statuses, the Remote Control servers, the restarts they wait for (settle_restarts), and
 the chats of each server that ended unseen (revive_served). A restart waits until no turn is under way: for a newer
@@ -28,6 +30,7 @@ from Contracts.tmux_session import TMUX_FLOOR, tmux_version
 from Host import HostError, launchagent
 from Host.config import HostConfig, load
 from Host.db import HostDB
+from Host.devices import ensure_local
 from Host.folders import Folders
 from Host.ingest import Ingest, number
 from Host.locks import exclusive, take
@@ -90,6 +93,7 @@ class HostApp:
         # When servers first refused chats, which only starting them again cures (settle_restarts): that restart's
         # wait counts from then. A release's needs no clock, as it waits however long.
         self._settings_due = None
+        self._waited = None  # what a release last waited for, as the log said it: (the pin, the chats)
         self._restart_next = 0.0  # the soonest a restart is tried again
         now = time.monotonic()
         self._last = {"reap": 0.0, "check": 0.0, "refresh": now, "usage": now, "update": now}
@@ -97,6 +101,7 @@ class HostApp:
     def startup(self, refresh: bool = True) -> None:
         """Everything Relay Host does as it starts, before its loop: last, unless `refresh` is False for a host that
         reads them once its API is up (serve_forever), the plans' sign-ins."""
+        ensure_local(self.db, self.cfg)  # a screen on this Mac connects with it once the API is up
         self.tmux.ensure_server()
         self.folders.seed()
         self.updater.adopt()      # the pinned Claude Code, in Relay's own folder, before anything is launched
@@ -217,7 +222,10 @@ class HostApp:
                 self._settings_due = now
                 log.warning("the servers for %s refuse chats with Relay's own rc-settings.json, so the folders start "
                             "again once no turn is under way", ", ".join(refusing))
-        busy = self.sessions.turns_under_way()
+        # A release restarts the servers alone, so only their chats can hold it up; a settings restart, everything.
+        busy = self.sessions.turns_under_way(servers_only=not refusing)
+        if update and not refusing and busy:
+            self._say_waited(busy)
         # Servers that refuse chats meanwhile start none, so their restart waits RESTART_WAIT at most, from when they
         # first refused, however long a release had waited before. A release never cuts a turn: the one before keeps
         # working (Ruling 35).
@@ -225,13 +233,21 @@ class HostApp:
         if waits or now < self._restart_next:
             return set()
         if busy:
-            log.warning("%d turns were still under way after %.0f minutes, so the folders start again now",
-                        len(busy), RESTART_WAIT / 60)
+            log.warning("turns or background work in %d chats were still under way after %.0f minutes, so the "
+                        "folders start again now", len(busy), RESTART_WAIT / 60)
         self._restart_next = now + RESTART_RETRY
         causes = {"settings"} if refusing else set()
         if update:
             causes.add("update")
         return causes
+
+    def _say_waited(self, busy: list) -> None:
+        """Say once in Relay Host's log which chats a pinned release waits for, and again only when they change."""
+        waited = (self.db.setting("claude_version"), tuple(busy))
+        if waited != self._waited:
+            self._waited = waited
+            log.info("Claude Code %s waits to go out until no turn or background work is under way in: %s",
+                     waited[0], ", ".join(busy))
 
     def _relaunch(self, causes: set) -> Optional[dict]:
         """Start the folders again, their chats carried: the servers alone on a newer Claude Code Relay pinned
@@ -279,6 +295,17 @@ class HostApp:
             due = self.servers.left_over(due)
             return self.sessions.revive(servers=due) if due else []
 
+    def rest_ended(self) -> list:
+        """The chats ended in Claude's apps, which rest once it's clear their server isn't stopping
+        (Sessions.rest_ended). Skipped while another thread stops or starts a server: one Relay stops ends its chats
+        first, as any server does, and where those go is the stop's to say, a move's journal or a folder's removal."""
+        if not self.servers.lock.acquire(blocking=False):
+            return []
+        try:
+            return self.sessions.rest_ended()
+        finally:
+            self.servers.lock.release()
+
     def tick(self) -> None:
         self.ingest.poll()
         self.sessions.deliver()
@@ -292,6 +319,8 @@ class HostApp:
             self.plans.check_statuses()
             self.serve_folders()
             self.revive_served()
+            self.rest_ended()
+            self.sessions.park_ended_in_apps()
         if now - self._last["refresh"] >= REFRESH_SECONDS:
             self._last["refresh"] = now
             self.plans.refresh()

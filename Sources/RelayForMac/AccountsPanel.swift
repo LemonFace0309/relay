@@ -6,21 +6,33 @@ import SwiftUI
 /// browser), and the panel closes as soon as you switch, so each opens in a small window of its own.
 enum PanelWindow {
     static let pairing = "pairing"
-    static let addPlan = "add-plan"
-    /// Signing a plan in again, by its ID.
+    static let addAccount = "add-account"
+    /// Signing an account in again, by its plan's ID.
     static let signIn = "sign-in"
     static let checks = "checks"
 }
 
-/// Where the panel's text starts and its trailing controls end.
-private let edge: CGFloat = 16
+/// The panel's grid: every mark (an account's dot, the plus of Add…, what needs you) sits on one spine, and every
+/// word starts on one edge after it.
+enum PanelGrid {
+    static let width: CGFloat = 320
+    /// From the panel's sides to its marks on the left and its last glyphs on the right.
+    static let edge: CGFloat = 16
+    /// From the marks' side to the words.
+    static let spine: CGFloat = 14
+    /// A mark's own width, centred where the account dots sit.
+    static let mark: CGFloat = 7
+    /// A row of one line, as a menu's: also its height to click.
+    static let row: CGFloat = 28
+}
+
 /// The room the panel leaves below itself, so it never runs to the screen's foot.
 private let screenMargin: CGFloat = 40
 /// The share of the panel's room its messages take at most. Past that they scroll, and the sections keep the rest.
 private let messageShare: CGFloat = 0.4
 
-/// Relay for Mac's menu bar panel: the accounts and their usage, the folders the mini serves, the Claude Code it runs,
-/// and the connection.
+/// Relay for Mac's menu bar panel: what needs Charles, the accounts and their usage, the folders the mini serves, and
+/// a line for the connection and the Claude Code it runs.
 struct AccountsPanel: View {
     let model: AppModel
     @Environment(\.openWindow) private var openWindow
@@ -44,17 +56,22 @@ struct AccountsPanel: View {
             } else {
                 Unpaired { open(PanelWindow.pairing) }
             }
-            Foot(store: model.store, open: open)
+            Foot(store: model.store, openAtLogin: model.openAtLogin, open: open)
                 .padding(.trailing, overflows && model.store?.isLoaded == true ? Scrollers.shared.width : 0)
         }
-        .frame(width: 360)
+        // With the rows' own padding, the first and last words sit as far from the panel's top and foot.
+        .padding(.top, 6)
+        .padding(.bottom, 7)
+        .frame(width: PanelGrid.width)
         // As tall as what it shows, up to what the screen has room for. Past that the sections scroll, and the
-        // message and the foot, with its menu and Quit, stay in view.
+        // messages and the foot, with its menu and Quit, stay in view.
         .frame(maxHeight: screenHeight - screenMargin)
         .fixedSize(horizontal: false, vertical: true)
         .background(PanelOpenings { screen in
             openings += 1
             if let screen { screenHeight = screen.visibleFrame.height }
+            // System Settings can turn it on or off meanwhile.
+            model.openAtLogin.refresh()
         })
     }
 
@@ -97,14 +114,9 @@ private struct PanelSections: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 TimelineView(.periodic(from: .now, by: 30)) { context in
-                    AccountsSection(store: store, now: context.date, signIn: signIn) { open(PanelWindow.addPlan) }
+                    AccountsSection(store: store, now: context.date, signIn: signIn) { open(PanelWindow.addAccount) }
                 }
-                Hairline()
                 FoldersSection(store: store, openings: openings)
-                Hairline()
-                TimelineView(.periodic(from: .now, by: 30)) { context in
-                    ClaudeCodeRow(store: store, now: context.date)
-                }
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
                 contentHeight = $0
@@ -116,10 +128,6 @@ private struct PanelSections: View {
             visibleHeight = $0
             measure()
         }
-        // A scroll bar that takes room shows beside overflowing sections; the message and the foot leave the same
-        // room, so every row still ends on their edge.
-        Hairline()
-            .padding(.trailing, scrollBar)
     }
 
     private var scrollBar: CGFloat { overflows ? Scrollers.shared.width : 0 }
@@ -129,37 +137,36 @@ private struct PanelSections: View {
     }
 }
 
-private struct SectionLabel: View {
-    let title: String
+/// A mark on the panel's spine: centred where the account dots sit, before the words' edge. Empty, it keeps the
+/// words on their edge.
+struct SpineMark<Content: View>: View {
+    @ViewBuilder let content: Content
 
     var body: some View {
-        Text(title)
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(Theme.muted)
-            .padding(.top, 12)
-            .padding(.bottom, 6)
-            .accessibilityAddTraits(.isHeader)
+        Color.clear
+            .frame(width: PanelGrid.mark, height: PanelGrid.mark)
+            .overlay { content }
+            .frame(width: PanelGrid.spine, alignment: .leading)
     }
 }
 
-private struct Hairline: View {
-    var body: some View {
-        Rectangle().fill(Theme.hairline).frame(height: 1).padding(.horizontal, edge)
-    }
-}
-
-/// "+ Add folder…": the plus on the spine of the folders' status marks, the words where their states start.
+/// "+ Add account…": the plus on the spine, the words on the edge, the whole row the button.
 private struct AddLabel: View {
     let title: String
 
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "plus")
-                .font(.system(size: 10, weight: .semibold))
-                .frame(width: 8)
-                .accessibilityHidden(true)
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            SpineMark {
+                Image(systemName: "plus")
+                    .font(.system(size: 10, weight: .medium))
+                    .accessibilityHidden(true)
+            }
+            .centeredOnCapHeight(of: 13)
             Text(title)
+            Spacer(minLength: 0)
         }
+        .frame(height: PanelGrid.row)
+        .contentShape(Rectangle())
     }
 }
 
@@ -169,28 +176,33 @@ private struct AccountsSection: View {
     let store: HostStore
     let now: Date
     let signIn: (Plan) -> Void
-    let addPlan: () -> Void
+    let addAccount: () -> Void
+    /// The current account's dot travels between rows in here.
+    @Namespace private var dots
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SectionLabel(title: "Accounts")
             if store.plans.isEmpty {
-                Text("No plans on the mini yet")
+                Text("No accounts on the mini yet")
                     .font(Theme.control)
                     .foregroundStyle(Theme.secondary)
-                    .padding(.vertical, 8)
+                    .padding(.leading, PanelGrid.spine)
+                    .frame(height: PanelGrid.row)
             }
             ForEach(store.plans) { plan in
-                PlanRow(store: store, plan: plan, now: now) { signIn(plan) }
+                AccountRow(store: store, plan: plan, now: now, dots: dots) { signIn(plan) }
             }
-            Button(action: addPlan) { AddLabel(title: "Add plan…") }
-                .buttonStyle(QuietButtonStyle())
+            Button(action: addAccount) { AddLabel(title: "Add account…") }
+                .buttonStyle(QuietButtonStyle(rest: Theme.muted))
                 .disabled(store.connection != .live)
-                .padding(.top, 4)
-                .padding(.bottom, 10)
-                .help("Name a new plan, then sign it in with its Claude account")
+                .help("Sign another Claude account in on the mini")
         }
-        .padding(.horizontal, edge)
+        .padding(.horizontal, PanelGrid.edge)
+        // When the host says a switch landed, from this Mac or another, the dot travels to its account. With Reduce
+        // Motion it's there at once.
+        .motion(Theme.spring, value: store.currentPlan?.id, reduce: reduceMotion)
+        .motion(Theme.quick, value: store.move?.target, reduce: reduceMotion)
     }
 }
 
@@ -207,16 +219,23 @@ private struct FoldersSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SectionLabel(title: "Folders")
+            Text("Folders")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Theme.muted)
+                .padding(.leading, PanelGrid.spine)
+                // As far from Add account… as the foot is from Add folder…, and closer to its own rows.
+                .padding(.top, 12.5)
+                .accessibilityAddTraits(.isHeader)
             let rows = rows
             if rows.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("No folders yet").font(Theme.control).foregroundStyle(Theme.secondary)
                     Text("Add one to start chats in it from Claude on any device.")
-                        .font(Theme.meta)
+                        .font(Theme.small)
                         .foregroundStyle(Theme.muted)
                 }
-                .padding(.vertical, 8)
+                .padding(.leading, PanelGrid.spine)
+                .padding(.vertical, 6)
             }
             ForEach(rows, id: \.path) { folder in
                 FolderRow(folder: folder, pending: !store.folders.contains { $0.path == folder.path },
@@ -227,10 +246,8 @@ private struct FoldersSection: View {
             AddFolderMenu(store: store, list: list, problem: listProblem, add: add, retry: { Task { await loadList() } })
                 .disabled(store.waitReason != nil)
                 .help(store.waitReason ?? listProblem ?? "Serve another of the mini's folders")
-                .padding(.top, 4)
-                .padding(.bottom, 10)
         }
-        .padding(.horizontal, edge)
+        .padding(.horizontal, PanelGrid.edge)
         .task(id: openings) { await loadList() }
     }
 
@@ -260,8 +277,8 @@ private struct FoldersSection: View {
     }
 }
 
-/// One served folder: its name, how its server is doing and why, and Remove. While it serves, the row is a button that
-/// opens it in Claude, as a menu's items act.
+/// One served folder: just its name while it serves, and the whole row opens it in Claude, as a menu's items act.
+/// Otherwise its mark and what's going on, under the name. ⋯ shows under the pointer, in room kept for it.
 private struct FolderRow: View {
     let folder: ServedFolder
     /// On its way to the host, which hasn't answered yet.
@@ -270,125 +287,110 @@ private struct FolderRow: View {
     let waitReason: String?
     let remove: () -> Void
     @Environment(\.openURL) private var openURL
-    /// The pointer is on the button, not on ⋯ beside it.
     @State private var hovering = false
     @State private var hoveringMenu = false
+    @FocusState private var menuFocused: Bool
 
     var body: some View {
-        HStack(alignment: .center, spacing: 4) {
+        // ⋯ sits on the name's line, so what's going on has the row's whole width.
+        ZStack(alignment: .topTrailing) {
             // The environment changes each time the folder's server starts, so this is always the latest one.
             if let url = folder.environmentURL {
-                Button { openURL(url) } label: {
-                    row(opens: true)
-                        .background(RoundedRectangle(cornerRadius: Theme.radiusRow, style: .continuous)
-                            .fill(Theme.primary.opacity(hovering ? 0.05 : 0)))
-                        // Every point of the fill opens the folder, and nothing outside it does.
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .onHover { hovering = $0 }
-                .help("Start a chat in \(folder.name) from Claude")
-                .accessibilityLabel("Open \(folder.name) in Claude")
-                .accessibilityValue(folder.stateLabel)
+                Button { openURL(url) } label: { label }
+                    .buttonStyle(.plain)
+                    .help("Start a chat in \(folder.name) from Claude")
+                    .accessibilityLabel("Open \(folder.name) in Claude")
+                    .accessibilityValue(folder.stateLabel)
             } else {
-                row(opens: false)
+                label
                     .accessibilityElement(children: .combine)
             }
-            if !pending {
-                Menu {
-                    Button("Remove from Relay", role: .destructive, action: remove)
-                        .help("Stops serving \(folder.name). Its chats stay in Claude, archived.")
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(hoveringMenu && waitReason == nil ? Theme.secondary : Theme.muted)
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .menuStyle(.button)
-                .buttonStyle(.plain)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .onHover { hoveringMenu = $0 }
-                // The glyph, not its hit area, ends on the panel's edge.
-                .padding(.trailing, -6)
-                .disabled(waitReason != nil)
-                .opacity(waitReason == nil ? 1 : 0.4)
-                .help(waitReason ?? "Remove \(folder.name) from Relay")
-                .accessibilityLabel("\(folder.name) options")
-            }
+            menu
         }
-        // A folder the mini's Claude app took stands out from those that move with the plan, ⋯ and all, reaching as
-        // far past the edge on the right as on the left. Two in a row stay two.
+        // Every point of the fill opens the folder, and nothing outside it does.
         .background {
-            if folder.tone == .blocked {
-                RoundedRectangle(cornerRadius: Theme.radiusRow, style: .continuous)
-                    .fill(Theme.signalEdge.opacity(0.2))
-                    .padding(.vertical, 1)
-                    .padding(.trailing, -8)
-            }
+            RoundedRectangle(cornerRadius: Theme.radiusRow, style: .continuous)
+                .fill(Theme.primary.opacity(hovering && folder.environmentURL != nil ? 0.06 : 0))
         }
-        // The row's fill reaches past the text edge, as a menu's highlight does.
-        .padding(.leading, -8)
+        // The row reaches past the marks and the last glyph, as a menu's highlight does.
+        .padding(.horizontal, -8)
+        .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.15), value: hovering)
-        .animation(.easeOut(duration: 0.15), value: hoveringMenu)
         .animation(Theme.quick, value: folder.state)
     }
 
-    /// The name, how it's doing, and while it serves the sign that it opens, padded out to the edges of its fill.
-    private func row(opens: Bool) -> some View {
-        HStack(alignment: .center, spacing: 8) {
+    /// The name, and what's going on when it isn't serving, padded out to the row's height to click.
+    private var label: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            SpineMark { mark }
+                .centeredOnCapHeight(of: 13)
             VStack(alignment: .leading, spacing: 2) {
                 Text(folder.name)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(Theme.control)
                     .foregroundStyle(Theme.primary)
                     .lineLimit(1)
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    StatusMark(kind: mark).centeredOnCapHeight(of: 12)
-                    HostWords(lead: Text(folder.stateLabel).foregroundStyle(stateColor), text: note)
-                        .font(Theme.meta)
+                    .padding(.trailing, pending ? 0 : PanelGrid.row)
+                if let status = folder.status {
+                    HostWords(lead: Text(status.label).foregroundStyle(status.warns ? Theme.signal : Theme.muted),
+                              text: note(status))
+                        .font(Theme.small)
                         .foregroundStyle(Theme.secondary)
                 }
             }
-            Spacer(minLength: 8)
-            if opens {
-                HStack(spacing: 4) {
-                    Text("Open in Claude").opacity(hovering ? 1 : 0)
-                    Image(systemName: "arrow.up.forward")
-                }
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(hovering ? Theme.primary : Theme.muted)
-            }
+            Spacer(minLength: 0)
         }
+        .padding(.vertical, 6)
         .padding(.horizontal, 8)
-        .padding(.vertical, 7)
+        .frame(minHeight: PanelGrid.row)
+        .contentShape(Rectangle())
+    }
+
+    /// Nothing while it serves; the spinner while it starts; amber when it's blocked or failed.
+    @ViewBuilder private var mark: some View {
+        switch folder.tone {
+        case .serving: EmptyView()
+        case .starting: Spinner(size: 8)
+        case .blocked, .error: Dot(color: Theme.signal, size: PanelGrid.mark)
+        case .stopped: Circle().strokeBorder(Theme.muted, lineWidth: 1).frame(width: 6, height: 6)
+        }
+    }
+
+    /// "Remove from Relay", and "Open in Claude" while it serves.
+    @ViewBuilder private var menu: some View {
+        if !pending {
+            Menu {
+                if let url = folder.environmentURL {
+                    Button("Open in Claude") { openURL(url) }
+                }
+                Button("Remove from Relay", role: .destructive, action: remove)
+                    .disabled(waitReason != nil)
+                    .help(waitReason ?? "Stops serving \(folder.name). Its chats stay in Claude, archived.")
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(hoveringMenu ? Theme.secondary : Theme.muted)
+                    .frame(width: PanelGrid.row, height: PanelGrid.row)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .focused($menuFocused)
+            .onHover { hoveringMenu = $0 }
+            .opacity(hovering || menuFocused ? 1 : 0)
+            .help(waitReason ?? "Open \(folder.name) in Claude, or remove it from Relay")
+            .accessibilityLabel("\(folder.name) options")
+        }
     }
 
     /// The host's words after its state: "Blocked · The Claude app on the mini serves gleam. Turn Remote Control off
     /// for it there, and Relay serves it again within 5 minutes."
-    private var note: HostText? {
-        guard var text = folder.note.map(HostText.init) else { return nil }
+    private func note(_ status: FolderStatus) -> HostText? {
+        guard var text = status.note.map(HostText.init) else { return nil }
         // A path wraps whole rather than at one of its slashes.
         text.prose = text.prose.replacingOccurrences(of: "/", with: "/\u{2060}")
         return text
-    }
-
-    private var stateColor: Color {
-        switch folder.tone {
-        case .blocked: Theme.signal
-        case .error: Theme.problem
-        default: Theme.secondary
-        }
-    }
-
-    private var mark: StatusMark.Kind {
-        switch folder.tone {
-        case .serving: .on
-        case .starting: .working
-        case .blocked: .attention
-        case .error: .problem
-        case .stopped: .off
-        }
     }
 }
 
@@ -420,12 +422,11 @@ private struct AddFolderMenu: View {
                 Text("Reading the mini's folders…")
             }
         } label: {
-            QuietButtonStyle.Quiet(label: AddLabel(title: "Add folder…"))
+            QuietButtonStyle.Quiet(label: AddLabel(title: "Add folder…"), rest: Theme.muted)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .fixedSize()
     }
 
     /// "~/Developer".
@@ -434,75 +435,17 @@ private struct AddFolderMenu: View {
     }
 }
 
-// MARK: Claude Code
-
-/// "Claude Code 2.1.332" and when Relay last looked for a newer release, then what that look found when it's news: a
-/// release that didn't pass Relay's checks, one Charles went back from, or a check that couldn't run.
-private struct ClaudeCodeRow: View {
-    let store: HostStore
-    let now: Date
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                title
-                    .font(.system(size: 13, weight: .medium))
-                    .lineLimit(1)
-                    .textSelection(.enabled)
-                Spacer(minLength: 8)
-                if let checked {
-                    Text(checked)
-                        .font(Theme.small)
-                        .foregroundStyle(Theme.muted)
-                        .lineLimit(1)
-                }
-            }
-            // "2.1.340 didn't pass Relay's checks: moving a chat to another plan · The chat resumed under Plan B
-            // didn't reply within 60 seconds."
-            if let news = store.claude?.news {
-                let attention = news.tone == .attention
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    StatusMark(kind: attention ? .attention : .off).centeredOnCapHeight(of: 12)
-                    HostWords(lead: Text(news.headline).foregroundStyle(attention ? Theme.signal : Theme.secondary),
-                              text: news.detail.map(HostText.init))
-                        .font(Theme.meta)
-                        .foregroundStyle(Theme.secondary)
-                        .textSelection(.enabled)
-                }
-            }
-        }
-        .padding(.horizontal, edge)
-        .padding(.vertical, 12)
-        .accessibilityElement(children: .combine)
-    }
-
-    private var version: String? { store.claude?.version ?? store.host?.claudeVersion }
-
-    /// "Claude Code 2.1.332", the version a step quieter than the name.
-    private var title: Text {
-        let name = Text("Claude Code").foregroundStyle(Theme.primary)
-        guard let version else { return name }
-        return Text("\(name) \(Text(version).foregroundStyle(Theme.secondary).monospacedDigit())")
-    }
-
-    /// When Relay last looked, or "Not reported" from a host that says nothing of its Claude Code.
-    private var checked: String? {
-        if let claude = store.claude { return claude.lastCheck(at: now) }
-        return version == nil ? "Not reported" : nil
-    }
-}
-
 // MARK: Messages
 
 /// What this Mac asked for that failed, then the host's notices, newest first, the chats that wait for Charles among
-/// them: one place for what needs him. A problem or a warning waits to be dismissed, however many come after it; any
-/// other notice leaves on its own.
+/// them, then what's news about Claude Code: one place for what needs him. A problem, a warning or news waits to be
+/// dismissed; any other notice leaves on its own.
 private struct Messages: View {
     let store: HostStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             if let problem = store.problem {
                 MessageRow(text: HostText(prose: problem, command: nil), warn: true) { store.dismissProblem() }
             }
@@ -514,51 +457,60 @@ private struct Messages: View {
                         if !Task.isCancelled { store.dismissNotice(notice.id) }
                     }
             }
+            if let news = store.releaseNews {
+                MessageRow(lead: news.headline, text: news.detail.map(HostText.init), warn: news.tone == .attention) {
+                    store.dismissReleaseNews()
+                }
+            }
         }
-        .padding(.horizontal, 8)
-        .padding(.top, shown.isEmpty ? 0 : 8)
+        .padding(.horizontal, PanelGrid.edge)
+        // The first message's words start as far down as the first account's would.
+        .padding(.top, shown.isEmpty ? 0 : 6.5)
+        .padding(.bottom, shown.isEmpty ? 0 : 14)
         .motion(Theme.quick, value: shown, reduce: reduceMotion)
     }
 
-    /// What's showing: the problem, then each notice.
+    /// What's showing: the problem, each notice, and the news.
     private var shown: [String] {
         (store.problem.map { [$0] } ?? []) + store.notices.map { String($0.id) }
+            + (store.releaseNews.map { [$0.headline] } ?? [])
     }
 }
 
-/// One message, with what it says to run on the mini set as code, and its dismiss button.
+/// One message: amber on the spine when it's a warning, its words, what it says to run set as code, and dismiss.
 private struct MessageRow: View {
-    let text: HostText
+    var lead: String?
+    let text: HostText?
     let warn: Bool
     let dismiss: () -> Void
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: warn ? "exclamationmark.triangle.fill" : "info.circle")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(warn ? Theme.signal : Theme.secondary)
-                .centeredOnCapHeight(of: 12)
-            HostWords(text: text)
-                .font(Theme.meta)
-                .foregroundStyle(Theme.primary)
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            SpineMark {
+                if warn { Dot(color: Theme.signal, size: PanelGrid.mark) }
+            }
+            .centeredOnCapHeight(of: 11)
+            HostWords(lead: lead.map { Text($0) }, text: text)
+                .font(Theme.small)
+                .foregroundStyle(warn ? Theme.primary : Theme.secondary)
                 .textSelection(.enabled)
-            Spacer(minLength: 0)
+            Spacer(minLength: 8)
             Button(action: dismiss) {
                 Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .bold))
+                    .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(Theme.muted)
-                    .frame(width: 18, height: 18)
+                    .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressStyle())
+            // Laid out as tall as the words' line and 14 points wide, so a one-line message is no taller than its words
+            // and they keep their room; it takes a click 24 points square, past both.
+            .padding(.vertical, -5.5)
+            .padding(.leading, -2)
+            .padding(.trailing, -8)
+            .centeredOnCapHeight(of: 11)
             .accessibilityLabel("Dismiss")
-            .centeredOnCapHeight(of: 12)
         }
-        .padding(.leading, edge - 8)
-        .padding(.trailing, 4)
-        .padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: Theme.radiusRow, style: .continuous)
-            .fill(Theme.primary.opacity(0.05)))
         .transition(.opacity)
     }
 }
@@ -605,18 +557,17 @@ private struct Unpaired: View {
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Theme.primary)
                 Text("See your Claude accounts and the folders the mini serves. Pair once with Relay Host on the mini.")
-                    .font(Theme.meta)
+                    .font(Theme.small)
                     .foregroundStyle(Theme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Button("Pair…", action: pair)
                 .buttonStyle(PillButtonStyle(prominent: true))
         }
-        .padding(.horizontal, edge)
-        .padding(.top, 16)
-        .padding(.bottom, 16)
+        .padding(.leading, PanelGrid.spine)
+        .padding(.horizontal, PanelGrid.edge)
+        .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
-        Hairline()
     }
 }
 
@@ -627,62 +578,73 @@ private struct Connecting: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    StatusMark(kind: ConnectionLine.mark(for: store.connection)).centeredOnCapHeight(of: 13)
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                SpineMark { mark }
+                    .centeredOnCapHeight(of: 13)
+                VStack(alignment: .leading, spacing: 4) {
                     Text(store.connection.summary(host: store.hostName))
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(Theme.primary)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                }
-                if let detail {
-                    Text(detail)
-                        .font(Theme.meta)
-                        .foregroundStyle(Theme.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
+                    if let detail {
+                        Text(detail)
+                            .font(Theme.small)
+                            .foregroundStyle(Theme.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
                 }
             }
             if store.connection == .unauthorized {
                 Button("Pair again…", action: pairAgain)
                     .buttonStyle(PillButtonStyle(prominent: true))
+                    .padding(.leading, PanelGrid.spine)
             }
         }
-        .padding(.horizontal, edge)
-        .padding(.vertical, 16)
+        .padding(.horizontal, PanelGrid.edge)
+        .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
-        Hairline()
     }
 
-    private var detail: String? {
+    @ViewBuilder private var mark: some View {
         switch store.connection {
-        case .connecting, .live: nil
-        case .reconnecting, .offline:
-            [store.connectionDetail, "Check that the mini is awake and on your tailnet. Relay for Mac keeps trying."]
-                .compactMap { $0 }.joined(separator: " ")
-        case .unauthorized: "Pair again with a new token from the mini."
+        case .connecting, .reconnecting, .live: Spinner(size: 8)
+        case .offline, .unauthorized: Dot(color: Theme.signal, size: PanelGrid.mark)
         }
+    }
+
+    /// Why the last attempt failed, then what to do.
+    private var detail: String? {
+        let words = [store.connection == .unauthorized ? nil : store.connectionDetail, store.connectionAdvice]
+        let detail = words.compactMap { $0 }.joined(separator: " ")
+        return detail.isEmpty ? nil : detail
     }
 }
 
 // MARK: The foot
 
-/// The connection, and the menu for pairing, the host's checks, settings and quitting.
+/// One quiet line for where the host stands and the Claude Code it runs, and the menu for pairing, the host's
+/// checks, opening at login, settings and quitting.
 private struct Foot: View {
     let store: HostStore?
+    let openAtLogin: OpenAtLogin
     let open: (String) -> Void
     @Environment(\.openSettings) private var openSettings
+    @State private var hoveringGear = false
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 0) {
             if let store, store.isLoaded {
-                ConnectionLine(store: store)
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    FootText(line: store.footLine(at: context.date), short: store.connection == .unauthorized)
+                }
             }
             Spacer(minLength: 8)
             if let store, store.isLoaded, store.connection == .unauthorized {
                 Button("Pair again…") { open(PanelWindow.pairing) }
                     .buttonStyle(PillButtonStyle(compact: true))
+                    .padding(.trailing, 8)
             }
             Menu {
                 Button(store == nil ? "Pair…" : "Pair again…") { open(PanelWindow.pairing) }
@@ -690,6 +652,7 @@ private struct Foot: View {
                     Button("Host checks…") { open(PanelWindow.checks) }
                 }
                 Divider()
+                Toggle("Open at login", isOn: Binding(get: { openAtLogin.isOn }, set: { openAtLogin.set($0) }))
                 Button("Settings…") {
                     openSettings()
                     NSApp.activate()
@@ -700,71 +663,64 @@ private struct Foot: View {
                     .keyboardShortcut("q")
             } label: {
                 Image(systemName: "gearshape")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Theme.secondary)
-                    .frame(width: 24, height: 24)
+                    .font(.system(size: 12))
+                    .foregroundStyle(hoveringGear ? Theme.secondary : Theme.muted)
+                    .frame(width: PanelGrid.row, height: PanelGrid.row)
                     .contentShape(Rectangle())
             }
             .menuStyle(.button)
             .buttonStyle(.plain)
             .menuIndicator(.hidden)
             .fixedSize()
-            .padding(.trailing, -5)
-            .help("Pairing, the host's checks, settings and quitting")
+            .onHover { hoveringGear = $0 }
+            .animation(.easeOut(duration: 0.15), value: hoveringGear)
+            // The glyph, not its hit area, ends on the panel's edge.
+            .offset(x: 8)
+            .help("Pairing, the host's checks, opening at login, settings and quitting")
             .accessibilityLabel("Relay for Mac menu")
         }
-        .padding(.horizontal, edge)
-        .frame(height: 40)
+        .padding(.horizontal, PanelGrid.edge)
+        .padding(.top, 7)
+        .frame(minHeight: PanelGrid.row)
     }
 }
 
-private struct ConnectionLine: View {
-    let store: HostStore
+/// "Mini connected · Claude Code 2.1.332", quiet; amber with a mark on the spine when the host is out of reach.
+private struct FootText: View {
+    let line: FootLine
+    /// Beside Pair again…, in a word or two when the whole line has no room.
+    let short: Bool
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            StatusMark(kind: Self.mark(for: store.connection)).centeredOnCapHeight(of: 12)
-            // The host's name when there's room for it; beside Pair again there isn't.
-            ViewThatFits(in: .horizontal) {
-                Text(store.connection.summary(host: store.hostName))
-                Text(store.connection.label)
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            SpineMark { mark }
+                .centeredOnCapHeight(of: 11)
+            Group {
+                if short {
+                    ViewThatFits(in: .horizontal) {
+                        Text(line.text)
+                        Text(line.short)
+                    }
+                } else {
+                    Text(line.text)
+                        .truncationMode(.middle)
+                }
             }
-            .font(Theme.meta)
-            .foregroundStyle(store.connection == .live ? Theme.muted : Theme.secondary)
+            .font(Theme.small)
+            .monospacedDigit()
+            .foregroundStyle(line.tone == .warning ? Theme.signal : Theme.muted)
             .lineLimit(1)
         }
-        .help([store.hostURL.absoluteString, store.connectionDetail].compactMap { $0 }.joined(separator: "\n"))
+        .help(line.help)
         .accessibilityElement(children: .combine)
     }
 
-    static func mark(for connection: HostStore.Connection) -> StatusMark.Kind {
-        switch connection {
-        case .live: .on
-        case .connecting, .reconnecting: .working
-        case .offline: .off
-        case .unauthorized: .problem
+    @ViewBuilder private var mark: some View {
+        switch line.tone {
+        case .quiet: EmptyView()
+        case .working: Spinner(size: 8)
+        case .warning: Dot(color: Theme.signal, size: PanelGrid.mark)
         }
-    }
-}
-
-/// How something is doing, in one mark: a dot while it runs, a ring when it's off, the spinner while it starts, amber
-/// when it needs you and red when it failed.
-private struct StatusMark: View {
-    enum Kind { case on, working, off, attention, problem }
-    let kind: Kind
-
-    var body: some View {
-        Group {
-            switch kind {
-            case .on: Dot(color: Theme.secondary, size: 6)
-            case .working: Spinner(size: 8)
-            case .off: Circle().strokeBorder(Theme.muted, lineWidth: 1).frame(width: 6, height: 6)
-            case .attention: Dot(color: Theme.signal, size: 6)
-            case .problem: Dot(color: Theme.problem, size: 6)
-            }
-        }
-        .frame(width: 8, height: 8)
-        .accessibilityHidden(true)
     }
 }
 

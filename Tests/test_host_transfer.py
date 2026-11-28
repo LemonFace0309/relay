@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
 from Contracts.tmux_session import Tmux  # noqa: E402
 from Host import HostError, daemon, hook, overlay, processes, servers  # noqa: E402
+from Host import sessions as host_sessions  # noqa: E402
 from Host.db import HostDB, LIVE_STATES, set_state  # noqa: E402
 from Host.folders import Folders  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
@@ -28,6 +29,7 @@ from Host.tmux import HostTmux  # noqa: E402
 from Host.daemon import REFRESH_SECONDS, HostApp  # noqa: E402
 from Host.transfer import Transfer, clock  # noqa: E402
 from Host.transcripts import turn_stopped  # noqa: E402
+from Host.usage_probe import UsageProbe  # noqa: E402
 
 FUTURE = time.time() + 3 * 3600
 
@@ -368,8 +370,7 @@ class TransferTests(unittest.TestCase):
         self.assertEqual((str(refused.exception), refused.exception.status), ("Plan B is signed out.", 409))
         host_fakes.sign_in(self.cfg, "b")
         self.plans.refresh()
-        self.db.upsert("plans", {"id": "b", "usage": {"fiveHour": {"usedPercentage": 100.0, "resetsAt": FUTURE},
-                                                      "sevenDay": None, "observedAt": time.time()}})
+        self.db.upsert("plans", {"id": "b", "usage": host_fakes.full_until(FUTURE)})
         with self.assertRaises(HostError) as refused:
             self.transfer.run("b")
         self.assertEqual((str(refused.exception), refused.exception.status),
@@ -379,6 +380,27 @@ class TransferTests(unittest.TestCase):
         self.assertEqual((self.plans.current(), self.state(sid), self.state("recent")), ("a", "idle", "idle"))
         self.assertTrue(self.tmux.alive(sid))
         self.assertEqual(len(self.launches(sid)), 1)
+
+    def test_a_status_line_at_100_percent_alone_never_keeps_a_move_away_nor_names_a_reset(self):   # Ruling 38
+        # The old app's record of one account: its status line read the week at 100% four minutes after the /usage
+        # screen read it at 62%, and the account wasn't full.
+        now = time.time()
+        week = now + 3 * 86400
+        screen = {"fiveHour": None, "sevenDay": {"usedPercentage": 62.0, "resetsAt": week}, "observedAt": now - 240}
+        UsageProbe(self.db, self.cfg, self.tmux, self.plans)._store("b", screen, now - 240)
+        limits = {"seven_day": {"used_percentage": 100, "resets_at": week}}
+        line = {"t": now, "event": "statusline", "relay": None, "config": str(self.cfg.plan_dir("b")),
+                "data": {"session_id": "chat-b", "rate_limits": limits}}
+        with open(self.cfg.spool / "chat-b.jsonl", "a") as stream:
+            stream.write(json.dumps(line) + "\n")
+        self.ingest.poll()
+        self.assertEqual(self.plans.get("b")["usage"]["sevenDay"]["usedPercentage"], 100.0)  # as the panel shows it
+        self.assertEqual(self.transfer.run("b")["phase"], "done")
+        self.assertEqual(self.plans.current(), "b")
+        # Moving away from it names no reset either, as it wasn't full.
+        self.assertEqual(self.transfer.run("a")["phase"], "done")
+        notice = [e["data"] for e in self.events("notice") if e["session"] is None][-1]
+        self.assertEqual(notice, {"text": "Moved to Plan A", "level": "info"})
 
     def test_a_move_to_a_plan_whose_sign_in_expired_stops_nothing(self):   # Ruling 16
         folder = self.serve()
@@ -423,6 +445,78 @@ class TransferTests(unittest.TestCase):
 
     def prompts(self):
         return [(c["env"]["RELAY_SESSION"], c["text"]) for c in host_fakes.calls(self.cfg, "prompt")]
+
+    def test_a_move_never_carries_a_chat_its_server_just_ended_for_claudes_apps(self):   # G fix round, review I1
+        # Charles archives a chat on his phone, then moves everything at once: its server ended it a moment ago and
+        # serves on. Before the journal is written, it rests as it would once its wait was over: never carried, its
+        # turn never carried on, and nothing said, as Charles did it himself.
+        folder = self.serve("gleam")
+        self.adopt("archived", folder, time.time(), ("UserPromptSubmit", {"prompt": "Clean up archived"}))
+        spool_chat_hook(self.cfg, "archived", "SessionEnd", reason="other")
+        self.pump()
+        self.assertIsNotNone(self.db.get("sessions", "archived")["ended"])  # its server might have been stopping
+        for move in (lambda: self.transfer.run("b"), lambda: self.transfer.relaunch(reason="settings")):
+            self.assertEqual(move()["moved"], [])
+        self.assertEqual((self.launches("archived"), self.state("archived")), ([], "stopped"))
+        self.assertEqual([p for p in self.db.rows("prompts") if p["text"] == CONTINUE], [])
+        self.assertEqual(self.host_notices(), ["Moved to Plan B", "Restarted Claude Code on Plan B for a settings change"])
+        self.assertGreaterEqual(host_sessions.ENDED_WAIT, servers.STOP_GRACE + servers.END_WAIT)  # review Minor 1
+
+    def test_a_move_leaves_the_chats_of_a_server_another_thread_is_stopping_to_that_stop(self):   # G re-review, Minor
+        # Another thread is stopping or starting a server, as a folder's removal or the daemon's check of a server that
+        # died does. A server that stops ends its chats first, and runs a moment more, so its chats look ended in
+        # Claude's apps. Where they go is that stop's to say: a move beginning meanwhile leaves them as they are and
+        # journals them, as the daemon's own look leaves them (HostApp.rest_ended).
+        folder = self.serve("gleam")
+        self.adopt("cut", folder, time.time(), ("UserPromptSubmit", {"prompt": "Fix the coupon bug"}))
+        spool_chat_hook(self.cfg, "cut", "SessionEnd", reason="other")
+        self.pump()
+        self.assertIsNotNone(self.db.get("sessions", "cut")["ended"])
+        holding, done = threading.Event(), threading.Event()
+
+        def stopping():  # holds the servers' lock, as Servers.stop does while it waits for a server to end
+            with self.servers.lock:
+                holding.set()
+                done.wait(15)
+        holder = threading.Thread(target=stopping)
+        holder.start()
+        self.assertTrue(holding.wait(5))
+        try:
+            started = self.transfer.begin("b")
+        finally:
+            done.set()
+            holder.join()
+        self.assertEqual(self.state("cut"), "running")  # not rested as ended in Claude's apps
+        journal = self.db.get("transfers", started["id"])
+        self.assertEqual([entry["id"] for entry in journal["data"]["sessions"]], ["cut"])
+        self.transfer.finish(started["id"])
+
+    def test_a_move_logs_what_it_told_charles_of_a_held_turn_claude_hadnt_begun_to_answer(self):   # review Minor 8
+        # An approval an earlier Relay held, before Claude's first block: Charles is told Claude hadn't begun to
+        # answer, and the log says the same.
+        folder = self.serve("gleam")
+        self.adopt("held", folder, time.time(), ("UserPromptSubmit", {"prompt": "Push the fix"}), replied=False)
+        set_state(self.db, "held", "needs_you")
+        with self.assertLogs("relay.host", "INFO") as logged:
+            self.transfer.run("b")
+        said = "\n".join(logged.output)
+        self.assertIn("held's cut-off turn doesn't carry on after the move: Claude hadn't begun to answer, so Charles "
+                      "is told", said)
+        self.assertNotIn("waiting for Charles", said)
+
+    def test_a_move_names_each_chat_whose_background_work_it_stopped(self):   # G5
+        # Moves are Charles's call, so one isn't refused for it: it says what it cut, as a move cut a real chat's shell.
+        folder = self.serve("gleam")
+        for sid, prompt in (("building", "Fix the build"), ("serving", "Run the dev server"), ("done", "Lint it")):
+            self.adopt(sid, folder, time.time() - 60, ("UserPromptSubmit", {"prompt": prompt}))
+            host_fakes.finish_turn(self.transcript(sid), "Started it")
+            spool_chat_hook(self.cfg, sid, "Stop")
+            host_fakes.run_in_background(self.transcript(sid), f"b-{sid}")
+        host_fakes.background_done(self.transcript("done"), "b-done")
+        self.pump()
+        self.assertEqual(sorted(self.transfer.run("b")["moved"]), ["building", "done", "serving"])
+        self.assertEqual(self.host_notices(), [  # each by name, as the brief asks (review, Minor 2)
+            "Moved to Plan B and stopped background work in gleam: Fix the build and gleam: Run the dev server"])
 
     def test_a_turn_stopped_in_claudes_apps_is_not_continued_after_a_move(self):
         folder = self.serve()
@@ -705,44 +799,44 @@ class TransferTests(unittest.TestCase):
         self.assertEqual([c["answer"] for c in host_fakes.calls(self.cfg, "enable-answered")], ["y"])
         self.assertEqual(self.host_notices(), ["Moved to Plan B"])
 
+    # Server chats whose turns were cut while Claude had begun to answer: two wait for Charles, on his answer to a
+    # question or his approval of a plan, and the rest ran in another mode than bypass, the one Relay starts every chat
+    # in, but for the last: one went into plan mode, and others ran as Claude's apps can start a chat, in plan mode,
+    # accepting edits, in Auto and in Manual.
+    WAITING = {"asking": ("AskUserQuestion", None), "approving": ("ExitPlanMode", None)}
+    CARRIED = {"planning": ("EnterPlanMode", None), "plan": (None, "plan"), "accepting": (None, "acceptEdits"),
+               "auto": (None, "auto"), "manual": (None, "manual"), "busy": (None, None)}
+
     def held_turns(self, folder):
-        """Server chats whose turns were cut while Claude had begun to answer: one waits for Charles's answer to a
-        question, one for his approval of a plan, one went into plan mode, one runs in acceptEdits, and one runs in
-        bypass, as Relay starts every chat. Their prompts."""
-        cases = {"asking": ("AskUserQuestion", None), "approving": ("ExitPlanMode", None),
-                 "planning": ("EnterPlanMode", None), "accepting": (None, "acceptEdits"), "busy": (None, None)}
-        for sid, (tool, mode) in cases.items():
+        for sid, (tool, mode) in {**self.WAITING, **self.CARRIED}.items():
             data = {"prompt": f"Clean up {sid}", "permission_mode": mode or "bypassPermissions"}
             self.adopt(sid, folder, time.time() - 60, ("UserPromptSubmit", data))
             if tool:
                 host_fakes.call_tool(self.transcript(sid), tool)
-        return {sid: f"Clean up {sid}" for sid in cases}
 
     def assertHeldBack(self, done, verb):
-        self.wait(lambda: self.prompts() == [("busy", CONTINUE)], "the bypass turn never carried on")
-        self.wait(lambda: {self.state(sid) for sid in ("asking", "approving", "planning", "accepting")} == {"idle"},
-                  "the chats never came back")
+        """Each turn carries on, whatever mode it ran in, but one that waited for Charles (Ruling 36)."""
+        carried = sorted((sid, CONTINUE) for sid in self.CARRIED)
+        self.wait(lambda: sorted(self.prompts()) == carried, "a cut-off turn never carried on")
+        self.wait(lambda: {self.state(sid) for sid in self.WAITING} == {"idle"}, "the chats never came back")
         for _ in range(10):
             self.pump()
             time.sleep(0.05)
-        self.assertEqual(self.prompts(), [("busy", CONTINUE)])
+        self.assertEqual(sorted(self.prompts()), carried)
         waited = ("while Claude was waiting for you, so it didn't carry on. Reply to Claude there if you still want it "
                   "to go on.")
-        bypass = ("and brought it back in bypass mode, so it didn't carry on the turn it was in. Ask Claude to "
-                  "continue if you still want it.")
         self.assertEqual(sorted(self.host_notices()), sorted([
             f"Relay {verb} gleam: Clean up asking {waited}", f"Relay {verb} gleam: Clean up approving {waited}",
-            f"Relay {verb} gleam: Clean up planning {bypass}", f"Relay {verb} gleam: Clean up accepting {bypass}",
             done]))
 
-    def test_a_move_never_carries_on_a_turn_that_waited_for_charles_or_ran_outside_bypass(self):   # E13
+    def test_a_move_carries_on_a_turn_whatever_mode_it_ran_in_unless_it_waited_for_charles(self):   # Ruling 36
         self.held_turns(self.serve("gleam"))
-        self.assertEqual(len(self.transfer.run("b")["moved"]), 5)
+        self.assertEqual(len(self.transfer.run("b")["moved"]), 8)
         self.assertHeldBack("Moved to Plan B", "moved")
 
-    def test_a_relaunch_never_carries_on_a_turn_that_waited_for_charles_or_ran_outside_bypass(self):   # E13
+    def test_a_relaunch_carries_on_a_turn_whatever_mode_it_ran_in_unless_it_waited_for_charles(self):   # Ruling 36
         self.held_turns(self.serve("gleam"))
-        self.assertEqual(len(self.transfer.relaunch(reason="settings")["moved"]), 5)
+        self.assertEqual(len(self.transfer.relaunch(reason="settings")["moved"]), 8)
         self.assertHeldBack("Restarted Claude Code on Plan A for a settings change", "restarted")
 
     def test_a_stop_that_refuses_the_question_a_turn_waits_on_still_keeps_it_from_carrying_on(self):   # E13
@@ -1119,8 +1213,7 @@ class TransferTests(unittest.TestCase):
         self.assertEqual((str(refused.exception), refused.exception.status), ("Plan B isn't the current plan.", 409))
         self.assertEqual(self.db.rows("transfers"), [])
         # Nothing moves, so a plan without room doesn't hold it up: everything carries on where it was.
-        self.db.upsert("plans", {"id": "a", "usage": {"fiveHour": {"usedPercentage": 100.0, "resetsAt": FUTURE},
-                                                      "sevenDay": None, "observedAt": now}})
+        self.db.upsert("plans", {"id": "a", "usage": host_fakes.full_until(FUTURE)})
         result = self.transfer.relaunch()
         self.assertEqual((result["target"], result["phase"], result["failed"]), ("a", "done", []))
         self.assertEqual(self.plans.current(), "a")
@@ -1729,6 +1822,185 @@ class DaemonMoveTests(unittest.TestCase):
         self.assertEqual((prompts("asked"), prompts("calm")), ([], []))
         (told,) = self.host_notices()
         self.assertIn("ended before Claude answered its last prompt, so Relay didn't send it on", told)
+
+    def served_chats(self, *sessions):
+        """The folder's server runs a chat for each of these conversations, as Claude's apps asked it for them: each
+        runs its hooks, SessionStart as it starts and SessionEnd "other" once it's told to end, as 2.1.332 does, and
+        Relay has adopted each. The timeline of what they did."""
+        timeline = host_fakes.serve_with_chats(self.cfg, linger=None, sessions=sessions)
+        self.addCleanup(host_fakes.end_chats, timeline)
+        (first,) = host_fakes.calls(self.cfg, "rc-server")
+        os.kill(first["pid"], signal.SIGKILL)  # the next server Relay starts runs them
+        host_fakes.wait_until(lambda: (self.check(), all(self.daemon.db.get("sessions", sid) for sid in sessions)
+                                       and self.daemon.servers.states()[0]["state"] == "serving")[1],
+                              timeout=20, message="the server's chats never started")
+        return timeline
+
+    @staticmethod
+    def noted(timeline, kind):
+        return [row for row in map(json.loads, timeline.read_text().splitlines()) if row["kind"] == kind]
+
+    def test_a_server_stopped_gently_mid_turn_brings_its_chats_back_once(self):   # G1
+        # kill -TERM of a server mid-turn, by anyone but Relay: 2.1.332 ends its chats first, each running SessionEnd
+        # "other" while their server still runs, then exits a second or two later. Its chats ended because their
+        # server stopped, so they come back as from any server that died: once each, as one program, the turn Claude
+        # had begun to answer carried on and the one it hadn't told of.
+        sessions = ("busy", "asked")
+        timeline = self.served_chats(*sessions)
+        host_fakes.set_mode(self.cfg, rc_exit_after_chats=2.0)  # a second on the mini; two here, for a slow test Mac
+        self.daemon.revive_grace = 1.0
+        for sid, prompt in (("busy", "Ship it"), ("asked", "Fix the login screen")):
+            spool_chat_hook(self.cfg, sid, "UserPromptSubmit", prompt=prompt)
+            host_fakes.begin_turn(self.cfg.plan_dir("a") / "projects" / "fake-project" / f"{sid}.jsonl", prompt,
+                                  replied=sid == "busy")
+        self.check()
+        self.assertEqual([self.state(sid) for sid in sessions], ["running", "running"])
+        chats = [row["pid"] for row in self.noted(timeline, "chat") if row.get("session")]
+        (_, server) = host_fakes.calls(self.cfg, "rc-server")
+        os.kill(server["pid"], signal.SIGTERM)
+        host_fakes.wait_until(lambda: len(self.noted(timeline, "chat-ended")) == 2,
+                              message="the server never ended its chats")
+        self.check()  # their SessionEnd, read while their server still runs
+        self.assertTrue(alive(server["pid"]))
+        self.assertEqual([self.state(sid) for sid in sessions], ["running", "running"])  # not decided yet
+        resume, seen = self.daemon.sessions.resume_remote, []
+
+        def watched(sid, plan_id):
+            seen.append((sid, any(map(alive, chats))))
+            return resume(sid, plan_id)
+        with mock.patch.object(self.daemon.sessions, "resume_remote", side_effect=watched):
+            host_fakes.wait_until(lambda: (self.check(), len(seen) == 2)[1], timeout=30,
+                                  message="the chats never came back")
+        self.assertEqual(sorted(seen), [("asked", False), ("busy", False)])
+        prompts = lambda sid: [c["text"] for c in host_fakes.calls(self.cfg, "prompt")
+                               if c["env"]["RELAY_SESSION"] == sid]
+        host_fakes.wait_until(lambda: (self.check(), prompts("busy") == [CONTINUE])[1], timeout=20,
+                              message="the cut-off turn never carried on")
+        for _ in range(3):
+            self.check()
+        self.assertEqual(prompts("asked"), [])
+        for sid in sessions:
+            with self.subTest(sid=sid):
+                self.assertEqual(len(self.launches(sid, 1)), 1)
+        self.assertEqual(self.host_notices(), [
+            "relay: Fix the login screen ended before Claude answered its last prompt, so Relay didn't send it on when "
+            "it came back. Send it again if you still want it."])
+
+    def test_a_chat_ended_while_its_server_serves_on_rests_once_its_server_clearly_isnt_stopping(self):   # G1
+        # Ended or archived in Claude's apps: its server ends it, and serves on. Until the wait is over, its SessionEnd
+        # could be a server's stop, which ends its chats first; once it is, the chat rests, and nothing is said.
+        timeline = self.served_chats("archived")
+        (chat,) = [row["pid"] for row in self.noted(timeline, "chat") if row.get("session")]
+        self.daemon.revive_grace = 1.0
+        with mock.patch.object(host_sessions, "ENDED_WAIT", 2.0):
+            os.kill(chat, signal.SIGTERM)
+            host_fakes.wait_until(lambda: self.noted(timeline, "chat-ended"), message="the chat never ended")
+            self.check()
+            self.assertEqual(self.state("archived"), "idle")  # its server might be stopping
+            time.sleep(2.1)
+            self.check()
+            self.assertEqual(self.state("archived"), "parked")
+            for _ in range(3):  # past the revive grace: it isn't brought back
+                time.sleep(0.5)
+                self.check()
+        self.assertEqual((self.launches("archived"), self.host_notices()), ([], []))
+        self.assertTrue(self.daemon.tmux.alive(self.window()))  # its server serves on
+
+    def test_a_move_takes_the_chats_its_stop_ends_once(self):   # G1
+        # Relay's own stop of a server ends its chats as any stop does, while their server still runs: the journal
+        # carries them, and nothing else brings them back or rests them.
+        timeline = self.served_chats("moving")
+        spool_chat_hook(self.cfg, "moving", "UserPromptSubmit", prompt="Ship it")
+        host_fakes.begin_turn(self.cfg.plan_dir("a") / "projects" / "fake-project" / "moving.jsonl", "Ship it")
+        self.check()
+        reading, polls = threading.Event(), []
+
+        def daemon_loop():  # the daemon's loop reads the spool while a move from the command line runs
+            while not reading.is_set():
+                polls.append(self.daemon.ingest.poll())
+                time.sleep(0.05)
+        loop = threading.Thread(target=daemon_loop)
+        with mock.patch.object(host_sessions, "ENDED_WAIT", 1.0):
+            loop.start()
+            try:
+                result = HostApp(self.cfg).transfer.run("b")
+            finally:
+                reading.set()
+                loop.join()
+            self.assertEqual((result["phase"], result["moved"]), ("done", ["moving"]))
+            self.assertTrue(self.noted(timeline, "chat-ended"))  # its server ended it
+            prompts = lambda: [c["text"] for c in host_fakes.calls(self.cfg, "prompt")
+                               if c["env"]["RELAY_SESSION"] == "moving"]
+            host_fakes.wait_until(lambda: (self.check(), prompts() == [CONTINUE])[1], timeout=20,
+                                  message="the cut-off turn never carried on")
+            for _ in range(4):  # past the wait and the revive grace
+                time.sleep(0.4)
+                self.check()
+        (launch,) = self.launches("moving", 1)
+        self.assertEqual(launch["env"]["CLAUDE_CONFIG_DIR"], str(self.cfg.plan_dir("b")))
+        row = self.daemon.db.get("sessions", "moving")
+        self.assertEqual((row["remote"], row["plan"], row["state"]), ("window", "b", "idle"))
+        self.assertEqual(self.host_notices(), ["Moved to Plan B"])
+
+    def remote_on(self, sid):
+        """The chat window's Remote Control has come on, as the daemon's watch sees it."""
+        host_fakes.wait_until(lambda: (self.daemon.sessions.watch_remote(),
+                                       self.daemon.db.get("sessions", sid)["rc_pending"] is None)[1],
+                              message=f"{sid}'s Remote Control never came on")
+
+    def test_a_chat_ended_in_claudes_apps_is_parked_and_never_carried(self):   # G3
+        # Ended or archived from the phone, a chat window only disconnects: 2.1.332 records why (code 4090), and its
+        # program runs on, where a move or a restart would bring the chat back to the phone.
+        self.chats()
+        self.remote_on("windowed")
+        row = self.daemon.db.get("sessions", "windowed")
+        host_fakes.end_in_apps(Path(row["transcript"]))
+        self.check()
+        self.assertFalse(alive(row["pid"]))
+        parked = self.daemon.db.get("sessions", "windowed")
+        self.assertEqual((parked["state"], parked["pid"], self.daemon.tmux.window("windowed")), ("parked", None, None))
+        self.assertEqual(self.host_notices(), [])  # Charles did it himself
+        for move in (lambda: self.daemon.transfer.run("b"), lambda: self.daemon.transfer.relaunch(reason="settings")):
+            self.assertNotIn("windowed", move()["moved"])
+            self.assertEqual(len(self.launches("windowed")), 1)
+        # Brought back by hand, its Remote Control connects again after the 4090, and it runs on.
+        self.daemon.sessions.resume("windowed")
+        self.remote_on("windowed")
+        for _ in range(3):
+            self.check()
+        self.assertEqual((self.state("windowed"), self.daemon.tmux.alive("windowed")), ("idle", True))
+
+    def test_a_chat_window_that_only_shows_or_hits_a_disconnect_runs_on(self):   # G fix round, review I2 and I3
+        # Its screen quoting the line, as a chat at work on Relay itself can, says nothing: Claude Code records the real
+        # one. Nor does a disconnect Charles didn't cause, as a failure of the connection, which Claude Code offers to
+        # reconnect: the chat's at work, and stopping it would lose it with nothing said.
+        host_fakes.set_mode(self.cfg, say=host_fakes.DISCONNECTED)  # below its Remote Control's line, and not recorded
+        for sid in ("quoting", "reconnecting"):
+            spool_chat(self.cfg, sid, self.folder, time.time() - 60)
+        self.daemon.ingest.poll()
+        for sid in ("quoting", "reconnecting"):
+            set_state(self.daemon.db, sid, "parked")
+            self.daemon.sessions.resume(sid)
+            self.remote_on(sid)
+        for said in (host_fakes.WENT_STALE, host_fakes.NOT_ACTIVE_WORKER, host_fakes.MOVED_REGION):
+            host_fakes.end_in_apps(Path(self.daemon.db.get("sessions", "reconnecting")["transcript"]), said=said)
+        for _ in range(2):
+            self.check()
+        for sid in ("quoting", "reconnecting"):
+            with self.subTest(sid=sid):
+                self.assertEqual((self.state(sid), self.daemon.tmux.alive(sid)), ("idle", True))
+
+    def test_a_chat_ended_in_claudes_apps_whose_program_then_ends_isnt_brought_back(self):   # G3
+        self.chats()
+        self.remote_on("windowed")
+        row = self.daemon.db.get("sessions", "windowed")
+        host_fakes.end_in_apps(Path(row["transcript"]))
+        os.kill(row["pid"], signal.SIGKILL)  # before the daemon's next look
+        host_fakes.wait_until(lambda: not alive(row["pid"]))
+        self.assertEqual(self.daemon.sessions.reap(), ["windowed"])
+        time.sleep(0.5)  # a chat started again would have logged its launch by now
+        self.assertEqual((self.state("windowed"), len(self.launches("windowed")), self.host_notices()),
+                         ("parked", 1, []))
 
     def test_a_host_started_twice_after_a_reboot_still_brings_back_a_cut_off_chat(self):
         spool_chat(self.cfg, "cut-off", self.folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Ship it"}))

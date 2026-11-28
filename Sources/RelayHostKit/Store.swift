@@ -28,12 +28,15 @@ public final class HostStore {
     public private(set) var lastSeq = 0
     /// A transfer that has started and not yet finished.
     public private(set) var transfer: TransferProgress?
-    /// The host-wide notices to show, newest first: each warning until it's dismissed, however many come after it, the
-    /// chats that wait for Charles among them, and the latest other notice until it's dismissed or a newer one takes
-    /// its place.
+    /// The host-wide notices to show, newest first: each warning until it's dismissed, on this screen or another,
+    /// however many come after it, the chats that wait for Charles among them, and the latest other notice until it's
+    /// dismissed or a newer one takes its place.
     public private(set) var notices: [HostNotice] = []
     /// The last thing this Mac asked for that failed, in a sentence.
     public private(set) var problem: String?
+    /// The words of the release news Charles dismissed, which stays dismissed until one of Relay's looks finds
+    /// something else, across relaunches when there's somewhere to keep it.
+    private var dismissedNews: String?
     /// The states in which a session's program runs, as the host's own LIVE_STATES.
     private static let running: Set<SessionState> = [.starting, .idle, .running, .needsYou, .error]
 
@@ -42,11 +45,17 @@ public final class HostStore {
 
     private let client: APIClient
     private let configuration: EventStream.Configuration
+    private let defaults: UserDefaults?
+    private static let dismissedNewsKey = "dismissedReleaseNews"
 
-    /// `configuration` sets the stream's silence timeout and the backoff for reconnects.
-    public init(client: APIClient, configuration: EventStream.Configuration = EventStream.Configuration()) {
+    /// `configuration` sets the stream's silence timeout and the backoff for reconnects. `defaults` keeps what this
+    /// Mac dismissed of the release news across relaunches; without it, a dismissal lasts as long as the store.
+    public init(client: APIClient, configuration: EventStream.Configuration = EventStream.Configuration(),
+                defaults: UserDefaults? = nil) {
         self.client = client
         self.configuration = configuration
+        self.defaults = defaults
+        dismissedNews = defaults?.string(forKey: Self.dismissedNewsKey)
     }
 
     public var hostURL: URL { client.baseURL }
@@ -203,6 +212,9 @@ public final class HostStore {
             guard event.session == nil else { break }
             if notice.level != .warn { notices.removeAll { $0.level != .warn } }
             notices.insert(HostNotice(event.seq, notice), at: 0)
+        case .noticeDismissed(let dismissal):
+            // Dismissed on a screen, so off every screen. One dismissed here left at once, and this changes nothing.
+            notices.removeAll { $0.id == dismissal.seq }
         case .folderState(let change):
             upsert(change.folder)
         case .claudeStatus(let change):
@@ -279,6 +291,19 @@ public final class HostStore {
         problem = nil
     }
 
+    /// What Relay's looks for a newer Claude Code found that's news, among the notices until Charles dismisses it. It
+    /// comes back only when a look finds something else.
+    public var releaseNews: ReleaseNews? {
+        guard let news = claude?.news, news.words != dismissedNews else { return nil }
+        return news
+    }
+
+    /// Dismisses the news on this Mac, keeping its words, so a relaunch doesn't bring it back.
+    public func dismissReleaseNews() {
+        dismissedNews = claude?.news?.words
+        defaults?.set(dismissedNews, forKey: Self.dismissedNewsKey)
+    }
+
     /// Takes a notice off. A warning is the host's to forget too, as it keeps each for a screen that connects later,
     /// so no screen shows it again: if the host can't be told now, it comes back when this Mac next connects.
     public func dismissNotice(_ id: Int) {
@@ -296,6 +321,11 @@ public final class HostStore {
     }
 
     private func upsert(_ plan: Plan) {
+        var plan = plan
+        // The host stores the plan a switch leaves and the plan it goes to in one write, as two plan.status events in
+        // that order: the one it leaves stays current here until the next says which is, so one account is current at
+        // every step and its dot goes from one row to the next rather than off both.
+        if !plan.current, self.plan(plan.id)?.current == true { plan.current = true }
         if let index = plans.firstIndex(where: { $0.id == plan.id }) {
             plans[index] = plan
         } else {
