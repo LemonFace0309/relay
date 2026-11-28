@@ -479,6 +479,25 @@ class DaemonTests(unittest.TestCase):
             self.app.settle_restarts(now + 24 * 3600 + 1)
         relaunch.assert_called_once_with(reason="update", servers_only=True, version="2.1.340")
 
+    def test_a_release_waits_for_background_work_however_long_it_takes(self):   # G5
+        # A chat at rest with a shell Claude started in the background: its server's restart would cut the shell.
+        transcript = self.cfg.test_tmp / "building.jsonl"
+        started = time.time() - 60
+        self.app.db.upsert("sessions", {"id": "building", "plan": "a", "state": "idle", "remote": "server",
+                                        "cwd": str(self.cfg.projects_root), "created": started, "updated": started,
+                                        "last_activity": started, "last_start": started,
+                                        "transcript": str(transcript)})
+        host_fakes.run_in_background(transcript, "b8x2k4")
+        self.app.updater.tick()
+        now = time.time()
+        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch:
+            for later in (0, daemon.RESTART_WAIT, 24 * 3600):
+                self.app.settle_restarts(now + later)
+            relaunch.assert_not_called()
+            host_fakes.background_done(transcript, "b8x2k4")
+            self.app.settle_restarts(now + 24 * 3600 + 1)
+        relaunch.assert_called_once_with(reason="update", servers_only=True, version="2.1.340")
+
     def test_a_settings_restart_waits_so_long_and_no_longer_and_takes_a_release_with_it(self):
         # Servers that refuse chats take no new ones meanwhile, so their restart still waits RESTART_WAIT at most, and
         # that one relaunch starts every server and chat window again, on the new release too.

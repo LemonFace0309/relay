@@ -425,6 +425,20 @@ class TransferTests(unittest.TestCase):
     def prompts(self):
         return [(c["env"]["RELAY_SESSION"], c["text"]) for c in host_fakes.calls(self.cfg, "prompt")]
 
+    def test_a_move_names_each_chat_whose_background_work_it_stopped(self):   # G5
+        # Moves are Charles's call, so one isn't refused for it: it says what it cut, as a move cut a real chat's shell.
+        folder = self.serve("gleam")
+        for sid, prompt in (("building", "Fix the build"), ("serving", "Run the dev server"), ("done", "Lint it")):
+            self.adopt(sid, folder, time.time() - 60, ("UserPromptSubmit", {"prompt": prompt}))
+            host_fakes.finish_turn(self.transcript(sid), "Started it")
+            spool_chat_hook(self.cfg, sid, "Stop")
+            host_fakes.run_in_background(self.transcript(sid), f"b-{sid}")
+        host_fakes.background_done(self.transcript("done"), "b-done")
+        self.pump()
+        self.assertEqual(sorted(self.transfer.run("b")["moved"]), ["building", "done", "serving"])
+        self.assertEqual(self.host_notices(), [
+            "Moved to Plan B and stopped background work in gleam: Fix the build and 1 other"])
+
     def test_a_turn_stopped_in_claudes_apps_is_not_continued_after_a_move(self):
         folder = self.serve()
         asked = {"stopped": "Delete the old migrations", "stopped-in-a-tool": "Rename the lesson files",

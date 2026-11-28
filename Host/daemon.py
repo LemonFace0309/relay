@@ -225,8 +225,8 @@ class HostApp:
         if waits or now < self._restart_next:
             return set()
         if busy:
-            log.warning("%d turns were still under way after %.0f minutes, so the folders start again now",
-                        len(busy), RESTART_WAIT / 60)
+            log.warning("turns or background work in %d chats were still under way after %.0f minutes, so the "
+                        "folders start again now", len(busy), RESTART_WAIT / 60)
         self._restart_next = now + RESTART_RETRY
         causes = {"settings"} if refusing else set()
         if update:

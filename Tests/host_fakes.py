@@ -992,6 +992,40 @@ def end_in_apps(transcript: Path, at: Optional[float] = None) -> None:
                               "isMeta": False, "level": "warning"}], at)
 
 
+def run_in_background(transcript: Path, task: str, at: Optional[float] = None, agent: bool = False) -> None:
+    """Claude starting background work, as 2.1.330 records it: its Bash call with run_in_background, and the result
+    that names the task ("Command running in background with ID: …", with toolUseResult.backgroundTaskId); or, with
+    `agent`, an agent it started in the background, whose result names the agent (isAsync, agentId)."""
+    call = f"toolu_bg_{task}"
+    name, given = ("Agent", {"description": "Check the build", "prompt": "Check it", "run_in_background": True}) \
+        if agent else ("Bash", {"command": "npm run dev", "description": "Start the dev server",
+                                "run_in_background": True})
+    result = ({"isAsync": True, "status": "async_launched", "agentId": task} if agent else
+              {"stdout": "", "stderr": "", "interrupted": False, "backgroundTaskId": task})
+    said = (f"Async agent launched successfully. agentId: {task}" if agent else
+            f"Command running in background with ID: {task}. Output is being written to: /private/tmp/tasks/{task}.output")
+    _write_turn(transcript, [
+        {"type": "assistant", "message": {"role": "assistant", "model": "claude-opus-5-5", "content": [
+            {"type": "tool_use", "id": call, "name": name, "input": given}]}},
+        {"type": "user", "message": {"role": "user", "content": [
+            {"tool_use_id": call, "type": "tool_result", "content": said, "is_error": False}]},
+         "toolUseResult": result}], at)
+
+
+def background_done(transcript: Path, task: str, status: str = "completed", how: str = "queued") -> None:
+    """Claude Code's notification that background work has finished, as 2.1.330 records it: queued for Claude's next
+    turn (a queue-operation), attached to a turn under way (a queued_command attachment), or as a turn of its own (a
+    user message). A resumed conversation gets one with status stopped for the work its last program left."""
+    note = (f"<task-notification>\n<task-id>{task}</task-id>\n<tool-use-id>toolu_bg_{task}</tool-use-id>\n"
+            f"<status>{status}</status>\n<summary>Background command \"Start the dev server\" {status}</summary>\n"
+            "</task-notification>")
+    line = {"queued": {"type": "queue-operation", "operation": "enqueue", "content": note},
+            "attached": {"type": "attachment", "attachment": {"type": "queued_command", "prompt": note,
+                                                              "commandMode": "task-notification"}},
+            "turn": {"type": "user", "message": {"role": "user", "content": note}}}[how]
+    _write_turn(transcript, [line])
+
+
 def fail_turn(transcript: Path, kind: str, text: str) -> None:
     """Claude Code's record of the API error that ended a turn, as its transcripts hold it: a synthetic assistant record
     with the error's kind ("rate_limit" for a usage limit, "server_error", "invalid_request") and what it showed."""

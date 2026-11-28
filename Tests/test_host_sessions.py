@@ -27,8 +27,8 @@ from Host.sessions import (CONTINUE, DIALOG_HOLD, ENDED_WAIT, FIRST_THINK, HELD,
                            REVIVE_AGAIN_SECONDS, UNCHECKED, UNLISTED, WAITING_SECONDS, Sessions, continue_id,
                            turn_stopped)
 from Host.tmux import HostTmux  # noqa: E402
-from Host.transcripts import (_records, api_error, asked_since, ended_in_apps, reply_began,  # noqa: E402
-                              transcript_has, turn_finished, waits_for_charles)
+from Host.transcripts import (_records, api_error, asked_since, background_work, ended_in_apps,  # noqa: E402
+                              reply_began, transcript_has, turn_finished, waits_for_charles)
 from Host.transfer import Transfer  # noqa: E402
 
 # What a session's environment may hold: Contracts.claude's short list and the four Relay sets. The rest are added
@@ -94,6 +94,23 @@ class TranscriptTests(unittest.TestCase):
         self.assertFalse(ended_in_apps(path, since=now - 20))  # before the program that runs now started
         self.write(active(now - 10))  # resumed: its Remote Control connects again
         self.assertFalse(ended_in_apps(path))
+
+    def test_background_work_runs_until_claude_code_says_it_finished(self):   # G5
+        path, now = str(self.path), time.time()
+        self.write(self.user("Start the dev server and check the build"))
+        host_fakes.run_in_background(self.path, "bdtaoz5og", at=now - 30)  # a shell run in the background
+        host_fakes.run_in_background(self.path, "a71a32e2b6", at=now - 20, agent=True)  # an agent
+        self.write(self.user([{"type": "tool_result", "tool_use_id": "toolu_late", "is_error": False,
+                               "content": "Command did not complete within its 20s timeout and was moved to the "
+                                          "background (ID: b2vee2dby). Output is being written to: …"}],
+                             timestamp=time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now - 10))))
+        self.assertEqual(background_work(path), ["bdtaoz5og", "a71a32e2b6", "b2vee2dby"])
+        self.assertEqual(background_work(path, since=now - 25), ["a71a32e2b6", "b2vee2dby"])  # what this program ran
+        host_fakes.background_done(self.path, "bdtaoz5og")
+        host_fakes.background_done(self.path, "a71a32e2b6", how="attached")
+        self.assertEqual(background_work(path), ["b2vee2dby"])
+        host_fakes.background_done(self.path, "b2vee2dby", status="stopped", how="turn")  # its program had ended
+        self.assertEqual(background_work(path), [])
 
     def test_a_transcript_read_again_unchanged_is_parsed_once(self):   # /simplify D4
         path = str(self.path)
@@ -1787,6 +1804,23 @@ class SessionsTests(unittest.TestCase):
                   "Claude there if you still want it to go on.")
         self.assertEqual(sorted(self.host_notices()), [f"gleam: Clean up approving {waited}",
                                                        f"gleam: Clean up asking {waited}"])
+
+    def test_a_chat_with_background_work_still_running_counts_as_under_way(self):   # G5
+        # A stop would cut it, as a move did a real chat's shell: a restart Relay chooses the moment of waits for it.
+        self.window_chat("watching")
+        for sid in ("building", "finished", "compacted"):
+            self.remote_chat(sid)
+        for sid in ("watching", "building", "finished", "compacted"):
+            host_fakes.run_in_background(Path(self.db.get("sessions", sid)["transcript"]), f"b-{sid}")
+        host_fakes.background_done(Path(self.db.get("sessions", "finished")["transcript"]), "b-finished")
+        host_fakes.spool_hook(self.cfg, "compacted", "SessionStart", source="compact")  # the same program goes on
+        self.ingest.poll()
+        self.window_chat("resumed")  # its transcript names work its last program started, which ended with it
+        host_fakes.run_in_background(Path(self.db.get("sessions", "resumed")["transcript"]), "b-resumed",
+                                     at=self.db.get("sessions", "resumed")["launched"] - 60)
+        self.assertEqual(sorted(self.sessions.turns_under_way()), ["building", "compacted", "watching"])
+        host_fakes.background_done(Path(self.db.get("sessions", "watching")["transcript"]), "b-watching")
+        self.assertEqual(sorted(self.sessions.turns_under_way()), ["building", "compacted"])
 
     def test_turns_under_way_are_those_running_or_about_to_carry_on(self):   # Ruling 21 and 22
         for sid in ("running", "unanswered", "continuing", "calm"):

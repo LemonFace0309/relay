@@ -225,6 +225,7 @@ class Transfer:
                         entry["midTurn"] = self.sessions.turn_open(row)
                         entry["errored"] = row.get("state") == "error"
                         entry["state"] = row.get("state")
+                        entry["background"] = bool(self.sessions.background(row))
                         self._read_wait(entry, row)
                 data["serverTurnsRead"] = True
                 self._save(tid, data)
@@ -261,6 +262,7 @@ class Transfer:
                             entry["midTurn"] = self.sessions.turn_open(row)
                             entry["errored"] = row.get("state") == "error"
                             entry["state"] = row.get("state")
+                            entry["background"] = bool(self.sessions.background(row))
                             self._read_wait(entry, row)
                             shown = self.sessions.turn_on_screen(entry["id"]) if entry["midTurn"] else None
                             entry["underWay"], entry["idle"] = shown == "running", shown == "idle"
@@ -403,13 +405,20 @@ class Transfer:
                 text += " for a settings change"
         else:
             text, verb = f"Moved to {self._label(target)}", "move"
+        cut = [e for e in entries if e.get("background") and e.get("stopped")]
+        if cut:  # a move's Charles's call, so it isn't refused for this, and it says what it cut
+            text += f" and stopped background work in {self._named(cut)}"
+        if not relaunch:
             reset = self._reset(source)
             if reset:
                 text += f" · {self._label(source)} resets {clock(reset)}"
         failed = [e for e in entries if e.get("failed")]
         if failed:  # named, as no screen lists the chats: "gleam: Fix the login screen and 1 other couldn't move: …"
-            first = chat_name(self.db.get("sessions", failed[0]["id"]) or {"id": failed[0]["id"]})
-            others = len(failed) - 1
-            also = f" and {plural(others, 'other')}" if others else ""
-            text += f" · {first}{also} couldn't {verb}: {failed[0]['failed']}"
+            text += f" · {self._named(failed)} couldn't {verb}: {failed[0]['failed']}"
         return text
+
+    def _named(self, entries: list) -> str:
+        """The first of the entries' chats by name, and how many more: "gleam: Fix the login screen and 1 other"."""
+        first = chat_name(self.db.get("sessions", entries[0]["id"]) or {"id": entries[0]["id"]})
+        others = len(entries) - 1
+        return first + (f" and {plural(others, 'other')}" if others else "")

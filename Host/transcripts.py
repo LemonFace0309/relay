@@ -21,6 +21,12 @@ STOPPED_MARK = "[Request interrupted by user"  # how Claude Code 2.1.330 marks a
 SYNTHETIC = "<synthetic>"  # the model Claude Code names on an assistant record of its own, not Claude's
 FINISHED = ("stop_hook_summary", "turn_duration")  # what Claude Code records as a turn ends (2.1.330, 2.1.332)
 ENDED_IN_APPS = "(code 4090)"  # how 2.1.332 ends its record of a chat ended or archived in Claude's apps
+# The background task a call's result names (2.1.314, 2.1.330): "Command running in background with ID: bdtaoz5og." or
+# "… was moved to the background (ID: b2vee2dby).", and Claude Code's notification once it's over, which names it.
+BACKGROUND_ID = re.compile(r"\bbackground (?:with ID: |\(ID: )([\w-]+)")
+NOTIFIED = re.compile(r"<task-notification>.*?</task-notification>", re.S)
+TASK_ID = re.compile(r"<task-id>([^<\s]+)</task-id>")
+TASK_DONE = re.compile(r"<status>(?:completed|failed|killed|stopped)</status>")
 ASKS = ("AskUserQuestion", "ExitPlanMode")  # the tools whose call waits for Charles's answer, in any mode
 # The tags Claude Code wraps around what it adds to a conversation that nobody asked, as 4,495 of its transcripts hold
 # them: its reminders and caveats, a command's name, arguments and output, a shell command's input and output, a
@@ -342,3 +348,55 @@ def waits_for_charles(path: Optional[str], strict: bool = False) -> bool:
                    for b in blocks):
                 return True
     return False
+
+
+def _notes(line: dict) -> Iterator[str]:
+    """The texts of a record that can hold one of Claude Code's own notifications to Claude: a prompt queued for its
+    next turn (a queue-operation), one attached to a turn under way, or a user message."""
+    attachment = line.get("attachment")
+    for text in (line.get("content"), attachment.get("prompt") if isinstance(attachment, dict) else None):
+        if isinstance(text, str):
+            yield text
+    if line.get("type") == "user" and isinstance(line.get("message"), dict):
+        yield _text_of(line["message"].get("content"))
+
+
+def _started_in_background(line: dict) -> Optional[str]:
+    """The background task a tool call's result names, if it does: a shell run in the background, or moved there once
+    it ran long (toolUseResult.backgroundTaskId, or its words), or an agent started in the background (isAsync, its
+    agentId)."""
+    result = line.get("toolUseResult")
+    if isinstance(result, dict):
+        task = result.get("backgroundTaskId") or (result.get("agentId") if result.get("isAsync") else None)
+        if isinstance(task, str) and task:
+            return task
+    content = line["message"].get("content")
+    for block in content if isinstance(content, list) else []:
+        if isinstance(block, dict) and block.get("type") == "tool_result":
+            found = BACKGROUND_ID.search(_text_of(block.get("content")))
+            if found:
+                return found.group(1)
+    return None
+
+
+def background_work(path: Optional[str], since: float = 0.0, strict: bool = False) -> list:
+    """The background work Claude started in the chat, at or after `since` by Claude Code's time for the result that
+    names it, that Claude Code hasn't said has finished: a shell, or an agent. It runs in the chat's program, so a stop
+    cuts it. Claude Code tells Claude when each finishes, with a task-notification naming it and its status (2.1.314,
+    2.1.330), and a conversation resumed after its program ended is told so of the work that program left. Their
+    IDs, oldest first. Claude Code's times are to the millisecond, so a second's grace places work started the moment
+    its program did; a line with no time can't be placed, so with `since` it doesn't count."""
+    started, finished = [], set()
+    for line in _records(path, strict, need_message=False):
+        for text in _notes(line):
+            for note in NOTIFIED.findall(text) if "<task-notification>" in text else ():
+                if TASK_DONE.search(note):
+                    finished.update(TASK_ID.findall(note))
+        if line.get("type") != "user" or not isinstance(line.get("message"), dict):
+            continue
+        if since and (_when(line) or 0) < since - 1.0:
+            continue
+        task = _started_in_background(line)
+        if task:
+            started.append(task)
+    return [task for task in dict.fromkeys(started) if task not in finished]

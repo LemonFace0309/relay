@@ -37,8 +37,8 @@ from Host.overlay import write_rc_settings
 from Host.plans import Plans, claude_command
 from Host.screen import ENABLE_ASK, REMOTE_ACTIVE, asking, prompt_up, shows_ended_in_apps, turn_under_way
 from Host.tmux import HostTmux
-from Host.transcripts import (api_error, asked_since, ended_in_apps, remote_said, reply_began, transcript_has,
-                              turn_finished, turn_stopped, unanswered_since, waits_for_charles)
+from Host.transcripts import (api_error, asked_since, background_work, ended_in_apps, remote_said, reply_began,
+                              transcript_has, turn_finished, turn_stopped, unanswered_since, waits_for_charles)
 
 log = logging.getLogger("relay.host")
 
@@ -502,7 +502,8 @@ class Sessions:
         not yet reported by Claude Code, or waiting to carry a cut-off turn on. Not a chat whose turn Charles stopped
         in Claude's apps (turn_open sets it idle), nor one stopped before Claude's first reply, whatever its hooks
         say: a chat window whose screen shows Claude idle at its prompt, or a server's chat whose prompt has had
-        nothing after it for longer than a first think takes (FIRST_THINK)."""
+        nothing after it for longer than a first think takes (FIRST_THINK). And each with background work still
+        running (background), which a stop of its program would cut, whatever its turn."""
         busy = []
         for row in self.db.rows("sessions", f"archived = 0 AND {LIVE_SQL}", order="rowid"):
             if self.continues(row["id"]):
@@ -510,7 +511,17 @@ class Sessions:
             elif (row.get("state") in MID_TURN and self.turn_open(row) and not self._idle_on_screen(row)
                   and not self._stopped_early(row)):
                 busy.append(row["id"])
+            elif self.background(row):
+                busy.append(row["id"])
         return busy
+
+    @staticmethod
+    def background(row: dict) -> list:
+        """The background work the chat's program runs, a shell or an agent Claude started there
+        (Host.transcripts.background_work): only since that program started, as what an earlier program ran ended
+        with it. A chat window's started when Relay started it; a server's chat's at its last SessionStart."""
+        since = row.get("launched") if row.get("remote") == "window" else row.get("last_start")
+        return background_work(row.get("transcript"), since or 0)
 
     def _idle_on_screen(self, row: dict) -> bool:
         """Whether a chat window shows Claude idle at its prompt. Charles stopping a turn before Claude's first reply

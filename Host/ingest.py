@@ -291,8 +291,9 @@ class Ingest:
     # Hooks
 
     def _on_SessionStart(self, s, data, t, record, plan):
-        # A chat its server brings back after a restart says so here, and one that runs again ended for nothing.
-        fields = {"last_start": t, "ended": None}
+        # A chat its server brings back after a restart says so here, and one that runs again ended for nothing. A
+        # compaction starts the session again in the program that runs it, whose background work runs on.
+        fields = {"ended": None} if data.get("source") == "compact" else {"last_start": t, "ended": None}
         if data.get("transcript_path"):
             fields["transcript"] = str(data["transcript_path"])
         if isinstance(data.get("model"), str) and data["model"]:
