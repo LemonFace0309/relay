@@ -645,6 +645,19 @@ class WatchingTests(unittest.TestCase):
         self.assertEqual(tmux(self.cfg, "show-options", "-gv", "key-table"), "root")
         self.assertEqual(tmux(self.cfg, "list-keys", "-T", "root"), self.root_keys)  # nothing bound for everyone
 
+    def test_relays_windows_are_found_whatever_the_locale(self):
+        with mock.patch.dict(os.environ, LANG="C", LC_ALL="C"):  # where tmux prints a tab as _
+            windows = watch.tmux_windows(self.cfg)
+        self.assertEqual(windows["rc-relay-3f9a1b"], (self.lives[1].window, False))
+        self.assertEqual(windows[FIRST], (self.lives[0].window, False))
+
+    def test_a_terminal_that_isnt_utf8_gets_a_plain_bottom_line(self):
+        watching = watch.Watching(self.cfg, self.lives, start=0, plain=True)
+        self.addCleanup(watching.close)
+        watching.open()
+        self.assertEqual(tmux(self.cfg, "show-options", "-v", "-t", f"={self.base}-0:", "status-left"),
+                         "Watching: Fix the build - <- -> other chats and folders - q or Esc back to the list")
+
     def test_a_title_that_tmux_would_read_as_a_format_shows_as_it_is(self):
         live = watch.Live("chat:x", self.relay.window(FIRST), "Fix #12 at 100% #{session_name} #[bold]")
         watching = watch.Watching(self.cfg, [live], start=0)
@@ -746,9 +759,9 @@ class LiveScreenTests(unittest.TestCase):
         self.env = dict(os.environ, RELAY_HOST_ROOT=str(self.cfg.root), RELAY_HOST_SOCKET=self.cfg.socket,
                         RELAY_HOST_PORT=str(answering_host(self)), TERM="xterm-256color", LANG="en_US.UTF-8")
 
-    def watch(self) -> Terminal:
-        return Terminal(self, [sys.executable, "-B", "-m", "Host", "watch"], rows=50, cols=200, env=self.env,
-                        cwd=str(ROOT))
+    def watch(self, **env) -> Terminal:
+        return Terminal(self, [sys.executable, "-B", "-m", "Host", "watch"], rows=50, cols=200,
+                        env=dict(self.env, **env), cwd=str(ROOT))
 
     def test_the_screen_shows_the_header_a_chat_and_the_keys_and_q_quits(self):
         screen = self.watch()
@@ -774,6 +787,14 @@ class LiveScreenTests(unittest.TestCase):
         screen.until(" quit", "Run ls with Bash, write ok", after=mark)  # the list again
         host_fakes.wait_until(lambda: tmux(self.cfg, "list-sessions", "-F", "#{session_name}") == "relay",
                               message="the watch's sessions stayed")
+        screen.type(b"q")
+        self.assertEqual(screen.wait(), 0)
+
+    def test_a_terminal_that_isnt_utf8_gets_plain_characters(self):
+        screen = self.watch(LANG="C", LC_ALL="C")  # Python 3.9 runs in UTF-8 mode here; curses doesn't
+        shown = screen.until("Enter", " quit")
+        for part in (" - Claude Code 2.1.332 - 1 folder serving", "* working", "^v", " choose - "):
+            self.assertIn(part, shown)
         screen.type(b"q")
         self.assertEqual(screen.wait(), 0)
 

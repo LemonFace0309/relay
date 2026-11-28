@@ -516,16 +516,17 @@ class ReadOnlyDB(HostDB):
 
 def tmux_windows(cfg: HostConfig) -> dict:
     """Relay's tmux windows by name, each (its ID, whether its program has ended), as list-windows gives them. Empty
-    while Relay's tmux server isn't running: the watch never starts it."""
+    while Relay's tmux server isn't running: the watch never starts it. Spaces part the fields, the name last: in a
+    terminal that isn't UTF-8, as an SSH session can be, tmux prints a tab as _."""
     try:
         listed = subprocess.run([cfg.tmux_bin, "-L", cfg.socket, "list-windows", "-t", "=" + cfg.tmux_session, "-F",
-                                 "#{window_id}\t#{window_name}\t#{pane_dead}"],
+                                 "#{window_id} #{pane_dead} #{window_name}"],
                                 capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.SubprocessError):
         return {}
     found = {}
     for line in listed.stdout.splitlines() if listed.returncode == 0 else []:
-        window_id, name, dead = (line.split("\t") + ["", ""])[:3]
+        window_id, dead, name = (line.split(" ", 2) + ["", ""])[:3]
         found.setdefault(name, (window_id, dead == "1"))
     return found
 
@@ -636,6 +637,7 @@ class Source:
 # Watching one thing live
 
 HINT = " · ← → other chats and folders · q or Esc back to the list"
+PLAIN_HINT = " - <- -> other chats and folders - q or Esc back to the list"  # for a terminal that isn't UTF-8
 # Said on the bottom line while the terminal shows less than the whole window and its status line.
 SMALL = ("#{?#{||:#{e|<:#{client_width},#{window_width}},#{e|<:#{client_height},#{e|+:#{window_height},1}}},"
          "#[fg=colour214]make this window bigger to see the whole screen,}")
@@ -670,11 +672,12 @@ class Watching:
     the sessions, which leaves the windows, as they are Relay's session's too, and their key tables, and the control
     client goes with them."""
 
-    def __init__(self, cfg: HostConfig, lives: list, start: int, size: tuple = (WIDTH, HEIGHT)):
+    def __init__(self, cfg: HostConfig, lives: list, start: int, size: tuple = (WIDTH, HEIGHT), plain: bool = False):
         self.cfg = cfg
         self.lives = lives
         self.start = start
         self.size = size
+        self.hint = PLAIN_HINT if plain else HINT  # tmux draws ← as _ in a terminal that isn't UTF-8
         self.base = f"relay-watch-{os.getpid()}"
         self.anchor: Optional[subprocess.Popen] = None
 
@@ -692,7 +695,7 @@ class Watching:
             name, target = self.name(n), f"={self.name(n)}:"
             options = (("key-table", name), ("prefix", "None"), ("prefix2", "None"), ("destroy-unattached", "off"),
                        ("status", "on"), ("status-style", "bg=colour236,fg=colour252"), ("status-left-length", "300"),
-                       ("status-left", "Watching: " + literal(live.label) + HINT), ("status-right-length", "60"),
+                       ("status-left", "Watching: " + literal(live.label) + self.hint), ("status-right-length", "60"),
                        ("status-right", SMALL), ("status-format[0]", STATUS))
             words += ["new-session", "-d", "-s", name, "-t", "=" + self.cfg.tmux_session, ";",
                       "select-window", "-t", target + live.window, ";"]
@@ -797,6 +800,15 @@ PLAIN = str.maketrans({DOT: "*", "·": "-", ELLIPSIS: ".", CHOSEN: ">", "↑": "
                        "←": "<", "→": ">"})
 
 
+def utf8_terminal() -> bool:
+    """Whether curses draws UTF-8 here: the C library's own codeset, once the locale is set, which is what curses
+    goes by. Not Python's encoding, which Python 3.9's UTF-8 mode makes UTF-8 in the C locale too."""
+    try:
+        return locale.nl_langinfo(locale.CODESET).replace("-", "").upper() == "UTF8"
+    except (AttributeError, ValueError):
+        return False
+
+
 def columns(text: str) -> int:
     """How many columns of a terminal the text takes: two for a wide character, none for a combining one."""
     return sum(0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
@@ -827,7 +839,7 @@ class Screen:
         self.at = 0                          # and its place in the list
         self.note: Optional[tuple] = None    # (a note, until when it shows)
         self.due = 0.0                       # when the next read is
-        self.utf8 = "utf" in (locale.getpreferredencoding(False) or "").lower()
+        self.utf8 = utf8_terminal()
         self.tones = self._tones()
 
     @staticmethod
@@ -910,7 +922,7 @@ class Screen:
             self.say(note)
             self.draw()
             curses.napms(NOTE_PAUSE)
-        watching = Watching(self.cfg, found, start)
+        watching = Watching(self.cfg, found, start, plain=not self.utf8)
         try:
             watching.open()
         except WatchError as error:
