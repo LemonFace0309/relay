@@ -90,6 +90,7 @@ class HostApp:
         # When servers first refused chats, which only starting them again cures (settle_restarts): that restart's
         # wait counts from then. A release's needs no clock, as it waits however long.
         self._settings_due = None
+        self._waited = None  # what a release last waited for, as the log said it: (the pin, the chats)
         self._restart_next = 0.0  # the soonest a restart is tried again
         now = time.monotonic()
         self._last = {"reap": 0.0, "check": 0.0, "refresh": now, "usage": now, "update": now}
@@ -217,7 +218,10 @@ class HostApp:
                 self._settings_due = now
                 log.warning("the servers for %s refuse chats with Relay's own rc-settings.json, so the folders start "
                             "again once no turn is under way", ", ".join(refusing))
-        busy = self.sessions.turns_under_way()
+        # A release restarts the servers alone, so only their chats can hold it up; a settings restart, everything.
+        busy = self.sessions.turns_under_way(servers_only=not refusing)
+        if update and not refusing and busy:
+            self._say_waited(busy)
         # Servers that refuse chats meanwhile start none, so their restart waits RESTART_WAIT at most, from when they
         # first refused, however long a release had waited before. A release never cuts a turn: the one before keeps
         # working (Ruling 35).
@@ -232,6 +236,14 @@ class HostApp:
         if update:
             causes.add("update")
         return causes
+
+    def _say_waited(self, busy: list) -> None:
+        """Say once in Relay Host's log which chats a pinned release waits for, and again only when they change."""
+        waited = (self.db.setting("claude_version"), tuple(busy))
+        if waited != self._waited:
+            self._waited = waited
+            log.info("Claude Code %s waits to go out until no turn or background work is under way in: %s",
+                     waited[0], ", ".join(busy))
 
     def _relaunch(self, causes: set) -> Optional[dict]:
         """Start the folders again, their chats carried: the servers alone on a newer Claude Code Relay pinned

@@ -498,6 +498,31 @@ class DaemonTests(unittest.TestCase):
             self.app.settle_restarts(now + 24 * 3600 + 1)
         relaunch.assert_called_once_with(reason="update", servers_only=True, version="2.1.340")
 
+    def test_a_release_waits_only_for_the_servers_chats_and_says_once_which(self):   # G fix round, review Minor 3
+        # A release restarts the servers alone (Ruling 35): a chat window's turn and background work run on, on the
+        # release before, so they hold nothing up. Relay Host's log says once which chats it waits for.
+        transcript = self.cfg.test_tmp / "watching.jsonl"
+        started = time.time() - 60
+        self.app.db.upsert("sessions", {"id": "watching", "plan": "a", "state": "running", "remote": "window",
+                                        "cwd": str(self.cfg.projects_root), "created": started, "updated": started,
+                                        "last_activity": started, "launched": started, "transcript": str(transcript)})
+        host_fakes.begin_turn(transcript, "Watch the build")
+        host_fakes.run_in_background(transcript, "b-watch")
+        self.busy()
+        self.app.updater.tick()
+        now = time.time()
+        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch, \
+                self.assertLogs("relay.host", "INFO") as logged:
+            for later in (0, 60, 120):
+                self.app.settle_restarts(now + later)
+            relaunch.assert_not_called()
+            set_state(self.app.db, "busy", "idle")
+            self.app.settle_restarts(now + 180)
+        relaunch.assert_called_once_with(reason="update", servers_only=True, version="2.1.340")
+        waits = [line for line in logged.output if "waits to go out" in line]
+        self.assertEqual(waits, ["INFO:relay.host:Claude Code 2.1.340 waits to go out until no turn or background work "
+                                 "is under way in: busy"])
+
     def test_a_settings_restart_waits_so_long_and_no_longer_and_takes_a_release_with_it(self):
         # Servers that refuse chats take no new ones meanwhile, so their restart still waits RESTART_WAIT at most, and
         # that one relaunch starts every server and chat window again, on the new release too.

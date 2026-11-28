@@ -163,6 +163,8 @@ class Sessions:
         # Each chat window's transcript, as Relay last read it with no word of its chat ended in Claude's apps, and its
         # program's start then: one that hasn't changed since isn't read again (_ended_in_apps).
         self._unended: dict = {}
+        # Each chat's background work as last read, with its transcript and its program's start then (background).
+        self._background: dict = {}
 
     # Rows
 
@@ -501,15 +503,17 @@ class Sessions:
             set_state(self.db, row["id"], "idle")
         return False
 
-    def turns_under_way(self) -> list:
+    def turns_under_way(self, servers_only: bool = False) -> list:
         """The sessions in a turn, or about to be: running or waiting on you, or with a continue message, pasted and
         not yet reported by Claude Code, or waiting to carry a cut-off turn on. Not a chat whose turn Charles stopped
         in Claude's apps (turn_open sets it idle), nor one stopped before Claude's first reply, whatever its hooks
         say: a chat window whose screen shows Claude idle at its prompt, or a server's chat whose prompt has had
         nothing after it for longer than a first think takes (FIRST_THINK). And each with background work still
-        running (background), which a stop of its program would cut, whatever its turn."""
+        running (background), which a stop of its program would cut, whatever its turn. With `servers_only`, only the
+        chats a server runs, which are all a release's restart stops (Ruling 35)."""
         busy = []
-        for row in self.db.rows("sessions", f"archived = 0 AND {LIVE_SQL}", order="rowid"):
+        where = f"archived = 0 AND {LIVE_SQL}" + (" AND remote = 'server'" if servers_only else "")
+        for row in self.db.rows("sessions", where, order="rowid"):
             if self.continues(row["id"]):
                 busy.append(row["id"])
             elif (row.get("state") in MID_TURN and self.turn_open(row) and not self._idle_on_screen(row)
@@ -519,13 +523,26 @@ class Sessions:
                 busy.append(row["id"])
         return busy
 
-    @staticmethod
-    def background(row: dict) -> list:
+    def background(self, row: dict) -> list:
         """The background work the chat's program runs, a shell or an agent Claude started there
         (Host.transcripts.background_work): only since that program started, as what an earlier program ran ended
-        with it. A chat window's started when Relay started it; a server's chat's at its last SessionStart."""
-        since = row.get("launched") if row.get("remote") == "window" else row.get("last_start")
-        return background_work(row.get("transcript"), since or 0)
+        with it. A chat window's started when Relay started it; a server's chat's at its last SessionStart. A
+        transcript that hasn't changed since it was last read, for the same program, isn't read again: a restart that
+        waits on it looks every few seconds."""
+        since = (row.get("launched") if row.get("remote") == "window" else row.get("last_start")) or 0
+        transcript = row.get("transcript")
+        try:
+            found = os.stat(transcript) if transcript else None
+        except OSError:
+            found = None
+        seen = (found.st_size, found.st_mtime_ns, found.st_ino, since) if found else None
+        kept = self._background.get(row["id"])
+        if seen is not None and kept is not None and kept[0] == seen:
+            return kept[1]
+        work = background_work(transcript, since)
+        if seen is not None:
+            self._background[row["id"]] = (seen, work)
+        return work
 
     def _idle_on_screen(self, row: dict) -> bool:
         """Whether a chat window shows Claude idle at its prompt. A local Escape before Claude's first reply leaves

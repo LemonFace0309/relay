@@ -1843,6 +1843,19 @@ class SessionsTests(unittest.TestCase):
         host_fakes.background_done(Path(self.db.get("sessions", "watching")["transcript"]), "b-watching")
         self.assertEqual(sorted(self.sessions.turns_under_way()), ["building", "compacted"])
 
+    def test_background_work_is_read_once_while_its_transcript_stays_as_it_was(self):   # G fix round, Minor 3
+        # A release waiting on it looks every 5 s: an unchanged transcript of up to 4 MB isn't parsed again each time.
+        self.remote_chat("building")
+        transcript = Path(self.db.get("sessions", "building")["transcript"])
+        host_fakes.run_in_background(transcript, "b-build")
+        with mock.patch("Host.sessions.background_work", wraps=background_work) as reading:
+            for _ in range(3):
+                self.assertEqual(self.sessions.turns_under_way(), ["building"])
+            self.assertEqual(reading.call_count, 1)
+            host_fakes.background_done(transcript, "b-build")
+            self.assertEqual(self.sessions.turns_under_way(), [])
+            self.assertEqual(reading.call_count, 2)
+
     def test_turns_under_way_are_those_running_or_about_to_carry_on(self):   # Ruling 21 and 22
         for sid in ("running", "unanswered", "continuing", "calm"):
             self.window_chat(sid)
