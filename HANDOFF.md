@@ -13,7 +13,7 @@ Relay is Relay Host, on Charles's Mac mini (charless-mac-mini-m6), and Relay for
 - One conversation never runs in two programs. Relay starts a chat again only once its old program is confirmed gone, by pid and start time.
 - Relay never holds a prompt, question or approval. `host/rc-settings.json` has hooks for SessionStart, UserPromptSubmit, Stop, StopFailure and SessionEnd, which only report, and one PreToolUse hook that answers "allow" at once and leaves out AskUserQuestion and ExitPlanMode, so Claude's questions and plans still reach Charles.
 - Relay never makes Claude do work Charles didn't ask for. The only prompt it pastes is its continue message, into a turn that a move, a restart or a crash cut off.
-- Moves are by hand only: Move everything here in the panel, or `python3 -m Host transfer`.
+- Moves are by hand only: Switch in the panel, or `python3 -m Host transfer`.
 - Every Claude Code launch goes through `Host.plans.claude_command`, with the binary Relay pinned (`cfg.claude()`). Nothing touches `~/.local/bin/claude`.
 - Relay Host is Python 3.9 standard library only.
 - Relay never reads, copies or moves a sign-in token, cookie or Keychain item.

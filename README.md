@@ -5,7 +5,7 @@ Relay runs Charles's Claude Code work on his Mac mini under several Claude subsc
 It has two parts:
 
 - **Relay Host** (`Host/`, Python 3.9 standard library only) runs on the mini, started by its LaunchAgent. It keeps each plan's sign-in and usage, runs one `claude remote-control` server per served folder under the current plan, brings chats back after a restart, moves everything to another plan when asked, and tries each new Claude Code release on the mini before it uses it. Its API listens on `127.0.0.1:7788`, and `tailscale serve` publishes it to the tailnet. [Host/README.md](Host/README.md) covers it in detail.
-- **Relay for Mac** (`Sources/RelayForMac`, with its API client in `Sources/RelayHostKit`) is a menu bar panel for that API: each plan's sign-in and usage, Move everything here, Add plan…, the folders the mini serves, the Claude Code in use and its updates, and the notices that ask something of Charles.
+- **Relay for Mac** (`Sources/RelayForMac`, with its API client in `Sources/RelayHostKit`) is a menu bar panel for that API, where a plan is an account: each account's usage and sign-in, Switch, which moves everything to that account, Add account…, the folders the mini serves and Add folder…, the Claude Code in use and what's new about it, and the notices that ask something of Charles.
 
 Relay never reads, copies or moves a sign-in token. Each plan signs in with Claude Code's own `claude auth login --claudeai` on the mini, and the sign-in stays in the mini's Keychain.
 
@@ -36,14 +36,14 @@ A screen on the mini itself needs no pairing. Relay Host keeps a token for it in
 
 ## Add a plan
 
-In Relay for Mac, choose Add plan…, name the plan, open the sign-in page it shows, sign in with that plan's Claude account and paste the code back. On the mini, the same is:
+In Relay for Mac, choose Add account…, name it, open the sign-in page it shows, sign in with that Claude account and paste the code back. On the mini, the same is:
 
 ```sh
 /usr/bin/python3 -m Host plans add b "Work"
 /usr/bin/python3 -m Host plans login b
 ```
 
-The first plan becomes the current one. To work under another, choose Move everything here on it, or run `/usr/bin/python3 -m Host transfer b`: the servers start again under it, and each chat from the last day carries on there.
+The first plan becomes the current one. To work under another, choose Switch on its row, or run `/usr/bin/python3 -m Host transfer b`: the servers start again under it, and each chat from the last day carries on there.
 
 ## Build and test
 
