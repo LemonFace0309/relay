@@ -3,14 +3,15 @@ on, under the current plan, with Haiku, in the check folder (cfg.check_root). Th
 1. server: a Remote Control server starts there and serves (Host.servers.serving), its "Enable Remote Control?"
    answered as Relay's servers answer it.
 2. chat: a chat started with the arguments Relay starts its own with (Host.sessions.chat_args), --remote-control
-   and an effort among them, named "Relay release check", shows Claude's prompt box, and its transcript records Remote
-   Control as active since it started. Its hooks say what Relay follows a chat by: SessionStart its session, a
-   transcript that's there and its folder, as ingest adopts a server's chat by them; UserPromptSubmit the prompt that
-   gives it a code word, in bypass; Stop the end of that turn. It replies, and its status line reports usage, and its
-   transcript records the turn ending after the reply, stop_hook_summary and turn_duration, by which Relay knows a
-   turn finished though its Stop hook never reached it. Then a
-   turn is stopped with Escape, once its reply has begun and while the footer says it's under way (an earlier Escape
-   leaves no mark), and Claude Code's stop mark must reach the transcript and the footer go back to idle. Last, its
+   and an effort among them, named "Relay release check", but in Manual, as Claude's apps can start one, shows
+   Claude's prompt box, and its transcript records Remote Control as active since it started. Its hooks say what Relay
+   follows a chat by: SessionStart its session, a transcript that's there and its folder, as ingest adopts a server's
+   chat by them; UserPromptSubmit the prompt that gives it a code word; Stop the end of that turn. It replies, and its
+   status line reports usage, and its transcript records the turn ending after the reply, stop_hook_summary and
+   turn_duration, by which Relay knows a turn finished though its Stop hook never reached it. Then its Bash tool must
+   run with no permission prompt on screen, as Relay's settings answer every tool call (Ruling 37), and that turn is
+   stopped with Escape, once its reply has begun (an earlier Escape leaves no mark), and Claude Code's stop mark must
+   reach the transcript and the prompt box come back. Last, its
    program is stopped as Relay stops a chat window's (SIGTERM), and its SessionEnd hook must give the reason "other",
    by which Relay tells a program told to end, as by a restart of the mini, from Charles ending his chat.
 3. move, only when another plan has room by the test a move by hand uses (Plans.no_room): once the chat's program has
@@ -61,9 +62,9 @@ from Host.ingest import normalize, number, strip_wrapper, usage_from
 from Host.locks import file_lock
 from Host.overlay import rc_settings, write_hook
 from Host.plans import Plans, claude_command
-from Host.screen import BYPASS_FOOTER, ENABLE_ASK, REMOTE_ACTIVE, asking, prompt_up, turn_under_way
+from Host.screen import BYPASS_FOOTER, ENABLE_ASK, PERMISSION_ASK, REMOTE_ACTIVE, asking, prompt_up, turn_under_way
 from Host.servers import DEAD, STOP_GRACE, family_of, server_args, serving, wait_out
-from Host.sessions import REMOTE_PERMISSION, chat_args
+from Host.sessions import chat_args
 from Host.tmux import HostTmux
 from Host.transcripts import FINISHED, remote_said, reply_blocks, turn_ends, turn_stopped
 from Host.usage_probe import SETTINGS as IDLE_SETTINGS, UsageProbe
@@ -81,6 +82,7 @@ CheckResult = NamedTuple("CheckResult", [("passed", bool), ("step", Optional[str
 STEPS = ("server", "chat", "move", "usage")
 NAME = "Relay release check"  # the check's chats, and any its server starts, as Claude's apps list them
 MODEL = "haiku"
+MANUAL = "manual"  # the mode the check's first chat runs in, which asks before every tool unless Relay's hook answers
 EFFORT = "low"  # Relay starts each chat again with the effort it last ran at (chat_args): so does the check its own
 PREFIX = "check-"
 SERVER, CHAT, MOVED, IDLE = "check-server", "check-chat", "check-move", "check-usage"
@@ -259,9 +261,9 @@ class ReleaseCheck:
     def _chat(self, run: _Run, deadline: float) -> Optional[str]:
         with open(self.chats, "a") as record:  # first, so a check that dies still knows to delete its transcript
             record.write(run.chat + "\n")
-        args = chat_args(run.chat, self.settings, effort=EFFORT, new=True, name=NAME, model=MODEL)
+        args = chat_args(run.chat, self.settings, effort=EFFORT, new=True, name=NAME, model=MODEL, mode=MANUAL)
         launched = self._open(run, CHAT, run.plan, args)
-        failed = self._ready(CHAT, deadline, "The chat")
+        failed = self._ready(CHAT, deadline, "The chat", footer=None)  # Manual's footer has no mode sign
         if failed:
             return failed
         path = self._until(lambda: self._active(run.plan, run.chat, launched), deadline)
@@ -272,7 +274,7 @@ class ReleaseCheck:
         if failed:
             return failed
         remember = REMEMBER.format(word=run.word)
-        if not self._type(CHAT, remember, deadline):
+        if not self._type(CHAT, remember, deadline, footer=None):
             return f"Claude's prompt box wasn't up for the chat's first prompt within {self._limit()}."
         if not self._until(lambda: _texts(reply_blocks(path, remember, strict=True)), deadline):
             return f"The chat didn't reply within {self._limit()}."
@@ -282,7 +284,7 @@ class ReleaseCheck:
         run.reported = self._until(lambda: self._status_usage(run.chat), deadline)
         if not run.reported:
             return f"The chat's status line didn't report usage within {self._limit()}."
-        if not self._until(lambda: self._idle(CHAT), deadline):
+        if not self._until(lambda: self._idle(CHAT, footer=None), deadline):
             return f"Claude's footer still said the chat's first turn was under way after {self._limit()}."
         if not self._until(lambda: self._hooked("Stop"), deadline):
             return f"The chat ran no Stop hook for its first turn within {self._limit()}."
@@ -292,18 +294,36 @@ class ReleaseCheck:
             return (f"The chat's transcript didn't record its first turn ending within {self._limit()}: no "
                     f"{' or '.join(missing)} after its reply.")
         self._settle(deadline)  # as Relay's own delivery waits once a session is idle again
-        if not self._type(CHAT, STOP, deadline):
+        if not self._type(CHAT, STOP, deadline, footer=None):
             return f"Claude's prompt box wasn't up for the chat's second prompt within {self._limit()}."
         if not self._until(lambda: reply_blocks(path, STOP, strict=True), deadline):
             return f"The chat didn't start replying to its second prompt within {self._limit()}."
-        if not self._until(lambda: turn_under_way(self.tmux.capture(CHAT, lines=0)), deadline):
-            return "Claude's footer didn't say the chat's second turn was under way, so it wasn't stopped."
+        failed = self._ran_unasked(deadline)
+        if failed:
+            return failed
         self.tmux.send_keys(CHAT, "Escape")
         if not self._until(lambda: turn_stopped(path, strict=True), deadline):
             return f"Escape didn't leave Claude Code's stop mark in the transcript within {self._limit()}."
-        if not self._until(lambda: self._idle(CHAT), deadline):
+        if not self._until(lambda: self._idle(CHAT, footer=None), deadline):
             return f"Claude's footer still said the stopped turn was under way after {self._limit()}."
         return self._ended(run, deadline)
+
+    def _ran_unasked(self, deadline: float) -> Optional[str]:
+        """What showed instead of the chat's Bash tool running unasked, in Manual, or None: Relay's PreToolUse hook
+        answers every tool call allowed (Host.overlay), so Claude's prompt box stays up while the tool runs, with no
+        question in its place, for a moment after the call is recorded (SETTLE)."""
+        watch_until = min(deadline, time.monotonic() + self.settle)
+        while True:
+            screen = self.tmux.capture(CHAT, lines=0)
+            if PERMISSION_ASK in screen:
+                return ("Claude Code asked before the chat's Bash tool ran, in Manual, though Relay's settings answer "
+                        "every tool call: a chat Claude's apps start in Manual or Auto would ask Charles before each "
+                        "tool.")
+            if time.monotonic() >= watch_until:
+                if prompt_up(screen, footer=None):
+                    return None
+                return "Claude's prompt box wasn't up while the chat's Bash tool ran." + self._said(CHAT)
+            time.sleep(POLL)
 
     def _started(self, run: _Run, deadline: float) -> Optional[str]:
         """What the chat's SessionStart hook didn't say of what ingest adopts a server's chat by, or None: its session,
@@ -323,16 +343,13 @@ class ReleaseCheck:
         return None
 
     def _asked(self, prompt: str, deadline: float) -> Optional[str]:
-        """What the chat's UserPromptSubmit hook didn't say of its first prompt, or None: the prompt, and that it ran in
-        bypass, as Relay's chats all do."""
+        """What the chat's UserPromptSubmit hook didn't say of its first prompt, or None: the prompt. Whatever mode
+        it reports, Relay carries a cut turn on (Ruling 36)."""
         asked = self._until(lambda: [data for data in self._hooked("UserPromptSubmit")
                                      if normalize(strip_wrapper(str(data.get("prompt") or ""))) == normalize(prompt)],
                             deadline)
         if not asked:
             return f"The chat's UserPromptSubmit hook didn't report its first prompt within {self._limit()}."
-        mode = asked[0].get("permission_mode")
-        if mode != REMOTE_PERMISSION:
-            return f"The chat's UserPromptSubmit hook said its permission mode was {mode}, not {REMOTE_PERMISSION}."
         return None
 
     def _ended(self, run: _Run, deadline: float) -> Optional[str]:
@@ -432,17 +449,18 @@ class ReleaseCheck:
         """A moment for Claude's input to be ready (SETTLE), within the step's limit."""
         time.sleep(min(self.settle, max(0.0, deadline - time.monotonic())))
 
-    def _type(self, window: str, text: str, deadline: float) -> bool:
-        """Paste the prompt and press Enter, as Relay delivers one, once Claude's prompt box is up."""
-        if not self._until(lambda: prompt_up(self.tmux.capture(window, lines=0)), deadline):
+    def _type(self, window: str, text: str, deadline: float, footer: Optional[tuple] = BYPASS_FOOTER) -> bool:
+        """Paste the prompt and press Enter, as Relay delivers one, once Claude's prompt box is up, in bypass unless
+        `footer` says otherwise."""
+        if not self._until(lambda: prompt_up(self.tmux.capture(window, lines=0), footer), deadline):
             return False
         self.tmux.paste(window, text)
         self.tmux.enter(window)
         return True
 
-    def _idle(self, window: str) -> bool:
+    def _idle(self, window: str, footer: Optional[tuple] = BYPASS_FOOTER) -> bool:
         screen = self.tmux.capture(window, lines=0)
-        return prompt_up(screen) and not turn_under_way(screen)
+        return prompt_up(screen, footer) and not turn_under_way(screen)
 
     def _said(self, window: str) -> str:
         """The window's last line, other than tmux's note of an ended program, to quote in a detail. Read with the

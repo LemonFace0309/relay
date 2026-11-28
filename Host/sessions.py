@@ -122,16 +122,16 @@ def log_carry(sid: str, cause: str, carry: Optional[bool], kept: bool) -> None:
 
 
 def chat_args(conversation: str, settings: Path, effort: Optional[str] = None, new: bool = False,
-              name: Optional[str] = None, model: Optional[str] = None) -> list:
+              name: Optional[str] = None, model: Optional[str] = None, mode: str = REMOTE_PERMISSION) -> list:
     """claude's arguments for a Remote Control chat as Relay starts one (_launch): the conversation resumed, with Remote
     Control on, in bypass with the settings, at the effort it last ran with, which Claude Code doesn't keep. A resumed
     conversation keeps the model Claude Code saved with it. Relay's release check starts its own chats with these too
-    (Host.release_check), so what it tests is what Relay runs: one `new`, begun with that ID and `name`, and each on a
-    `model` of the check's."""
+    (Host.release_check), so what it tests is what Relay runs: one `new`, begun with that ID and `name`, in another
+    `mode`, as Claude's apps can start one, and each on a `model` of the check's."""
     args = ["--session-id" if new else "--resume", conversation, "--remote-control"]
     if name:
         args += ["--name", name]
-    args += ["--permission-mode", REMOTE_PERMISSION, "--settings", str(settings)]
+    args += ["--permission-mode", mode, "--settings", str(settings)]
     if model:
         args += ["--model", model]
     if effort:

@@ -358,7 +358,8 @@ class ServersTests(unittest.TestCase):
         self.assertEqual(self.detail("pathlete"), "Remote Control exited with status 69. Relay will start it again.")
 
     def test_a_failing_start_backs_off_instead_of_retrying_every_check(self):
-        with mock.patch.object(self.tmux, "open", side_effect=TmuxError("no such binary")) as opened:
+        with mock.patch.object(self.tmux, "open", side_effect=TmuxError("no such binary")) as opened, \
+                self.assertLogs("relay.host", "WARNING") as logged:
             self.servers.start_all("a")
             now = time.time()
             self.assertEqual(self.state("pathlete"), "error")
@@ -368,6 +369,8 @@ class ServersTests(unittest.TestCase):
             self.assertEqual(opened.call_count, 2)
             self.servers.check(now=now + RESTART_BACKOFF[0] + 0.2)
             self.assertEqual(opened.call_count, 2)
+        self.assertEqual([line for line in logged.output if "couldn't start the server" in line],
+                         ["WARNING:relay.host:couldn't start the server for pathlete: no such binary"] * 2)
 
     def test_a_missing_folder_is_an_error_not_a_loop(self):
         self.path.rmdir()

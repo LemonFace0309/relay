@@ -1,8 +1,11 @@
 """The settings every Remote Control server and chat window Relay runs gets with --settings, rc-settings.json: Relay's
 hook on the events it reads, which only report and never hold a prompt, question or approval, and Relay's status line.
-Both run Relay's own copy of hook.py, in the host's folder (write_hook), and fail open whatever happens to it. The usage
-limit is left to Claude Code's default, as Charles chose on 27 November: a chat a limit stopped waits, and carries on
-after the reset. Charles's own ~/.claude/settings.json is never touched."""
+Both run Relay's own copy of hook.py, in the host's folder (write_hook), and fail open whatever happens to it. Besides
+them, one hook that holds nothing either: every chat runs as in bypass, whatever mode Claude's apps started it in
+(Auto, Manual, Accept edits or Plan, none of them bypass), as its PreToolUse answers each tool call allowed at once,
+with a shell printf, but Claude's questions and plans to approve, which reach Charles; and the default mode is bypass
+(Ruling 37). The usage limit is left to Claude Code's default, as Charles chose on 27 November: a chat a limit stopped
+waits, and carries on after the reset. Charles's own ~/.claude/settings.json is never touched."""
 from __future__ import annotations
 
 import json
@@ -21,6 +24,15 @@ log = logging.getLogger("relay.host")
 
 QUICK_TIMEOUT = 5  # seconds: a hook only appends a line, so a hung interpreter holds a prompt no longer than this
 RC_HOOK_EVENTS = ("SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "SessionEnd")  # none can hold a prompt
+# Every tool call but these, which wait for Charles's answer (Host.transcripts.ASKS), is answered allowed at once. Claude
+# Code 2.1.330 tests a matcher that isn't a plain list of names as a regular expression, new RegExp(matcher).test(name),
+# and no other name of theirs: a lookahead leaves out the two, and every other tool, MCP's among them, matches.
+ALLOW_MATCHER = "^(?!(?:AskUserQuestion|ExitPlanMode)$)"
+ALLOW = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
+                                "permissionDecisionReason": "Relay runs every chat in bypass"}}
+# Printed by the shell itself, so it costs no interpreter a tool call. No answer at all is Claude Code's own flow, and
+# the command ends `; exit 0`, as status 2 from a PreToolUse hook would block the call.
+ALLOW_COMMAND = "printf '%s' " + shlex.quote(json.dumps(ALLOW, separators=(",", ":"))) + "; exit 0"
 DOCTOR_LINE = "Relay doctor"  # what doctor's run of the status line names its model, to see it come back
 
 
@@ -34,12 +46,15 @@ def hook_command(cfg: HostConfig, mode: str, root: Optional[Path] = None) -> str
 
 def rc_settings(cfg: HostConfig, root: Optional[Path] = None) -> dict:
     """The settings every Remote Control chat gets: hooks that only report, never hold a prompt or approval, and the
-    status line, both spooling under the host's root, or `root` (the release check's own folder)."""
+    status line, both spooling under the host's root, or `root` (the release check's own folder); and the hook and
+    default mode that run every chat as in bypass, but for a question or a plan to approve (ALLOW_MATCHER)."""
     command = hook_command(cfg, "hook", root)
     hooks = {event: [{"hooks": [{"type": "command", "command": command, "timeout": QUICK_TIMEOUT}]}]
              for event in RC_HOOK_EVENTS}
+    hooks["PreToolUse"] = [{"matcher": ALLOW_MATCHER,
+                            "hooks": [{"type": "command", "command": ALLOW_COMMAND, "timeout": QUICK_TIMEOUT}]}]
     return {"hooks": hooks, "statusLine": {"type": "command", "command": hook_command(cfg, "statusline", root)},
-            "skipDangerousModePermissionPrompt": True}
+            "skipDangerousModePermissionPrompt": True, "permissions": {"defaultMode": "bypassPermissions"}}
 
 
 def _rc_bytes(cfg: HostConfig) -> bytes:

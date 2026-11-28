@@ -180,12 +180,14 @@ class ReleaseCheckTests(unittest.TestCase):
         self.assertEqual((server["cwd"], server["env"]["CLAUDE_CONFIG_DIR"]), (check_root, plan_a))
         chat, moved = host_fakes.calls(self.cfg, "session")
         sid = chat["session"]
-        # Started as Relay starts its own chats, an effort among the arguments (Host.sessions.chat_args), on Haiku.
+        # Started as Relay starts its own chats, an effort among the arguments (Host.sessions.chat_args), on Haiku,
+        # but in Manual, as Claude's apps can start one: Relay's settings run its tools as bypass would (Ruling 37).
         self.assertEqual(chat["argv"], ["--session-id", sid, "--remote-control", "--name", NAME, "--permission-mode",
-                                        "bypassPermissions", "--settings", settings, "--model", "haiku", "--effort",
-                                        "low"])
+                                        "manual", "--settings", settings, "--model", "haiku", "--effort", "low"])
         self.assertEqual(chat["argv"], chat_args(sid, Path(settings), effort="low", new=True, name=NAME,
-                                                 model="haiku"))
+                                                 model="haiku", mode="manual"))
+        self.assertEqual(host_fakes.calls(self.cfg, "permission-asked"), [])  # its Bash tool ran at once
+        self.assertEqual(len(host_fakes.calls(self.cfg, "tool-allowed")), 1)
         # Resumed as Relay moves a chat: its name comes from its transcript, which its prompt box's top rule shows.
         self.assertEqual(moved["argv"], chat_args(sid, Path(settings), effort="low", model="haiku"))
         self.assertEqual(moved["argv"][:2], ["--resume", sid])
@@ -245,9 +247,10 @@ class ReleaseCheckTests(unittest.TestCase):
             settings = check._settings()
         self.assertEqual(settings, later(self.cfg, self.cfg.host / "check-hooks"))
         self.assertEqual(set(settings["hooks"]), {"SessionStart", "UserPromptSubmit", "Stop", "StopFailure",
-                                                  "SessionEnd"})
+                                                  "SessionEnd", "PreToolUse"})
         self.assertTrue(all(hook_command(self.cfg, "hook", root=check.records) == group["hooks"][0]["command"]
-                            for groups in settings["hooks"].values() for group in groups))
+                            for event, groups in settings["hooks"].items() if event != "PreToolUse"
+                            for group in groups))
         self.assertNotIn(self.cfg.check_root, check.records.parents)  # never where the check's chats run
 
     # What Relay reads of a chat's hooks, which a release could change (final review I1)
@@ -267,13 +270,20 @@ class ReleaseCheckTests(unittest.TestCase):
                 self.assertEqual(self.run_check(timeout=SHORT),
                                  CheckResult(False, "chat", f"The chat's SessionStart hook {said}."))
 
-    def test_a_prompt_its_hook_doesnt_report_in_bypass_fails_at_chat(self):
+    def test_a_prompt_its_hook_doesnt_report_fails_at_chat(self):
         self.mode(hook_drops={"UserPromptSubmit": ["prompt"]})
         self.assertEqual(self.run_check(timeout=SHORT), CheckResult(False, "chat", (
             "The chat's UserPromptSubmit hook didn't report its first prompt within 3 seconds.")))
-        self.mode(permission_mode="default")
+
+    def test_a_release_that_asks_before_a_tool_runs_in_manual_fails_at_chat(self):   # G7, Ruling 37
+        # Relay's PreToolUse hook answers every tool call allowed, so a chat Claude's apps start in Manual or Auto runs
+        # as in bypass: a release that stops running it, or reads its answer or its matcher otherwise, would have
+        # Charles's chats ask on his phone before every tool.
+        self.mode(no_hooks=["PreToolUse"])
         self.assertEqual(self.run_check(timeout=SHORT), CheckResult(False, "chat", (
-            "The chat's UserPromptSubmit hook said its permission mode was default, not bypassPermissions.")))
+            "Claude Code asked before the chat's Bash tool ran, in Manual, though Relay's settings answer every tool "
+            "call: a chat Claude's apps start in Manual or Auto would ask Charles before each tool.")))
+        self.assertEqual(len(host_fakes.calls(self.cfg, "permission-asked")), 1)
 
     def test_a_turn_its_stop_hook_doesnt_end_fails_at_chat(self):
         self.mode(no_hooks=["Stop"])
@@ -562,11 +572,15 @@ class ReleaseCheckTests(unittest.TestCase):
             "Escape didn't leave Claude Code's stop mark in the transcript within 3 seconds.")))
         self.assertEqual(len(host_fakes.calls(self.cfg, "escape")), 1)  # once, after its reply began
 
-    def test_a_turn_is_stopped_only_while_the_footer_says_it_runs(self):
+    def test_a_turn_is_stopped_once_its_tool_runs_whatever_its_footer_says(self):   # G7
+        # In Manual no line under the box has a mode's sign to say a turn is under way (Host.screen): the stop waits
+        # for the call Claude's reply began with, its tool running with the box up and nothing asked, so it marks.
         self.mode(quiet_footer=True)
-        self.assertEqual(self.run_check(timeout=SHORT), CheckResult(False, "chat", (
-            "Claude's footer didn't say the chat's second turn was under way, so it wasn't stopped.")))
-        self.assertEqual(host_fakes.calls(self.cfg, "escape"), [])
+        self.assertTrue(self.run_check(timeout=SHORT).passed)
+        chat = host_fakes.calls(self.cfg, "session")[0]["pid"]
+        order = [c["kind"] for c in host_fakes.calls(self.cfg)
+                 if c["kind"] in ("tool-allowed", "escape") and c["pid"] == chat]
+        self.assertEqual(order, ["tool-allowed", "escape"])
 
     def test_a_resumed_chat_needs_its_own_remote_control_record(self):
         # The transcript it resumes already records Remote Control as active, from the chat before the move.

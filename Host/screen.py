@@ -18,6 +18,7 @@ MODE_SIGNS = ("\u23f5\u23f5", "\u23f8")
 # take any key: Relay's Enter would answer one.
 QUESTIONS = {"Resume this conversation?": ("Resume", "Start a new conversation")}
 ENABLE_ASK = "Enable Remote Control? (y/n)"  # asked once per account, at the bottom of the screen
+PERMISSION_ASK = "Do you want to proceed?"  # what Claude Code asks in the box's place before a tool runs, unallowed
 # What the footer adds while a turn runs ("⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt · ← for
 # agents"), and drops once it's over.
 UNDER_WAY = "esc to interrupt"
