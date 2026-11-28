@@ -323,6 +323,17 @@ class APITests(unittest.TestCase):
         self.assertNotIn(token.encode(), b"".join(p.read_bytes() for p in self.cfg.host.glob("host.db*")))
         self.assertEqual(sorted(p.name for p in self.cfg.host.iterdir() if "local-token" in p.name), ["local-token"])
 
+    def test_a_token_file_kept_across_a_restart_is_made_private_again(self):   # wave H review, Minor 1
+        # Restored from a backup, say, readable by every user: the host keeps its token, so an app on the mini stays
+        # connected, and the file is Charles's alone again.
+        self.start_host(self.app)
+        path = self.cfg.host / "local-token"
+        token = path.read_text()
+        path.chmod(0o644)
+        self.start_host()
+        self.assertEqual((path.read_text(), stat.S_IMODE(path.stat().st_mode)), (token, 0o600))
+        self.assertEqual(self.request("GET", "/v1/state", token=token)[0], 200)
+
     def test_this_macs_token_survives_a_restart_and_a_lost_one_is_made_anew(self):
         self.start_host(self.app)
         path = self.cfg.host / "local-token"

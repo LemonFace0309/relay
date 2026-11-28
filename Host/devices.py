@@ -26,17 +26,27 @@ def token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def _private(path) -> bool:
+    """Make the file readable and writable by this user only. False when it can't be."""
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        return False
+    return True
+
+
 def ensure_local(db: HostDB, cfg: HostConfig) -> None:
     """Make sure a screen on the mini can connect, as the host starts. While the file holds the device's token, both
-    stay as they are, so an app running there keeps its token across restarts. Without the file, the device or a token
-    that matches, a new token replaces the old one, which stops working."""
+    stay as they are, so an app running there keeps its token across restarts, and the file is made readable by this
+    user only again, as one restored from a backup may not be. Without the file, the device or a token that matches,
+    or with a file this user can't make private, a new token replaces the old one, which stops working."""
     path = cfg.local_token
     try:
         token = path.read_text().strip()
     except OSError:  # not there, or not readable: either way no screen can use it
         token = ""
     row = db.get("devices", LOCAL_ID)
-    if token and row is not None and row.get("token_hash") == token_hash(token):
+    if token and row is not None and row.get("token_hash") == token_hash(token) and _private(path):
         return
     token = secrets.token_urlsafe(32)
     fd, temporary = tempfile.mkstemp(prefix="." + path.name, dir=str(path.parent))  # 0600, whatever the umask
