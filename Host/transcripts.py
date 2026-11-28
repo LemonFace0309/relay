@@ -165,6 +165,24 @@ def reply_blocks(path: Optional[str], text: str, strict: bool = False) -> list:
     return found
 
 
+def tool_results(path: Optional[str], text: str, strict: bool = False) -> list:
+    """What each tool Claude called in reply to the prompt's last line in the transcript gave back, as Claude Code
+    recorded its result, until something else was asked: the text of each, in order (Host.release_check)."""
+    target, found, replying = normalize(text), [], False
+    for line in _records(path, strict):
+        if line.get("type") != "user":
+            continue
+        content = line["message"].get("content")
+        if normalize(strip_wrapper(_text_of(content))) == target:
+            found, replying = [], True
+        elif _turn_mark(line) is not None:
+            replying = False
+        elif replying and isinstance(content, list):
+            found += [_text_of(b.get("content")) for b in content
+                      if isinstance(b, dict) and b.get("type") == "tool_result"]
+    return found
+
+
 def turn_ends(path: Optional[str], text: str, strict: bool = False) -> list:
     """What Claude Code recorded of its own after Claude's reply to the prompt's last line in the transcript, until
     something else was asked: the subtype of each `system` record, in order, as stop_hook_summary and turn_duration

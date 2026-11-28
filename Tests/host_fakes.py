@@ -28,8 +28,11 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   as 2.1.332 does. A prompt that names a command in backticks is a tool call instead, as Claude
   makes it: its tool_use is recorded half a second in, and it runs until Escape. Outside bypass, Claude Code asks "Do
   you want to proceed?" in the box's place first (logging permission-asked), unless a PreToolUse hook of its settings,
-  matched as 2.1.330 matches one, answers allowed (tool-allowed); Escape refuses it. Its footer names its mode, with
-  no mode sign in Manual or Auto. With --remote-control it draws in
+  matched as 2.1.330 matches one, its legacy names ({"aliases": {tool: [names]}}) too, answers allowed (tool-allowed);
+  Escape refuses it. An echo prints, and the turn ends. A prompt that names AskUserQuestion has Claude ask "Go on?"
+  in the box's place, in any mode (question-asked), until Escape refuses it, unless a hook allows it, which 2.1.330
+  takes for the answer (question-answered); {"no_ask": true} has Claude reply instead. Its footer names its mode,
+  with no mode sign in Manual or Auto. With --remote-control it draws in
   the alternate screen, which keeps no history, and first records Remote Control's active line in the transcript and
   prints it, as Claude Code 2.1.330 does ({"rc_active_after": seconds} later, with {"rc_then_lines": n} lines of
   output after it; {"rc_inactive": true} prints that it didn't start, {"rc_inactive_on_resume": true} does so only
@@ -431,7 +434,8 @@ FOOTER = {"bypassPermissions": "  \u23f5\u23f5 bypass permissions on (shift+tab 
 UNDER_WAY = " \u00b7 esc to interrupt \u00b7 \u2190 for agents"  # what the footer adds while a turn runs
 THINK = 0.5  # how long Claude thinks over a prompt that names a command before it records its call
 REFUSED = "The user doesn't want to proceed with this tool use."
-asking_permission = False  # Claude Code's question before a tool runs, in the box's place, until it's answered
+ASK = "AskUserQuestion"  # Claude's question for Charles, a tool call of its own, which a prompt naming it makes
+asking_permission = False  # Claude Code's question before a tool runs, or Claude's, in the box's place, until answered
 
 
 status = ""  # what the status line last printed, which 2.1.332 draws first under the prompt box
@@ -558,8 +562,9 @@ def submit(raw):
     hook("UserPromptSubmit", prompt=text, prompt_id="fake-%%d" %% turns,
          permission_mode=m.get("permission_mode") or PERMISSION_MODE)
     command = re.search(r"`([^`]+)`", text)
-    turn = dict(text=text, earlier=earlier, began=bool(m.get("hold_turn")), at=time.time(),
-                tool=command.group(1) if command else None, think=bool(m.get("first_think")))
+    tool = ASK if ASK in text and not m.get("no_ask") else command.group(1) if command else None
+    turn = dict(text=text, earlier=earlier, began=bool(m.get("hold_turn")), at=time.time(), tool=tool,
+                think=bool(m.get("first_think")))
     if turn["began"]:  # the first block of its reply, recorded once it's whole
         record("assistant", [{"type": "thinking", "thinking": "Working through it.", "signature": "fake"}])
     redraw(under_way=True)
@@ -591,15 +596,16 @@ def pre_tool_allows(name, tool_input):
     m = mode()
     if m.get("no_hooks") is True or "PreToolUse" in (m.get("no_hooks") or []):
         return False
+    names = [name] + list((m.get("aliases") or {}).get(name, []))  # and its legacy names, as 2.1.330 tests them too
     allowed = False
     for group in settings.get("hooks", {}).get("PreToolUse", []):
         matcher = group.get("matcher") or ""
         if matcher in ("", "*"):
             matched = True
         elif re.fullmatch(r"[a-zA-Z0-9_|, -]+", matcher):
-            matched = name in [part.strip() for part in re.split(r"[|,]", matcher)]
+            matched = any(each in [part.strip() for part in re.split(r"[|,]", matcher)] for each in names)
         else:
-            matched = re.search(matcher, name) is not None
+            matched = any(re.search(matcher, each) is not None for each in names)
         if not matched:
             continue
         payload = dict(session_id=session, transcript_path=transcript, cwd=os.getcwd(), hook_event_name="PreToolUse",
@@ -617,12 +623,28 @@ def pre_tool_allows(name, tool_input):
 
 
 def call_tool():
-    """Claude's Bash call for the command its prompt named, which runs until Escape. Outside bypass, Claude Code asks
-    before it runs, in the box's place, unless a PreToolUse hook allowed it."""
+    """Claude's Bash call for the command its prompt named, which runs until Escape, but an echo, which prints and
+    ends the turn. Outside bypass, Claude Code asks before it runs, in the box's place, unless a PreToolUse hook allowed
+    it. Claude's own question, AskUserQuestion, waits for Charles in the box's place in any mode, unless a hook allowed
+    it, which 2.1.330 takes for his answer."""
     global asking_permission
     turn["began"] = True
+    call = "toolu_fake_%%d" %% turns
+    if turn["tool"] == ASK:
+        given = {"questions": [{"question": "Go on?", "options": [{"label": "Yes"}, {"label": "No"}]}]}
+        record("assistant", [{"type": "tool_use", "id": call, "name": ASK, "input": given}])
+        if pre_tool_allows(ASK, given):
+            log("question-answered")
+            record("user", [{"type": "tool_result", "tool_use_id": call,
+                             "content": 'User has answered your questions: "Go on?"="Yes".'}])
+            reply()
+        else:
+            log("question-asked")
+            asking_permission = True
+            os.write(1, "Go on?\r\n\u276f 1. Yes\r\n  2. No\r\n".encode())
+        return
     given = {"command": turn["tool"]}
-    record("assistant", [{"type": "tool_use", "id": "toolu_fake_%%d" %% turns, "name": "Bash", "input": given}])
+    record("assistant", [{"type": "tool_use", "id": call, "name": "Bash", "input": given}])
     if pre_tool_allows("Bash", given):
         log("tool-allowed")
     elif PERMISSION_MODE != "bypassPermissions":
@@ -630,6 +652,10 @@ def call_tool():
         asking_permission = True
         os.write(1, ("Bash command\r\n\r\n  " + turn["tool"] + "\r\n\r\nDo you want to proceed?\r\n"
                      "\u276f 1. Yes\r\n  2. No, and tell Claude what to do differently (esc)\r\n").encode())
+        return
+    if turn["tool"].startswith("echo "):
+        record("user", [{"type": "tool_result", "tool_use_id": call, "content": turn["tool"][5:], "is_error": False}])
+        reply()
 
 
 def interrupt():
