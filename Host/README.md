@@ -15,7 +15,7 @@ The design is `docs/superpowers/specs/2026-11-21-relay-host-design.html` (sectio
 
 On the mini:
 
-- Host state (database, spool, Remote Control settings, logs): `~/Library/Application Support/Claude Relay/host`
+- Host state (database, spool, Remote Control settings, logs, and the token of a screen on the mini): `~/Library/Application Support/Claude Relay/host`
 - Plan folders, one `CLAUDE_CONFIG_DIR` each: `~/Library/Application Support/Claude Relay/profiles/<plan>`. Everything in them but `.claude.json` links to the one Claude home, so a conversation written under one plan is already on the other's disk.
 - The shared Claude home: `~/.claude`. Your `settings.json` is never changed: Relay's hooks come in through `--settings host/rc-settings.json`.
 - tmux socket `relay`, API on `127.0.0.1:7788`.
@@ -75,7 +75,9 @@ Run commands in the GUI session until the host is running: over SSH, neither a c
 /usr/bin/python3 -m Host pair "MacBook"
 ```
 
-It prints a token once. In Relay for Mac, enter the host's address and the token; the app keeps it in its Keychain. The host stores only the token's SHA-256. Every API request needs `Authorization: Bearer <token>`.
+It prints a token once. In Relay for Mac, enter the host's address and the token; the app keeps it in its Keychain. The host stores only the token's SHA-256. Every API request needs `Authorization: Bearer <token>`. `pair` is for a Mac other than the mini, such as the MacBook.
+
+A screen on the mini itself needs no pairing. Each time the host starts, it makes sure of a device for it, "This Mac", whose token it keeps in `host/local-token`: the token and nothing else, readable by your user only, and written whole. A client on the mini reads the file and sends its contents as the Bearer token to `http://127.0.0.1:7788`. The token stays the same when the host restarts, so an app running there stays connected. Delete the file to replace the token: the next start makes a new one, and the old one stops working.
 
 ## Add and sign in plans
 

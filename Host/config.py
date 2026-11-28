@@ -38,6 +38,7 @@ class HostConfig:
         self.spool = self.host / "spool"
         self.logs = self.host / "logs"
         self.db_path = self.host / "host.db"
+        self.local_token = self.host / "local-token"  # the token of a screen on this Mac (Host.devices)
         self.rc_settings = self.host / "rc-settings.json"
         self.check_root = self.host / "check"
         self.releases = self.host / "claude"

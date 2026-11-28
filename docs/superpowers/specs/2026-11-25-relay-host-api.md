@@ -6,6 +6,7 @@ Relay Host (`Host/api.py`) serves this API and Relay for Mac (`Sources/RelayHost
 
 - The host listens on `127.0.0.1:7788`. On the mini, `tailscale serve` publishes it to the tailnet as `https://<mini>.<tailnet>.ts.net`.
 - Every request needs `Authorization: Bearer <token>`. Tokens come from `python3 -m Host pair <device>` and are stored hashed. A missing or wrong token gets `401 {"error": "unauthorized"}`.
+- A screen on the mini itself doesn't pair. Each time the host starts, it makes sure of a device for it, `This Mac`, and of its token in `<host>/local-token` (`~/Library/Application Support/Claude Relay/host/local-token` on the mini): the token and nothing else, readable by Charles's user only, and written whole. A client there reads the file and sends `Authorization: Bearer <the file's contents>` to `http://127.0.0.1:7788`. The token stays the same across restarts of the host. Once the file or the device is gone, the next start makes a new token, and the old one stops working. No response carries it, and the host never logs it.
 - Request and response bodies are JSON (UTF-8). An error is `{"error": "<plain sentence>"}` with a 4xx or 5xx status. A route the host doesn't have answers `404 {"error": "There's no such route."}`.
 - Times are Unix seconds as numbers. Fields that may be missing are `null`, never absent.
 - `/v1` only grows. Clients ignore fields and event types they don't know. There are two exceptions:

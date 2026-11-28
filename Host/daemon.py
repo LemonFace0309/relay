@@ -1,8 +1,10 @@
 """The Relay Host daemon: one process, run by the LaunchAgent in the mini's GUI session.
 
-At start it starts the tmux server, takes up the Claude Code Relay pinned (pinning the one it finds on a first start:
-Host.updater), catches up on the spool, finishes any journaled transfer, brings rc-settings.json up to date
-(keep_settings), and brings back the chat windows whose programs ended while it was down, or rests them. On a thread of its own it ends what a release check cut short left.
+At start it makes sure a screen on the mini can connect with no pairing (Host.devices), starts the tmux server, takes
+up the Claude Code Relay pinned (pinning the one it finds on a first start: Host.updater), catches up on the spool,
+finishes any journaled transfer, brings rc-settings.json up to date (keep_settings), and brings back the chat windows
+whose programs ended while it was down, or rests them. On a thread of its own it ends what a release check cut short
+left.
 Then it loops every 0.25 s: ingest, deliver, and every few seconds the reaper, the chat windows whose Remote Control
 hasn't come on yet, the plans' statuses, the Remote Control servers, the restarts they wait for (settle_restarts), and
 the chats of each server that ended unseen (revive_served). A restart waits until no turn is under way: for a newer
@@ -28,6 +30,7 @@ from Contracts.tmux_session import TMUX_FLOOR, tmux_version
 from Host import HostError, launchagent
 from Host.config import HostConfig, load
 from Host.db import HostDB
+from Host.devices import ensure_local
 from Host.folders import Folders
 from Host.ingest import Ingest, number
 from Host.locks import exclusive, take
@@ -98,6 +101,7 @@ class HostApp:
     def startup(self, refresh: bool = True) -> None:
         """Everything Relay Host does as it starts, before its loop: last, unless `refresh` is False for a host that
         reads them once its API is up (serve_forever), the plans' sign-ins."""
+        ensure_local(self.db, self.cfg)  # a screen on this Mac connects with it once the API is up
         self.tmux.ensure_server()
         self.folders.seed()
         self.updater.adopt()      # the pinned Claude Code, in Relay's own folder, before anything is launched
