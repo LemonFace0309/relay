@@ -32,8 +32,22 @@ From 27 November 2026, with Claude Code 2.1.332 and two plans:
 - Charles's test from his phone (28 November): no chat ran in two programs, and no continue message went where it shouldn't. What it found (a server's chat lost when that server was stopped mid-turn, an archive in Claude's apps only disconnecting Remote Control, a phone chat started in Auto, a quiet host log) was fixed afterwards, and each fix has its own tests.
 - At the deploy of those fixes: three chat windows whose transcripts held Claude Code's record of being ended or archived from another device or app (code 4090), after their last Remote Control status, were stopped and parked as Relay restarted, and stayed parked.
 
+From 29 November 2026, with Claude Code 2.1.332 and three plans:
+
+- The release test passed again, now with a chat started in Manual that ran Bash with no permission prompt and a question that still waited for an answer.
+- Charles's phone, in a chat started in Auto: `ls` and a file write ran with no permission prompt, and Claude's question reached the phone. A chat started on claude.ai in Manual ran Bash with no prompt too.
+- That folder's server stopped gently mid-turn (`kill -TERM`): the chat came back by itself within 2 minutes, and Claude carried its turn on once.
+- A server killed with `kill -9` was refused a restart while Claude still had it registered, said so in host.log, and served again 3 minutes later.
+- A deploy took over all five running servers without restarting them. The token for a screen on the mini is in `host/local-token` (mode 0600), and the API answers it. Every plan's usage carries readings from Claude's own `/usage` screen.
+- Relay for Mac on the mini connected with that token, with no pairing, and opens at login. Both Macs' apps were connected at once while a switch from a panel moved every chat to the other plan, in 3.8 seconds with none failed.
+- `python3 -m Host watch`, from the mini's Desktop launcher, run in a 204 × 54 terminal with the real records:
+  - It showed the plan, its week, Claude Code's version, the chats, the folders and host.log.
+  - Enter watched a chat window, and a server for a chat from Claude's apps, and ← → stepped through them.
+  - Every one of Relay's windows stayed 200 × 50, and Relay's session kept its own window.
+  - q and Esc came back to the list with nothing of the watch's left in Relay's tmux.
+
 ## Not seen yet
 
-- The rest of the fixes since that phone test, on the mini, among them the allow hook that keeps every chat in bypass; and usage that a status line alone can't mark full, notices dismissed on every screen, and the token for a screen on the mini.
-- Relay for Mac running on the mini itself, connected with that token, opening at login, and staying in step with the MacBook's app.
-- `python3 -m Host watch` on the mini, from its Desktop launcher and over SSH: Relay's windows staying 200 × 50 while it watches, ← → in Terminal, and nothing of the watch's left in Relay's tmux once it comes back.
+- A notice dismissed on one Mac leaving the other Mac's panel.
+- A chat archived in Claude's apps since these fixes staying parked.
+- The watch opened by a double-click in Terminal, and over SSH from the MacBook.
