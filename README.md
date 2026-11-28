@@ -5,7 +5,7 @@ Relay runs Charles's Claude Code work on his Mac mini under several Claude subsc
 It has two parts:
 
 - **Relay Host** (`Host/`, Python 3.9 standard library only) runs on the mini, started by its LaunchAgent. It keeps each plan's sign-in and usage, runs one `claude remote-control` server per served folder under the current plan, brings chats back after a restart, moves everything to another plan when asked, and tries each new Claude Code release on the mini before it uses it. Its API listens on `127.0.0.1:7788`, and `tailscale serve` publishes it to the tailnet. [Host/README.md](Host/README.md) covers it in detail.
-- **Relay for Mac** (`Sources/RelayForMac`, with its API client in `Sources/RelayHostKit`) is a menu bar panel for that API, where a plan is an account: each account's usage and sign-in, Switch, which moves everything to that account, Add account…, the folders the mini serves and Add folder…, the Claude Code in use and what's new about it, and the notices that ask something of Charles.
+- **Relay for Mac** (`Sources/RelayForMac`, with its API client in `Sources/RelayHostKit`) is a menu bar panel for that API, run on the MacBook and on the mini, where a plan is an account: each account's usage and sign-in, Switch, which moves everything to that account, Add account…, the folders the mini serves and Add folder…, the Claude Code in use and what's new about it, and the notices that ask something of Charles. A notice dismissed on one Mac disappears on the other, and switching the active account from either shows on both. It opens at login, and the gear menu has an Open at login toggle.
 
 Relay never reads, copies or moves a sign-in token. Each plan signs in with Claude Code's own `claude auth login --claudeai` on the mini, and the sign-in stays in the mini's Keychain.
 
@@ -32,7 +32,7 @@ On the mini:
 
 It prints a token once. In Relay for Mac, choose Pair…, then enter the mini's address (`https://<mini>.<tailnet>.ts.net`) and the token. The app keeps the token in its Keychain, and the host keeps only its SHA-256.
 
-A screen on the mini itself needs no pairing. Relay Host keeps a token for it in `~/Library/Application Support/Claude Relay/host/local-token`, readable by Charles's user only, and a client there sends it to `http://127.0.0.1:7788`.
+Relay for Mac on the mini itself needs no pairing. Relay Host keeps a token for it in `~/Library/Application Support/Claude Relay/host/local-token` (mode 0600), and the app there reads it and connects to `http://127.0.0.1:7788`. Its footer reads "This Mac · Claude Code <version>", or "Relay Host not answering" in amber.
 
 ## Add a plan
 
@@ -54,6 +54,8 @@ Relay needs an Apple Silicon Mac with macOS 14 or later, Swift 6.2 or later, and
 swift test
 scripts/build-mac-client.sh          # signs .build/Relay for Mac.app, and installs nothing
 ```
+
+On both Macs the app lives at `~/Applications/Relay for Mac.app`: build it, then copy `.build/Relay for Mac.app` there. On the mini, build from a window of Relay's tmux server (`tmux -L relay`), because codesign needs the login keychain, which plain SSH can't reach.
 
 `scripts/mock-host.py` stands in for Relay Host, for working on the panel without the mini. `Contracts/` runs the real `claude` against what Relay Host relies on: see [Contracts/README.md](Contracts/README.md).
 

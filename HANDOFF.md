@@ -1,6 +1,6 @@
 # Relay handoff
 
-Relay is Relay Host, on Charles's Mac mini (charless-mac-mini-m6), and Relay for Mac, its menu bar panel. [README.md](README.md) says what each does and how to set them up, and [Host/README.md](Host/README.md) covers the host in detail.
+Relay is Relay Host, on Charles's Mac mini (charless-mac-mini-m6), and Relay for Mac, its menu bar panel, which runs on both Macs. (It replaced an older menu bar app that switched accounts locally; that app is gone.) [README.md](README.md) says what each does and how to set them up, and [Host/README.md](Host/README.md) covers the host in detail.
 
 ## Read first
 
@@ -27,10 +27,11 @@ Push the branch to the mini from the MacBook:
 GIT_SSH_COMMAND="ssh -o BatchMode=yes -o HostKeyAlias=Charless-Mac-mini.local" git push charlesliu@charless-mac-mini-m6:Developer/relay relay-host-core:refs/remotes/macbook/relay-host-core
 ```
 
-Then, over SSH on the mini: `git merge --ff-only macbook/relay-host-core && launchctl kickstart -k gui/$(id -u)/dev.relay.host`. First check that no move's journal is open (`select count(*) from transfers where finished is null` in `~/Library/Application Support/Claude Relay/host/host.db`) and that no turn is running. Relay for Mac is built with `scripts/build-mac-client.sh`: quit the running `.build/Relay for Mac.app` and open the new build. When the API changes shape, deploy the app before the host.
+Then, over SSH on the mini: `git merge --ff-only macbook/relay-host-core && launchctl kickstart -k gui/$(id -u)/dev.relay.host`. First check that no move's journal is open (`select count(*) from transfers where finished is null` in `~/Library/Application Support/Claude Relay/host/host.db`) and that no turn is running. Relay for Mac is built with `scripts/build-mac-client.sh`, which writes `.build/Relay for Mac.app`. Quit the running app, copy the build to `~/Applications/Relay for Mac.app` and open it. Do this on both Macs. On the mini, build from a window of Relay's tmux server (`tmux -L relay`): codesign needs the login keychain, which plain SSH can't reach. When the API changes shape, deploy the app before the host.
 
 ## What the code doesn't show
 
+- Relay for Mac on the mini connects to its own host with the token in `host/local-token`, and needs no pairing. The MacBook pairs once with `python3 -m Host pair <device>`. Both apps follow the host's events, so a dismissed notice (`notice.dismissed`) and a switched account show on both Macs. The app registers itself as a login item, on by default, with an Open at login toggle in the gear menu.
 - Over plain SSH, macOS keeps the login keychain from Claude Code, which then says every plan is signed out. Only Relay Host's own process, in Charles's login session, records sign-ins, and a command over SSH shows that record. Anything that launches `claude` by hand runs in a window of Relay's tmux server (`tmux -L relay`), never straight over SSH.
 - A folder can be served by one Remote Control server per Mac. If the mini's Claude app serves one of Relay's folders, it can take it in the moment a Relay server restarts: Relay's server exits 69, the folder shows blocked, and Relay tries again every 5 minutes.
 - Claude Code registers a new Remote Control environment each time a server starts, so a phone chat open on the old one shows "Not connected" after a restart. There's no fix for it in Claude Code 2.1.332.
