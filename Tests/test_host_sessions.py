@@ -111,7 +111,9 @@ class TranscriptTests(unittest.TestCase):
         self.write(self.user([{"type": "tool_result", "tool_use_id": "toolu_late", "is_error": False,
                                "content": "Command did not complete within its 20s timeout and was moved to the "
                                           "background (ID: b2vee2dby). Output is being written to: …"}],
-                             timestamp=time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now - 10))))
+                             timestamp=time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now - 10)),
+                             toolUseResult={"stdout": "", "stderr": "", "interrupted": False,
+                                            "backgroundTaskId": "b2vee2dby", "timedOutAfterMs": 20000}))
         self.assertEqual(background_work(path), ["bdtaoz5og", "a71a32e2b6", "b2vee2dby"])
         self.assertEqual(background_work(path, since=now - 25), ["a71a32e2b6", "b2vee2dby"])  # what this program ran
         host_fakes.background_done(self.path, "bdtaoz5og")
@@ -119,6 +121,17 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual(background_work(path), ["b2vee2dby"])
         host_fakes.background_done(self.path, "b2vee2dby", status="stopped", how="turn")  # its program had ended
         self.assertEqual(background_work(path), [])
+
+    def test_background_work_is_only_what_claude_code_says_it_started(self):   # G fix round, review I4
+        # A file Claude read, a search or a diff can hold the very words of a background task's result, Relay's own
+        # code and notes among them: only Claude Code's own record of the call's result says it started one.
+        self.write(self.user("What does background_work look for?"))
+        self.write(self.user([{"type": "tool_result", "tool_use_id": "toolu_read", "is_error": False,
+                               "content": "   1\t# The background task a call's result names: \"Command running in "
+                                          "background with ID: bdtaoz5og.\" or \"… moved to the background (ID: "
+                                          "b2vee2dby).\""}],
+                             toolUseResult={"type": "text", "file": {"filePath": "/Users/charles/Host/transcripts.py"}}))
+        self.assertEqual(background_work(str(self.path)), [])
 
     def test_a_transcript_read_again_unchanged_is_parsed_once(self):   # /simplify D4
         path = str(self.path)

@@ -27,9 +27,7 @@ ENDED_IN_APPS = ("this session was ended or archived from another device or app 
                  "it may have been deleted from another device or app (code 4090)",
                  "another connection took over this session")
 RECONNECT = "run /remote-control to reconnect"  # how 2.1.330 ends a disconnect it offers to undo
-# The background task a call's result names (2.1.314, 2.1.330): "Command running in background with ID: bdtaoz5og." or
-# "… was moved to the background (ID: b2vee2dby).", and Claude Code's notification once it's over, which names it.
-BACKGROUND_ID = re.compile(r"\bbackground (?:with ID: |\(ID: )([\w-]+)")
+# Claude Code's notification once a background task is over, which names it and its status (2.1.314, 2.1.330).
 NOTIFIED = re.compile(r"<task-notification>.*?</task-notification>", re.S)
 TASK_ID = re.compile(r"<task-id>([^<\s]+)</task-id>")
 TASK_DONE = re.compile(r"<status>(?:completed|failed|killed|stopped)</status>")
@@ -376,20 +374,15 @@ def _notes(line: dict) -> Iterator[str]:
 
 
 def _started_in_background(line: dict) -> Optional[str]:
-    """The background task a tool call's result names, if it does: a shell run in the background, or moved there once
-    it ran long (toolUseResult.backgroundTaskId, or its words), or an agent started in the background (isAsync, its
-    agentId)."""
+    """The background task a tool call's result started, as Claude Code records it: a shell run in the background, or
+    moved there once it ran long (toolUseResult.backgroundTaskId), or an agent started in the background (isAsync, its
+    agentId). Never the result's words: a file Claude read, a search or a diff can hold them, Relay's own code among
+    them, and every such result 2.1.314 to 2.1.330 wrote carries these fields."""
     result = line.get("toolUseResult")
     if isinstance(result, dict):
         task = result.get("backgroundTaskId") or (result.get("agentId") if result.get("isAsync") else None)
         if isinstance(task, str) and task:
             return task
-    content = line["message"].get("content")
-    for block in content if isinstance(content, list) else []:
-        if isinstance(block, dict) and block.get("type") == "tool_result":
-            found = BACKGROUND_ID.search(_text_of(block.get("content")))
-            if found:
-                return found.group(1)
     return None
 
 
