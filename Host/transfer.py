@@ -20,8 +20,8 @@ journal row covers the whole transfer, and each step is written to it before it 
    error isn't either, and nothing is said, unless a usage limit stopped it (Ruling 28, Sessions.carry_on). Nor is
    one that had finished, though its Stop hook never reached Relay: Claude Code recorded it ending, even as Relay
    stopped it, or its window showed Claude idle at its prompt just before the stop. Nor one that was waiting for
-   Charles, for an approval, a question or a plan to approve, or that ran outside bypass mode, which carrying on in
-   bypass would go past: he's told instead (Ruling 34, Sessions.kept_from_carrying);
+   Charles, for an approval, a question or a plan to approve, which carrying on would go past: he's told instead
+   (Sessions.kept_from_carrying). Whatever mode a turn ran in, it carries on otherwise (Ruling 36);
 6. session.moved for each session, then one notice.
 
 A relaunch runs the same journal with the current plan as the target, and nothing switches. For a change to
@@ -50,8 +50,7 @@ from Host.overlay import write_rc_settings
 from Host.plans import Plans, plural
 from Host.servers import Servers
 from Host.sessions import Sessions, carry_on, continue_id, kept_from_carrying
-from Host.transcripts import (api_error, entered_plan_mode, reply_began, turn_finished, turn_stopped,
-                              waits_for_charles)
+from Host.transcripts import api_error, reply_began, turn_finished, turn_stopped, waits_for_charles
 
 log = logging.getLogger("relay.host")
 
@@ -157,7 +156,7 @@ class Transfer:
                 if at_rest and not ((row.get("pid") or row["id"] in windows) and self.sessions.running(row)):
                     continue   # a chat that has ended stays on disk, under the plan it ran on
                 entry = {"id": row["id"], "state": row.get("state"), "plan": row.get("plan"),
-                         "mode": row.get("permission_mode"), "midTurn": self.sessions.turn_open(row),
+                         "midTurn": self.sessions.turn_open(row),
                          # Already running on the target: nothing to move, unless everything starts again.
                          "stay": row.get("plan") == target and not relaunch, "remote": row.get("remote"),
                          # Its program stops either way; it comes back on the target only with a prompt or a reply in
@@ -224,7 +223,7 @@ class Transfer:
                     if row is not None and not entry.get("stay"):
                         entry["midTurn"] = self.sessions.turn_open(row)
                         entry["errored"] = row.get("state") == "error"
-                        entry["state"], entry["mode"] = row.get("state"), row.get("permission_mode")
+                        entry["state"] = row.get("state")
                         self._read_wait(entry, row)
                 data["serverTurnsRead"] = True
                 self._save(tid, data)
@@ -260,7 +259,7 @@ class Transfer:
                         if self.sessions.running(row):  # where its turn stands, by its hooks and on its screen
                             entry["midTurn"] = self.sessions.turn_open(row)
                             entry["errored"] = row.get("state") == "error"
-                            entry["state"], entry["mode"] = row.get("state"), row.get("permission_mode")
+                            entry["state"] = row.get("state")
                             self._read_wait(entry, row)
                             shown = self.sessions.turn_on_screen(entry["id"]) if entry["midTurn"] else None
                             entry["underWay"], entry["idle"] = shown == "running", shown == "idle"
@@ -332,15 +331,14 @@ class Transfer:
                                  bool(entry.get("underWay")),
                                  entry["replied"] if "replied" in entry else reply_began(transcript),
                                  bool(entry.get("idle")))
-                kept = kept_from_carrying(entry.get("state"), entry.get("mode"),
-                                          entry["asking"] if "asking" in entry else waits_for_charles(transcript),
-                                          entry["planning"] if "planning" in entry else entered_plan_mode(transcript))
-                if carry and kept is None:
+                kept = kept_from_carrying(entry.get("state"),
+                                          entry["asking"] if "asking" in entry else waits_for_charles(transcript))
+                if carry and not kept:
                     self.sessions.queue_continue(entry["id"], continue_id(tid, entry["id"]))
                 elif carry is not None and not entry.get("told"):
                     with self.db.transaction():  # told once, however often the journal is finished
                         if carry:
-                            self.sessions.tell_kept(row, "restart" if relaunch else "move", kept)
+                            self.sessions.tell_kept(row, "restart" if relaunch else "move")
                         else:
                             self.sessions.tell_unanswered(row, "restart" if relaunch else "move")
                         entry["told"] = True
@@ -374,16 +372,13 @@ class Transfer:
 
     @staticmethod
     def _read_wait(entry: dict, row: dict, stopped: bool = False) -> None:
-        """Note in a mid-turn chat's entry whether its transcript shows the turn waiting for Charles, or gone into plan
-        mode (Sessions.kept_from_carrying): as the move begins, just before its program stops, and once it's gone.
-        Once it's gone (`stopped`), what was read before counts too: a stop can refuse the question the turn waited
-        on, as Claude Code does a tool call it interrupts, and the transcript then no longer shows the wait."""
+        """Note in a mid-turn chat's entry whether its transcript shows the turn waiting for Charles
+        (Sessions.kept_from_carrying): as the move begins, just before its program stops, and once it's gone. Once
+        it's gone (`stopped`), what was read before counts too: a stop can refuse the question the turn waited on, as
+        Claude Code does a tool call it interrupts, and the transcript then no longer shows the wait."""
         if not entry.get("midTurn"):
             return
-        asking, planning = waits_for_charles(row.get("transcript")), entered_plan_mode(row.get("transcript"))
-        if stopped:
-            asking, planning = asking or bool(entry.get("asking")), planning or bool(entry.get("planning"))
-        entry["asking"], entry["planning"] = asking, planning
+        entry["asking"] = waits_for_charles(row.get("transcript")) or (stopped and bool(entry.get("asking")))
 
     @staticmethod
     def _result(tid: str, target: str, phase: Optional[str], data: dict) -> dict:

@@ -323,17 +323,3 @@ def waits_for_charles(path: Optional[str], strict: bool = False) -> bool:
                    for b in blocks):
                 return True
     return False
-
-
-def entered_plan_mode(path: Optional[str], strict: bool = False) -> bool:
-    """Whether Claude put the transcript's last turn in plan mode, by its EnterPlanMode call after the last prompt:
-    no hook says when a turn's mode changes, so it may have gone on under approvals since."""
-    for line in _records(path, strict, reverse=True):
-        if line.get("type") == "user" and _turn_mark(line) == "asked":
-            return False
-        content = line["message"].get("content")
-        if line.get("type") == "assistant" and isinstance(content, list) and any(
-                isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "EnterPlanMode"
-                for b in content):
-            return True
-    return False

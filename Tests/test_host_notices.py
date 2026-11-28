@@ -37,19 +37,16 @@ class NoticesTests(unittest.TestCase):
             f"{NAME} ended before Claude answered its last prompt, so Relay didn't send it on when it came back. Send "
             "it again if you still want it."))
 
-    def test_a_turn_kept_from_carrying_on_says_why(self):
-        self.assertEqual(notices.kept(CHAT, "move", "waiting"), (
+    def test_a_turn_kept_from_carrying_on_was_waiting_for_charles(self):   # Ruling 36: never for its mode
+        self.assertEqual(notices.kept(CHAT, "move"), (
             f"Relay moved {NAME} while Claude was waiting for you, so it didn't carry on. Reply to Claude there if you "
             "still want it to go on."))
-        self.assertEqual(notices.kept(CHAT, "end", "waiting"), (
+        self.assertEqual(notices.kept(CHAT, "restart"), (
+            f"Relay restarted {NAME} while Claude was waiting for you, so it didn't carry on. Reply to Claude there if "
+            "you still want it to go on."))
+        self.assertEqual(notices.kept(CHAT, "end"), (
             f"{NAME} ended while Claude was waiting for you, so Relay didn't carry it on when it came back. Reply to "
             "Claude there if you still want it to go on."))
-        self.assertEqual(notices.kept(CHAT, "restart", "outside"), (
-            f"Relay restarted {NAME} and brought it back in bypass mode, so it didn't carry on the turn it was in. Ask "
-            "Claude to continue if you still want it."))
-        self.assertEqual(notices.kept(CHAT, "end", "outside"), (
-            f"{NAME} ended, and Relay brought it back in bypass mode, so it didn't carry on the turn it was in. Ask "
-            "Claude to continue if you still want it."))
 
     def test_a_reply_cut_short_says_what_cut_it_and_what_ended_it(self):
         self.assertEqual(notices.cut_short(CHAT, "move", "restart"), (

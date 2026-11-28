@@ -706,44 +706,44 @@ class TransferTests(unittest.TestCase):
         self.assertEqual([c["answer"] for c in host_fakes.calls(self.cfg, "enable-answered")], ["y"])
         self.assertEqual(self.host_notices(), ["Moved to Plan B"])
 
+    # Server chats whose turns were cut while Claude had begun to answer: two wait for Charles, on his answer to a
+    # question or his approval of a plan, and the rest ran in another mode than bypass, the one Relay starts every chat
+    # in, but for the last: one went into plan mode, and others ran as Claude's apps can start a chat, in plan mode,
+    # accepting edits, in Auto and in Manual.
+    WAITING = {"asking": ("AskUserQuestion", None), "approving": ("ExitPlanMode", None)}
+    CARRIED = {"planning": ("EnterPlanMode", None), "plan": (None, "plan"), "accepting": (None, "acceptEdits"),
+               "auto": (None, "auto"), "manual": (None, "manual"), "busy": (None, None)}
+
     def held_turns(self, folder):
-        """Server chats whose turns were cut while Claude had begun to answer: one waits for Charles's answer to a
-        question, one for his approval of a plan, one went into plan mode, one runs in acceptEdits, and one runs in
-        bypass, as Relay starts every chat. Their prompts."""
-        cases = {"asking": ("AskUserQuestion", None), "approving": ("ExitPlanMode", None),
-                 "planning": ("EnterPlanMode", None), "accepting": (None, "acceptEdits"), "busy": (None, None)}
-        for sid, (tool, mode) in cases.items():
+        for sid, (tool, mode) in {**self.WAITING, **self.CARRIED}.items():
             data = {"prompt": f"Clean up {sid}", "permission_mode": mode or "bypassPermissions"}
             self.adopt(sid, folder, time.time() - 60, ("UserPromptSubmit", data))
             if tool:
                 host_fakes.call_tool(self.transcript(sid), tool)
-        return {sid: f"Clean up {sid}" for sid in cases}
 
     def assertHeldBack(self, done, verb):
-        self.wait(lambda: self.prompts() == [("busy", CONTINUE)], "the bypass turn never carried on")
-        self.wait(lambda: {self.state(sid) for sid in ("asking", "approving", "planning", "accepting")} == {"idle"},
-                  "the chats never came back")
+        """Each turn carries on, whatever mode it ran in, but one that waited for Charles (Ruling 36)."""
+        carried = sorted((sid, CONTINUE) for sid in self.CARRIED)
+        self.wait(lambda: sorted(self.prompts()) == carried, "a cut-off turn never carried on")
+        self.wait(lambda: {self.state(sid) for sid in self.WAITING} == {"idle"}, "the chats never came back")
         for _ in range(10):
             self.pump()
             time.sleep(0.05)
-        self.assertEqual(self.prompts(), [("busy", CONTINUE)])
+        self.assertEqual(sorted(self.prompts()), carried)
         waited = ("while Claude was waiting for you, so it didn't carry on. Reply to Claude there if you still want it "
                   "to go on.")
-        bypass = ("and brought it back in bypass mode, so it didn't carry on the turn it was in. Ask Claude to "
-                  "continue if you still want it.")
         self.assertEqual(sorted(self.host_notices()), sorted([
             f"Relay {verb} gleam: Clean up asking {waited}", f"Relay {verb} gleam: Clean up approving {waited}",
-            f"Relay {verb} gleam: Clean up planning {bypass}", f"Relay {verb} gleam: Clean up accepting {bypass}",
             done]))
 
-    def test_a_move_never_carries_on_a_turn_that_waited_for_charles_or_ran_outside_bypass(self):   # E13
+    def test_a_move_carries_on_a_turn_whatever_mode_it_ran_in_unless_it_waited_for_charles(self):   # Ruling 36
         self.held_turns(self.serve("gleam"))
-        self.assertEqual(len(self.transfer.run("b")["moved"]), 5)
+        self.assertEqual(len(self.transfer.run("b")["moved"]), 8)
         self.assertHeldBack("Moved to Plan B", "moved")
 
-    def test_a_relaunch_never_carries_on_a_turn_that_waited_for_charles_or_ran_outside_bypass(self):   # E13
+    def test_a_relaunch_carries_on_a_turn_whatever_mode_it_ran_in_unless_it_waited_for_charles(self):   # Ruling 36
         self.held_turns(self.serve("gleam"))
-        self.assertEqual(len(self.transfer.relaunch(reason="settings")["moved"]), 5)
+        self.assertEqual(len(self.transfer.relaunch(reason="settings")["moved"]), 8)
         self.assertHeldBack("Restarted Claude Code on Plan A for a settings change", "restarted")
 
     def test_a_stop_that_refuses_the_question_a_turn_waits_on_still_keeps_it_from_carrying_on(self):   # E13
