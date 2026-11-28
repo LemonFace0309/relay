@@ -462,6 +462,35 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(self.host_notices(), ["Moved to Plan B", "Restarted Claude Code on Plan B for a settings change"])
         self.assertGreaterEqual(host_sessions.ENDED_WAIT, servers.STOP_GRACE + servers.END_WAIT)  # review Minor 1
 
+    def test_a_move_leaves_the_chats_of_a_server_another_thread_is_stopping_to_that_stop(self):   # G re-review, Minor
+        # Another thread is stopping or starting a server, as a folder's removal or the daemon's check of a server that
+        # died does. A server that stops ends its chats first, and runs a moment more, so its chats look ended in
+        # Claude's apps. Where they go is that stop's to say: a move beginning meanwhile leaves them as they are and
+        # journals them, as the daemon's own look leaves them (HostApp.rest_ended).
+        folder = self.serve("gleam")
+        self.adopt("cut", folder, time.time(), ("UserPromptSubmit", {"prompt": "Fix the coupon bug"}))
+        spool_chat_hook(self.cfg, "cut", "SessionEnd", reason="other")
+        self.pump()
+        self.assertIsNotNone(self.db.get("sessions", "cut")["ended"])
+        holding, done = threading.Event(), threading.Event()
+
+        def stopping():  # holds the servers' lock, as Servers.stop does while it waits for a server to end
+            with self.servers.lock:
+                holding.set()
+                done.wait(15)
+        holder = threading.Thread(target=stopping)
+        holder.start()
+        self.assertTrue(holding.wait(5))
+        try:
+            started = self.transfer.begin("b")
+        finally:
+            done.set()
+            holder.join()
+        self.assertEqual(self.state("cut"), "running")  # not rested as ended in Claude's apps
+        journal = self.db.get("transfers", started["id"])
+        self.assertEqual([entry["id"] for entry in journal["data"]["sessions"]], ["cut"])
+        self.transfer.finish(started["id"])
+
     def test_a_move_logs_what_it_told_charles_of_a_held_turn_claude_hadnt_begun_to_answer(self):   # review Minor 8
         # An approval an earlier Relay held, before Claude's first block: Charles is told Claude hadn't begun to
         # answer, and the log says the same.

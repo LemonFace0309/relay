@@ -146,7 +146,7 @@ class Transfer:
             if source == target and not relaunch:
                 raise HostError(f"{self._label(target)} is already the current plan.", 409)
             self.sessions.park_ended_in_apps()  # a chat ended in Claude's apps is never carried, however recent
-            self.sessions.rest_ended(wait=0.0)  # nor one its server ended for them a moment ago, which serves on
+            self._rest_ended()  # nor one its server ended for them a moment ago, which serves on
             now = time.time()
             entries = []
             windows = self.sessions.tmux.windows()  # listed once: hundreds of chats rest, each with nothing running
@@ -181,6 +181,19 @@ class Transfer:
                                                      "reason": reason, "relaunch": relaunch})
         log.info("transfer %s: %s %s, %d sessions", tid, "relaunch on" if relaunch else "to", target, len(entries))
         return {"id": tid, "target": target, "phase": "started"}
+
+    def _rest_ended(self) -> None:
+        """Rest, with no wait, each chat its server ended for Claude's apps a moment ago and that serves on
+        (Sessions.rest_ended), as the daemon does: not while another thread stops or starts a server, as a server
+        that stops ends its chats first, and where those go is that stop's to say (HostApp.rest_ended)."""
+        lock = self.servers.lock if self.servers is not None else None
+        if lock is not None and not lock.acquire(blocking=False):
+            return
+        try:
+            self.sessions.rest_ended(wait=0.0)
+        finally:
+            if lock is not None:
+                lock.release()
 
     def run(self, target: str) -> dict:
         return self.finish(self.begin(target)["id"])

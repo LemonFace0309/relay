@@ -780,7 +780,7 @@ class Sessions:
         with the server's others. Nothing is decided while a transfer runs: its journal says where each of its chats
         goes, and so a move or a restart decides first, with no wait (Transfer.begin), as it would otherwise carry
         such a chat back to Claude's apps. The caller makes sure no server is being stopped meanwhile
-        (HostApp.rest_ended). The chats that rested."""
+        (HostApp.rest_ended, Transfer._rest_ended). The chats that rested."""
         now = time.time() if now is None else now
         wait = ENDED_WAIT if wait is None else wait
         rested = []
