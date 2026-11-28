@@ -21,6 +21,11 @@ ENABLE_ASK = "Enable Remote Control? (y/n)"  # asked once per account, at the bo
 # What the footer adds while a turn runs ("⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt · ← for
 # agents"), and drops once it's over.
 UNDER_WAY = "esc to interrupt"
+REMOTE_ACTIVE = "/remote-control is active"  # what 2.1.330 says once a chat's Remote Control is on, as it records it
+# What 2.1.332 shows, as it records it (Host.transcripts.ended_in_apps), when a chat window's chat is ended or archived
+# in Claude's apps: "Remote Control disconnected — this session was ended or archived from another device or app
+# (code 4090)". Only its Remote Control disconnects, and its program runs on.
+DISCONNECTED = re.compile(r"Remote Control disconnected\b.*\(code 4090\)")
 
 
 def _top_rule(line: str) -> bool:
@@ -83,3 +88,14 @@ def asking(screen: str) -> Optional[str]:
 def _option(text: str, label: str) -> bool:
     """Whether the line is a question's option with this label: "❯ 1. Resume", "2. Start a new conversation"."""
     return bool(re.match(r"(?:[\u276f\u203a>]\s*)?(?:\d+\.\s*)?" + re.escape(label) + r"(?:\s|$)", text))
+
+
+def shows_ended_in_apps(screen: str) -> bool:
+    """Whether the screen shows the chat's Remote Control disconnected as it was ended or archived in Claude's apps,
+    below the last line that says its Remote Control is active: a run that connects again says so below it."""
+    for line in reversed(screen.splitlines()):
+        if REMOTE_ACTIVE in line:
+            return False
+        if DISCONNECTED.search(line):
+            return True
+    return False

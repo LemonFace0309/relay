@@ -1850,6 +1850,57 @@ class DaemonMoveTests(unittest.TestCase):
         self.assertEqual((row["remote"], row["plan"], row["state"]), ("window", "b", "idle"))
         self.assertEqual(self.host_notices(), ["Moved to Plan B"])
 
+    def remote_on(self, sid):
+        """The chat window's Remote Control has come on, as the daemon's watch sees it."""
+        host_fakes.wait_until(lambda: (self.daemon.sessions.watch_remote(),
+                                       self.daemon.db.get("sessions", sid)["rc_pending"] is None)[1],
+                              message=f"{sid}'s Remote Control never came on")
+
+    def test_a_chat_ended_in_claudes_apps_is_parked_and_never_carried(self):   # G3
+        # Ended or archived from the phone, a chat window only disconnects: 2.1.332 records why (code 4090), and its
+        # program runs on, where a move or a restart would bring the chat back to the phone.
+        self.chats()
+        self.remote_on("windowed")
+        row = self.daemon.db.get("sessions", "windowed")
+        host_fakes.end_in_apps(Path(row["transcript"]))
+        self.check()
+        self.assertFalse(alive(row["pid"]))
+        parked = self.daemon.db.get("sessions", "windowed")
+        self.assertEqual((parked["state"], parked["pid"], self.daemon.tmux.window("windowed")), ("parked", None, None))
+        self.assertEqual(self.host_notices(), [])  # Charles did it himself
+        for move in (lambda: self.daemon.transfer.run("b"), lambda: self.daemon.transfer.relaunch(reason="settings")):
+            self.assertNotIn("windowed", move()["moved"])
+            self.assertEqual(len(self.launches("windowed")), 1)
+        # Brought back by hand, its Remote Control connects again after the 4090, and it runs on.
+        self.daemon.sessions.resume("windowed")
+        self.remote_on("windowed")
+        for _ in range(3):
+            self.check()
+        self.assertEqual((self.state("windowed"), self.daemon.tmux.alive("windowed")), ("idle", True))
+
+    def test_a_chat_window_whose_screen_says_it_was_ended_in_claudes_apps_is_parked(self):   # G3
+        host_fakes.set_mode(self.cfg, say=host_fakes.DISCONNECTED)  # below its Remote Control's line, and not recorded
+        spool_chat(self.cfg, "shown", self.folder, time.time() - 60)
+        self.daemon.ingest.poll()
+        set_state(self.daemon.db, "shown", "parked")
+        self.daemon.sessions.resume("shown")
+        self.remote_on("shown")
+        self.check()
+        self.assertEqual((self.state("shown"), self.daemon.tmux.window("shown"), self.host_notices()),
+                         ("parked", None, []))
+
+    def test_a_chat_ended_in_claudes_apps_whose_program_then_ends_isnt_brought_back(self):   # G3
+        self.chats()
+        self.remote_on("windowed")
+        row = self.daemon.db.get("sessions", "windowed")
+        host_fakes.end_in_apps(Path(row["transcript"]))
+        os.kill(row["pid"], signal.SIGKILL)  # before the daemon's next look
+        host_fakes.wait_until(lambda: not alive(row["pid"]))
+        self.assertEqual(self.daemon.sessions.reap(), ["windowed"])
+        time.sleep(0.5)  # a chat started again would have logged its launch by now
+        self.assertEqual((self.state("windowed"), len(self.launches("windowed")), self.host_notices()),
+                         ("parked", 1, []))
+
     def test_a_host_started_twice_after_a_reboot_still_brings_back_a_cut_off_chat(self):
         spool_chat(self.cfg, "cut-off", self.folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Ship it"}))
         self.daemon.ingest.poll()

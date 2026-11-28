@@ -4,7 +4,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from Host.screen import prompt_up, turn_under_way  # noqa: E402
+from Host.screen import prompt_up, shows_ended_in_apps, turn_under_way  # noqa: E402
 
 RULE = "\u2500" * 60
 BYPASS = "  \u23f5\u23f5 bypass permissions on (shift+tab to cycle)"
@@ -107,6 +107,15 @@ class ScreenTests(unittest.TestCase):
         self.assertFalse(prompt_up(screen(RULE, "❯ ", RULE, "  Haiku 5.5", plan)))
         self.assertTrue(prompt_up(screen(RULE, "❯ ", RULE, "  Haiku 5.5", plan), footer=None))
         self.assertTrue(turn_under_way(screen(RULE, "❯ ", RULE, "  Haiku 5.5", plan + " · esc to interrupt")))
+
+    def test_a_chat_ended_in_claudes_apps_shows_below_its_remote_controls_line(self):   # G3
+        active = "/remote-control is active \u00b7 Continue here, on your phone, or at https://claude.ai/code/session_x"
+        line = ("\u23bf Remote Control disconnected \u2014 this session was ended or archived from another device or "
+                "app (code 4090)")
+        self.assertTrue(shows_ended_in_apps(f"{active}\n\u23fa Done.\n{line}\n"))
+        self.assertTrue(shows_ended_in_apps(f"{line}\n"))  # its own line scrolled away
+        self.assertFalse(shows_ended_in_apps(f"{line}\n{active}\n"))  # resumed: it connects again below
+        self.assertFalse(shows_ended_in_apps(f"{active}\n\u23fa What does code 4090 mean?\n"))
 
     def test_the_footer_says_when_a_turn_is_under_way(self):
         # Claude Code 2.1.330 and 2.1.332, as they draw a turn running, and the same box at idle.

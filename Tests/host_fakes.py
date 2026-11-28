@@ -980,6 +980,18 @@ def refuse_tool(transcript: Path, name: str) -> None:
             {"type": "text", "text": "[Request interrupted by user for tool use]"}]}}])
 
 
+# What 2.1.332 writes and shows when a chat window's chat is ended or archived in Claude's apps (the mini, 28 November).
+DISCONNECTED = ("Remote Control disconnected — this session was ended or archived from another device or app "
+                "(code 4090)")
+
+
+def end_in_apps(transcript: Path, at: Optional[float] = None) -> None:
+    """What 2.1.332 records when a chat window's chat is ended or archived in Claude's apps: only its Remote Control
+    disconnects, and its program runs on."""
+    _write_turn(transcript, [{"type": "system", "subtype": "informational", "content": DISCONNECTED,
+                              "isMeta": False, "level": "warning"}], at)
+
+
 def fail_turn(transcript: Path, kind: str, text: str) -> None:
     """Claude Code's record of the API error that ended a turn, as its transcripts hold it: a synthetic assistant record
     with the error's kind ("rate_limit" for a usage limit, "server_error", "invalid_request") and what it showed."""

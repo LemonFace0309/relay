@@ -17,10 +17,10 @@ from Host.ingest import normalize, parse_iso, strip_wrapper
 TRANSCRIPT_TAIL = 4 * 1024 * 1024
 CACHE_SECONDS = 2.0  # how long a read of a transcript is kept while the file stays as it was (_tail)
 CACHE_FILES = 2      # and how many at once: a decision reads one chat's transcript over and over, then the next's
-REMOTE_ACTIVE = "/remote-control is active"  # what Claude Code 2.1.330 says once a chat's Remote Control is on
 STOPPED_MARK = "[Request interrupted by user"  # how Claude Code 2.1.330 marks a turn stopped by hand, in its transcript
 SYNTHETIC = "<synthetic>"  # the model Claude Code names on an assistant record of its own, not Claude's
 FINISHED = ("stop_hook_summary", "turn_duration")  # what Claude Code records as a turn ends (2.1.330, 2.1.332)
+ENDED_IN_APPS = "(code 4090)"  # how 2.1.332 ends its record of a chat ended or archived in Claude's apps
 ASKS = ("AskUserQuestion", "ExitPlanMode")  # the tools whose call waits for Charles's answer, in any mode
 # The tags Claude Code wraps around what it adds to a conversation that nobody asked, as 4,495 of its transcripts hold
 # them: its reminders and caveats, a command's name, arguments and output, a shell command's input and output, a
@@ -239,6 +239,25 @@ def remote_said(path: Optional[str], since: float, strict: bool = False) -> list
                 and isinstance(line.get("content"), str) and (_when(line) or 0) >= since):
             said.append(line["content"])
     return said
+
+
+def ended_in_apps(path: Optional[str], since: float = 0.0, strict: bool = False) -> bool:
+    """Whether Claude Code recorded, at or after `since`, that the chat was ended or archived in Claude's apps, with no
+    bridge_status after it: 2.1.332 only disconnects such a chat's Remote Control, with a system record, "Remote
+    Control disconnected — this session was ended or archived from another device or app (code 4090)", and its
+    program runs on. A run that connects again records a bridge_status (remote_said). With `since`, a line with no
+    time can't be placed, so it doesn't count."""
+    ended = False
+    for line in _records(path, strict, need_message=False):
+        if line.get("type") != "system" or not isinstance(line.get("content"), str):
+            continue
+        if since and (_when(line) or 0) < since:
+            continue
+        if line.get("subtype") == "bridge_status":
+            ended = False
+        elif ENDED_IN_APPS in line["content"]:
+            ended = True
+    return ended
 
 
 def turn_stopped(path: Optional[str], before: Optional[float] = None, strict: bool = False) -> bool:

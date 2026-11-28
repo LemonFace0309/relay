@@ -304,6 +304,7 @@ class HostApp:
             self.serve_folders()
             self.revive_served()
             self.rest_ended()
+            self.sessions.park_ended_in_apps()
         if now - self._last["refresh"] >= REFRESH_SECONDS:
             self._last["refresh"] = now
             self.plans.refresh()

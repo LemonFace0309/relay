@@ -35,9 +35,9 @@ from Host.ingest import CONTINUE
 from Host.locks import exclusive
 from Host.overlay import write_rc_settings
 from Host.plans import Plans, claude_command
-from Host.screen import ENABLE_ASK, asking, prompt_up, turn_under_way
+from Host.screen import ENABLE_ASK, REMOTE_ACTIVE, asking, prompt_up, shows_ended_in_apps, turn_under_way
 from Host.tmux import HostTmux
-from Host.transcripts import (REMOTE_ACTIVE, api_error, asked_since, remote_said, reply_began, transcript_has,
+from Host.transcripts import (api_error, asked_since, ended_in_apps, remote_said, reply_began, transcript_has,
                               turn_finished, turn_stopped, unanswered_since, waits_for_charles)
 
 log = logging.getLogger("relay.host")
@@ -135,6 +135,9 @@ class Sessions:
         self._enabled: dict = {}
         # A pass over many chats on this thread, and the mini's programs as it listed them (one_listing).
         self._pass = threading.local()
+        # Each chat window's transcript, as Relay last read it with no word of its chat ended in Claude's apps, and its
+        # program's start then: one that hasn't changed since isn't read again (_ended_in_apps).
+        self._unended: dict = {}
 
     # Rows
 
@@ -343,18 +346,20 @@ class Sessions:
             return False
         return processes.same_start(now, started) if started else None
 
-    def stop(self, sid: str, timeout: float = 10.0, tell: bool = True, cause: str = "stop") -> bool:
+    def stop(self, sid: str, timeout: float = 10.0, tell: bool = True, cause: str = "stop",
+             state: Optional[str] = None) -> bool:
         """Stop the session's program and confirm it's gone: SIGTERM to its process group, SIGKILL after `timeout`,
         then the pid and start time Relay recorded are checked too. False if anything survived. A continue message
         still waiting fails with it, and Charles is told that Relay stopped it, for a "move", a "restart" or a plain
-        "stop" (`cause`), unless `tell` is False for a caller that tells him itself (settle_sent)."""
+        "stop" (`cause`), unless `tell` is False for a caller that tells him itself (settle_sent). It rests as `state`
+        says, or else parked, or stopped mid-turn."""
         with exclusive(self.cfg):
             row = self.require(sid)
             if not self.tmux.stop(sid, timeout=timeout) or not self._kill_recorded(row, timeout):
                 return False
             self.db.upsert("sessions", {"id": sid, "pid": None, "pid_start": None})
             self.settle_sent(sid, tell, stopped=cause)
-            set_state(self.db, sid, rest_state(row.get("state")))
+            set_state(self.db, sid, state or rest_state(row.get("state")))
             return True
 
     @staticmethod
@@ -534,6 +539,9 @@ class Sessions:
         what it moves. A turn Charles stopped himself is over, and nothing carries it on. Whatever keeps it from coming
         back, Charles gets one notice for it, its cut-off turn included."""
         sid, plan_id = row["id"], self.plans.current()
+        if row.get("remote") == "window" and ended_in_apps(row.get("transcript"), row.get("launched") or 0):
+            self._rest(row, "parked", tell=False)  # Charles ended it in Claude's apps (park_ended_in_apps)
+            return False
         in_turn = self.turn_open(row)
         row = self.db.get("sessions", sid) or row  # a turn found stopped has just been set idle
         transcript = row.get("transcript")
@@ -588,6 +596,53 @@ class Sessions:
             self.tell_unanswered(row, "end")
         log.info("brought %s back under plan %s%s", sid, plan_id, " to carry on its turn" if cut_off else "")
         return True
+
+    def park_ended_in_apps(self) -> list:
+        """Each chat window whose chat Charles ended or archived in Claude's apps since its program started: 2.1.332
+        only disconnects such a chat's Remote Control (code 4090), and its program runs on, where a move or a restart
+        would bring the chat back to his phone. Its transcript says so, or its screen does (_ended_in_apps), once its
+        Remote Control has come on: before that it's watch_remote's. Its program stops and the chat parks, and nothing
+        is said, as Charles did it himself: a continue message waiting for it fails with it. It's never carried or
+        brought back on its own (_bring_back), and a resume by hand brings it back. Nothing parks while a transfer
+        runs, which parks first (Transfer.begin). The chats parked."""
+        parked = []
+        with exclusive(self.cfg, blocking=False) as held:
+            if not held or self._transfer_unfinished():
+                return parked
+            rows = self.db.rows("sessions", f"archived = 0 AND remote = 'window' AND rc_pending IS NULL AND "
+                                            f"{LIVE_SQL}", order="created")
+            for row in rows:
+                if not self.tmux.alive(row["id"]) or not self._ended_in_apps(row):
+                    continue  # a program that ended is the reaper's
+                if not self.stop(row["id"], tell=False, state="parked"):
+                    log.warning("the program for %s wouldn't stop, though its chat was ended in Claude's apps",
+                                row["id"])
+                    continue
+                self.tmux.kill_window(row["id"])
+                self._unended.pop(row["id"], None)
+                parked.append(row["id"])
+        return parked
+
+    def _ended_in_apps(self, row: dict) -> bool:
+        """Whether the chat window's chat was ended or archived in Claude's apps since its program started: its
+        transcript says so (Host.transcripts.ended_in_apps), or its screen shows it below its Remote Control's line
+        (Host.screen.shows_ended_in_apps). A transcript read with no word of it isn't read again while it stays as it
+        was, for the same program."""
+        transcript, launched = row.get("transcript"), row.get("launched") or 0
+        try:
+            found = os.stat(transcript) if transcript else None
+        except OSError:
+            found = None
+        seen = (found.st_size, found.st_mtime_ns, found.st_ino, launched) if found else None
+        if seen is None or self._unended.get(row["id"]) != seen:
+            if ended_in_apps(transcript, launched):
+                return True
+            if seen is not None:
+                self._unended[row["id"]] = seen
+        try:
+            return shows_ended_in_apps(self.tmux.capture(row["id"], lines=0))
+        except TmuxError:
+            return False
 
     def close_idle(self, now: Optional[float] = None) -> list:
         """Close each chat window that has had no prompt or reply in Claude's apps for three days. Ending or

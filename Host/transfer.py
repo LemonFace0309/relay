@@ -146,6 +146,7 @@ class Transfer:
                 raise HostError(f"{self._label(target)} isn't the current plan.", 409)
             if source == target and not relaunch:
                 raise HostError(f"{self._label(target)} is already the current plan.", 409)
+            self.sessions.park_ended_in_apps()  # a chat ended in Claude's apps is never carried, however recent
             now = time.time()
             entries = []
             windows = self.sessions.tmux.windows()  # listed once: hundreds of chats rest, each with nothing running

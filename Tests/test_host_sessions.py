@@ -27,7 +27,7 @@ from Host.sessions import (CONTINUE, DIALOG_HOLD, ENDED_WAIT, FIRST_THINK, HELD,
                            REVIVE_AGAIN_SECONDS, UNCHECKED, UNLISTED, WAITING_SECONDS, Sessions, continue_id,
                            turn_stopped)
 from Host.tmux import HostTmux  # noqa: E402
-from Host.transcripts import (_records, api_error, asked_since, reply_began,  # noqa: E402
+from Host.transcripts import (_records, api_error, asked_since, ended_in_apps, reply_began,  # noqa: E402
                               transcript_has, turn_finished, waits_for_charles)
 from Host.transfer import Transfer  # noqa: E402
 
@@ -76,6 +76,24 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual(list(_records(str(unreadable))), [])
         with self.assertRaises(OSError):
             list(_records(str(unreadable), strict=True))
+
+    def test_a_chat_ended_in_claudes_apps_says_so_until_its_remote_control_connects_again(self):   # G3
+        def system(subtype, content, at):
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(at)) + ".000Z"
+            return {"type": "system", "subtype": subtype, "content": content, "isMeta": False, "timestamp": stamp}
+        path, now = str(self.path), time.time()
+        active = lambda at: system("bridge_status", "/remote-control is active · Continue here", at)
+        ended = lambda at: system("informational", host_fakes.DISCONNECTED, at)
+        self.write(active(now - 60))
+        self.assertFalse(ended_in_apps(path))
+        self.write(self.user("Remote Control disconnected (code 4090), it says: why?"))  # asked about, not recorded
+        self.assertFalse(ended_in_apps(path))
+        self.write(ended(now - 30))
+        self.assertTrue(ended_in_apps(path))
+        self.assertTrue(ended_in_apps(path, since=now - 40))
+        self.assertFalse(ended_in_apps(path, since=now - 20))  # before the program that runs now started
+        self.write(active(now - 10))  # resumed: its Remote Control connects again
+        self.assertFalse(ended_in_apps(path))
 
     def test_a_transcript_read_again_unchanged_is_parsed_once(self):   # /simplify D4
         path = str(self.path)
