@@ -1,110 +1,69 @@
 # Relay
 
-A native macOS menu bar companion for your Claude Code subscriptions, focused on the **Code tab in the Claude desktop app**. SwiftUI and AppKit, without an Electron wrapper or third-party Python packages.
+Relay runs Charles's Claude Code work on his Mac mini under several Claude subscriptions ("plans"), one at a time, and moves everything from one to another when he says so. The conversations live in Claude's own apps (the desktop app, claude.ai/code and the phone), through the Remote Control server Relay runs on the mini for each folder it serves.
 
-## Status
+It has two parts:
 
-Version 0.3.5 changes how a switch decides what is safe and what moves:
+- **Relay Host** (`Host/`, Python 3.9 standard library only) runs on the mini, started by its LaunchAgent. It keeps each plan's sign-in and usage, runs one `claude remote-control` server per served folder under the current plan, brings chats back after a restart, moves everything to another plan when asked, and tries each new Claude Code release on the mini before it uses it. Its API listens on `127.0.0.1:7788`, and `tailscale serve` publishes it to the tailnet. [Host/README.md](Host/README.md) covers it in detail.
+- **Relay for Mac** (`Sources/RelayForMac`, with its API client in `Sources/RelayHostKit`) is a menu bar panel for that API: each plan's sign-in and usage, Move everything here, Add plan…, the folders the mini serves, the Claude Code in use and its updates, and the notices that ask something of Charles.
 
-- **Everything moves.** A switch swaps subscriptions: it stops every conversation in the account you're leaving, replies in progress and background work included, and moves all of them to the other account. That is destructive on purpose. Replies it stopped are listed in the panel; say “continue” in each to pick it back up. Then the old account's Claude app quits, so only one runs at a time: an app left in the background reopens copies of conversations that moved, and a copy that closes later re-saves the title, settings and resume point it loaded over newer ones. Text you hadn't sent in the old window may not survive the quit. **Switch here…** in an account's ··· menu switches to that account.
-- **What stays.** Conversations that run on another machine, have a worktree or linked sessions, are open in a terminal, or are open in a third account stay where they are, and Relay lists them by name.
-- **Settings.** When the destination app hasn't loaded newer shared history and nothing runs in it, Relay restarts it before importing, so Claude opens Relay's copy with its effort and Bypass permissions instead of importing and dropping them. Bypass counts as carried over only when Claude records it was chosen in that window. Otherwise Relay picks the effort and permission mode in the destination's own menus, including on Claude 6.28899.6, which doesn't mark the current effort choice.
-- **The panel.** It says why Switch at usage limit is waiting, and a wait message clears once its cause does. It shows both usage windows: see Usage below.
+Relay never reads, copies or moves a sign-in token. Each plan signs in with Claude Code's own `claude auth login --claudeai` on the mini, and the sign-in stays in the mini's Keychain.
 
-Version 0.3.2 includes shared MCP tools, a persistent Aside connection per conversation, native Remote Control handoff (removed in 0.3.5), and a resident workspace launcher. It also reports provider-side browser session loss so agents verify remembered tabs and rebuild handles safely. Launch Palette's Right Command + C shortcut targets Claude Workspace. A normal warm launch validates the owning app and activates its exact process directly, without Python startup, history scans or AX observation. The menu-bar icon opens the account panel.
+## Set up the mini
 
-Built, installed and tested with both real subscriptions. A saved conversation moved to the second account, received a reply remembering the original response, returned to the original account, then switched automatically at the original account’s real weekly limit. The same session UUID and shared transcript survived each move. See VERIFICATION.md for the checks and boundaries.
+A new mini needs its groundwork first (tmux, Claude Code, Tailscale, Remote Login, automatic login): [docs/mini-setup-prompt.md](docs/mini-setup-prompt.md). Then, in the mini's GUI session (Terminal there, or Screen Sharing), not over SSH:
 
-Version 0.1.1 also syncs the full native Code history catalog. The original profile’s 470 session records now appear in the second profile, rather than just conversations individually switched through Relay.
+```sh
+cd ~/Developer/relay
+/usr/bin/python3 -m Host install     # writes the LaunchAgent dev.relay.host and starts it
+/usr/bin/python3 -m Host doctor
+tailscale serve --bg --https=443 http://127.0.0.1:7788
+```
 
-Version 0.1.3 fixes a prompt-guard deadlock when browsing the same mirrored conversation opens idle engines in both accounts. It also preserves scheduled-run provenance, so historical check-ins keep their native categorization. The 48 old content-calendar check-ins have been archived in both accounts; their schedule remains paused.
+`scripts/deploy-host.sh` does the same from the MacBook over SSH, copying the repository there first. [HANDOFF.md](HANDOFF.md) says how a change reaches the mini after that.
 
-## Use
+## Pair a Mac
 
-1. Unzip Claude Relay.zip and keep both applications together. Open Claude Workspace.app to return to Claude; Claude Relay.app manages the menu-bar service. The two-arrow menu-bar icon opens the account panel. Both apps are already installed in your Applications folder.
-2. Add another subscription and sign in in its separate official Claude window. Existing accounts stay signed in. Use Settings → Add account for a third, fourth or fifth account.
-3. Choose Allow access. macOS requires Accessibility access to read Claude’s controls. It may also request Automation permission to open saved conversations.
-4. Choose **Switch to [account]**. Relay stops every conversation in the current account, moves them all, quits that account's Claude app, then opens the conversation that was on screen in the other account with its effort and permission mode. It refreshes that copy through Claude’s native Reload action, so it shows the latest history.
-5. After the first switch, enable **Switch at usage limit**. It switches while Claude or Relay is in front, but not while you're typing a message on screen.
+On the mini:
 
-Open activates a named account. Open by default sets the preference for a new workspace. The app shortcut returns to your actual current workspace, even if it contains a draft or the account has reached a limit. It does not move or resubmit work. Use an account's options → Switch here to move everything to that account.
+```sh
+/usr/bin/python3 -m Host pair "MacBook"
+```
 
-App-launch shortcuts should target **Claude Workspace.app**, kept beside **Claude Relay.app**. The launcher stays resident to handle repeated shortcuts and has no independent account or history. It forwards uncertain/cold launches to Relay's full resolver. Other launchers can open `claude-relay://open`; this fixed action accepts no prompt or command payload. Starting Relay at login, or with `--background`, keeps it in the menu bar.
+It prints a token once. In Relay for Mac, choose Pair…, then enter the mini's address (`https://<mini>.<tailnet>.ts.net`) and the token. The app keeps the token in its Keychain, and the host keeps only its SHA-256.
 
-Settings → Tools → **Sync from…** imports user-scope MCP definitions from any connected account. The registry provisions future accounts, preserves independent edits and per-account removals, and updates only unchanged managed entries. Aside uses one pinned local browser account, serialized calls, and a persistent worker per conversation. Switching accounts reconnects to that conversation's browser work. Settings shows configuration counts; provider OAuth sign-in still belongs to each account.
+A screen on the mini itself needs no pairing. Relay Host keeps a token for it in `~/Library/Application Support/Claude Relay/host/local-token`, readable by Charles's user only, and a client there sends it to `http://127.0.0.1:7788`.
 
-Existing engines keep their current tool connections until they reconnect. A switch stops every engine it moves, so the other account starts each conversation with the current tools.
+## Add a plan
 
-Relay doesn't manage Remote Control. A switch stops the conversation in the old account, which ends any phone link to it; on your phone, open the conversation in the account it moved to.
+In Relay for Mac, choose Add plan…, name the plan, open the sign-in page it shows, sign in with that plan's Claude account and paste the code back. On the mini, the same is:
 
-New Code sessions are indexed across connected accounts during background checks and before opening a closed profile. **Open** always activates the named account and preserves its current window. When Claude's cached sidebar has new shared history to load, the account's options offer **Reload shared history…**. That requests Claude’s normal Quit flow and reopens the selected conversation in the same account. Claude can ask about active work; Relay never force-quits it. Reload is explicit so new history does not interrupt your work.
+```sh
+/usr/bin/python3 -m Host plans add b "Work"
+/usr/bin/python3 -m Host plans login b
+```
 
-## Continuity
-
-Desktop imports preserve the actual Claude Code session UUID and saved transcript. Extra profiles share project memory, instructions, skills, plugins, plans and file history through the original Claude configuration directory.
-
-Project auto memory and agent memory now share the same files across profiles, rather than periodically copying them. A live audit verified all 35 existing project memory folders, plus user and local agent-memory roots, across the two real accounts. A temporary write/read/update test passed through both profiles and was cleaned up. Existing independent data is preserved and flagged for review; the app never replaces a conflicting memory folder. Settings shows local memory continuity.
-
-Memory remains scoped to its project. Sharing saved notes does not inject a new note into a model request already in flight; Claude reads memory when loading its context. Claude Chat's cloud memory is an independent account service and is not merged by Relay.
-
-Native catalog sync preserves saved titles, dates, model/effort settings, archived entries, worktree metadata, scheduled-run provenance and fork relationships. Existing destination views are matched by CLI session UUID, so they are not duplicated or overwritten. Edits made in either account are retained; untouched Relay copies can refresh from their source while that app is closed. Removing an entry does not cause sync to recreate it in that account. Catalog entries whose original transcript is unavailable remain history records; Relay cannot reconstruct missing messages from a title.
-
-Login, cookies, account caches and runtime services remain managed by the official Claude app. Relay does not extract, decrypt or copy OAuth tokens or cookies.
-
-Live processes, prompt caches and unsent drafts cannot migrate as files. Shared tools reconnect using the registry. Aside's conversation worker remains alive separately from Claude's engine, preserving its REPL and tabs across a handoff. Browser restarts or tool-definition changes still require recovery. Other account-specific live services need their own adapters. When Desktop import omits reasoning effort, Relay restores it through the native Model menu and verifies that Claude saved it. Independent local folders are supported. Worktrees, linked sessions, cloud, SSH and saved encrypted Code environment overrides are refused.
-
-Artifact links and saved monitor checkpoints can remain in history even when Claude cannot restart their automatic comment-reply workers in the other account. Those live workers are not portable conversation state. Relay does not republish artifacts or enable automatic replies during a move.
-
-The adapter is guarded to inspected Claude versions **5.11492.5**, **6.6395.1**, **6.28899.2** and **6.28899.6**, plus later patch releases of those builds (for example 6.28899.9). A new build still requires validation; until then Relay shows a notice, disables Switch and pauses shared history instead of failing silently. For 6.28899.2 (added in 0.3.3), the View → Reload menu was inspected, and the first live move is the final check. For 6.28899.6 (added in 0.3.4), the session records it writes were compared with older ones (no new or missing keys Relay reads); its first live move is the final check.
-
-Each extra account uses an unmodified, signature-verified local copy of the official Claude app. APFS initially shares its disk blocks. Private profiles pin their own updater configuration because Claude’s native updater can drop the profile argument on relaunch. The original app keeps its normal update behavior. Relay also closes a Relay-owned app copy that relaunches outside its expected profile.
-
-## Usage
-
-Menu bar initials identify the accounts; percentages show the more-used available window for each. The panel distinguishes five-hour and weekly windows. Missing windows stay unknown, and an expired reset never becomes a fabricated zero.
-
-Each Claude window's Usage button shows just one window; Claude's Usage dialog lists them all. Relay reads the dialog whenever it's open in a Claude window, and once during each switch while the destination is in front. A window read from the dialog stays on show until it resets, dimmed and marked with its age once it's more than 15 minutes old; switching decisions use only current readings. Where Claude's dialog lists no 5-hour limit for an account, the panel says "No 5-hour limit".
-
-For more than two accounts, the menu bar shows the current account and the additional-account count. The scrollable panel and tooltip include every account. Routing is tested with five isolated profiles; the two real signed-in subscriptions were used for live verification. A failed destination gets a two-minute cooldown so it cannot repeatedly prevent a later account from being selected. Running work and drafts are wait conditions, not failed destinations.
-
-Refresh reads Claude’s official controls without spending model tokens. Freshness is available on hover. Repeated unchanged controls do not move a reset into another week.
-
-## Optional terminal use
-
-Settings → Terminal command installs a relay launcher without changing claude or your shell setup. Terminal logins are separate from Desktop logins.
-
-    relay
-    relay --continue
-    relay --resume <session-uuid>
-    relay accounts
-    relay doctor
-
-The terminal supervisor uses official CLAUDE_CONFIG_DIR, statusLine JSON and structured hooks. It never swaps global credentials or parses assistant prose for limits. Failed turns resume the same saved prompt; successful exhausted turns open the next account idle. Each account is tried at most once per unsuccessful turn. It does not add permission-bypass flags.
+The first plan becomes the current one. To work under another, choose Move everything here on it, or run `/usr/bin/python3 -m Host transfer b`: the servers start again under it, and each chat from the last day carries on there.
 
 ## Build and test
 
-Requires Apple Silicon, macOS 14+, Swift 6.2+, and Python 3 from Xcode Command Line Tools. Tested with macOS 27.0.1, Swift 6.4, Python 3.9.6, terminal Claude Code 2.1.319 and desktop engines 2.1.325/2.1.326.
+Relay needs an Apple Silicon Mac with macOS 14 or later, Swift 6.2 or later, and the system Python 3.9 from the Xcode Command Line Tools.
 
-    /usr/bin/python3 -m unittest discover -s Tests -v
-    swift test --build-system native --scratch-path ../../work/swift-native
-    scripts/build.sh
+```sh
+/usr/bin/python3 -m unittest discover -s Tests -p "test_*.py"
+swift test
+scripts/build-mac-client.sh          # signs .build/Relay for Mac.app, and installs nothing
+```
 
-Shared history has a rehearsal on a private copy of real data. It copies both apps' complete conversation lists and Relay's sync record into a temporary folder, runs the real sync with both apps open and then as if reopened, and checks that every conversation is in both accounts with its title and that only Relay-made copies changed. Conversations in folders of other accounts that once signed in to either app are shared too, read-only:
+`scripts/mock-host.py` stands in for Relay Host, for working on the panel without the mini. `Contracts/` runs the real `claude` against what Relay Host relies on: see [Contracts/README.md](Contracts/README.md).
 
-    /usr/bin/python3 -B scripts/rehearse_history.py [--restore-deleted]
+## Where things are
 
-The build uses a local Apple Development signing identity when available, otherwise ad hoc signing. This is a personal build, not a notarized public release. Build products go to work/ and Claude Relay.zip goes beside this source folder. An extensionless signing stage avoids File Provider metadata interfering with signing in Documents.
+- `Host/`: Relay Host. Its API, which both parts follow exactly, is [docs/superpowers/specs/2026-11-25-relay-host-api.md](docs/superpowers/specs/2026-11-25-relay-host-api.md).
+- `Sources/RelayHostKit` and `Sources/RelayForMac`: Relay for Mac.
+- `Contracts/`: the contract suite, and its results for each Claude Code version.
+- `Tests/`: the Python tests (`test_host_*.py`, `test_contracts_*.py`) and the Swift tests (`RelayHostKitTests`).
+- `scripts/`: building Relay for Mac, deploying Relay Host, and the mock host.
+- `docs/superpowers/`: the designs and plans, kept as history. The current design is [docs/superpowers/specs/2026-11-26-relay-on-remote-control-design.md](docs/superpowers/specs/2026-11-26-relay-on-remote-control-design.md).
 
-## Local files and recovery
-
-Metadata lives in ~/Library/Application Support/Claude Relay. Desktop metadata is in Desktop/; terminal metadata is separate at the parent. Atomic private journals and per-conversation guards coordinate handoffs.
-
-`Desktop/shared-tools.json` is a private versioned registry and may contain provider configuration secrets already present in the original MCP definitions. Only sanitized names/counts reach the UI. Config-only MCP updates use the native empty-directory lock protocol inspected in Claude Code 2.1.319, preserving OAuth stores and unrelated JSON keys. Fresh private backups live under `Desktop/tools/backups/`. Legacy user-config selection is honored. See [shared workspace architecture](docs/SharedWorkspace.md) and [proxy protocol](docs/ToolProxy.md).
-
-Setup adds one UserPromptSubmit guard to existing Claude settings, preserving other hooks and saving a private backup. Its helper lives in a private versioned integration directory, so moving or updating the app does not break it. The guard coordinates handed-off and mirrored conversation UUIDs. For mirrored conversations without an explicit handoff owner, the oldest verified idle engine remains usable; a busy writer in another account blocks a competing prompt. A completed handoff explicitly assigns the writable account.
-
-Native Claude Delete/Rewind operations are outside the prompt guard. Builds before 0.3.5 (29) kept transcript recovery copies under Desktop/history-backups; they may contain conversation content and remain on this Mac until deleted.
-
-Removing an account keeps its official profile and sign-in. Quitting Relay does not delete conversations or credentials. Before uninstalling an integration with completed moves, return guarded conversations to their intended account and remove Relay’s desktop-guard hook from Claude settings. Source and the settings backup are available for inspection.
-
-Official interfaces: [multiple CLI accounts](https://code.claude.com/docs/en/authentication#log-in-with-multiple-accounts), [status line](https://code.claude.com/docs/en/statusline), [hooks](https://code.claude.com/docs/en/hooks), and [Desktop continuity](https://code.claude.com/docs/en/desktop#coming-from-the-cli).
+[HANDOFF.md](HANDOFF.md) is for whoever works on Relay next, and [VERIFICATION.md](VERIFICATION.md) says what has been checked and how.

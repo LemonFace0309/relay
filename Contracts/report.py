@@ -5,15 +5,10 @@ from datetime import datetime, timezone
 import json
 import re
 from pathlib import Path
-import sys
 
-REPO = Path(__file__).resolve().parents[1]
-if str(REPO / "Engine") not in sys.path:
-    sys.path.insert(0, str(REPO / "Engine"))
-from storage import atomic_json, read_json  # noqa: E402
-
-from Contracts.sandbox import Sandbox  # noqa: E402
-from Contracts.tmux_session import Tmux  # noqa: E402
+from Contracts.sandbox import Sandbox
+from Contracts.tmux_session import Tmux
+from Host.store import atomic_json, read_json
 
 
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")

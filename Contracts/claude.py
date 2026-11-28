@@ -5,12 +5,8 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
-import sys
 
-REPO = Path(__file__).resolve().parents[1]
-if str(REPO / "Engine") not in sys.path:
-    sys.path.insert(0, str(REPO / "Engine"))
-import storage  # noqa: E402
+from Host.store import find_claude
 
 ENV_KEEP = ("HOME", "USER", "LOGNAME", "PATH", "SHELL", "TMPDIR", "LANG", "LC_ALL")
 # The runner resolves the binary once and exports it here, so every launch in a run,
@@ -20,11 +16,11 @@ BIN_ENV = "RELAY_CLAUDE_BIN"
 
 def claude_bin() -> str:
     """$RELAY_CLAUDE_BIN when set, else the installed claude, with symbolic links resolved."""
-    return storage.find_claude()
+    return find_claude()
 
 
 def pin_problem(value: str | None) -> str | None:
-    """Why $RELAY_CLAUDE_BIN can't be pinned, or None. storage.find_claude falls back to the installed claude when
+    """Why $RELAY_CLAUDE_BIN can't be pinned, or None. find_claude falls back to the installed claude when
     the variable names no executable file, which would quietly test the wrong version."""
     if not value or (os.path.isfile(value) and os.access(value, os.X_OK)):
         return None

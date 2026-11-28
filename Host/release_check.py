@@ -70,11 +70,11 @@ from Host.plans import Plans, claude_command
 from Host.screen import BYPASS_FOOTER, ENABLE_ASK, PERMISSION_ASK, REMOTE_ACTIVE, asking, prompt_up, turn_under_way
 from Host.servers import DEAD, STOP_GRACE, family_of, server_args, serving, wait_out
 from Host.sessions import REMOTE_PERMISSION, chat_args
+from Host.store import atomic_json
 from Host.tmux import HostTmux
 from Host.transcripts import (FINISHED, remote_said, reply_blocks, tool_results, turn_ends, turn_stopped,
                               waits_for_charles)
 from Host.usage_probe import SETTINGS as IDLE_SETTINGS, UsageProbe
-from storage import atomic_json  # Engine/storage.py
 
 log = logging.getLogger("relay.host")
 

@@ -8,6 +8,7 @@ import shutil
 from typing import Mapping, Optional
 
 from Host import REPO
+from Host.store import find_claude
 
 ROOT_ENV = "RELAY_HOST_ROOT"
 DEFAULT_PORT = 7788
@@ -72,8 +73,7 @@ class HostConfig:
         """The claude binary: the configured one, else $RELAY_CLAUDE_BIN, else the installed one."""
         if self.claude_bin:
             return self.claude_bin
-        import storage  # Engine/storage.py
-        return storage.find_claude()
+        return find_claude()
 
     def plan_dir(self, plan_id: str) -> Path:
         return self.store_root / "profiles" / plan_id

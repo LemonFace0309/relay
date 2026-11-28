@@ -1,7 +1,7 @@
 """Plans: the Claude subscriptions Relay runs sessions on, one at a time.
 
 Each plan is a folder under <store>/profiles used as its CLAUDE_CONFIG_DIR, whose shared entries link to the one
-Claude home (Engine/storage.py's Store.prepare_profile). Sign-in is Claude Code's own `claude auth login
+Claude home (Host.store's Store.prepare_profile). Sign-in is Claude Code's own `claude auth login
 --claudeai`, run in a tmux window; Relay reads the link it prints and pastes back the code, and never reads, copies
 or moves a sign-in token.
 
@@ -31,9 +31,8 @@ from Host.config import HostConfig
 from Host.db import HostDB
 from Host.folders import login_window
 from Host.ingest import is_limited, number, parse_iso
+from Host.store import Store, atomic_json, identifier, read_object, user_config_lock
 from Host.tmux import HostTmux
-from config_file import read_object, user_config_lock  # Engine/
-from storage import RelayError, Store, atomic_json, identifier  # Engine/
 
 log = logging.getLogger("relay.host")
 
@@ -109,11 +108,9 @@ def signed_in(auth) -> bool:
 def claude_command(cfg: HostConfig, plan_dir: Path, args: list, extra_env: Optional[dict] = None,
                    binary: Optional[str] = None) -> list:
     """claude under a plan's folder, with a clean environment: `env -i` keeps only what Contracts.claude allows. The
-    binary is the pinned one (cfg.claude), or `binary`: a release on trial (Host.release_check)."""
-    try:
-        binary = binary or cfg.claude()
-    except RelayError as error:
-        raise HostError(str(error), 500) from error
+    binary is the pinned one (cfg.claude), or `binary`: a release on trial (Host.release_check). HostError (500) when
+    there's no Claude Code to run."""
+    binary = binary or cfg.claude()
     env = plan_env(Path(plan_dir))
     env.update(extra_env or {})
     return clean_env_command(env, binary, args)
@@ -150,16 +147,11 @@ class Plans:
         return row
 
     def add(self, plan_id: str, label: str) -> Path:
-        """A plan folder linked to the shared home. A new plan comes last in priority; adding it again keeps it."""
-        try:
-            identifier(plan_id)
-        except RelayError:
-            raise HostError("A plan ID is letters, digits, - and _, up to 80 characters.", 400) from None
+        """A plan folder linked to the shared home. A new plan comes last in priority; adding it again keeps it.
+        HostError (400) for an ID that can't name a folder, and (409) for a folder that holds entries of its own."""
+        identifier(plan_id)
         label = (label or plan_id).strip()[:60] or plan_id
-        try:
-            path = self.store.prepare_profile(plan_id)
-        except RelayError as error:
-            raise HostError(str(error), 409) from error
+        path = self.store.prepare_profile(plan_id)
         self.configure(path)
         with self.db.transaction():
             row = self.get(plan_id)
@@ -333,31 +325,28 @@ class Plans:
 
     def configure(self, plan_dir: Path, project: Optional[Path] = None) -> None:
         """Set PLAN_SETTINGS in the plan's .claude.json, and trust the project if one is given, under Claude Code's own
-        config lock (Engine/config_file.py) so a running claude's write is never lost."""
+        config lock (Host.store.user_config_lock) so a running claude's write is never lost. HostError (409) when the
+        lock or the file stands in the way."""
         config = Path(plan_dir) / ".claude.json"
         key = str(Path(project).resolve()) if project is not None else None
-        try:
-            with user_config_lock(config) as verify:
-                data, original = read_object(config)
-                projects = data.get("projects", {})
-                if not isinstance(projects, dict):
-                    raise HostError(f"{config} has an unexpected projects entry. It was left as it is.", 409)
-                trusted = key is None or (projects.get(key) or {}).get("hasTrustDialogAccepted") is True
-                if trusted and all(data.get(name) == value for name, value in PLAN_SETTINGS.items()):
-                    return
-                if key is not None:
-                    data["projects"] = projects
-                    projects.setdefault(key, {})["hasTrustDialogAccepted"] = True
-                data.update(PLAN_SETTINGS)
+        with user_config_lock(config) as verify:
+            data, original = read_object(config)
+            projects = data.get("projects", {})
+            if not isinstance(projects, dict):
+                raise HostError(f"{config} has an unexpected projects entry. It was left as it is.", 409)
+            trusted = key is None or (projects.get(key) or {}).get("hasTrustDialogAccepted") is True
+            if trusted and all(data.get(name) == value for name, value in PLAN_SETTINGS.items()):
+                return
+            if key is not None:
+                data["projects"] = projects
+                projects.setdefault(key, {})["hasTrustDialogAccepted"] = True
+            data.update(PLAN_SETTINGS)
 
-                def before_replace():
-                    verify()
-                    if read_object(config)[1] != original:
-                        raise RelayError("Claude saved its configuration at the same moment. Try again.",
-                                         retryable=True)
-                atomic_json(config, data, before_replace=before_replace)
-        except RelayError as error:
-            raise HostError(str(error), 409) from error
+            def before_replace():
+                verify()
+                if read_object(config)[1] != original:
+                    raise HostError("Claude saved its configuration at the same moment. Try again.", 409)
+            atomic_json(config, data, before_replace=before_replace)
 
     # Signing in
 

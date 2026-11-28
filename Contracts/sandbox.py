@@ -4,11 +4,10 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import shlex
-import sys
+
+from Host.store import Store, atomic_json, read_json
 
 REPO = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO / "Engine"))
-from storage import Store, atomic_json, read_json  # noqa: E402
 
 ROOT_ENV = "RELAY_CONTRACTS_ROOT"
 DEFAULT_ROOT = Path.home() / ".relay-contracts"

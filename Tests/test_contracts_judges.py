@@ -15,7 +15,6 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "Engine"))
 from Contracts import (background_probe, c1_prompt_delivery, c2_approvals, c3_live_progress, c4_cross_plan_resume,
                        c5_usage_signal, c6_background_signin)
 from Contracts.sandbox import make_plan, make_sandbox
