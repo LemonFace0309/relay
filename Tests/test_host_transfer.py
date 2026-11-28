@@ -452,8 +452,8 @@ class TransferTests(unittest.TestCase):
         host_fakes.background_done(self.transcript("done"), "b-done")
         self.pump()
         self.assertEqual(sorted(self.transfer.run("b")["moved"]), ["building", "done", "serving"])
-        self.assertEqual(self.host_notices(), [
-            "Moved to Plan B and stopped background work in gleam: Fix the build and 1 other"])
+        self.assertEqual(self.host_notices(), [  # each by name, as the brief asks (review, Minor 2)
+            "Moved to Plan B and stopped background work in gleam: Fix the build and gleam: Run the dev server"])
 
     def test_a_turn_stopped_in_claudes_apps_is_not_continued_after_a_move(self):
         folder = self.serve()

@@ -409,8 +409,9 @@ class Transfer:
         else:
             text, verb = f"Moved to {self._label(target)}", "move"
         cut = [e for e in entries if e.get("background") and e.get("stopped")]
-        if cut:  # a move's Charles's call, so it isn't refused for this, and it says what it cut
-            text += f" and stopped background work in {self._named(cut)}"
+        if cut:  # a move's Charles's call, so it isn't refused for this, and it names each chat whose work it cut
+            names = [chat_name(self.db.get("sessions", e["id"]) or {"id": e["id"]}) for e in cut]
+            text += " and stopped background work in " + " and ".join(filter(None, (", ".join(names[:-1]), names[-1])))
         if not relaunch:
             reset = self._reset(source)
             if reset:
