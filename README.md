@@ -45,6 +45,10 @@ In Relay for Mac, choose Add account…, name it, open the sign-in page it shows
 
 The first plan becomes the current one. To work under another, choose Switch on its row, or run `/usr/bin/python3 -m Host transfer b`: the servers start again under it, and each chat from the last day carries on there.
 
+## Watch the mini
+
+`/usr/bin/python3 -m Host watch` is one live screen of what Relay is doing on the mini: the active account, the Claude Code it runs and any problem, in the panel's words; the chats live or active in the last hour; each folder's server; and Relay Host's latest log lines. ↑↓ choose, Enter watches a chat or a server live, read-only (← → step to the others, q or Esc comes back), and q quits. It changes nothing of Relay's. On the mini, `~/Desktop/Relay – watch.command` opens it in Terminal (it links to `scripts/watch-mini.command`); from the MacBook, run `ssh -t charless-mac-mini-m6 'cd ~/Developer/relay && /usr/bin/python3 -m Host watch'`.
+
 ## Build and test
 
 Relay needs an Apple Silicon Mac with macOS 14 or later, Swift 6.2 or later, and the system Python 3.9 from the Xcode Command Line Tools.
