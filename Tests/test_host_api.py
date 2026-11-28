@@ -6,6 +6,7 @@ from pathlib import Path
 import secrets
 import shutil
 import socket
+import sqlite3
 import sys
 import threading
 import time
@@ -297,6 +298,27 @@ class APITests(unittest.TestCase):
         self.assertEqual([n["seq"] for n in self.request("GET", "/v1/state")[1]["notices"]], [seq])
         self.assertEqual(self.request("DELETE", f"/v1/notices/{seq}"), (200, {}))
         self.assertEqual(self.request("GET", "/v1/state")[1]["notices"], [])
+
+    def test_a_notice_dismissed_on_one_screen_leaves_every_other(self):
+        seq = self.db.notice("Relay restarted gleam before Claude answered its last prompt, so it didn't send it on.")
+        other = self.stream(f"/v1/events?after={seq}")  # another screen, showing it
+        self.assertEqual(self.request("DELETE", f"/v1/notices/{seq}"), (200, {}))
+        self.db.notice("Moved to Plan B", "info")  # whatever comes next
+        _, kind, event = self.next_event(other)
+        self.assertEqual((kind, event["session"], event["data"]), ("notice.dismissed", None, {"seq": seq}))
+        # Once only, and never for a notice that's gone already or never was.
+        last = self.db.last_seq()
+        self.assertEqual(self.request("DELETE", f"/v1/notices/{seq}")[0], 404)
+        self.assertEqual(self.request("DELETE", f"/v1/notices/{seq + 1000}")[0], 404)
+        self.assertEqual(self.db.last_seq(), last)
+        dismissed = [e["data"] for e in self.db.events_after(0, 100000) if e["type"] == "notice.dismissed"]
+        self.assertEqual(dismissed, [{"seq": seq}])
+        # The event and the dismissal are one write: a screen is never told of one the host didn't keep.
+        kept = self.db.notice("Relay couldn't close gleam's window.")
+        with mock.patch.object(self.db, "add_event", side_effect=sqlite3.OperationalError("disk I/O error")):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.app.sessions.dismiss(kept)
+        self.assertEqual([n["seq"] for n in self.request("GET", "/v1/state")[1]["notices"]], [kept])
 
     def test_a_plan_is_signed_in_again_as_itself(self):   # E7 (hunt 2B I5, probe_signin)
         status, body = self.request("POST", "/v1/plans", {"label": "work"})

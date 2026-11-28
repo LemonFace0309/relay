@@ -272,12 +272,14 @@ class Sessions:
                 if not (event["data"] or {}).get("chat") or event["seq"] in waits]
 
     def dismiss(self, seq: int) -> None:
-        """Charles dismissed a warning: no screen is shown it again, and a chat it was for no longer waits for him."""
+        """Charles dismissed a warning: no screen is shown it again, and a chat it was for no longer waits for him. A
+        notice.dismissed event, stored in the same write, takes it off every screen that shows it now."""
         with self.db.transaction():
             if not self.db.dismiss_warning(seq):
                 raise HostError("There's no such notice to dismiss.", 404)
             for row in self.db.rows("sessions", "waiting = ?", (int(seq),)):
                 self.db.upsert("sessions", {"id": row["id"], "waiting": None})
+            self.db.add_event(None, "notice.dismissed", {"seq": int(seq)})
 
     # Programs
 

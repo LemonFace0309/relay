@@ -53,6 +53,7 @@ What the panel reads:
 | `plan.status` | `{"plan": Plan}` |
 | `transfer` | `{"id": "…", "target": "b", "phase": "started", "reason": "button", "relaunch": false}`; `phase` is `started`, `done` or `failed`. `reason` is `button` for a move. `relaunch` is `true` when nothing moves and what runs restarts on the current plan (the `target`): `reason` is then `update`, so that a new Claude Code release takes over (or one chosen by hand), which restarts the servers alone, their chats carried, or `settings`, so that a changed `rc-settings.json` does (each server keeps the file's hash from its start and starts no chat once it differs), which restarts everything |
 | `notice` | `{"text": "Moved to Plan B · A resets 3:40 PM", "level": "info"}`, or "Restarted Claude Code 2.1.340 on Plan A" after a restart for an update, naming the release it went to ("Restarted Claude Code on Plan A for a settings change" after one for `rc-settings.json`); `level` is `info` or `warn`. Every notice is host-wide. One that asks Charles to bring a chat back also has `"chat": "<the chat's ID>"` (below), which other notices leave out |
+| `notice.dismissed` | `{"seq": 43}`: Charles dismissed that `warn` notice on a screen (`DELETE /v1/notices/{seq}`), so every screen that shows it takes it off. It's stored with the dismissal, once |
 | `folder.state` | `{"folder": Folder}`, the folder as it is now, whenever its server's state, link or detail changes |
 | `claude.status` | `{"claude": Claude}`, as in the state, whenever any of it changes: a pin, or a look for a newer release (`checkedAt` moves with each) |
 | `session.state` | `{"state": "running", "error": null}`, whenever a chat's state changes; `error` is StopFailure's type, e.g. `"rate_limit"`. A chat that waits for Charles stops waiting once its state is one in which a program runs |
@@ -66,7 +67,7 @@ Some notices ask Charles to bring a chat back by hand, on the mini, and end with
 
 - `GET /v1/state` lists them in `notices`, as the events that brought them, from the last day, oldest first, so a screen that wasn't connected then still shows them, with every other `warn` notice of the last day that Charles hasn't dismissed: a cut-off turn that didn't carry on, as after a revival at night, or a window Relay couldn't close. Older ones are left to `python3 -m Host ls`.
 - A chat stops waiting once it runs again, whatever started it: a resume by hand, a move or a revival (a `session.state` with `starting`, `idle`, `running`, `needs_you` or `error`). An archived chat stops waiting too, and its notice leaves `notices`.
-- `DELETE /v1/notices/{seq}` forgets a `warn` notice Charles dismissed, so no screen shows it again.
+- `DELETE /v1/notices/{seq}` forgets a `warn` notice Charles dismissed, so no screen shows it again: a `notice.dismissed` event takes it off every screen that shows it now, and `notices` leaves it out for one that connects later.
 
 ## Folders
 
@@ -98,7 +99,7 @@ Relay launches its own copy of Claude Code, pinned in the mini's `host/claude/<v
 | `POST /v1/plans/{id}/code` | `{"code": "…"}` | `200 {"plan": Plan}`. `409` once that sign-in has ended, as a wrong code ends it ("This sign-in has ended. For a new link, choose Sign in again… on the plan in Relay for Mac, or run on the mini: python3 -m Host plans login b") |
 | `POST /v1/folders` | `{"path": "/Users/charles/Developer/relay", "spawn": "same-dir"}` | `201 {"folder": Folder}`; `spawn` is `same-dir` (the default) or `worktree`. `400` for a path that isn't a folder, `409` when a folder with that name is already served |
 | `DELETE /v1/folders/{name}` | | `{name}` is the folder's name, percent-encoded (`My%20App`, `caf%C3%A9`; a `+` may stay as it is). `200 {}` once that folder's server and the chats it ran have stopped, which can take up to a minute while a chat finishes (a server gives its chats 30 s). Those chats rest, and `python3 -m Host resume <short id>` on the mini brings one back. `404` for a name Relay doesn't serve, `409` when the server wouldn't stop |
-| `DELETE /v1/notices/{seq}` | | `200 {}` once no screen is shown that `warn` notice again, and no chat waits with it; `404` for a seq that's no `warn` notice, or one dismissed already |
+| `DELETE /v1/notices/{seq}` | | `200 {}` once no screen is shown that `warn` notice again, and no chat waits with it, and its `notice.dismissed` event is stored; `404` for a seq that's no `warn` notice, or one dismissed already, which stores no event |
 | `GET /v1/projects` | | `{"root": "/Users/charles/Developer", "projects": [{"name": "relay", "path": "/Users/charles/Developer/relay"}]}` |
 | `GET /v1/doctor` | | `{"checks": [{"name": "Plan b signed in", "ok": false, "detail": "Signed out. To sign it in again, choose Sign in again… on the plan in Relay for Mac, or run on the mini: python3 -m Host plans login b"}]}` |
 
