@@ -629,7 +629,8 @@ class Sessions:
         if holder:  # one notice says why it waits, and of its cut-off turn
             continuing = self.continues(sid)
             if holder == UNLISTED:  # the mini's programs couldn't be listed: another may have it open
-                self._rest(row, error="unlisted", tell=False)
+                self._rest(row, error="unlisted", tell=False,
+                           why="Relay couldn't list the mini's programs to see whether another has it open")
                 text = notices.unchecked(row, continuing)
             else:
                 log.warning("%s is open in another program on the mini (pid %s), so it waits to be brought back by "

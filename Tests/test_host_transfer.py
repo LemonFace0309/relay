@@ -441,6 +441,19 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(self.host_notices(), ["Moved to Plan B", "Restarted Claude Code on Plan B for a settings change"])
         self.assertGreaterEqual(host_sessions.ENDED_WAIT, servers.STOP_GRACE + servers.END_WAIT)  # review Minor 1
 
+    def test_a_move_logs_what_it_told_charles_of_a_held_turn_claude_hadnt_begun_to_answer(self):   # review Minor 8
+        # An approval an earlier Relay held, before Claude's first block: Charles is told Claude hadn't begun to
+        # answer, and the log says the same.
+        folder = self.serve("gleam")
+        self.adopt("held", folder, time.time(), ("UserPromptSubmit", {"prompt": "Push the fix"}), replied=False)
+        set_state(self.db, "held", "needs_you")
+        with self.assertLogs("relay.host", "INFO") as logged:
+            self.transfer.run("b")
+        said = "\n".join(logged.output)
+        self.assertIn("held's cut-off turn doesn't carry on after the move: Claude hadn't begun to answer, so Charles "
+                      "is told", said)
+        self.assertNotIn("waiting for Charles", said)
+
     def test_a_move_names_each_chat_whose_background_work_it_stopped(self):   # G5
         # Moves are Charles's call, so one isn't refused for it: it says what it cut, as a move cut a real chat's shell.
         folder = self.serve("gleam")

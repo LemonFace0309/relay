@@ -987,8 +987,10 @@ class SessionsTests(unittest.TestCase):
         listing_fails = host_fakes.tool(self, "ps", 'case "$1" in -axo) echo "ps: sysctl: Operation timed out" >&2; '
                                                     'exit 1;; esac\nexec /bin/ps "$@"')
         with mock.patch.dict(os.environ, {"PATH": listing_fails + ":" + os.environ["PATH"]}), \
-                self.assertLogs("relay.host", "WARNING"):
+                self.assertLogs("relay.host", "INFO") as logged:
             self.assertEqual(self.sessions.reap(), ["unchecked"])  # it rests instead of coming back
+        self.assertIn("unchecked rests as parked: Relay couldn't list the mini's programs to see whether another has it "
+                      "open", "\n".join(logged.output))  # review, Minor 8
         self.assertEqual((self.state("unchecked"), len(self.launches("unchecked"))), ("parked", 1))
         self.assertEqual(self.db.get("prompts", "p-continue")["status"], "failed")
         # One notice says it all, its cut-off turn too.

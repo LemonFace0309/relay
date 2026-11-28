@@ -339,7 +339,7 @@ class Transfer:
                                  bool(entry.get("idle")))
                 kept = kept_from_carrying(entry.get("state"),
                                           entry["asking"] if "asking" in entry else waits_for_charles(transcript))
-                log_carry(entry["id"], "restart" if relaunch else "move", carry, kept)
+                log_carry(entry["id"], "restart" if relaunch else "move", carry, bool(carry) and kept)
                 if carry and not kept:
                     self.sessions.queue_continue(entry["id"], continue_id(tid, entry["id"]))
                 elif carry is not None and not entry.get("told"):
