@@ -1,0 +1,113 @@
+from pathlib import Path
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from Host import notices  # noqa: E402
+
+CHAT = {"id": "7f3c9a1e-5b2d-4c8e", "cwd": "/Users/charles/Developer/gleam", "title": "Fix the login screen"}
+NAME = "gleam: Fix the login screen"
+
+
+class NoticesTests(unittest.TestCase):
+    def test_a_chat_is_named_by_its_folder_and_title_or_whichever_it_has(self):
+        self.assertEqual(notices.chat_name(CHAT), NAME)
+        self.assertEqual(notices.chat_name({"id": "s1", "cwd": "/Users/charles/Developer/gleam"}), "gleam")
+        self.assertEqual(notices.chat_name({"id": "s1", "title": "Fix it"}), "Fix it")
+        self.assertEqual(notices.chat_name({"id": "s1"}), "s1")
+
+    def test_a_command_for_a_chat_takes_its_short_id(self):
+        self.assertEqual(notices.by_hand("resume", CHAT["id"]), "python3 -m Host resume 7f3c9a1e")
+        self.assertEqual(notices.by_hand("attach", CHAT["id"]), "python3 -m Host attach 7f3c9a1e")
+
+    def test_a_cut_off_turn_that_wont_carry_on_is_said_only_when_one_waited(self):
+        self.assertEqual(notices.cut_turn([{"id": "p-continue"}]), ", and its cut-off turn won't carry on")
+        self.assertEqual(notices.cut_turn([]), "")
+        self.assertEqual(notices.cut_turn(None), "")
+
+    def test_each_cause_opens_a_notice_in_its_own_words(self):
+        self.assertEqual(notices.unanswered(CHAT, "move"), (
+            f"Relay moved {NAME} before Claude answered its last prompt, so it didn't send it on. Send it again if you "
+            "still want it."))
+        self.assertEqual(notices.unanswered(CHAT, "restart"), (
+            f"Relay restarted {NAME} before Claude answered its last prompt, so it didn't send it on. Send it again if "
+            "you still want it."))
+        self.assertEqual(notices.unanswered(CHAT, "end"), (
+            f"{NAME} ended before Claude answered its last prompt, so Relay didn't send it on when it came back. Send "
+            "it again if you still want it."))
+
+    def test_a_turn_kept_from_carrying_on_says_why(self):
+        self.assertEqual(notices.kept(CHAT, "move", "waiting"), (
+            f"Relay moved {NAME} while Claude was waiting for you, so it didn't carry on. Reply to Claude there if you "
+            "still want it to go on."))
+        self.assertEqual(notices.kept(CHAT, "end", "waiting"), (
+            f"{NAME} ended while Claude was waiting for you, so Relay didn't carry it on when it came back. Reply to "
+            "Claude there if you still want it to go on."))
+        self.assertEqual(notices.kept(CHAT, "restart", "outside"), (
+            f"Relay restarted {NAME} and brought it back in bypass mode, so it didn't carry on the turn it was in. Ask "
+            "Claude to continue if you still want it."))
+        self.assertEqual(notices.kept(CHAT, "end", "outside"), (
+            f"{NAME} ended, and Relay brought it back in bypass mode, so it didn't carry on the turn it was in. Ask "
+            "Claude to continue if you still want it."))
+
+    def test_a_reply_cut_short_says_what_cut_it_and_what_ended_it(self):
+        self.assertEqual(notices.cut_short(CHAT, "move", "restart"), (
+            f"Claude's reply in {NAME} was cut off by the move and didn't carry on: Relay restarted it before it could "
+            "continue. Ask Claude to continue if you still want it."))
+        self.assertEqual(notices.cut_short(CHAT, "restart", "restart"), (
+            f"Claude's reply in {NAME} was cut off by the restart and didn't carry on: Relay restarted it again before "
+            "it could continue. Ask Claude to continue if you still want it."))
+        self.assertEqual(notices.cut_short(CHAT, "end"), (
+            f"Claude's reply in {NAME} was cut off and didn't carry on: Claude Code ended there again before Relay "
+            "could continue it. Ask Claude to continue if you still want it."))
+        self.assertEqual(notices.cut_short(CHAT, "move", lost=True), (
+            f"Claude's reply in {NAME} was cut off by the move and didn't carry on: Relay's continue message didn't "
+            "reach Claude Code. Ask Claude to continue if you still want it."))
+
+    def test_a_chat_that_waits_for_charles_ends_with_how_to_bring_it_back(self):
+        self.assertEqual(notices.stopped_mid_turn(CHAT), (
+            f"Claude Code stopped mid-turn in {NAME}. Bring it back on the mini with: python3 -m Host resume 7f3c9a1e"))
+        self.assertEqual(notices.folder_removed(CHAT), (
+            f"{NAME} stopped mid-turn because its folder was removed from Relay. Bring it back on the mini with: "
+            "python3 -m Host resume 7f3c9a1e"))
+        self.assertEqual(notices.unchecked(CHAT, []), (
+            f"Relay couldn't check whether another program on the mini has {NAME} open, so it didn't start it again. "
+            "Try again on the mini with: python3 -m Host resume 7f3c9a1e"))
+        self.assertEqual(notices.held(CHAT, [{"id": "p-continue"}]), (
+            f"{NAME} is open in another program on the mini, so Relay didn't start it again, and its cut-off turn "
+            "won't carry on. Once it's closed there, bring it back with: python3 -m Host resume 7f3c9a1e"))
+        self.assertEqual(notices.start_failed(CHAT, {"id": "p-continue"}), (
+            f"Relay couldn't start {NAME} again, and its cut-off turn won't carry on. Try again on the mini with: "
+            "python3 -m Host resume 7f3c9a1e"))
+
+    def test_a_window_another_program_took_up_says_whether_it_closed(self):
+        self.assertEqual(notices.window_closed(CHAT), (
+            f"{NAME} was opened in another program on the mini, so Relay closed its own window for it."))
+        self.assertEqual(notices.window_kept(CHAT), (
+            f"{NAME} was opened in another program on the mini, but Relay's own window for it won't close, so both "
+            "have it open. Relay keeps trying. See it with: python3 -m Host attach 7f3c9a1e"))
+
+    def test_a_window_that_isnt_at_claudes_prompt_says_what_it_shows(self):
+        self.assertEqual(notices.not_at_prompt(CHAT, "Resume this conversation?"), (
+            f"Relay didn't carry on the cut-off turn in {NAME}: Claude Code is asking \"Resume this conversation?\" "
+            "in its window. See it with: python3 -m Host attach 7f3c9a1e"))
+        self.assertEqual(notices.not_at_prompt(CHAT, "prompt"), (
+            f"Relay didn't carry on the cut-off turn in {NAME}: its window isn't at Claude's prompt. See it with: "
+            "python3 -m Host attach 7f3c9a1e"))
+
+    def test_remote_control_that_didnt_start_quotes_claude_code_as_a_sentence(self):
+        self.assertEqual(notices.remote_failed(CHAT, [], ""), (
+            f"Remote Control didn't start for {NAME}, so Relay stopped it there. Try again on the mini with: "
+            "python3 -m Host resume 7f3c9a1e"))
+        self.assertEqual(notices.remote_failed(CHAT, [{"id": "p-continue"}], "Remote Control failed to connect"), (
+            f"Remote Control didn't start for {NAME}, so Relay stopped it there, and its cut-off turn won't carry on. "
+            "Claude Code said: Remote Control failed to connect. Try again on the mini with: python3 -m Host resume "
+            "7f3c9a1e"))
+        self.assertEqual(notices.remote_failed(CHAT, [], "Is it on?"), (
+            f"Remote Control didn't start for {NAME}, so Relay stopped it there. Claude Code said: Is it on? Try again "
+            "on the mini with: python3 -m Host resume 7f3c9a1e"))
+
+
+if __name__ == "__main__":
+    unittest.main()

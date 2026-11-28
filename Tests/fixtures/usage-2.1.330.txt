@@ -1,0 +1,44 @@
+  Settings  Status   Config   Usage   Stats
+
+  Current week (all models)
+  ████████████████████████▌                          42% used
+  Resets Nov 26 at 2pm (America/New_York)
+
+  Current week (Fable)
+  █████████████████▌                                 30% used
+  Resets Nov 26 at 2pm (America/New_York)
+
+  What's contributing to your usage?
+  Approximate · sessions on this computer only
+
+  Last 24h · shares overlap
+
+  98%  Save max effort for hard tasks
+  94%  Start fresh when you switch tasks · run /clear
+  61%  Check which model "general-purpose" subagents use
+  28%  Review sessions active over many hours · whole sessions with requests in 8
+       or more separate hours
+
+  Subagents               % of usage
+  general-purpose                61%
+
+  Plugins                 % of usage
+  anthropic-skills                1%
+
+  MCP servers             % of usage
+  Claude Code iOS Simulator       5%
+  ccd_turn                        1%
+  humanpost                       1%
+
+  Usage credits
+  ███████▎                                           10% used
+  $20.00 / $200.00 spent · Resets Dec 1 (America/New_York)
+
+  Session
+  Estimated cost:         $0.0000
+  Total duration (API):   0s
+  Total duration (wall):  9s
+  Total code changes:     0 lines added, 0 lines removed
+  Usage:                  0 input, 0 output, 0 cache read, 0 cache write
+
+  ←/→ to switch · d to show day · w to show week · Esc to close

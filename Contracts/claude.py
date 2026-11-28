@@ -44,18 +44,19 @@ def plan_env(plan_dir: Path) -> dict[str, str]:
     return env
 
 
-def _env_i(env: dict[str, str], argv: list[str]) -> list[str]:
-    return ["/usr/bin/env", "-i", *[f"{k}={v}" for k, v in env.items()], *argv]
+def clean_env_command(env: dict[str, str], binary: str, args: list[str]) -> list[str]:
+    """The binary with its arguments, run by `env -i` with `env` and nothing else of this process's environment."""
+    return ["/usr/bin/env", "-i", *[f"{k}={v}" for k, v in env.items()], binary, *args]
 
 
 def claude_version(binary: str | None = None) -> str:
-    out = subprocess.run(_env_i(base_env(), [binary or claude_bin(), "--version"]), check=True,
+    out = subprocess.run(clean_env_command(base_env(), binary or claude_bin(), ["--version"]), check=True,
                          text=True, capture_output=True, timeout=20).stdout
     return out.split()[0]
 
 
 def plan_command(plan_dir: Path, args: list[str]) -> list[str]:
-    return _env_i(plan_env(plan_dir), [claude_bin(), *args])
+    return clean_env_command(plan_env(plan_dir), claude_bin(), args)
 
 
 def session_args(session_id: str, overlay: Path, resume: bool, model: str = "haiku",

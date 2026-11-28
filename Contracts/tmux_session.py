@@ -40,9 +40,10 @@ NO_SERVER = ("no server running", "error connecting to")
 
 
 class Tmux:
-    def __init__(self, socket: str = SOCKET, binary: str = "tmux"):
+    def __init__(self, socket: str = SOCKET, binary: str = "tmux", session: str = SESSION):
         self.socket = socket
         self.binary = binary
+        self.session = session
 
     def _run(self, *args: str, input: str | None = None,
              check: bool = True) -> subprocess.CompletedProcess:
@@ -54,16 +55,16 @@ class Tmux:
         return result
 
     def _target(self, name: str) -> str:
-        return f"{SESSION}:{name}"
+        return f"{self.session}:{name}"
 
     def ensure_server(self) -> None:
-        if self._run("has-session", "-t", SESSION, check=False).returncode != 0:
-            self._run("new-session", "-d", "-s", SESSION)
+        if self._run("has-session", "-t", self.session, check=False).returncode != 0:
+            self._run("new-session", "-d", "-s", self.session)
         self._run("set-option", "-g", "remain-on-exit", "on")
         self._run("set-option", "-g", "history-limit", "20000")
 
     def start(self, name: str, argv: list[str], cwd: Path) -> int:
-        self._run("new-window", "-d", "-t", f"{SESSION}:", "-n", name,
+        self._run("new-window", "-d", "-t", f"{self.session}:", "-n", name,
                   "-c", str(cwd), shlex.join(argv))
         return self.pane_pid(name)
 
@@ -102,6 +103,8 @@ class Tmux:
         started = process_start_time(pid)
 
         def leader_gone() -> bool:
+            if self._pid_gone(pid):  # the kernel's word, without ps
+                return True
             now = process_start_time(pid)
             return now is None or now != started
 
@@ -123,6 +126,19 @@ class Tmux:
         # ignored SIGTERM) must not survive.
         self._signal_group(pid, signal.SIGKILL)
         return wait(lambda: self._group_gone(pid), timeout)
+
+    @staticmethod
+    def _pid_gone(pid: int) -> bool:
+        """Whether no process has the pid. One that has it may be another program by now, which its start tells."""
+        if pid <= 0:
+            return False
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            return False
+        return False
 
     @staticmethod
     def _group_gone(pgid: int) -> bool:

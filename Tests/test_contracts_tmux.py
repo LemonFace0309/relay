@@ -150,6 +150,19 @@ class TmuxTests(unittest.TestCase):
         self.assertNotEqual(first, second)
         self.wait_capture("w", "second")
 
+    def test_a_named_session_holds_its_windows(self):
+        self.assertEqual(self.tmux.session, tmux_session.SESSION)  # the default is unchanged
+        named = tmux_session.Tmux(socket=f"relay-contracts-test-{os.getpid()}-named", session="relay")
+        self.addCleanup(named.kill_server)
+        named.ensure_server()
+        named.start("w", ["sh", "-c", "printf 'in-relay\\n'; sleep 5"], self.tmp)
+        sessions = named._run("list-sessions", "-F", "#{session_name}").stdout.split()
+        self.assertEqual(sessions, ["relay"])
+        deadline = time.time() + 5
+        while "in-relay" not in named.capture("w") and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertIn("in-relay", named.capture("w"))
+
     def test_a_tmux_error_includes_its_stderr(self):
         # Without tmux's own words, a failure reads only "returned non-zero exit status 1".
         lone = tmux_session.Tmux(socket="relay-contracts-test-none")

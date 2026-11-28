@@ -1,0 +1,339 @@
+"""Claude Code's transcript of a conversation, as Relay reads it: the JSONL record it keeps under the account's
+projects folder. Claude Code calls the format internal, so each reader takes only the fields it needs, skips a line it
+can't read, and reads no more than the transcript's last TRANSCRIPT_TAIL bytes. A transcript that can't be read reads
+as nothing written; with strict, only a missing one does, and any other read error raises (Host.release_check, where
+an error must never read as Claude Code writing nothing)."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+import time
+from typing import Iterator, Optional
+
+from Host.ingest import normalize, parse_iso, strip_wrapper
+
+TRANSCRIPT_TAIL = 4 * 1024 * 1024
+CACHE_SECONDS = 2.0  # how long a read of a transcript is kept while the file stays as it was (_tail)
+CACHE_FILES = 2      # and how many at once: a decision reads one chat's transcript over and over, then the next's
+REMOTE_ACTIVE = "/remote-control is active"  # what Claude Code 2.1.330 says once a chat's Remote Control is on
+STOPPED_MARK = "[Request interrupted by user"  # how Claude Code 2.1.330 marks a turn stopped by hand, in its transcript
+SYNTHETIC = "<synthetic>"  # the model Claude Code names on an assistant record of its own, not Claude's
+FINISHED = ("stop_hook_summary", "turn_duration")  # what Claude Code records as a turn ends (2.1.330, 2.1.332)
+ASKS = ("AskUserQuestion", "ExitPlanMode")  # the tools whose call waits for Charles's answer, in any mode
+# The tags Claude Code wraps around what it adds to a conversation that nobody asked, as 4,495 of its transcripts hold
+# them: its reminders and caveats, a command's name, arguments and output, a shell command's input and output, a
+# background task's notification, a scheduled task, another session's message, and an artifact someone else made. A
+# prompt of Charles's own can start with any other tag: the desktop app's <pasted_content> around what he pasted, or
+# "<div> is misaligned".
+WRAPPERS = ("system-reminder", "local-command-caveat", "local-command-stdout", "local-command-stderr",
+            "command-name", "command-message", "command-args", "bash-input", "bash-stdout", "bash-stderr",
+            "task-notification", "scheduled-task", "cross-session-message", "artifact-content-authored-by-others")
+# One of them and what it holds, to its end tag, or to the end of a text cut short.
+WRAPPED = re.compile(r"<(" + "|".join(WRAPPERS) + r")(?:\s[^>]*)?>.*?(?:</\1>|\Z)", re.S)
+NOTE = re.compile(r"\[[^\]\n]*\]")  # a note of Claude Code's own in brackets: "[This turn ended before it finished.]"
+_cache = {}  # path -> (its signature, when it was read, its records): _tail's, the read longest ago first
+_cache_lock = threading.Lock()
+
+
+def _text_of(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(str(b.get("text") or "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+    return ""
+
+
+def _tail(path: Optional[str], strict: bool = False) -> list:
+    """The transcript's last lines, as many as fit in TRANSCRIPT_TAIL (the first may be cut short), each that reads as
+    a JSON object. A line ends only at a newline: Claude Code writes U+2028 and U+2029 inside a record as they are, and
+    splitting there, as str.splitlines does, would cut the record in two, so every reader would skip a prompt that
+    holds one. One decision reads a transcript six or eight times over, so a read is kept for CACHE_SECONDS while the
+    file stays as it was (its size, times and inode): the file is opened each time, and read and parsed again only
+    once it has changed."""
+    if not path:
+        return []
+    try:
+        with open(path, "rb") as stream:
+            found = os.fstat(stream.fileno())
+            signature = (found.st_size, found.st_mtime_ns, found.st_ctime_ns, found.st_ino)
+            now = time.monotonic()
+            with _cache_lock:
+                kept = _cache.get(path)
+            if kept is not None and kept[0] == signature and now - kept[1] < CACHE_SECONDS:
+                return kept[2]
+            stream.seek(0, os.SEEK_END)
+            size = stream.tell()
+            stream.seek(max(0, size - TRANSCRIPT_TAIL))
+            text = stream.read().decode("utf-8", "replace")
+    except FileNotFoundError:
+        return []
+    except OSError:
+        if strict:
+            raise
+        return []
+    records = []
+    for raw in text.split("\n"):
+        try:
+            line = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(line, dict):
+            records.append(line)
+    with _cache_lock:
+        for gone in [name for name, (_, at, _) in _cache.items() if now - at >= CACHE_SECONDS]:
+            del _cache[gone]
+        _cache.pop(path, None)
+        _cache[path] = (signature, now, records)
+        while len(_cache) > CACHE_FILES:
+            del _cache[next(iter(_cache))]  # the read longest ago
+    return records
+
+
+def _records(path: Optional[str], strict: bool = False, reverse: bool = False,
+             need_message: bool = True) -> Iterator[dict]:
+    """The transcript's records (_tail), oldest first, or newest first with `reverse`: each line that reads as a JSON
+    object, and with `need_message` only those that hold a message object. Any other line is skipped. Each is the
+    one _tail keeps, which no reader changes."""
+    lines = _tail(path, strict)
+    for line in reversed(lines) if reverse else lines:
+        if not need_message or isinstance(line.get("message"), dict):
+            yield line
+
+
+def _user_lines(path: Optional[str], strict: bool = False, reverse: bool = False) -> Iterator[dict]:
+    """The transcript's user messages (_records)."""
+    return (line for line in _records(path, strict, reverse) if line.get("type") == "user")
+
+
+def transcript_has(path: Optional[str], text: str) -> bool:
+    """Whether the conversation's transcript holds this prompt as a user message. Claude Code calls the format
+    internal, so this reads only `type` and `message.content`."""
+    target = normalize(text)
+    return any(normalize(strip_wrapper(_text_of(line["message"].get("content")))) == target
+               for line in _user_lines(path))
+
+
+def _turn_mark(line: dict) -> Optional[str]:
+    """What a user line in a transcript says of its turn: "stopped" for Claude Code's mark of a turn stopped by hand,
+    "asked" for something you asked, which starts a turn, and None for the rest: tool results, Claude Code's own
+    notes, and what commands printed."""
+    if line.get("isMeta") or line.get("isCompactSummary"):
+        return None
+    content = line["message"].get("content")
+    blocks = ([{"type": "text", "text": content}] if isinstance(content, str)
+              else [b for b in content if isinstance(b, dict)] if isinstance(content, list) else [])
+    texts = [_text_of(b.get("content")) if b.get("type") == "tool_result" else str(b.get("text") or "")
+             for b in blocks if b.get("type") in ("text", "tool_result")]
+    if any(text.lstrip().startswith(STOPPED_MARK) for text in texts):
+        return "stopped"
+    if any(b.get("type") == "tool_result" for b in blocks):
+        return None
+    if any(b.get("type") in ("image", "document") for b in blocks):
+        return "asked"
+    # What's left once Claude Code's own wrappers are gone was asked: a reminder can come before a prompt.
+    text = WRAPPED.sub("", strip_wrapper("".join(str(b.get("text") or "") for b in blocks if b.get("type") == "text")))
+    return "asked" if text.strip() and not NOTE.fullmatch(text.strip()) else None
+
+
+def reply_blocks(path: Optional[str], text: str, strict: bool = False) -> list:
+    """What Claude wrote after the prompt's last line in the transcript, until something else was asked or the turn
+    was stopped: the content blocks of its messages (thinking, tool calls, text), in order. Empty until its reply
+    has begun: Claude Code records each block once it's whole."""
+    target, found, replying = normalize(text), [], False
+    for line in _records(path, strict):
+        content = line["message"].get("content")
+        if line.get("type") == "user":
+            if normalize(strip_wrapper(_text_of(content))) == target:
+                found, replying = [], True
+            elif _turn_mark(line) is not None:
+                replying = False
+        elif line.get("type") == "assistant" and replying:
+            found += ([{"type": "text", "text": content}] if isinstance(content, str)
+                      else [b for b in content if isinstance(b, dict)] if isinstance(content, list) else [])
+    return found
+
+
+def turn_ends(path: Optional[str], text: str, strict: bool = False) -> list:
+    """What Claude Code recorded of its own after Claude's reply to the prompt's last line in the transcript, until
+    something else was asked: the subtype of each `system` record, in order, as stop_hook_summary and turn_duration
+    once the turn has ended. A block of Claude's after them carries the turn on, so only what follows the reply's last
+    block counts. Empty while the reply hasn't begun (Host.release_check)."""
+    target, found, after, answered = normalize(text), [], False, False
+    for line in _records(path, strict, need_message=False):
+        kind = line.get("type")
+        if kind == "user" and isinstance(line.get("message"), dict):
+            if normalize(strip_wrapper(_text_of(line["message"].get("content")))) == target:
+                found, after, answered = [], True, False
+            elif _turn_mark(line) is not None:
+                after = False
+        elif after and kind == "assistant":
+            found, answered = [], True
+        elif after and answered and kind == "system":
+            found.append(line.get("subtype"))
+    return found
+
+
+def _answer(path: Optional[str], strict: bool = False) -> Optional[dict]:
+    """The record that answers the transcript's last prompt, read back from its end: the last block of Claude's reply
+    after it, or Claude Code's record of the API error that ended its turn (isApiErrorMessage, with the error's kind).
+    None while nothing answers it. Claude Code's other records of its own are read past: it writes "No response
+    requested." where a prompt got no answer, just before the next message."""
+    for line in _records(path, strict, reverse=True):
+        if line.get("type") == "assistant":
+            if line["message"].get("model") == SYNTHETIC and not line.get("isApiErrorMessage"):
+                continue
+            return line
+        if line.get("type") == "user" and _turn_mark(line) == "asked":
+            return None
+    return None
+
+
+def reply_began(path: Optional[str], strict: bool = False) -> bool:
+    """Whether Claude had begun to answer the transcript's last prompt: a block of Claude's reply is its answer
+    (_answer), not an API error's record. Claude Code records each block once it's whole (thinking, a tool call, text).
+    A turn stopped before its first block leaves the prompt last, with no stop mark (2.1.330 and 2.1.332), so a
+    prompt with nothing after it may be a turn still thinking or one Charles stopped."""
+    answer = _answer(path, strict)
+    return answer is not None and not answer.get("isApiErrorMessage")
+
+
+def api_error(path: Optional[str], strict: bool = False) -> Optional[str]:
+    """The kind of API error that ended the transcript's last turn, from Claude Code's record of it (_answer):
+    "rate_limit" for a usage limit, "server_error" when the API couldn't be reached or the connection dropped,
+    "invalid_request" when a request was blocked, or "" when it names none. None when no API error ended the turn:
+    one Claude answered after, as a retry does, didn't."""
+    answer = _answer(path, strict)
+    if answer is None or not answer.get("isApiErrorMessage"):
+        return None
+    return answer["error"] if isinstance(answer.get("error"), str) else ""
+
+
+def _when(line: dict) -> Optional[float]:
+    """When Claude Code wrote the transcript line, from its own timestamp."""
+    return parse_iso(line.get("timestamp"))
+
+
+def asked_since(path: Optional[str], since: float, ignore: Optional[str] = None) -> bool:
+    """Whether the transcript records something asked at or after `since`, by Claude Code's own time for the line,
+    other than `ignore`: a prompt typed into a program that started then, say. A line with no time can't be placed,
+    so it doesn't count."""
+    left_out = normalize(ignore) if ignore is not None else None
+    for line in _user_lines(path):
+        when = _when(line)
+        if when is None or when < since or _turn_mark(line) != "asked":
+            continue
+        if left_out is None or normalize(strip_wrapper(_text_of(line["message"].get("content")))) != left_out:
+            return True
+    return False
+
+
+def remote_said(path: Optional[str], since: float, strict: bool = False) -> list:
+    """What Claude Code recorded of the chat's Remote Control at or after `since`, oldest first. Claude Code 2.1.330
+    writes a bridge_status line to the transcript each time a run with --remote-control connects ("/remote-control is
+    active · …"), and a resumed transcript keeps the lines of the runs before."""
+    said = []
+    for line in _records(path, strict, need_message=False):
+        if (line.get("type") == "system" and line.get("subtype") == "bridge_status"
+                and isinstance(line.get("content"), str) and (_when(line) or 0) >= since):
+            said.append(line["content"])
+    return said
+
+
+def turn_stopped(path: Optional[str], before: Optional[float] = None, strict: bool = False) -> bool:
+    """Whether the transcript's last turn was stopped by hand: the last user line that either asks something or is
+    Claude Code's stop mark is the mark. With `before`, the moment Relay began stopping the chat's program itself,
+    only a mark made before then counts: one made later came from that stop or the program started after it, not
+    from Charles. A mark with no time counts, as it can't be told apart. The format is Claude Code's own, so this
+    only ever rules a turn out."""
+    for line in _user_lines(path, strict, reverse=True):
+        mark = _turn_mark(line)
+        if mark == "stopped" and before is not None:
+            when = _when(line)
+            if when is not None and when >= before:
+                continue
+        if mark is not None:
+            return mark == "stopped"
+    return False
+
+
+def turn_finished(path: Optional[str], strict: bool = False) -> bool:
+    """Whether Claude Code recorded the transcript's last turn as over: after the last prompt, it writes what its
+    Stop hooks did (stop_hook_summary), then how long the turn took (turn_duration), so a turn whose Stop hook never
+    reached Relay still reads as finished. Something of Claude's after them carries the turn on, as a Stop hook that
+    sends Claude back to work does; a turn an API error ended is the error's to say (api_error, Ruling 28). They count
+    whenever they were written, even once Relay began stopping the chat's program: a program told to end writes
+    nothing to its transcript (2.1.332), so they're a turn that really finished, in the moment before the stop or as
+    its server let it finish."""
+    finished = False
+    for line in _records(path, strict, reverse=True, need_message=False):
+        if line.get("type") == "system" and line.get("subtype") in FINISHED:
+            finished = True
+            continue
+        if not isinstance(line.get("message"), dict):
+            continue
+        if line.get("type") == "assistant":
+            if line["message"].get("model") == SYNTHETIC and not line.get("isApiErrorMessage"):
+                continue
+            return finished and not line.get("isApiErrorMessage")
+        if line.get("type") == "user" and _turn_mark(line) == "asked":
+            return finished
+    return finished
+
+
+def unanswered_since(path: Optional[str], strict: bool = False) -> Optional[float]:
+    """When the transcript's last prompt was asked, by Claude Code's own time for it, while nothing has come after it:
+    no block of Claude's, no API error, no stop mark and no record of the turn ending. None otherwise, or when its
+    line has no time. A turn stopped before Claude's first block leaves the transcript so (2.1.330 and 2.1.332), as
+    does one still thinking."""
+    for line in _records(path, strict, reverse=True, need_message=False):
+        if line.get("type") == "system" and line.get("subtype") in FINISHED:
+            return None
+        if not isinstance(line.get("message"), dict):
+            continue
+        if line.get("type") == "assistant":
+            if line["message"].get("model") == SYNTHETIC and not line.get("isApiErrorMessage"):
+                continue
+            return None
+        if line.get("type") == "user":
+            mark = _turn_mark(line)
+            if mark == "asked":
+                return _when(line)
+            if mark == "stopped":
+                return None
+    return None
+
+
+def waits_for_charles(path: Optional[str], strict: bool = False) -> bool:
+    """Whether the transcript's last turn waits for Charles: a call Claude made after the last prompt, or the last
+    mark, to a tool that asks him (a question, or a plan to approve) has nothing answering it yet. Claude Code records
+    each call of a message as its own record and runs the message's other calls while the question waits, so another
+    call, and its result, can come after the question."""
+    answered = set()
+    for line in _records(path, strict, reverse=True):
+        content = line["message"].get("content")
+        blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+        if line.get("type") == "user":
+            if _turn_mark(line) is not None:
+                return False  # something asked, or a mark: no call before it is the turn's now
+            answered |= {b.get("tool_use_id") for b in blocks if b.get("type") == "tool_result"}
+        elif line.get("type") == "assistant" and line["message"].get("model") != SYNTHETIC:
+            if any(b.get("type") == "tool_use" and b.get("name") in ASKS and b.get("id") not in answered
+                   for b in blocks):
+                return True
+    return False
+
+
+def entered_plan_mode(path: Optional[str], strict: bool = False) -> bool:
+    """Whether Claude put the transcript's last turn in plan mode, by its EnterPlanMode call after the last prompt:
+    no hook says when a turn's mode changes, so it may have gone on under approvals since."""
+    for line in _records(path, strict, reverse=True):
+        if line.get("type") == "user" and _turn_mark(line) == "asked":
+            return False
+        content = line["message"].get("content")
+        if line.get("type") == "assistant" and isinstance(content, list) and any(
+                isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "EnterPlanMode"
+                for b in content):
+            return True
+    return False

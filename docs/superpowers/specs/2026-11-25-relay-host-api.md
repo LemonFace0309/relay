@@ -1,0 +1,119 @@
+# Relay Host API v1: the contract
+
+Relay Host (`Host/api.py`) serves this API and Relay for Mac (`Sources/RelayHostKit`) uses it. Both follow this file exactly. Conversations live in Claude's own apps, through the Remote Control servers Relay runs on the mini (`2026-11-26-relay-on-remote-control-design.md`), so the API is what Relay for Mac's menu bar panel shows: each plan's sign-in and usage, moving everything to another plan, the served folders, Claude Code, and the notices that ask something of Charles.
+
+## Transport
+
+- The host listens on `127.0.0.1:7788`. On the mini, `tailscale serve` publishes it to the tailnet as `https://<mini>.<tailnet>.ts.net`.
+- Every request needs `Authorization: Bearer <token>`. Tokens come from `python3 -m Host pair <device>` and are stored hashed. A missing or wrong token gets `401 {"error": "unauthorized"}`.
+- Request and response bodies are JSON (UTF-8). An error is `{"error": "<plain sentence>"}` with a 4xx or 5xx status. A route the host doesn't have answers `404 {"error": "There's no such route."}`.
+- Times are Unix seconds as numbers. Fields that may be missing are `null`, never absent.
+- `/v1` only grows. Clients ignore fields and event types they don't know. There are two exceptions:
+  - On 26 November 2026 the automatic move at a usage limit was removed on request, with its `settings` in the state and `POST /v1/settings`. Moving plans is always done by hand. A plan that runs out is still marked `limited`.
+  - On 27 November 2026 the chat window gave way to the menu bar panel, and what only it used went: the state's `sessions` and `requests`, the routes for a chat's timeline, prompts, interrupt, terminal and resume, for starting a session, and for answering a request, and the `tool.*` and `request.*` events. Claude's own apps list the chats and answer their questions. `python3 -m Host resume <id>` brings a chat back by hand on the mini.
+
+## Objects
+
+**Plan**
+```json
+{"id": "a", "label": "charles.liu0309", "priority": 0, "current": true,
+ "signedIn": true, "emailMasked": "ch•••@gmail.com", "subscription": "max",
+ "status": "ok", "loginExpiresAt": 1766000000,
+ "usage": {"fiveHour": {"usedPercentage": 12.0, "resetsAt": 1764030000},
+           "sevenDay": {"usedPercentage": 78.0, "resetsAt": 1764290000},
+           "observedAt": 1764020000.5}}
+```
+- `status` is one of `ok`, `limited` (a window at 100% that hasn't reset), `signed_out` or `cooling` (for 2 minutes after a failed transfer).
+- `usage`, `fiveHour` and `sevenDay` may each be `null`, which means unknown, not 0.
+
+**Event**
+```json
+{"seq": 43, "t": 1764020050.2, "session": null, "type": "notice", "data": {…}}
+```
+`session` is `null` for host-wide events, and the chat's ID for an event of Relay Host's record of a chat.
+
+**Session**, a chat as Relay Host records it, which `session.created` and `session.updated` carry:
+```json
+{"id": "7f3c9a1e-…", "plan": "a", "cwd": "/Users/charles/Developer/gleam", "project": "gleam",
+ "title": "Fix the lesson list", "state": "idle", "created": 1764020000.0, "updated": 1764020100.0,
+ "model": "opus", "permissionMode": "default", "archived": false}
+```
+- `state` is one of `starting`, `idle`, `running`, `error`, `stopped` or `parked`, or `needs_you` for a turn an earlier Relay held an approval for. A program runs for the chat in all but `parked` and `stopped`: a chat at rest comes back by hand, with `python3 -m Host resume <id>`.
+- `archived` is `true` for a conversation that an earlier Relay listed from the Claude home and found archived in the Claude app. Nothing archives one now.
+- The panel reads `id` and `archived`, and the rest is Relay Host's record.
+
+## Event types and their `data`
+
+What the panel reads:
+
+| type | data |
+|---|---|
+| `plan.usage` | `{"plan": "a", "usage": {…as in Plan…}}`, whenever a reading's numbers change, and at each `/usage` reading of the plan, every 30 minutes, though they be the same, so `observedAt` says how fresh they are |
+| `plan.status` | `{"plan": Plan}` |
+| `transfer` | `{"id": "…", "target": "b", "phase": "started", "reason": "button", "relaunch": false}`; `phase` is `started`, `done` or `failed`. `reason` is `button` for a move. `relaunch` is `true` when nothing moves and what runs restarts on the current plan (the `target`): `reason` is then `update`, so that a new Claude Code release takes over (or one chosen by hand), which restarts the servers alone, their chats carried, or `settings`, so that a changed `rc-settings.json` does (each server keeps the file's hash from its start and starts no chat once it differs), which restarts everything |
+| `notice` | `{"text": "Moved to Plan B · A resets 3:40 PM", "level": "info"}`, or "Restarted Claude Code 2.1.340 on Plan A" after a restart for an update, naming the release it went to ("Restarted Claude Code on Plan A for a settings change" after one for `rc-settings.json`); `level` is `info` or `warn`. Every notice is host-wide. One that asks Charles to bring a chat back also has `"chat": "<the chat's ID>"` (below), which other notices leave out |
+| `folder.state` | `{"folder": Folder}`, the folder as it is now, whenever its server's state, link or detail changes |
+| `claude.status` | `{"claude": Claude}`, as in the state, whenever any of it changes: a pin, or a look for a newer release (`checkedAt` moves with each) |
+| `session.state` | `{"state": "running", "error": null}`, whenever a chat's state changes; `error` is StopFailure's type, e.g. `"rate_limit"`. A chat that waits for Charles stops waiting once its state is one in which a program runs |
+| `session.created`, `session.updated` | `{"session": Session}`, the chat as it is now, once Relay first knows it and after its title, folder, plan, model or permission mode changed. An archived chat stops waiting for Charles |
+
+The rest of Relay Host's record of each chat goes out too, with the chat's ID in `session`: `session.moved`, `message.user` and `prompt.status`. `message.user` says a prompt reached the chat, with nothing of what was asked: only `promptId`, the prompt Relay pasted, or `null` for one typed in Claude's apps. Claude's own apps show what a chat did. No client reads them, they may change, and a client skips them like any type it doesn't know.
+
+## Chats that wait for Charles
+
+Some notices ask Charles to bring a chat back by hand, on the mini, and end with the command that does it ("Claude Code stopped mid-turn in gleam: Fix the login screen. Bring it back on the mini with: python3 -m Host resume 7f3c9a1e"): a chat that stopped mid-turn, one Relay couldn't start again, one another program on the mini has open, one Relay couldn't check, and one whose Remote Control didn't start. Each is a `warn` notice whose `chat` names the chat.
+
+- `GET /v1/state` lists them in `notices`, as the events that brought them, from the last day, oldest first, so a screen that wasn't connected then still shows them, with every other `warn` notice of the last day that Charles hasn't dismissed: a cut-off turn that didn't carry on, as after a revival at night, or a window Relay couldn't close. Older ones are left to `python3 -m Host ls`.
+- A chat stops waiting once it runs again, whatever started it: a resume by hand, a move or a revival (a `session.state` with `starting`, `idle`, `running`, `needs_you` or `error`). An archived chat stops waiting too, and its notice leaves `notices`.
+- `DELETE /v1/notices/{seq}` forgets a `warn` notice Charles dismissed, so no screen shows it again.
+
+## Folders
+
+Relay runs one Remote Control server for each folder it serves, under the current plan. A `Folder` is `{"name": "relay", "path": "/Users/charles/Developer/relay", "spawn": "same-dir", "state": "serving", "url": "https://claude.ai/code?environment=…", "detail": ""}`. `name` is the folder's last component and identifies it. `state` is `starting`, `serving`, `blocked` (the Claude app or another terminal already serves it; `detail` says what to turn off, and Relay tries again every 5 minutes), `error` (`detail` says why, and Relay starts it again with a growing delay) or `stopped`. `url` is the link that opens the folder in Claude, and is null until the server is `serving`. Relay Host records each chat one of these servers starts as a Session.
+
+## Claude Code
+
+Relay launches its own copy of Claude Code, pinned in the mini's `host/claude/<version>/claude`, and moves to a newer release only once it passes Relay's release test there. Every six hours Relay looks for Claude's latest release. A release newer than the one in use is tried with the test on the current plan (a server, a chat, a move to another plan, and `/usage`). One that passes is pinned at once, so every launch uses it from then on, and the servers already running start again on it once no reply is under way, however long that takes, their chats carried on in windows of their own (a `transfer` with `reason` `update`). A chat window keeps the release it runs until its next resume. Relay never goes back to an older release on its own; `python3 -m Host claude use <version>` does, by hand, and the release it goes back from is then held until Charles goes forward to it the same way.
+
+`Claude` is `{"version": "2.1.332", "candidate": "2.1.340", "checkedAt": 1764020000.0, "result": "failed", "step": "chat", "detail": "The chat didn't reply within 60 seconds."}`.
+- `version` is the Claude Code every launch uses, or `null` before Relay has pinned one.
+- `checkedAt` is when Relay last looked for a newer release, or `null` before it first looked. There's no look while the current plan has no room for the test; one comes once it has.
+- `result` says how that look went, and is `null` before the first:
+  - `current`: there's no release newer than `version`. `candidate`, `step` and `detail` are `null`.
+  - `passed`: `candidate` passed every step, and `detail` says which ran ("The server, chat, move and usage steps passed."). It was pinned, so it's `version` now. Going back from it by hand makes the status `held` at once.
+  - `failed`: `candidate` didn't pass `step`, which is `server`, `chat`, `move` or `usage`, and `detail` says what didn't happen there. Relay stays on `version`. Every later look gives `candidate` the same verdict, without testing it again, until a newer release is out. Only `python3 -m Host claude check`, by hand, tries it again.
+  - `held`: Charles went back from `candidate` by hand, to `version`, and the status says so as soon as he does. Every later look gives it this verdict, without testing it, until a newer release is out or he goes forward to it by hand. `detail` says so ("You went back from it by hand, so Relay waits for a newer release."). A by-hand `python3 -m Host claude check` tests it again, and pins it if it passes.
+  - `error`: Relay couldn't check. `step` is `null` and `detail` says why: Relay couldn't reach the release server, download `candidate` (which is `null` when the look itself failed), or run the test itself, or there's another plan and none had room for the test's move step: limited, signed out or past its sign-in. Then `detail` names each plan and what Charles can do ("Relay tests each new Claude Code with a move to another plan. Sign in to Plan B again, and the next look tests 2.1.340."). With one plan alone there's no move to test. That says nothing of the release. Relay tries again 30 minutes later, up to 3 times in a row, then with the next look.
+- `detail` is plain English, for the panel to show as it is.
+
+## Routes
+
+| Method and path | Body | Response |
+|---|---|---|
+| `GET /v1/state` | | `{"plans": [Plan], "folders": [Folder], "claude": Claude, "notices": [Event], "transfer": {"id": "…", "target": "b", "phase": "started", "reason": "button", "relaunch": false}, "lastSeq": 42, "host": {"version": "1", "claudeVersion": "2.1.332"}}`; `claudeVersion` is `claude.version`, `notices` are the warnings a screen that connects now still needs (below), and `transfer` is the move or restart under way, as its `transfer` event carries it, or `null` while none is, so a screen that connects mid-move knows of it |
+| `GET /v1/events` | `Last-Event-ID: 42` header or `?after=42` | `text/event-stream`, described below |
+| `POST /v1/transfer` | `{"plan": "b"}` | `202 {"transfer": {"id": "…", "target": "b", "phase": "started"}}`. `409` before anything stops when the plan is signed out ("Plan B is signed out."), its sign-in has expired ("Plan B's sign-in expired. Sign in again first.") or it's limited ("Plan B has no room until 3:40 PM."), is already current, or another transfer is running; `404` for an unknown plan |
+| `POST /v1/plans` | `{"label": "work"}`, or `{"id": "b", "label": "work"}` to sign plan b in again | `201 {"plan": Plan, "signin": {"url": "https://…"}}`. With `id`, the plan the mini has under it keeps its place and gets a new link: the panel's Sign in again… on a plan that's signed out or whose sign-in runs out within a week, and its sheet's every retry, so no try makes another plan |
+| `POST /v1/plans/{id}/code` | `{"code": "…"}` | `200 {"plan": Plan}`. `409` once that sign-in has ended, as a wrong code ends it ("This sign-in has ended. For a new link, choose Sign in again… on the plan in Relay for Mac, or run on the mini: python3 -m Host plans login b") |
+| `POST /v1/folders` | `{"path": "/Users/charles/Developer/relay", "spawn": "same-dir"}` | `201 {"folder": Folder}`; `spawn` is `same-dir` (the default) or `worktree`. `400` for a path that isn't a folder, `409` when a folder with that name is already served |
+| `DELETE /v1/folders/{name}` | | `{name}` is the folder's name, percent-encoded (`My%20App`, `caf%C3%A9`; a `+` may stay as it is). `200 {}` once that folder's server and the chats it ran have stopped, which can take up to a minute while a chat finishes (a server gives its chats 30 s). Those chats rest, and `python3 -m Host resume <short id>` on the mini brings one back. `404` for a name Relay doesn't serve, `409` when the server wouldn't stop |
+| `DELETE /v1/notices/{seq}` | | `200 {}` once no screen is shown that `warn` notice again, and no chat waits with it; `404` for a seq that's no `warn` notice, or one dismissed already |
+| `GET /v1/projects` | | `{"root": "/Users/charles/Developer", "projects": [{"name": "relay", "path": "/Users/charles/Developer/relay"}]}` |
+| `GET /v1/doctor` | | `{"checks": [{"name": "Plan b signed in", "ok": false, "detail": "Signed out. To sign it in again, choose Sign in again… on the plan in Relay for Mac, or run on the mini: python3 -m Host plans login b"}]}` |
+
+A new plan gets its ID from the mini: the first of `a`, `b`, `c`… that no plan uses and no folder left by an earlier plan holds, since that folder keeps its old sign-in. The returned `Plan` carries the ID to send the sign-in code to. A client may still pass `id` (letters, digits, `-` and `_`) to choose it.
+
+## The event stream
+
+```
+id: 43
+event: notice
+data: {"seq":43,"t":1764020050.2,"session":null,"type":"notice","data":{…}}
+
+: ping
+
+```
+- Right after the headers the host writes a comment, `: ready`. URLSession hands a stream to the app only once body bytes arrive, so without it a quiet host looks like it's still connecting until its first ping.
+- The stream then sends every stored event after the client's `Last-Event-ID` (or `?after=`), in order, then new ones as they're stored.
+- A comment line `: ping` goes out every 15 seconds. A client that hears nothing for 45 seconds reconnects.
+- Each event goes out exactly once per connection. On reconnect, the client sends the last `id` it handled.

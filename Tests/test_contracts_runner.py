@@ -312,6 +312,13 @@ class RunnerTests(unittest.TestCase):
     def test_base_env_disables_autoupdater(self):
         self.assertEqual(claude.base_env()["DISABLE_AUTOUPDATER"], "1")
 
+    def test_a_clean_env_command_carries_only_the_environment_its_given(self):
+        self.assertEqual(claude.clean_env_command({"HOME": "/Users/charles", "TERM": "xterm-256color"},
+                                                  "/opt/claude", ["auth", "status", "--json"]),
+                         ["/usr/bin/env", "-i", "HOME=/Users/charles", "TERM=xterm-256color", "/opt/claude", "auth",
+                          "status", "--json"])
+        self.assertEqual(claude.clean_env_command({}, "/opt/claude", []), ["/usr/bin/env", "-i", "/opt/claude"])
+
     def test_runner_clears_previous_server(self):
         calls = []
         with self.signed_in(), mock.patch.object(Tmux, "kill_server", autospec=True, side_effect=lambda t: calls.append("kill")), \
