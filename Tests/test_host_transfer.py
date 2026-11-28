@@ -425,6 +425,22 @@ class TransferTests(unittest.TestCase):
     def prompts(self):
         return [(c["env"]["RELAY_SESSION"], c["text"]) for c in host_fakes.calls(self.cfg, "prompt")]
 
+    def test_a_move_never_carries_a_chat_its_server_just_ended_for_claudes_apps(self):   # G fix round, review I1
+        # Charles archives a chat on his phone, then moves everything at once: its server ended it a moment ago and
+        # serves on. Before the journal is written, it rests as it would once its wait was over: never carried, its
+        # turn never carried on, and nothing said, as Charles did it himself.
+        folder = self.serve("gleam")
+        self.adopt("archived", folder, time.time(), ("UserPromptSubmit", {"prompt": "Clean up archived"}))
+        spool_chat_hook(self.cfg, "archived", "SessionEnd", reason="other")
+        self.pump()
+        self.assertIsNotNone(self.db.get("sessions", "archived")["ended"])  # its server might have been stopping
+        for move in (lambda: self.transfer.run("b"), lambda: self.transfer.relaunch(reason="settings")):
+            self.assertEqual(move()["moved"], [])
+        self.assertEqual((self.launches("archived"), self.state("archived")), ([], "stopped"))
+        self.assertEqual([p for p in self.db.rows("prompts") if p["text"] == CONTINUE], [])
+        self.assertEqual(self.host_notices(), ["Moved to Plan B", "Restarted Claude Code on Plan B for a settings change"])
+        self.assertGreaterEqual(host_sessions.ENDED_WAIT, servers.STOP_GRACE + servers.END_WAIT)  # review Minor 1
+
     def test_a_move_names_each_chat_whose_background_work_it_stopped(self):   # G5
         # Moves are Charles's call, so one isn't refused for it: it says what it cut, as a move cut a real chat's shell.
         folder = self.serve("gleam")

@@ -36,6 +36,7 @@ from Host.locks import exclusive
 from Host.overlay import write_rc_settings
 from Host.plans import Plans, claude_command
 from Host.screen import ENABLE_ASK, REMOTE_ACTIVE, asking, prompt_up, shows_ended_in_apps, turn_under_way
+from Host.servers import END_WAIT, STOP_GRACE
 from Host.tmux import HostTmux
 from Host.transcripts import (api_error, asked_since, background_work, ended_in_apps, remote_said, reply_began,
                               transcript_has, turn_finished, turn_stopped, unanswered_since, waits_for_charles)
@@ -52,9 +53,10 @@ REVIVE_GRACE = 90.0             # how long a server started again has to bring b
 REVIVE_UNSERVED = 300.0         # how long a folder's chats wait for a server that serves before they come back
 # How long a server's chat that ended, told to, while its own server still ran waits for that server to go before it
 # rests (rest_ended). A server that's stopping ends its chats first and exits: 2.1.332 did a second or two later on the
-# mini, and 2.1.330 gives a chat that won't end 30 s at most. A server still running as it was after that ended the
-# chat for Claude's apps, where Charles ended or archived it. Any longer, and a move in the wait carries such a chat.
-ENDED_WAIT = 30.0
+# mini, and 2.1.330 gives a chat that won't end 30 s at most, which Relay allows a server it stops STOP_GRACE and then
+# END_WAIT. A server still running as it was after that ended the chat for Claude's apps, where Charles ended or
+# archived it. A move or a restart decides such a chat at once, before its journal (Transfer.begin).
+ENDED_WAIT = STOP_GRACE + END_WAIT
 WAITING_SECONDS = 24 * 3600     # how long a screen that connects later is shown a warning it missed
 HELD = "This conversation is open in another program on the mini. Close it there first."
 UNLISTED = -1  # holder() when the mini's programs can't be listed: not a pid, but held all the same
@@ -752,14 +754,17 @@ class Sessions:
                     revived.append(row["id"])
         return revived
 
-    def rest_ended(self, now: Optional[float] = None) -> list:
+    def rest_ended(self, now: Optional[float] = None, wait: Optional[float] = None) -> list:
         """Each server's chat whose program ended, told to, while its own server still ran (Ingest notes when), once
-        ENDED_WAIT has passed and that server still runs as it did: it ended the chat for Claude's apps, where Charles
-        ended or archived it, so the chat rests, and nothing is said. One whose server has exited or started again
-        since ended with that server, and stays as it was, for revive to bring it back with the server's others.
-        Nothing is decided while a transfer runs: its journal says where each of its chats goes. The caller makes sure
-        no server is being stopped meanwhile (HostApp.rest_ended). The chats that rested."""
+        `wait` has passed, ENDED_WAIT unless the caller says, and that server still runs as it did: it ended the chat
+        for Claude's apps, where Charles ended or archived it, so the chat rests, and nothing is said. One whose server
+        has exited or started again since ended with that server, and stays as it was, for revive to bring it back
+        with the server's others. Nothing is decided while a transfer runs: its journal says where each of its chats
+        goes, and so a move or a restart decides first, with no wait (Transfer.begin), as it would otherwise carry
+        such a chat back to Claude's apps. The caller makes sure no server is being stopped meanwhile
+        (HostApp.rest_ended). The chats that rested."""
         now = time.time() if now is None else now
+        wait = ENDED_WAIT if wait is None else wait
         rested = []
         with exclusive(self.cfg, blocking=False) as held:
             if not held or self._transfer_unfinished():
@@ -767,7 +772,7 @@ class Sessions:
             folders = Folders(self.db, self.cfg)
             for row in self.db.rows("sessions", f"archived = 0 AND remote = 'server' AND ended IS NOT NULL AND "
                                                 f"{LIVE_SQL}", order="created"):
-                if now - row["ended"] < ENDED_WAIT or not folders.own_server_runs(row, self.tmux):
+                if now - row["ended"] < wait or not folders.own_server_runs(row, self.tmux):
                     continue
                 self._rest(row, tell=False, why="it was ended in Claude's apps, as its server serves on")
                 self.db.upsert("sessions", {"id": row["id"], "ended": None})

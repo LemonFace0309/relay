@@ -3,7 +3,8 @@
 A target that's signed out, whose sign-in has expired, or that has no room is refused before anything stops. One
 journal row covers the whole transfer, and each step is written to it before it happens:
 1. the journal: the target, the Claude Code it starts everything on, and each live session's ID, state and plan,
-   and whether a server runs it;
+   and whether a server runs it. A chat Charles ended or archived in Claude's apps is never in it: one whose record
+   says so parks, and one its server ended for them, which serves on, rests (Sessions.rest_ended), first;
 2. the Remote Control servers stop, and the chats they started with them; then every other program is stopped, and
    each is confirmed gone by pid and start time;
 3. rc-settings.json is brought up to date, now that no server holds it, the current plan becomes the target, and the
@@ -148,6 +149,7 @@ class Transfer:
             if source == target and not relaunch:
                 raise HostError(f"{self._label(target)} is already the current plan.", 409)
             self.sessions.park_ended_in_apps()  # a chat ended in Claude's apps is never carried, however recent
+            self.sessions.rest_ended(wait=0.0)  # nor one its server ended for them a moment ago, which serves on
             now = time.time()
             entries = []
             windows = self.sessions.tmux.windows()  # listed once: hundreds of chats rest, each with nothing running
