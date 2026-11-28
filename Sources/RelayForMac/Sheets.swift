@@ -179,12 +179,12 @@ struct PairingView: View {
     }
 }
 
-// MARK: A new plan, or a plan's sign-in again
+// MARK: A new account, or an account's sign-in again
 
-/// Adds a plan on the mini and signs it in: the mini picks its ID and runs claude auth login, and you open its page
-/// here. With `again`, a plan's ID, it signs that plan in again instead, as when it's signed out or its sign-in runs
-/// out. Whatever goes wrong, every try after the first signs in the plan it made, or signs in again, with a new
-/// link: it never makes another.
+/// Adds an account on the mini, as a plan, and signs it in: the mini picks its ID and runs claude auth login, and you
+/// open its page here. With `again`, a plan's ID, it signs that account in again instead, as when it's signed out or
+/// its sign-in runs out. Whatever goes wrong, every try after the first signs in the plan it made, or signs in again,
+/// with a new link: it never makes another.
 struct AddPlanView: View {
     let store: HostStore
     let again: String?
@@ -255,11 +255,11 @@ struct AddPlanView: View {
 
     private var title: String {
         if flow.started != nil { return "Sign in to \(displayName)" }
-        return again == nil ? "Add a plan" : "Sign in to \(displayName) again"
+        return again == nil ? "Add an account" : "Sign in to \(displayName) again"
     }
 
     private var subtitle: String {
-        if flow.started != nil { return "Sign in with this plan's Claude account, then paste the code the page shows." }
+        if flow.started != nil { return "Sign in with its Claude account, then paste the code the page shows." }
         if again != nil { return "Sign in with its Claude account again. It keeps its name and its place." }
         return "Name it, then sign in with its Claude account."
     }

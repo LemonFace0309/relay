@@ -55,7 +55,7 @@ struct PillButtonStyle: ButtonStyle {
                 // Keyboard focus follows the pill's own shape.
                 .contentShape(.focusEffect, Capsule())
                 .opacity(isEnabled ? 1 : 0.4)
-                .scaleEffect(configuration.isPressed ? 0.97 : 1)
+                .scaleEffect(configuration.isPressed ? 0.96 : 1)
                 .animation(Theme.quick, value: configuration.isPressed)
                 .animation(Theme.quick, value: hovering)
                 .onHover { hovering = $0 }
@@ -68,17 +68,19 @@ struct PillButtonStyle: ButtonStyle {
     }
 }
 
-/// Text that acts, for adding or a quiet next step: secondary at rest, primary under the pointer.
+/// Text that acts, for adding or a quiet next step: `rest` at rest, primary under the pointer.
 struct QuietButtonStyle: ButtonStyle {
     var font = Theme.control
+    var rest = Theme.secondary
 
     func makeBody(configuration: Configuration) -> some View {
-        Quiet(label: configuration.label, font: font, pressed: configuration.isPressed)
+        Quiet(label: configuration.label, font: font, rest: rest, pressed: configuration.isPressed)
     }
 
     struct Quiet<Label: View>: View {
         let label: Label
         var font = Theme.control
+        var rest = Theme.secondary
         var pressed = false
         @Environment(\.isEnabled) private var isEnabled
         @State private var hovering = false
@@ -86,7 +88,7 @@ struct QuietButtonStyle: ButtonStyle {
         var body: some View {
             label
                 .font(font)
-                .foregroundStyle(hovering && isEnabled ? Theme.primary : Theme.secondary)
+                .foregroundStyle(hovering && isEnabled ? Theme.primary : rest)
                 .opacity(isEnabled ? (pressed ? 0.7 : 1) : 0.4)
                 .contentShape(Rectangle())
                 .onHover { hovering = $0 }

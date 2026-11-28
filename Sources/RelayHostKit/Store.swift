@@ -34,6 +34,8 @@ public final class HostStore {
     public private(set) var notices: [HostNotice] = []
     /// The last thing this Mac asked for that failed, in a sentence.
     public private(set) var problem: String?
+    /// Release news Charles dismissed, which stays dismissed until one of Relay's looks finds something else.
+    private var dismissedNews: ReleaseNews?
     /// The states in which a session's program runs, as the host's own LIVE_STATES.
     private static let running: Set<SessionState> = [.starting, .idle, .running, .needsYou, .error]
 
@@ -277,6 +279,17 @@ public final class HostStore {
 
     public func dismissProblem() {
         problem = nil
+    }
+
+    /// What Relay's looks for a newer Claude Code found that's news, among the notices until Charles dismisses it. It
+    /// comes back only when a look finds something else.
+    public var releaseNews: ReleaseNews? {
+        guard let news = claude?.news, news != dismissedNews else { return nil }
+        return news
+    }
+
+    public func dismissReleaseNews() {
+        dismissedNews = claude?.news
     }
 
     /// Takes a notice off. A warning is the host's to forget too, as it keeps each for a screen that connects later,

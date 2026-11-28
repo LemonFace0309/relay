@@ -1,34 +1,26 @@
 import Foundation
 
-// How the menu bar panel reads the host: who each plan signs in as and what keeps a move away from it, how each
-// folder's server is doing, and the connection.
+// How the menu bar panel reads the host: what each account's row says and offers, how each folder's server is doing,
+// what's news about Claude Code, and the connection.
 
-// MARK: Plans
+// MARK: Accounts
 
-/// What stands between a plan and its everyday use, the most pressing first.
-public enum PlanStanding: Hashable, Sendable {
-    case signedOut
-    /// A window is at 100% and hasn't reset.
-    case limited
-    /// The sign-in runs out in `seconds`, or already has at 0 or less.
-    case signInExpiring(seconds: Double)
-
-    public var label: String {
-        switch self {
-        case .signedOut: "Signed out"
-        case .limited: "Limited"
-        case .signInExpiring(let seconds) where seconds <= 0: "Sign-in expired"
-        case .signInExpiring(let seconds) where seconds < 86_400:
-            "Sign-in expires in \(max(1, Int((seconds / 3600).rounded(.up))))h"
-        case .signInExpiring(let seconds):
-            Int(seconds / 86_400) == 1 ? "Sign-in expires in 1 day" : "Sign-in expires in \(Int(seconds / 86_400)) days"
-        }
-    }
+/// What an account's row says about its sign-in, before Sign in again…: "Signed out" in place of its usage, or when
+/// its sign-in runs out, under it.
+public struct AccountNote: Hashable, Sendable {
+    /// "Signed out", "Sign-in expired", "Sign-in expires in 2 days".
+    public var text: String
+    /// Amber: signed out, past its sign-in, or within three days of it.
+    public var warns: Bool
+    /// Its usage can't be read until it's signed in again, so the note takes the usage's line.
+    public var replacesUsage: Bool
 }
 
 extension Plan {
     /// The host's own checks warn this long before a sign-in runs out.
     static let expiryWarning: Double = 3 * 86_400
+    /// Its row offers Sign in again… this long before its sign-in runs out.
+    static let renewal: Double = 7 * 86_400
 
     /// "ch•••@gmail.com · Max": who it signs in as, and on what subscription.
     public var account: String? {
@@ -36,32 +28,24 @@ extension Plan {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    /// Nil while the plan is fine.
-    public func standing(at date: Date) -> PlanStanding? {
-        if !signedIn || status == .signedOut { return .signedOut }
-        if status == .limited { return .limited }
-        if let loginExpiresAt {
-            let left = loginExpiresAt - date.timeIntervalSince1970
-            if left < Self.expiryWarning { return .signInExpiring(seconds: left) }
+    /// Signed out, or its sign-in runs out within a week or has. Nil while its sign-in is fine. A limit is its usage
+    /// line's to say, with when the window resets.
+    public func note(at date: Date) -> AccountNote? {
+        if !signedIn || status == .signedOut {
+            return AccountNote(text: "Signed out", warns: true, replacesUsage: true)
         }
-        return nil
+        guard let loginExpiresAt else { return nil }
+        let left = loginExpiresAt - date.timeIntervalSince1970
+        guard left < Self.renewal else { return nil }
+        return AccountNote(text: Self.expiry(left), warns: left < Self.expiryWarning, replacesUsage: left <= 0)
     }
 
-    /// Its row offers Sign in again… this long before its sign-in runs out.
-    static let renewal: Double = 7 * 86_400
-
-    /// Whether its row offers Sign in again…: it's signed out, or its sign-in runs out within a week, or has.
-    public func wantsSignIn(at date: Date) -> Bool {
-        if !signedIn || status == .signedOut { return true }
-        guard let loginExpiresAt else { return false }
-        return loginExpiresAt - date.timeIntervalSince1970 < Self.renewal
-    }
-
-    /// When its sign-in runs out, said beside Sign in again… on a row whose standing doesn't say it already: "Sign-in
-    /// expires in 5 days". Nil when its standing says something, or it offers no sign-in.
-    public func signInNote(at date: Date) -> String? {
-        guard standing(at: date) == nil, wantsSignIn(at: date), let loginExpiresAt else { return nil }
-        return PlanStanding.signInExpiring(seconds: loginExpiresAt - date.timeIntervalSince1970).label
+    /// "Sign-in expired", "Sign-in expires in 5h", "Sign-in expires in 1 day", "Sign-in expires in 5 days".
+    private static func expiry(_ seconds: Double) -> String {
+        if seconds <= 0 { return "Sign-in expired" }
+        if seconds < 86_400 { return "Sign-in expires in \(max(1, Int((seconds / 3600).rounded(.up))))h" }
+        let days = Int(seconds / 86_400)
+        return days == 1 ? "Sign-in expires in 1 day" : "Sign-in expires in \(days) days"
     }
 
     /// Move everything here can go to it: it's signed in, its sign-in hasn't run out, and it isn't limited.
@@ -81,15 +65,40 @@ extension TransferProgress {
     public var isRelaunch: Bool { relaunch ?? isUpdate }
 }
 
+/// What an account's row offers for moving everything to it.
+public enum SwitchOffer: Hashable, Sendable {
+    /// Everything runs on it now.
+    case current
+    /// Everything is moving to it, from this Mac or another.
+    case switching
+    case available
+    /// Switch, held back, and why.
+    case unavailable(String)
+    /// Signed out: its row offers Sign in again… instead.
+    case signIn
+}
+
 extension HostStore {
     /// The move under way: a transfer that isn't everything starting again where it is.
     public var move: TransferProgress? {
         transfer.flatMap { $0.isRelaunch ? nil : $0 }
     }
 
+    /// Whether Switch can move everything to `plan` now, and why not.
+    public func switchOffer(for plan: Plan, at date: Date) -> SwitchOffer {
+        if plan.current { return .current }
+        if move?.target == plan.id { return .switching }
+        if !plan.signedIn || plan.status == .signedOut { return .signIn }
+        if !plan.takesMoves(at: date) {
+            return .unavailable(plan.status == .limited ? "\(plan.displayName) has no room until its usage resets."
+                                : "\(plan.displayName)'s sign-in expired. Sign in to it again first.")
+        }
+        return waitReason.map(SwitchOffer.unavailable) ?? .available
+    }
+
     /// Why a move, or a change to the folders, has to wait. Nil when it can go ahead.
     public var waitReason: String? {
-        guard connection == .live else { return "Not connected to the mini." }
+        guard connection == .live else { return "Not connected to \(place)." }
         guard let transfer else { return nil }
         if transfer.isUpdate { return "Claude Code is starting everything again for its update." }
         if transfer.reason == "settings" { return "Relay is starting the folders again for a settings change." }
@@ -111,7 +120,24 @@ public enum FolderTone: Hashable, Sendable {
     case serving, starting, blocked, stopped, error
 }
 
+/// What a folder's row says under its name when it isn't serving: "Starting…", or "Blocked" and the host's words.
+public struct FolderStatus: Hashable, Sendable {
+    public var tone: FolderTone
+    /// "Starting…", "Blocked", "Error", "Stopped".
+    public var label: String
+    /// The host's words after it: what to turn off for a blocked folder, what went wrong for one in error.
+    public var note: String?
+
+    /// Amber: blocked or in error.
+    public var warns: Bool { tone == .blocked || tone == .error }
+}
+
 extension ServedFolder {
+    /// Nil while it serves: a serving folder's row is just its name.
+    public var status: FolderStatus? {
+        tone == .serving ? nil : FolderStatus(tone: tone, label: stateLabel, note: note)
+    }
+
     public var tone: FolderTone {
         switch state {
         case "serving": .serving
@@ -173,19 +199,17 @@ public struct ReleaseNews: Hashable, Sendable {
 }
 
 extension ClaudeStatus {
-    /// "Checked just now", "Checked 12m ago", "Checked 3h ago", "Checked 2d ago", or "Not checked yet" before Relay's
-    /// first look.
+    /// "Relay looked for a newer Claude Code 4h ago", or "just now", or before Relay's first look, that it hasn't.
     public func lastCheck(at date: Date) -> String {
-        guard let checkedAt else { return "Not checked yet" }
+        guard let checkedAt else { return "Relay hasn't looked for a newer Claude Code yet" }
         let seconds = date.timeIntervalSince1970 - checkedAt
-        if seconds < 60 { return "Checked just now" }
-        return "Checked " + shortAgo(seconds)
+        return "Relay looked for a newer Claude Code " + (seconds < 60 ? "just now" : shortAgo(seconds))
     }
 
-    /// A release that didn't pass, one Charles went back from, or a check that couldn't run. Nil while Relay is up to
-    /// date, and before its first look.
+    /// A release that didn't pass, one Charles went back from, or a check that couldn't run, said among the panel's
+    /// notices. Nil while Relay is up to date, and before its first look.
     public var news: ReleaseNews? {
-        let release = candidate ?? "The latest release"
+        let release = candidate.map { "Claude Code \($0)" } ?? "Claude Code's latest release"
         switch result {
         case nil, .current, .passed:
             return nil
@@ -197,8 +221,14 @@ extension ClaudeStatus {
             let back = version.map { ": you went back to \($0)" } ?? ""
             return ReleaseNews(headline: "\(release) is held\(back)", detail: nil, tone: .quiet)
         case .error:
-            let what = candidate.map { "Couldn't check \($0) yet" } ?? "Couldn't check for a new release"
-            return ReleaseNews(headline: what, detail: detail, tone: .attention)
+            // A check waiting for what it needs, such as a plan with room for its move, which Charles can give it.
+            if let candidate {
+                return ReleaseNews(headline: "Relay couldn't check Claude Code \(candidate) yet", detail: detail,
+                                   tone: .attention)
+            }
+            // The look itself failed, as when the release server can't be reached: Relay looks again by itself.
+            return ReleaseNews(headline: detail ?? "Relay couldn't look for a new Claude Code", detail: nil,
+                               tone: .quiet)
         default:
             return detail.map { ReleaseNews(headline: $0, detail: nil, tone: .quiet) }
         }
@@ -265,7 +295,77 @@ extension HostStore {
         return String(host.split(separator: ".").first ?? Substring(host))
     }
 
-    public var hostName: String { Self.shortName(of: hostURL) }
+    /// Whether the host runs on this Mac, as on the mini itself, where the panel reaches its own Relay Host over
+    /// loopback.
+    nonisolated public static func isLocal(_ url: URL) -> Bool {
+        guard let host = url.host()?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]")) else {
+            return false
+        }
+        if host == "localhost" || host == "::1" { return true }
+        let octets = host.split(separator: ".", omittingEmptySubsequences: false)
+        return octets.count == 4 && octets[0] == "127" && octets.allSatisfy { UInt8($0) != nil }
+    }
+
+    /// "charless-mac-mini-m6", or "Relay Host" for the one on this Mac.
+    public var hostName: String { Self.isLocal(hostURL) ? "Relay Host" : Self.shortName(of: hostURL) }
+
+    /// "the mini", or "Relay Host" on the mini itself, where "the mini" would be this Mac.
+    var place: String { Self.isLocal(hostURL) ? "Relay Host" : "the mini" }
+
+    /// What to do while the host can't be reached, or refuses this Mac. Nil while connected.
+    public var connectionAdvice: String? {
+        switch connection {
+        case .live, .connecting: nil
+        case .reconnecting, .offline:
+            Self.isLocal(hostURL) ? "Check that Relay Host is running on this Mac. Relay for Mac keeps trying."
+                : "Check that the mini is awake and on your tailnet. Relay for Mac keeps trying."
+        case .unauthorized: "Pair again with a new token from \(place)."
+        }
+    }
+
+    /// "Mini connected · Claude Code 2.1.332", or where the connection stands, with the host's address and the rest in
+    /// its tooltip.
+    public func footLine(at date: Date) -> FootLine {
+        let name = Self.isLocal(hostURL) ? "Relay Host" : "Mini"
+        let trouble = [hostURL.absoluteString, connectionDetail, connectionAdvice].compactMap { $0 }
+            .joined(separator: "\n")
+        switch connection {
+        case .live:
+            let version = (claude?.version ?? host?.claudeVersion).map { " · Claude Code \($0)" } ?? ""
+            let help = [hostURL.absoluteString, claude?.lastCheck(at: date)].compactMap { $0 }.joined(separator: "\n")
+            return FootLine(text: "\(name) connected\(version)", short: "Connected", tone: .quiet, help: help)
+        case .connecting:
+            return FootLine(text: "Connecting to \(place)…", short: "Connecting…", tone: .working, help: trouble)
+        case .reconnecting:
+            return FootLine(text: "Reconnecting to \(place)…", short: "Reconnecting…", tone: .working, help: trouble)
+        case .offline:
+            return FootLine(text: "\(name) not connected", short: "Not connected", tone: .warning, help: trouble)
+        case .unauthorized:
+            // The refusal is the whole story: why an earlier attempt failed no longer matters.
+            let help = [hostURL.absoluteString, connectionAdvice].compactMap { $0 }.joined(separator: "\n")
+            return FootLine(text: "\(name) refused this Mac's token", short: "Token refused", tone: .warning,
+                            help: help)
+        }
+    }
+}
+
+/// The panel's last line: whether the host is there, and the Claude Code it runs.
+public struct FootLine: Hashable, Sendable {
+    public enum Tone: Hashable, Sendable {
+        case quiet
+        /// Connecting: the spinner.
+        case working
+        /// The host can't be reached, or refused this Mac: amber.
+        case warning
+    }
+
+    /// "Mini connected · Claude Code 2.1.332".
+    public var text: String
+    /// The same in a word or two, where there's no room for it.
+    public var short: String
+    public var tone: Tone
+    /// The host's address, then when Relay last looked for a newer Claude Code, or what went wrong and what to do.
+    public var help: String
 }
 
 extension HostStore.Connection {
@@ -277,17 +377,6 @@ extension HostStore.Connection {
         case .reconnecting: "Reconnecting to \(host)…"
         case .offline: "Can't reach \(host)"
         case .unauthorized: "\(host) refused this Mac's token"
-        }
-    }
-
-    /// The same in a word or two, where there's no room for the host's name.
-    public var label: String {
-        switch self {
-        case .live: "Connected"
-        case .connecting: "Connecting…"
-        case .reconnecting: "Reconnecting…"
-        case .offline: "Offline"
-        case .unauthorized: "Token refused"
         }
     }
 }
