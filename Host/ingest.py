@@ -378,17 +378,21 @@ class Ingest:
         """The chat's program ended. Charles ended it, with /exit, /clear or a sign-out, so it rests. Claude Code
         2.1.330 says "other" when its program was told to end, by SIGTERM or SIGHUP, as a restart of the mini or tmux
         going does: then a Remote Control chat is left as it was, and Sessions.reap and revive find its program gone
-        and bring it back, as after a crash. Relay's own stops set the state themselves. A server's chat whose own
-        server still runs (Folders.own_server_runs) is left as it was too, with when it ended: a server that's stopping
-        ends its chats first, and exits a moment later, so whether the chat comes back with the server's others or
-        rests, as one ended or archived in Claude's apps, is Sessions.rest_ended's to say once that moment has passed.
-        Not one an earlier server left running, which Relay ends once the folder's next server serves
+        and bring it back, as after a crash. Relay's own stops set the state themselves: a chat Relay rested before its
+        program ended, as one it parks on its 4090 record (Sessions.park_ended_in_apps), stays so. A server's chat
+        whose own server still runs (Folders.own_server_runs) is left as it was too, with when it ended: a server
+        that's stopping ends its chats first, and exits a moment later, so whether the chat comes back with the
+        server's others or rests, as one ended or archived in Claude's apps, is Sessions.rest_ended's to say once that
+        moment has passed. Not one an earlier server left running, which Relay ends once the folder's next server serves
         (Servers.left_over): its own server has gone, and it's left for revive."""
         if self._stale(s, t):
             return
         sid, reason = s["id"], data.get("reason")
         if reason == "other":
             remote = s.get("remote")
+            if s.get("state") not in LIVE_STATES:  # Relay stopped its program, and rested it as it did
+                log.info("ingest: %s ended (other): it was %s, so it stays %s", sid, s.get("state"), s.get("state"))
+                return
             if remote == "window":
                 log.info("ingest: %s ended (other): it was told to end, so it comes back once its program has gone",
                          sid)

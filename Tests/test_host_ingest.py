@@ -277,6 +277,28 @@ class IngestTests(unittest.TestCase):
         usage = self.db.get("plans", "a")["usage"]
         self.assertEqual((usage["screen"]["fiveHour"]["usedPercentage"], usage["limitedUntil"]), (41.0, now + 600))
 
+    def test_a_chat_relay_rested_before_its_program_ended_is_said_to_stay_as_it_is(self):   # wave G live deploy
+        # Relay parked these chat windows on their 4090 record and stopped their programs, which end with "other". The
+        # log said each would come back, which none does: it says what happens now. One Relay hadn't rested, as at a
+        # restart of the mini, still comes back.
+        t = 1795269000.0
+        rows = (("parked-1", "window", "parked"), ("stopped-1", "server", "stopped"), ("told-1", "window", "idle"))
+        for sid, remote, state in rows:
+            self.db.upsert("sessions", {"id": sid, "plan": "a", "cwd": "/x", "state": state, "remote": remote,
+                                        "created": 1.0, "updated": 1.0})
+        for sid, remote, _ in rows:
+            self.spool([self.record("SessionEnd", t, session=sid, reason="other")],
+                       relay=sid if remote == "window" else None)
+        with self.assertLogs("relay.host", "INFO") as logged:
+            self.ingest.poll()
+        said = [line.split("relay.host:", 1)[1] for line in logged.output]
+        self.assertEqual(said, ["ingest: parked-1 ended (other): it was parked, so it stays parked",
+                                "ingest: stopped-1 ended (other): it was stopped, so it stays stopped",
+                                "ingest: told-1 ended (other): it was told to end, so it comes back once its program "
+                                "has gone"])
+        self.assertEqual([(self.state_of(sid), self.db.get("sessions", sid)["ended"]) for sid, _, _ in rows],
+                         [("parked", None), ("stopped", None), ("idle", None)])
+
     def test_the_effort_a_turn_ran_at_is_kept(self):
         # A Remote Control chat may run no status line, and its Stop says the effort as well.
         t = 1795269000.0
