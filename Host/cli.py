@@ -32,6 +32,7 @@ USAGE = """usage: python3 -m Host <command>
   plans add <id> <label>         add a plan: one Claude subscription
   plans login <id>               sign a plan in: open the link it prints, then paste the code here
   ls                             list the sessions and their states
+  watch                          see what Relay is doing, live, and watch a chat or a server read-only
   attach <id>                    open a session's terminal (tmux: detach with Ctrl-b d)
   resume <id>                    bring a session back in Remote Control, in a window of its own
   transfer <plan>                move every session to another plan
@@ -174,6 +175,11 @@ def ls(cfg, args, out, stdin) -> int:
     return 0
 
 
+def watch(cfg, args, out, stdin) -> int:
+    from Host.watch import main as live
+    return live(cfg, args, out, stdin)
+
+
 def attach(cfg, args, out, stdin) -> int:
     if len(args) != 1:
         out.write("usage: python3 -m Host attach <id>\n")
@@ -288,7 +294,7 @@ def install(cfg, args, out, stdin) -> int:
     return 0
 
 
-COMMANDS = {"serve": serve, "plans": plans, "ls": ls, "attach": attach, "resume": resume,
+COMMANDS = {"serve": serve, "plans": plans, "ls": ls, "watch": watch, "attach": attach, "resume": resume,
             "transfer": transfer, "claude": claude, "pair": pair, "doctor": doctor, "install": install}
 
 
@@ -303,7 +309,8 @@ def main(argv: list, cfg: Optional[HostConfig] = None, out=None, stdin=None) -> 
         out.write(f"Unknown command: {argv[0]}\n\n{USAGE}")
         return 2
     cfg = cfg or load()
-    stop_logging = _logging_to_host(cfg, argv[0]) if handler is not serve else None  # serve logs as the daemon
+    # serve logs as the daemon, and watch, which changes nothing, writes nothing there, nor over its screen
+    stop_logging = _logging_to_host(cfg, argv[0]) if handler not in (serve, watch) else None
     try:
         return handler(cfg, argv[1:], out, stdin)
     except HostError as error:
