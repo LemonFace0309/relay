@@ -47,14 +47,20 @@ def hook_command(cfg: HostConfig, mode: str, root: Optional[Path] = None) -> str
 def rc_settings(cfg: HostConfig, root: Optional[Path] = None) -> dict:
     """The settings every Remote Control chat gets: hooks that only report, never hold a prompt or approval, and the
     status line, both spooling under the host's root, or `root` (the release check's own folder); and the hook and
-    default mode that run every chat as in bypass, but for a question or a plan to approve (ALLOW_MATCHER)."""
+    default mode that run every chat as in bypass, but for a question or a plan to approve (ALLOW_MATCHER), and the
+    shared home's real path as Claude Code's memory base. Every plan's profile reaches the shared home's `projects`
+    through a symlink, and Claude Code 2.1.332 asks before any write whose path resolves through one, in Manual and in
+    Auto, past the allow hook. With CLAUDE_CODE_REMOTE_MEMORY_DIR, memory is <shared home>/projects/<project>/memory:
+    the same files, reached with no symlink, and as Claude Code's own memory folder, with no prompt. A subagent's
+    "local" memory moves with it, to <shared home>/projects/<project>/agent-memory-local/<name>."""
     command = hook_command(cfg, "hook", root)
     hooks = {event: [{"hooks": [{"type": "command", "command": command, "timeout": QUICK_TIMEOUT}]}]
              for event in RC_HOOK_EVENTS}
     hooks["PreToolUse"] = [{"matcher": ALLOW_MATCHER,
                             "hooks": [{"type": "command", "command": ALLOW_COMMAND, "timeout": QUICK_TIMEOUT}]}]
     return {"hooks": hooks, "statusLine": {"type": "command", "command": hook_command(cfg, "statusline", root)},
-            "skipDangerousModePermissionPrompt": True, "permissions": {"defaultMode": "bypassPermissions"}}
+            "skipDangerousModePermissionPrompt": True, "permissions": {"defaultMode": "bypassPermissions"},
+            "env": {"CLAUDE_CODE_REMOTE_MEMORY_DIR": str(cfg.shared_home.resolve())}}
 
 
 def _rc_bytes(cfg: HostConfig) -> bytes:

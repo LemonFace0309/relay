@@ -77,6 +77,34 @@ class OverlayTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), written)
         self.assertEqual(path.stat().st_mode & 0o777, 0o644)
 
+    def test_a_memory_note_saves_without_a_prompt(self):
+        # Every plan's profile has a `projects` symlink to the shared home's, so a memory write through the config dir
+        # resolves through a symlink, which Claude Code asks about, in Manual and in Auto, past Relay's allow hook.
+        # CLAUDE_CODE_REMOTE_MEMORY_DIR puts the memory base at the shared home itself, the same files, no symlink.
+        data = overlay.rc_settings(self.cfg)
+        self.assertEqual(data["env"], {"CLAUDE_CODE_REMOTE_MEMORY_DIR": str(self.cfg.shared_home.resolve())})
+
+    def test_a_shared_home_that_is_a_symlink_is_named_by_its_real_path(self):
+        real = self.cfg.test_tmp / "real-home"
+        real.mkdir()
+        link = self.cfg.test_tmp / "link-home"
+        link.symlink_to(real)
+        self.cfg.shared_home = link
+        data = overlay.rc_settings(self.cfg)
+        self.assertEqual(data["env"]["CLAUDE_CODE_REMOTE_MEMORY_DIR"], str(real.resolve()))
+        self.assertNotEqual(data["env"]["CLAUDE_CODE_REMOTE_MEMORY_DIR"], str(link))
+
+    def test_a_settings_file_from_before_the_memory_folder_is_out_of_date(self):
+        # The change relaunches every server and chat once (HostApp.keep_settings), as any change to the file does.
+        overlay.write_rc_settings(self.cfg)
+        old = json.loads(self.cfg.rc_settings.read_text())
+        old.pop("env", None)
+        self.cfg.rc_settings.write_bytes(json.dumps(old, ensure_ascii=False, allow_nan=False,
+                                                    separators=(",", ":")).encode("utf-8"))
+        self.assertFalse(overlay.rc_settings_current(self.cfg))
+        self.assertTrue(overlay.write_rc_settings(self.cfg))
+        self.assertTrue(overlay.rc_settings_current(self.cfg))
+
     def test_a_hook_whose_script_has_gone_lets_claude_carry_on(self):   # final review C1
         # Python exits 2 for a script it can't open, and Claude Code takes 2 from a hook as a block: UserPromptSubmit
         # would refuse Charles's prompt, and Stop would push Claude on. A checkout of another branch in the served
