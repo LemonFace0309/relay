@@ -17,6 +17,12 @@ MODE_SIGNS = ("\u23f5\u23f5", "\u23f8")
 # Questions Claude Code can ask in a resumed window, each known by its title and the options it draws below it. They
 # take any key: Relay's Enter would answer one.
 QUESTIONS = {"Resume this conversation?": ("Resume", "Start a new conversation")}
+# What a claude starting with the Claude in Chrome extension installed asks in place of its prompt (2.1.332), whose
+# Escape keeps browser tools off, as they were. Only the usage reader answers it (Host.usage_probe): it isn't among
+# the QUESTIONS, so a chat window's screen is read as before. Its words run to more lines than a QUESTION's in a
+# narrowed window, so its options are looked for further below its title.
+CHROME_ASK = "Claude in Chrome extension detected"
+CHROME_OPTIONS = ("No, keep browser tools off", "Yes, use my browser")
 ENABLE_ASK = "Enable Remote Control? (y/n)"  # asked once per account, at the bottom of the screen
 PERMISSION_ASK = "Do you want to proceed?"  # what Claude Code asks in the box's place before a tool runs, unallowed
 # What the footer adds while a turn runs ("⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt · ← for
@@ -73,13 +79,24 @@ def asking(screen: str) -> Optional[str]:
     """The question Claude Code is asking on the screen, if it's one Relay knows: by its title with its own options
     on lines below it, or the Enable prompt waiting on the bottom line. A reply that only quotes a title isn't one."""
     lines = [line.strip() for line in screen.splitlines()]
-    for i, line in enumerate(lines):
-        for title, options in QUESTIONS.items():
-            below = lines[i + 1:i + 8]
-            if title in line and all(any(_option(text, label) for text in below) for label in options):
-                return title
+    for title, options in QUESTIONS.items():
+        if _shows(lines, title, options, reach=7):
+            return title
     shown = [line for line in lines if line]
     return ENABLE_ASK if shown and shown[-1].endswith(ENABLE_ASK) else None
+
+
+def chrome_asking(screen: str) -> bool:
+    """Whether a starting claude is asking whether to use Claude in Chrome (CHROME_ASK), known as asking() knows its
+    questions: by its title, with its own options on lines below it."""
+    return _shows([line.strip() for line in screen.splitlines()], CHROME_ASK, CHROME_OPTIONS, reach=12)
+
+
+def _shows(lines: list, title: str, options: tuple, reach: int) -> bool:
+    """Whether a line holds the question's title, with each of its options on one of the `reach` lines below it."""
+    return any(title in line and all(any(_option(text, label) for text in lines[i + 1:i + 1 + reach])
+                                     for label in options)
+               for i, line in enumerate(lines))
 
 
 def _option(text: str, label: str) -> bool:

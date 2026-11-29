@@ -22,10 +22,12 @@ Relay Host (`Host/api.py`) serves this API and Relay for Mac (`Sources/RelayHost
  "status": "ok", "loginExpiresAt": 1766000000,
  "usage": {"fiveHour": {"usedPercentage": 12.0, "resetsAt": 1764030000},
            "sevenDay": {"usedPercentage": 78.0, "resetsAt": 1764290000},
+           "models": {"Fable": {"usedPercentage": 51.0, "resetsAt": 1764290000}},
            "observedAt": 1764020000.5}}
 ```
 - `status` is one of `ok`, `limited`, `signed_out` or `cooling` (for 2 minutes after a failed transfer). `limited` means a turn failed at a usage limit that still counts, or the plan's `/usage` screen read a window at 100% that hasn't reset. A chat's status line at 100% doesn't make a plan `limited` by itself: one read a week as full four minutes after `/usage` read it at 62%, and the plan wasn't.
 - `usage` is the latest reading, a chat's status line's or the plan's `/usage` screen's, whichever came last: the numbers the panel shows. `usage`, `fiveHour` and `sevenDay` may each be `null`, which means unknown, not 0.
+- `models` is each model's own weekly limit, as the plan's `/usage` screen last showed it ("Current week (Fable)"): a window like `sevenDay`, keyed by the name the screen shows (`Fable`, `Sonnet only`). It's `{}` when the screen showed none. Only the screen reports them, so a status line's reading keeps the screen's last. It's there once Relay Host has read the plan's `/usage` with this release; before that, a reading leaves it out, and a client reads that as none. A model's week at 100% doesn't make a plan `limited`: the plan's other models still work.
 - `usage` also holds what `limited` is decided by, which the panel needn't read: `screen`, the `/usage` screen's own latest reading (`{"fiveHour", "sevenDay", "observedAt"}`, as above), which a status line's coming after it doesn't replace, and `limitedUntil`, when a usage limit a turn failed at stops counting. Each is there once Relay Host has one.
 
 **Event**

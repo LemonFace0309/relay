@@ -17,21 +17,132 @@ from Host import usage_probe  # noqa: E402
 from Host import ingest as ingest_module  # noqa: E402
 from Host.db import HostDB  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
-from Host.plans import Plans  # noqa: E402
+from Host.plans import Plans, claude_command  # noqa: E402
 from Host.tmux import HostTmux  # noqa: E402
 
 FIXTURE = ROOT / "Tests" / "fixtures" / "usage-2.1.330.txt"
 NEW_YORK = ZoneInfo("America/New_York")
+# Two plans' /usage on the mini on 29 November 2026, Claude Code 2.1.332, as Charles's brief gives them: its blank
+# lines dropped. c597liu's session window has nothing to say when it resets.
+C597LIU = """\
+  Current session
+                                                     0% used
+  Current week (all models)
+  ████████████████████████████████████████████████   96% used
+  Resets Nov 29 at 3:59pm (America/New_York)
+  Current week (Fable)
+  ██████                                             12% used
+  Resets Nov 29 at 3:59pm (America/New_York)
+"""
+SUPERHAPPY = """\
+  Current week (all models)
+  ███████████████████████████████████████████        86% used
+  Resets Dec 3 at 2pm (America/New_York)
+  Current week (Fable)
+  █████████████████████████▌                         51% used
+  Resets Dec 3 at 2pm (America/New_York)
+"""
+# What the panel goes on with below its limits, none of which is one: what's contributing to the usage, its skills,
+# subagents and plugins by their share of it, the usage credits spent, and the session.
+CONTRIBUTING = """\
+  What's contributing to your usage?
+  Approximate · sessions on this computer only
+  Last 24h · shares overlap
+  99%  Save max effort for hard tasks
+  61%  Check which model "general-purpose" subagents use
+  Skills                  % of usage
+  superpowers:brainstorming       12%
+  Subagents               % of usage
+  general-purpose                 61%
+  Plugins                 % of usage
+  anthropic-skills                 1%
+  Usage credits
+  ████                                               10% used
+  $20.00 / $200.00 spent · Resets Dec 1 (America/New_York)
+  Session
+  Total duration (wall):  9s
+"""
+SCREEN_DAY = datetime(2026, 11, 29, 6, 20, tzinfo=NEW_YORK).timestamp()  # when the panel said "resets 9h 39m"
+NOV_29 = datetime(2026, 11, 29, 15, 59, tzinfo=NEW_YORK).timestamp()
+DEC_3 = datetime(2026, 12, 3, 14, 0, tzinfo=NEW_YORK).timestamp()
+
+
+def usage_windows(tmux) -> list:
+    """The usage reader's windows open in Relay's tmux now."""
+    return sorted(name for name in tmux.windows() if name.startswith("usage-"))
+
+
+def drawn(screen: str) -> str:
+    """The screen as Claude Code draws it: a blank line after each block, which the brief's captures dropped."""
+    return screen.replace("(America/New_York)\n", "(America/New_York)\n\n").replace("% used\n  Current",
+                                                                                    "% used\n\n  Current")
 
 
 class ParseTests(unittest.TestCase):
     def test_the_usage_panel_reads_the_weekly_window(self):
         now = datetime(2026, 11, 26, 7, 0, tzinfo=NEW_YORK).timestamp()
         usage = usage_probe.parse_usage(FIXTURE.read_text(), now)
-        self.assertEqual(usage["sevenDay"], {"usedPercentage": 42.0,
-                                             "resetsAt": datetime(2026, 11, 26, 14, 0, tzinfo=NEW_YORK).timestamp()})
+        two = datetime(2026, 11, 26, 14, 0, tzinfo=NEW_YORK).timestamp()
+        self.assertEqual(usage["sevenDay"], {"usedPercentage": 42.0, "resetsAt": two})
         self.assertIsNone(usage["fiveHour"])
+        self.assertEqual(usage["models"], {"Fable": {"usedPercentage": 30.0, "resetsAt": two}})
         self.assertEqual(usage["observedAt"], now)
+
+    def test_each_models_week_is_read_beside_the_week_for_all_models(self):
+        for shown in (C597LIU, drawn(C597LIU), drawn(C597LIU) + "\n" + drawn(CONTRIBUTING), C597LIU + CONTRIBUTING):
+            with self.subTest(shown=shown):
+                self.assertEqual(usage_probe.parse_usage(shown, SCREEN_DAY), {
+                    "fiveHour": {"usedPercentage": 0.0, "resetsAt": None},
+                    "sevenDay": {"usedPercentage": 96.0, "resetsAt": NOV_29},
+                    "models": {"Fable": {"usedPercentage": 12.0, "resetsAt": NOV_29}},
+                    "observedAt": SCREEN_DAY})
+        for shown in (SUPERHAPPY, drawn(SUPERHAPPY)):
+            with self.subTest(shown=shown):
+                self.assertEqual(usage_probe.parse_usage(shown, SCREEN_DAY), {
+                    "fiveHour": None,
+                    "sevenDay": {"usedPercentage": 86.0, "resetsAt": DEC_3},
+                    "models": {"Fable": {"usedPercentage": 51.0, "resetsAt": DEC_3}},
+                    "observedAt": SCREEN_DAY})
+
+    def test_a_panel_with_only_the_week_for_all_models_has_no_model_weeks(self):
+        week = SUPERHAPPY.split("  Current week (Fable)")[0]
+        for shown in (week, drawn(week), drawn(week) + "\n" + drawn(CONTRIBUTING), week + CONTRIBUTING):
+            with self.subTest(shown=shown):
+                self.assertEqual(usage_probe.parse_usage(shown, SCREEN_DAY), {
+                    "fiveHour": None, "sevenDay": {"usedPercentage": 86.0, "resetsAt": DEC_3}, "models": {},
+                    "observedAt": SCREEN_DAY})
+
+    def test_any_models_week_is_kept_under_the_name_the_panel_shows(self):
+        # Claude Code 2.1.332 draws "Current week (Sonnet only)" on a Max plan, and "Current week (<name>)" for each
+        # model the account has a weekly limit of its own for.
+        screen = (C597LIU + "  Current week (Sonnet only)\n  ███ 7% used\n  Resets Dec 1 at 9am (America/New_York)\n"
+                  "  CURRENT WEEK (ALL MODELS)\n  ██ 4% used\n  Resets Dec 6 at 3:59pm (America/New_York)\n")
+        usage = usage_probe.parse_usage(screen, SCREEN_DAY)
+        self.assertEqual(usage["models"], {
+            "Fable": {"usedPercentage": 12.0, "resetsAt": NOV_29},
+            "Sonnet only": {"usedPercentage": 7.0,
+                            "resetsAt": datetime(2026, 12, 1, 9, 0, tzinfo=NEW_YORK).timestamp()}})
+        # The week for all models is the sevenDay window, whatever its case, and where it's drawn twice the last wins.
+        self.assertEqual(usage["sevenDay"], {"usedPercentage": 4.0,
+                                             "resetsAt": datetime(2026, 12, 6, 15, 59, tzinfo=NEW_YORK).timestamp()})
+
+    def test_the_tables_below_the_limits_are_never_read_as_one(self):
+        # What's contributing and the tables by share have percentages, and the usage credits a "% used" and a
+        # reset of their own: none of it is a limit, nor changes one, with the blank lines the panel draws or without.
+        for shown in (drawn(SUPERHAPPY) + "\n" + drawn(CONTRIBUTING), SUPERHAPPY + CONTRIBUTING,
+                      CONTRIBUTING + SUPERHAPPY):
+            with self.subTest(shown=shown):
+                usage = usage_probe.parse_usage(shown, SCREEN_DAY)
+                self.assertEqual((usage["sevenDay"], usage["models"]),
+                                 ({"usedPercentage": 86.0, "resetsAt": DEC_3},
+                                  {"Fable": {"usedPercentage": 51.0, "resetsAt": DEC_3}}))
+        self.assertIsNone(usage_probe.parse_usage(CONTRIBUTING, SCREEN_DAY))
+        # A model's week alone, with neither the session nor the week for all models, isn't a reading.
+        self.assertIsNone(usage_probe.parse_usage(SUPERHAPPY.split("2pm (America/New_York)\n", 1)[1], SCREEN_DAY))
+        # Nor is a title that only quotes the panel's, in a narrow terminal's one-line form.
+        narrow = "  Current week (Fable) · Resets Nov 29 at 3:59pm (America/New_York)\n  ██ 12% used\n"
+        self.assertEqual(usage_probe.parse_usage(SUPERHAPPY.split("  Current week (Fable)")[0] + narrow,
+                                                 SCREEN_DAY)["models"], {})
 
     def test_a_session_window_and_a_reset_in_the_next_year(self):
         screen = ("  Current session\n  ███ 12% used\n  Resets 7:30pm (America/New_York)\n\n"
@@ -66,21 +177,25 @@ class ProbeTests(unittest.TestCase):
 
     def test_the_probe_reads_each_signed_in_plan_on_its_own_schedule(self):
         self.assertEqual(self.probe.tick(self.now), ["a", "b"])  # c is signed out
+        two = datetime(2026, 11, 26, 14, 0, tzinfo=NEW_YORK).timestamp()
         for plan_id in ("a", "b"):
             usage = self.db.get("plans", plan_id)["usage"]
             self.assertEqual(usage["sevenDay"]["usedPercentage"], 42.0)
             self.assertIsNone(usage["fiveHour"])
+            # Each model's own week is stored with them, and the screen's own reading says what decides a limit.
+            self.assertEqual(usage["models"], {"Fable": {"usedPercentage": 30.0, "resetsAt": two}})
+            self.assertEqual(usage["screen"], {"fiveHour": None, "sevenDay": usage["sevenDay"],
+                                               "observedAt": self.now})
         self.assertIsNone(self.db.get("plans", "c").get("usage"))
         events = [e for e in self.db.events_after(0) if e["type"] == "plan.usage"]
         self.assertEqual(sorted(e["data"]["plan"] for e in events), ["a", "b"])
         self.assertEqual(len(host_fakes.calls(self.cfg, "usage")), 2)
         self.assertEqual(self.probe.tick(self.now + 600), [])
         self.assertEqual(len(host_fakes.calls(self.cfg, "usage")), 2)
-        # Half an hour on, the same windows are read again through the same idle claude. Their numbers are the same,
-        # and each reading is announced all the same, with its time, so a screen says how fresh it is (E6).
+        # Half an hour on, each plan is read again. Their numbers are the same, and each reading is announced all the
+        # same, with its time, so a screen says how fresh it is (E6).
         later = self.now + usage_probe.USAGE_SECONDS + 1
         self.assertEqual(self.probe.tick(later), ["a", "b"])
-        self.assertEqual(len(host_fakes.calls(self.cfg, "idle")), 2)
         self.assertEqual(len(host_fakes.calls(self.cfg, "usage")), 4)
         events = [e["data"] for e in self.db.events_after(0) if e["type"] == "plan.usage"]
         self.assertEqual([(e["plan"], e["usage"]["observedAt"]) for e in events[2:]], [("a", later), ("b", later)])
@@ -137,17 +252,62 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(self.probe.tick(self.now + usage_probe.RETRY_SECONDS + 1), [])
         self.assertEqual(self.db.get("plans", "a")["usage"], old)
 
-    def test_a_window_that_never_answers_is_started_again_after_two_failures(self):
+    def test_a_reading_never_reuses_a_claude_from_an_earlier_reading(self):
+        # A claude that has run since an earlier reading keeps showing the numbers it fetched then, even after a reset
+        # mid-week: on 29 November plan c's read 44% of a week that a free reset on claude.ai had taken to 11%. So
+        # one left from before, as Relay Host kept one for each plan until now, is never read.
+        self.cfg.check_root.mkdir(parents=True, exist_ok=True)
+        left = self.tmux.open("usage-a", claude_command(self.cfg, self.cfg.plan_dir("a"),
+                                                         ["--settings", usage_probe.SETTINGS]), self.cfg.check_root)
+        host_fakes.wait_until(lambda: host_fakes.calls(self.cfg, "idle"))
+        self.assertEqual(self.probe.tick(self.now), ["a", "b"])
+        self.assertEqual(self.probe.tick(self.now + usage_probe.USAGE_SECONDS + 1), ["a", "b"])
+        started = [call["pid"] for call in host_fakes.calls(self.cfg, "idle")]
+        asked = [call["pid"] for call in host_fakes.calls(self.cfg, "usage")]
+        # Each /usage went to the claude started for its reading, a's and b's, then a's and b's again.
+        self.assertEqual((started[0], asked), (left, started[1:]))
+        self.assertEqual(len(set(asked)), 4)
+        # None is left running once its reading is done, and the one from before is gone.
+        self.assertEqual(usage_windows(self.tmux), [])
+        host_fakes.wait_until(lambda: not host_fakes._runs(left), message="the claude left from before still runs")
+
+    def test_a_claude_that_never_answers_is_closed_and_the_next_reading_starts_its_own(self):
         host_fakes.set_mode(self.cfg, usage_silent=True)
         self.probe.panel_wait = 0.5
         self.assertEqual(self.probe.tick(self.now), [])
-        self.assertTrue(self.tmux.alive("usage-a"))
+        self.assertEqual(usage_windows(self.tmux), [])  # closed with its reading
+        self.assertEqual(self.probe.tick(self.now + usage_probe.RETRY_SECONDS - 1), [])  # not asked again yet
+        self.assertEqual(len(host_fakes.calls(self.cfg, "idle")), 2)
+        host_fakes.set_mode(self.cfg)
+        self.assertEqual(self.probe.tick(self.now + usage_probe.RETRY_SECONDS + 1), ["a", "b"])
+        self.assertEqual(len(host_fakes.calls(self.cfg, "idle")), 4)  # each plan: a claude for each reading
+
+    def test_a_claude_that_asks_about_claude_in_chrome_is_answered_escape_and_read(self):
+        # Claude Code 2.1.332 asks this in place of its prompt as a claude starts, with the Claude in Chrome extension
+        # installed. Escape keeps browser tools off, as they were, and the reading goes on.
+        host_fakes.set_mode(self.cfg, chrome_dialog=True)
+        with self.assertLogs("relay.host", "INFO") as logged:
+            self.assertEqual(self.probe.tick(self.now), ["a", "b"])
+        self.assertEqual(self.db.get("plans", "a")["usage"]["sevenDay"]["usedPercentage"], 42.0)
+        started = [call["pid"] for call in host_fakes.calls(self.cfg, "idle")]
+        self.assertEqual([call["pid"] for call in host_fakes.calls(self.cfg, "chrome-escape")], started)  # once each
+        self.assertEqual([call["draft"] for call in host_fakes.calls(self.cfg, "enter")], ["/usage", "/usage"])
+        said = [line for line in logged.output if "Claude in Chrome" in line]
+        self.assertEqual(len(said), 2, logged.output)  # once a plan
+        self.assertIn("usage-a", said[0])
+
+    def test_a_claude_still_asking_after_its_escape_is_no_reading_and_is_asked_again_later(self):
+        host_fakes.set_mode(self.cfg, chrome_dialog="stays")
+        self.probe.start_wait = 0.5
+        self.assertEqual(self.probe.tick(self.now), [])
+        self.assertEqual(len(host_fakes.calls(self.cfg, "chrome-escape")), 2)  # one each, however long it asks
+        self.assertEqual((host_fakes.calls(self.cfg, "enter"), usage_windows(self.tmux)), ([], []))
+        self.assertEqual(self.probe.tick(self.now + usage_probe.RETRY_SECONDS - 1), [])
         later = self.now + usage_probe.RETRY_SECONDS + 1
         self.assertEqual(self.probe.tick(later), [])
-        self.assertFalse(self.tmux.alive("usage-a"))  # wedged: recycled
+        self.assertEqual(len(host_fakes.calls(self.cfg, "chrome-escape")), 4)  # a claude of its own, asked again
         host_fakes.set_mode(self.cfg)
         self.assertEqual(self.probe.tick(later + usage_probe.RETRY_SECONDS + 1), ["a", "b"])
-        self.assertEqual(len(host_fakes.calls(self.cfg, "idle")), 4)  # each plan: the first claude and the one after recycling
 
     def test_a_reading_is_the_panel_drawn_for_this_usage_not_the_numbers_it_last_knew(self):
         # Claude Code 2.1.330 draws the numbers it last knew at once, under "Refreshing usage…", then the ones it
@@ -175,14 +335,13 @@ class ProbeTests(unittest.TestCase):
         for shown in ({"no_prompt": True}, {"first_run_dialog": True}):  # nothing drawn, or a question asked
             with self.subTest(shown=shown):
                 host_fakes.set_mode(self.cfg, **shown)
-                for _ in range(usage_probe.FAILURE_LIMIT - 1):
+                for _ in range(2):
                     later += usage_probe.RETRY_SECONDS + 1
                     self.assertEqual(self.probe.tick(later), [])
-                    self.assertTrue(self.tmux.alive("usage-a"))
-                later += usage_probe.RETRY_SECONDS + 1
-                self.assertEqual(self.probe.tick(later), [])
-                self.assertFalse(self.tmux.alive("usage-a"))  # a failed start, again and again: started anew
-        self.assertEqual((host_fakes.calls(self.cfg, "enter"), host_fakes.calls(self.cfg, "dialog-answered")), ([], []))
+                    self.assertEqual(usage_windows(self.tmux), [])  # a failed start is closed, and the next is anew
+        self.assertEqual(len(host_fakes.calls(self.cfg, "idle")), 8)
+        for typed in ("enter", "escape", "dialog-answered", "chrome-escape"):
+            self.assertEqual(host_fakes.calls(self.cfg, typed), [], typed)
         host_fakes.set_mode(self.cfg)
         self.assertEqual(self.probe.tick(later + usage_probe.RETRY_SECONDS + 1), ["a", "b"])
 

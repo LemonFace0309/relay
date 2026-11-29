@@ -1,3 +1,4 @@
+from datetime import datetime
 import hashlib
 import http.client
 import json
@@ -13,16 +14,18 @@ import threading
 import time
 import unittest
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
-from Host import api  # noqa: E402
+from Host import api, usage_probe  # noqa: E402
 from Host.api import APIServer  # noqa: E402
 from Host.daemon import HostApp  # noqa: E402
 from Host.db import set_state  # noqa: E402
 from Host.release_check import CheckResult  # noqa: E402
+from Host.usage_probe import UsageProbe  # noqa: E402
 
 PLAN_FIELDS = {"id", "label", "priority", "current", "signedIn", "emailMasked", "subscription", "status",
                "loginExpiresAt", "usage"}
@@ -234,6 +237,25 @@ class APITests(unittest.TestCase):
         self.assertIn("claudeVersion", state["host"])
         self.assertEqual(self.request("GET", "/v1/nope")[0], 404)
         self.assertIsNotNone(self.db.get("devices", "macbook")["last_seen"])
+
+    def test_a_plans_usage_carries_each_models_week_as_its_usage_screen_read_it(self):
+        # c597liu's /usage on the mini at 6:20am on 29 November: its session, its week for all models, and Fable's
+        # week of its own.
+        screen = ("  Current session\n  0% used\n\n  Current week (all models)\n  ████ 96% used\n"
+                  "  Resets Nov 29 at 3:59pm (America/New_York)\n\n  Current week (Fable)\n  █ 12% used\n"
+                  "  Resets Nov 29 at 3:59pm (America/New_York)\n")
+        new_york = ZoneInfo("America/New_York")
+        read = datetime(2026, 11, 29, 6, 20, tzinfo=new_york).timestamp()
+        week = datetime(2026, 11, 29, 15, 59, tzinfo=new_york).timestamp()
+        stream = self.stream("/v1/events")
+        probe = UsageProbe(self.db, self.cfg, None, None)
+        probe._store("b", usage_probe.parse_usage(screen, read), read)
+        five, seven = {"usedPercentage": 0.0, "resetsAt": None}, {"usedPercentage": 96.0, "resetsAt": week}
+        usage = {"fiveHour": five, "sevenDay": seven, "models": {"Fable": {"usedPercentage": 12.0, "resetsAt": week}},
+                 "observedAt": read, "screen": {"fiveHour": five, "sevenDay": seven, "observedAt": read}}
+        b = self.request("GET", "/v1/state")[1]["plans"][1]
+        self.assertEqual((b["id"], b["status"], b["usage"]), ("b", "ok", usage))
+        self.assertEqual(self.next_event(stream)[2]["data"], {"plan": "b", "usage": usage})
 
     def test_the_chat_windows_routes_are_gone_and_the_panels_still_answer(self):
         # Claude's own apps hold the conversations now: the routes only Relay for Mac's chat window called are gone.

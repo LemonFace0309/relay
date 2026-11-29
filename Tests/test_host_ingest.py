@@ -78,12 +78,13 @@ class IngestTests(unittest.TestCase):
                                   "data": {"session_id": session, "rate_limits": limits}}])
         self.ingest.poll()
 
-    def screen(self, plan_id, t, five_hour=None, seven_day=None):
+    def screen(self, plan_id, t, five_hour=None, seven_day=None, **models):
         """The plan's /usage screen read at t, stored as the usage probe stores a reading: each window it showed as
-        (used percentage, reset time)."""
+        (used percentage, reset time), and each model's own week by its name (Fable=(51, week))."""
         def window(shown):
             return None if shown is None else {"usedPercentage": float(shown[0]), "resetsAt": shown[1]}
-        reading = {"fiveHour": window(five_hour), "sevenDay": window(seven_day), "observedAt": t}
+        reading = {"fiveHour": window(five_hour), "sevenDay": window(seven_day),
+                   "models": {name: window(shown) for name, shown in models.items()}, "observedAt": t}
         usage_probe.UsageProbe(self.db, self.cfg, None, None)._store(plan_id, reading, t)
 
     def signed_in_plans(self):
@@ -216,6 +217,51 @@ class IngestTests(unittest.TestCase):
         row = plans.require("a")
         self.assertEqual((plans.status(row, now), plans.no_room(row, now)), ("ok", None))
         Transfer(self.db, self.cfg, None, plans)._require_room("a")  # a move to it goes ahead
+
+    def test_a_status_line_keeps_each_models_week_the_screen_read(self):
+        # A status line reports the session and the week for all models alone. Each model's own week is the /usage
+        # screen's to say, and its last reading stands until the next.
+        now = time.time()
+        week = now + 3 * 86400
+        self.screen("a", now - 240, seven_day=(86, week), Fable=(51, week))
+        fable = {"Fable": {"usedPercentage": 51.0, "resetsAt": week}}
+        self.assertEqual(self.db.get("plans", "a")["usage"]["models"], fable)
+        seen = len(self.events(None, ("plan.usage",)))
+        self.status_line(now, seven_day=(87, week))
+        usage = self.db.get("plans", "a")["usage"]
+        self.assertEqual((usage["sevenDay"]["usedPercentage"], usage["models"]), (87.0, fable))
+        self.assertEqual(self.events(None, ("plan.usage",))[-1]["data"]["usage"]["models"], fable)
+        # The same status line again changes nothing, and says nothing.
+        self.status_line(now + 1, seven_day=(87, week))
+        self.assertEqual(len(self.events(None, ("plan.usage",))), seen + 1)
+        # The screen's next reading says what each model's week is now: one it no longer shows is gone.
+        self.screen("a", now + 60, seven_day=(88, week))
+        self.assertEqual(self.db.get("plans", "a")["usage"]["models"], {})
+        self.status_line(now + 120, seven_day=(88, week))
+        self.assertEqual(self.db.get("plans", "a")["usage"]["models"], {})
+        # A plan whose usage has no screen reading yet gets no model weeks from a status line.
+        self.status_line(now, config=self.plan_b, session=C1, seven_day=(5, week))
+        self.assertNotIn("models", self.db.get("plans", "b")["usage"])
+
+    def test_a_models_week_at_100_percent_makes_no_plan_full(self):   # Ruling 38
+        # Fable used up leaves every other model working, so the plan still takes chats and moves.
+        plans, now = self.signed_in_plans(), time.time()
+        week = now + 3 * 86400
+        self.screen("a", now - 60, five_hour=(12, now + 3600), seven_day=(64, week), Fable=(100, week))
+        self.status_line(now, five_hour=(13, now + 3600), seven_day=(64, week))
+        usage = self.db.get("plans", "a")["usage"]
+        self.assertEqual(usage["models"], {"Fable": {"usedPercentage": 100.0, "resetsAt": week}})
+        self.assertFalse(ingest.is_limited(usage, now))
+        self.assertEqual(ingest.limit_ends(usage, now), [])
+        row = plans.require("a")
+        self.assertEqual((plans.status(row, now), plans.no_room(row, now)), ("ok", None))
+        Transfer(self.db, self.cfg, None, plans)._require_room("a")  # a move to it goes ahead
+        # A turn that fails at a usage limit still limits it, as it always has: until the fallback, as no window for
+        # all models is full.
+        self.spool([self.record("StopFailure", now + 1, error="rate_limit")])
+        self.ingest.poll()
+        self.assertEqual(self.db.get("plans", "a")["usage"]["limitedUntil"], now + 1 + ingest.LIMIT_FALLBACK)
+        self.assertEqual(plans.status(plans.require("a"), now + 2), "limited")
 
     def test_the_screen_at_100_percent_makes_a_plan_full_until_that_window_resets(self):   # Ruling 38
         plans, now = self.signed_in_plans(), time.time()
