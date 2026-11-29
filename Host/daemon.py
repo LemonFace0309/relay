@@ -7,10 +7,11 @@ whose programs ended while it was down, or rests them. On a thread of its own it
 left.
 Then it loops every 0.25 s: ingest, deliver, and every few seconds the reaper, the chat windows whose Remote Control
 hasn't come on yet, the plans' statuses, the Remote Control servers, the restarts they wait for (settle_restarts), and
-the chats of each server that ended unseen (revive_served). A restart waits until no turn is under way: for a newer
-Claude Code Relay pinned, the servers start again on it, their chats carried, however long that takes; for servers
-that refuse chats over a changed settings file, which Relay's bytes going back didn't cure, every server and chat
-window starts again, after half an hour at most whatever runs. Every ten minutes it refreshes
+the chats of each server that ended unseen (revive_served). A restart waits until no turn or background work is
+under way: for a newer Claude Code Relay pinned, the servers start again on it, their chats carried, however long a
+turn takes, and twelve hours at most for background work alone; for servers that refuse chats over a changed settings
+file, which Relay's bytes going back didn't cure, every server and chat window starts again, after half an hour at most
+whatever runs. Every ten minutes it refreshes
 the plans' sign-ins, closes the chat windows idle for three days, and asks whether a look for a newer Claude Code is
 due, which runs on a thread of its own, as does each plan's /usage every half hour. The API serves on its own thread.
 tmux owns the sessions and the Remote Control servers, so restarting or upgrading the daemon never stops one.
@@ -56,6 +57,9 @@ EXPIRY_WARNING_DAYS = 3.0
 DISK_FLOOR = 5 * 1024 ** 3
 RESTART_WAIT = 30 * 60.0  # how long a restart for servers that refuse chats waits for turns under way to end
 RESTART_RETRY = 300.0     # how soon such a restart that failed is tried again
+# How long a release waits for background work alone, a shell Claude left running say, from when it first waited on
+# some: a turn under way holds it however long (Ruling 35).
+RELEASE_BACKGROUND_WAIT = 12 * 3600.0
 TAILSCALE_APP = Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale")
 STUCK = "transfer_stuck"  # the setting: the journal Charles was told couldn't be finished, while it's still open
 CANT_CONFIRM = ("Relay can't confirm it from an SSH session, as macOS keeps the login keychain from it there, and "
@@ -91,9 +95,12 @@ class HostApp:
         self.api = None
         self.revive_grace = REVIVE_GRACE
         # When servers first refused chats, which only starting them again cures (settle_restarts): that restart's
-        # wait counts from then. A release's needs no clock, as it waits however long.
+        # wait counts from then. A release waits for a turn however long, and for background work alone from when it
+        # first waited on some (_background_due), RELEASE_BACKGROUND_WAIT at most.
         self._settings_due = None
+        self._background_due = None
         self._waited = None  # what a release last waited for, as the log said it: (the pin, the chats)
+        self._cut = None     # the background work a release last went out over, as the log said: (the pin, the chats)
         self._restart_next = 0.0  # the soonest a restart is tried again
         now = time.monotonic()
         self._last = {"reap": 0.0, "check": 0.0, "refresh": now, "usage": now, "update": now}
@@ -166,8 +173,10 @@ class HostApp:
         """Start the folders again (a relaunch, their chats carried) for whatever needs it, once no turn is under way.
         A relaunch that fails is tried again RESTART_RETRY later.
         - A newer Claude Code Relay pinned (Updater.roll_out): the servers start again on it, however long the turns
-          under way take, as the release before keeps working meanwhile (Ruling 35). Chat windows keep the Claude Code
-          they run until their next resume.
+          under way take, as the release before keeps working meanwhile (Ruling 35). Background work alone, a shell
+          Claude left running say, holds it RELEASE_BACKGROUND_WAIT at most, from when it first waited on some: then
+          it goes, Relay Host's log says so once, and its notice names the chats whose work it stopped (Transfer).
+          Chat windows keep the Claude Code they run until their next resume.
         - Each server that refused a chat because rc-settings.json changed after it started (Servers.refusing), as a
           chat in bypass mode can change it. Relay's own bytes go back first: a server started on them takes chats
           again. One that refuses with them back started on other bytes, and only starting again cures it: until
@@ -192,7 +201,7 @@ class HostApp:
             log.warning("the folders couldn't start again %s: %s",
                         "on the new Claude Code" if "update" in causes else "for their settings", error)
             return
-        self._settings_due = None
+        self._settings_due = self._background_due = None
         journal = self.db.get("transfers", result["id"]) if result else None
         stuck = self.servers.stuck(((journal or {}).get("data") or {}).get("stuckServers") or [])
         if stuck:  # starting every folder again can't cure them: no more of that for them until the host starts
@@ -215,6 +224,7 @@ class HostApp:
         if not refusing:
             self._settings_due = None  # the next refusal starts its wait afresh
         if not refusing and not update:
+            self._background_due = None  # and the next release its wait for background work
             return set()
         if refusing:
             self.servers.restart_pending(refusing)
@@ -223,18 +233,30 @@ class HostApp:
                 log.warning("the servers for %s refuse chats with Relay's own rc-settings.json, so the folders start "
                             "again once no turn is under way", ", ".join(refusing))
         # A release restarts the servers alone, so only their chats can hold it up; a settings restart, everything.
-        busy = self.sessions.turns_under_way(servers_only=not refusing)
+        busy = self.sessions.under_way(servers_only=not refusing)
         if update and not refusing and busy:
-            self._say_waited(busy)
-        # Servers that refuse chats meanwhile start none, so their restart waits RESTART_WAIT at most, from when they
-        # first refused, however long a release had waited before. A release never cuts a turn: the one before keeps
-        # working (Ruling 35).
-        waits = busy and (not refusing or now - self._settings_due < RESTART_WAIT)
+            self._say_waited(list(busy))
+        background = [sid for sid, held in busy.items() if held == "background"]
+        if refusing or not background:
+            self._background_due = None
+        elif self._background_due is None:
+            self._background_due = now
+        if refusing:
+            # Servers that refuse chats meanwhile start none, so their restart waits RESTART_WAIT at most, from when
+            # they first refused, however long a release had waited before.
+            waits = bool(busy) and now - self._settings_due < RESTART_WAIT
+        else:
+            # A release never cuts a turn: the one before keeps working (Ruling 35). Background work alone holds it
+            # RELEASE_BACKGROUND_WAIT at most, from when it first waited on some.
+            waits = "turn" in busy.values() or (bool(background) and
+                                                now - self._background_due < RELEASE_BACKGROUND_WAIT)
         if waits or now < self._restart_next:
             return set()
-        if busy:
+        if busy and refusing:
             log.warning("turns or background work in %d chats were still under way after %.0f minutes, so the "
                         "folders start again now", len(busy), RESTART_WAIT / 60)
+        elif background:
+            self._say_cut(background)
         self._restart_next = now + RESTART_RETRY
         causes = {"settings"} if refusing else set()
         if update:
@@ -248,6 +270,15 @@ class HostApp:
             self._waited = waited
             log.info("Claude Code %s waits to go out until no turn or background work is under way in: %s",
                      waited[0], ", ".join(busy))
+
+    def _say_cut(self, chats: list) -> None:
+        """Say once in Relay Host's log that a pinned release goes out over the background work it waited
+        RELEASE_BACKGROUND_WAIT for, and in which chats: its notice names them too (Transfer)."""
+        cut = (self.db.setting("claude_version"), tuple(chats))
+        if cut != self._cut:
+            self._cut = cut
+            log.warning("Claude Code %s waited %.0f hours for the background work in %s, so it goes out now and stops "
+                        "it", cut[0], RELEASE_BACKGROUND_WAIT / 3600, ", ".join(chats))
 
     def _relaunch(self, causes: set) -> Optional[dict]:
         """Start the folders again, their chats carried: the servers alone on a newer Claude Code Relay pinned

@@ -39,7 +39,7 @@ from Host.ingest import number
 from Host.plans import Plans, plural
 from Host.sessions import background_since
 from Host.tmux import HEIGHT, WIDTH, HostTmux
-from Host.transcripts import background_running, background_said, record, waits_for_charles
+from Host.transcripts import waits_for_charles
 from Host.transfer import Transfer
 from Host.updater import Updater
 
@@ -90,7 +90,8 @@ class Chat(NamedTuple):
 
 
 class Work(NamedTuple):
-    """The background work a live chat's program runs, as Relay counts it when a restart waits for it (Background)."""
+    """The background work a live chat's program runs, as Relay counts it when a restart waits for it
+    (Host.transcripts.Background)."""
     agents: int = 0                  # subagents
     shells: int = 0                  # background shells
     written: Optional[float] = None  # when the running subagents' transcripts were last written
@@ -144,135 +145,27 @@ def written_at(row: dict) -> Optional[float]:
         return None
 
 
-class Background:
-    """The background work a live chat's program runs, as Relay counts it when a restart waits for it
-    (Host.transcripts.background_work, from `since` as Sessions.background has it): what Claude Code's records in the
-    last TRANSCRIPT_TAIL bytes of the chat's transcript say of it, as Relay reads them, the end of the line cut at
-    their start too. A busy chat's transcript grows all the time and runs to a hundred MB, so it isn't parsed afresh
-    each time the screen reads: the first read takes those bytes, and each after only the lines written since,
-    keeping what each line that names background work said while the line is among those bytes. The last line, while
-    it's still being written, is kept and read whole once it ends. A transcript replaced or shrunk since is read from
-    the top of its last TRANSCRIPT_TAIL bytes again, as is one that has grown by more than that; a chat whose program
-    started again gets a new Background (Source)."""
-
-    def __init__(self, path: Optional[str], since: float):
-        self.path = path
-        self.since = since
-        self.seen = None      # the transcript as it was last read: its size, time and inode
-        self.inode = None
-        self.end = 0          # where its last line starts: everything before it has been read
-        self.partial = b""    # that line, as far as it's written
-        self.cut = False      # that line began before the first read did, so isn't one whole
-        self.said = []        # (where its line starts, what it said: background_said) for each line that said any
-        self.running = []
-
-    def read(self) -> list:
-        """The background work still running, oldest first: (its ID, "shell" or "agent") each. Nothing while the
-        transcript can't be read."""
-        if not self.path:
-            return []
-        try:
-            with open(self.path, "rb") as stream:
-                found = os.fstat(stream.fileno())
-                seen = (found.st_size, found.st_mtime_ns, found.st_ino)
-                if seen != self.seen:
-                    read_to = self.end + len(self.partial)
-                    if (found.st_ino != self.inode or found.st_size < read_to
-                            or found.st_size - transcripts.TRANSCRIPT_TAIL > read_to):
-                        self._start(stream, found)
-                    stream.seek(self.end + len(self.partial))
-                    self._take(stream.read())
-                    self.running = self._running(stream)
-                    self.seen = seen
-        except OSError:
-            self.seen = self.inode = None
-            self.running = []
-        return self.running
-
-    def _start(self, stream, found) -> None:
-        """Read from the top: from the start of the transcript's last TRANSCRIPT_TAIL bytes, as Relay reads it."""
-        self.inode = found.st_ino
-        self.end = max(0, found.st_size - transcripts.TRANSCRIPT_TAIL)
-        self.partial, self.said = b"", []
-        self.cut = not _starts_line(stream, self.end)
-
-    def _take(self, data: bytes) -> None:
-        """The lines read, from the start of the last: what each that ends says of background work, kept with where
-        it starts; the last, which hasn't, kept to be read with what follows."""
-        *lines, self.partial = (self.partial + data).split(b"\n")
-        for raw in lines:
-            said = None if self.cut else _said(raw)  # a line cut where the first read began isn't whole
-            if said:
-                self.said.append((self.end, said))
-            self.cut = False
-            self.end += len(raw) + 1
-
-    def _running(self, stream) -> list:
-        """What the transcript's last TRANSCRIPT_TAIL bytes hold, as background_work reads them: the end of the line
-        cut at their start, the lines that start in them, and the last, though it hasn't ended."""
-        size = self.end + len(self.partial)
-        start = max(0, size - transcripts.TRANSCRIPT_TAIL)
-        self.said = [(at, said) for at, said in self.said if at >= start]
-        said = [said for _, said in self.said]
-        if not _starts_line(stream, start):
-            said.insert(0, _said_from(stream, start, size))
-        if self.partial and not self.cut and self.end >= start:
-            said.append(_said(self.partial))
-        return background_running((each for each in said if each), self.since)
-
-    def work(self) -> Work:
-        """The work, counted, and when the subagents among it last wrote their transcripts."""
-        running = self.read()
-        agents = [task for task, kind in running if kind == "agent"]
-        return Work(len(agents), len(running) - len(agents), subagents_written(self.path, agents))
+def work_of(transcript: Optional[str], running: list) -> Work:
+    """The background work running (Host.transcripts.Background), counted, and when the subagents among it last
+    wrote their transcripts."""
+    agents = [task for task, kind in running if kind == "agent"]
+    return Work(len(agents), len(running) - len(agents), subagents_written(transcript, agents))
 
 
-def _starts_line(stream, at: int) -> bool:
-    """Whether a line of the transcript starts at the byte `at`."""
-    if at == 0:
-        return True
-    stream.seek(at - 1)
-    return stream.read(1) == b"\n"
-
-
-def _said_from(stream, at: int, size: int) -> Optional[tuple]:
-    """What the transcript's line holding the byte `at` says of background work from there to its end, as _tail reads
-    the line cut at the start of what it reads (_said). Only a record says any, and a record starts with {, after any
-    spaces: a line of a photo's MBs that starts otherwise isn't read to its end."""
-    stream.seek(at)
-    return _said(_rest_of_line(stream, at, size)) if stream.read(1) in (b"{", b" ", b"\t", b"\r") else None
-
-
-def _rest_of_line(stream, at: int, size: int) -> bytes:
-    """The transcript from the byte `at` to the end of its line, or to `size` at most."""
-    stream.seek(at)
-    rest = b""
-    while len(rest) < size - at:
-        chunk = stream.read(min(65536, size - at - len(rest)))
-        if not chunk:
-            break
-        if b"\n" in chunk:
-            return rest + chunk[:chunk.index(b"\n")]
-        rest += chunk
-    return rest
-
-
-def _said(raw: bytes) -> Optional[tuple]:
-    """What a line of a transcript says of background work (background_said), or None when it says none or doesn't
-    read as a record."""
-    line = record(raw)
-    said = background_said(line) if line is not None else None
-    return said if said and (said[0] or said[1]) else None
+AGENT_ID = re.compile(r"[A-Za-z0-9_-]+")  # a subagent's ID as Claude Code names its transcript after it
 
 
 def subagents_written(transcript: Optional[str], agents: list) -> Optional[float]:
     """When the subagents' transcripts were last written, or None when none can be read. Claude Code 2.1.332 keeps
-    each beside the chat's, in <project>/<session-id>/subagents/agent-<agentId>.jsonl."""
+    each beside the chat's, in <project>/<session-id>/subagents/agent-<agentId>.jsonl. An ID comes from the
+    transcript, so only one that's a plain name is looked for: never a path out of that folder."""
     if not transcript:
         return None
     folder = Path(transcript).with_suffix("") / "subagents"
     times = []
     for agent in agents:
+        if not AGENT_ID.fullmatch(agent):
+            continue
         try:
             times.append(os.stat(folder / f"agent-{agent}.jsonl").st_mtime)
         except OSError:
@@ -281,8 +174,9 @@ def subagents_written(transcript: Optional[str], agents: list) -> Optional[float
 
 
 def background(row: dict) -> Work:
-    """The background work the live chat's program runs (Background), read afresh."""
-    return Background(row.get("transcript"), background_since(row)).work()
+    """The background work the live chat's program runs (Host.transcripts.Background), read afresh."""
+    path = row.get("transcript")
+    return work_of(path, transcripts.Background(path, background_since(row)).read())
 
 
 def chats(rows: list, windows: dict, served: list, now: float, waits: Callable[[dict], bool] = asks,
@@ -827,15 +721,15 @@ class Source:
         return waits
 
     def _background(self, row: dict, readers: dict) -> Work:
-        """The background work the live chat's program runs (Background), read on from where the last read, which
-        `readers` holds, stopped; from the top for another transcript, or a program that started since (its
-        `since`)."""
+        """The background work the live chat's program runs (Host.transcripts.Background), read on from where the
+        last read, which `readers` holds, stopped; from the top for another transcript, or a program that started
+        since (its `since`)."""
         path, since = row.get("transcript"), background_since(row)
         reader = readers.get(row["id"])
         if reader is None or (reader.path, reader.since) != (path, since):
-            reader = Background(path, since)
+            reader = transcripts.Background(path, since)
         self._work[row["id"]] = reader
-        return reader.work()
+        return work_of(path, reader.read())
 
     def close(self) -> None:
         if self.db is not None:

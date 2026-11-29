@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
 from Contracts.tmux_session import Tmux  # noqa: E402
-from Host import HostError, daemon, hook, overlay, processes, servers  # noqa: E402
+from Host import HostError, daemon, hook, overlay, processes, servers, transcripts  # noqa: E402
 from Host import sessions as host_sessions  # noqa: E402
 from Host.db import HostDB, LIVE_STATES, set_state  # noqa: E402
 from Host.folders import Folders  # noqa: E402
@@ -517,6 +517,34 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(sorted(self.transfer.run("b")["moved"]), ["building", "done", "serving"])
         self.assertEqual(self.host_notices(), [  # each by name, as the brief asks (review, Minor 2)
             "Moved to Plan B and stopped background work in gleam: Fix the build and gleam: Run the dev server"])
+
+    def test_a_moves_journal_counts_agents_started_before_the_transcripts_last_4_mb(self):   # restart-background
+        # Each chat's journal entry says whether a stop cut background work, read before its program stops: a
+        # server's chat's before the servers stop, a chat window's before it's told to. Both count agents however far
+        # back in a long transcript they started.
+        folder = self.serve("gleam")
+        self.adopt("reels", folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Plan the reels"}))
+        host_fakes.finish_turn(self.transcript("reels"), "Started the agents")
+        spool_chat_hook(self.cfg, "reels", "Stop")
+        self.adopt("windowed", folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Check the cuts"}))
+        host_fakes.finish_turn(self.transcript("windowed"), "Started an agent")
+        spool_chat_hook(self.cfg, "windowed", "Stop")
+        self.pump()
+        set_state(self.db, "windowed", "parked")  # its server ended it, and it's back in a window of its own
+        self.sessions.resume("windowed")
+        self.wait(lambda: self.state("windowed") == "idle", "windowed's window never started")
+        for sid in ("reels", "windowed"):
+            host_fakes.run_in_background(self.transcript(sid), f"a-{sid}", agent=True)
+            host_fakes.ordinary_turns(self.transcript(sid), transcripts.TRANSCRIPT_TAIL + 64 * 1024)
+        result = self.transfer.run("b")
+        self.assertEqual(sorted(result["moved"]), ["reels", "windowed"])
+        journal = self.db.get("transfers", result["id"])["data"]
+        self.assertEqual({entry["id"]: entry.get("background") for entry in journal["sessions"]},
+                         {"reels": True, "windowed": True})
+        (notice,) = self.host_notices()
+        self.assertTrue(notice.startswith("Moved to Plan B and stopped background work in "), notice)
+        self.assertIn("gleam: Plan the reels", notice)
+        self.assertIn("gleam: Check the cuts", notice)
 
     def test_a_turn_stopped_in_claudes_apps_is_not_continued_after_a_move(self):
         folder = self.serve()
@@ -1666,6 +1694,33 @@ class DaemonMoveTests(unittest.TestCase):
         self.assertFalse(self.daemon.updater.rollout_pending())
         notices = [e["data"] for e in self.daemon.db.events_after(0, 100000) if e["type"] == "notice"]
         self.assertEqual(notices, [{"text": "Restarted Claude Code 2.1.340 on Plan A", "level": "info"}])  # its version
+
+    def test_a_release_held_only_by_background_work_goes_out_after_twelve_hours_and_names_it(self):   # fix round 1
+        # A dev server Claude left running in a server's chat, and no turn: the release waits for it twelve hours at
+        # most, from when it first waited on it, then goes, and its notice names the chat whose work it stopped, as a
+        # move's does. Relay Host's log says so once.
+        self.chats()
+        set_state(self.daemon.db, "served", "idle")
+        host_fakes.run_in_background(Path(self.daemon.db.get("sessions", "served")["transcript"]), "b-dev-server")
+        self.daemon.updater._pin("2.1.340", host_fakes.install_claude(self.cfg, "2.1.340"))
+        now = time.time()
+        with self.assertLogs("relay.host", "INFO") as logged:
+            for later in (0, 12 * 3600 - 1):
+                self.daemon.settle_restarts(now + later)
+                self.assertEqual(self.daemon.db.rows("transfers"), [])
+            self.daemon.settle_restarts(now + 12 * 3600)
+            self.daemon.settle_restarts(now + 12 * 3600 + 1)  # it has gone out: nothing more
+        (journal,) = self.daemon.db.rows("transfers")
+        self.assertEqual((journal["phase"], journal["data"]["reason"]), ("done", "update"))
+        self.assertEqual({entry["id"]: entry["background"] for entry in journal["data"]["sessions"]},
+                         {"served": True, "served-old": False})
+        notices = [e["data"]["text"] for e in self.daemon.db.events_after(0, 100000) if e["type"] == "notice"]
+        self.assertEqual(notices, ["Restarted Claude Code 2.1.340 on Plan A and stopped background work in relay: Fix "
+                                   "the bug"])
+        cut = [line for line in logged.output if "goes out now" in line]
+        self.assertEqual(cut, ["WARNING:relay.host:Claude Code 2.1.340 waited 12 hours for the background work in "
+                               "served, so it goes out now and stops it"])
+        self.assertEqual(daemon.RELEASE_BACKGROUND_WAIT, 12 * 3600)
 
     def test_a_mini_restart_brings_back_the_chats_from_the_last_day(self):   # Review Focus 5
         pids = self.chats()

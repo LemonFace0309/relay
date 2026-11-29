@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+import random
 import shutil
 import signal
 import subprocess
@@ -36,6 +37,8 @@ from Host.transfer import Transfer  # noqa: E402
 # developer variables, and Python's locale coercion sets LC_CTYPE.
 ALLOWED_ENV = set(ENV_KEEP) | {"TERM", "DISABLE_AUTOUPDATER", "CLAUDE_CONFIG_DIR", "RELAY_SESSION",
                                "__CF_USER_TEXT_ENCODING", "SDKROOT", "CPATH", "LIBRARY_PATH", "MANPATH", "LC_CTYPE"}
+# More than the end of a transcript Relay reads for everything but background work (Host.transcripts._tail).
+PAST_TAIL = transcripts.TRANSCRIPT_TAIL + 64 * 1024
 
 
 def alive(pid):
@@ -156,6 +159,50 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual(transcripts.record(b'{"text": "caf\xc3\xa9 \xff \xe2\x80\xa8"}'), {"text": "café �  "})
         for line in ("", "not JSON", "[1, 2]", '{"type": "user", "mess', b'{"type": "assi'):
             self.assertIsNone(transcripts.record(line), line)
+
+    def test_a_line_nested_too_deep_to_read_is_no_record(self):   # restart-background, watch review Minor 1
+        # Python's JSON reader gives up on one with RecursionError, not ValueError: every reader of the transcript
+        # skips it, as any line that doesn't read, rather than stopping at it.
+        deep = '{"isAsync": true, "x": ' + "[" * 100000 + "]" * 100000 + "}"
+        self.assertIsNone(transcripts.record(deep))
+        self.assertIsNone(transcripts.record(deep.encode()))
+        self.write(deep)
+        host_fakes.run_in_background(self.path, "a71a32e2b6", agent=True)
+        self.assertEqual(background_work(str(self.path)), ["a71a32e2b6"])
+        self.assertFalse(turn_finished(str(self.path)))
+
+    def test_background_work_counts_work_started_before_the_transcripts_last_4_mb(self):   # restart-background
+        # The reel chat's transcript ran to 14 MB, and a restart counted only the work named in its last 4 MB: 9 of
+        # its 20 agents. Everything its program started counts, wherever it is in the transcript.
+        path, now = str(self.path), time.time()
+        host_fakes.run_in_background(self.path, "a71a32e2b6", at=now - 50, agent=True)
+        host_fakes.ordinary_turns(self.path, PAST_TAIL)
+        host_fakes.run_in_background(self.path, "bdtaoz5og", at=now - 10)
+        self.assertEqual(background_work(path, since=now - 60), ["a71a32e2b6", "bdtaoz5og"])
+        self.assertEqual(background_work(path), ["a71a32e2b6", "bdtaoz5og"])
+
+    def test_work_started_before_the_last_4_mb_runs_until_a_notification_says_it_ended(self):   # restart-background
+        path, now = str(self.path), time.time()
+        host_fakes.run_in_background(self.path, "a71a32e2b6", at=now - 50, agent=True)
+        host_fakes.run_in_background(self.path, "a9c4e1f00d", at=now - 40, agent=True)
+        host_fakes.ordinary_turns(self.path, PAST_TAIL)
+        self.assertEqual(background_work(path, since=now - 60), ["a71a32e2b6", "a9c4e1f00d"])
+        host_fakes.background_done(self.path, "a71a32e2b6", how="attached")
+        self.assertEqual(background_work(path, since=now - 60), ["a9c4e1f00d"])
+        host_fakes.ordinary_turns(self.path, PAST_TAIL)  # and stays finished, however much is written after
+        self.assertEqual(background_work(path, since=now - 60), ["a9c4e1f00d"])
+
+    def test_work_started_before_its_program_never_counts_wherever_it_is_in_the_transcript(self):   # restart-background
+        path, now = str(self.path), time.time()
+        since = now - 60  # when the chat's program started
+        host_fakes.run_in_background(self.path, "a-before", at=since - 120, agent=True)  # the program before's
+        host_fakes.run_in_background(self.path, "a-this", at=since + 5, agent=True)
+        host_fakes.ordinary_turns(self.path, PAST_TAIL)
+        # Written later, but by Claude Code's time for it before the program: real transcripts hold such lines.
+        host_fakes.run_in_background(self.path, "b-before", at=since - 30)
+        host_fakes.run_in_background(self.path, "b-this", at=now)
+        self.assertEqual(background_work(path, since), ["a-this", "b-this"])
+        self.assertEqual(background_work(path), ["a-before", "a-this", "b-before", "b-this"])  # no start known: all
 
     def test_a_transcript_read_again_unchanged_is_parsed_once(self):   # /simplify D4
         path = str(self.path)
@@ -397,6 +444,207 @@ class TranscriptTests(unittest.TestCase):
         self.write(self.user("Never mind, fix the signup screen", timestamp=self.at(start + 4)))
         self.assertTrue(asked_since(str(self.path), start, ignore=CONTINUE))
         self.assertFalse(asked_since(str(self.path), start + 5, ignore=CONTINUE))
+
+
+class BackgroundReadingTests(unittest.TestCase):
+    """A chat's background work read a little at a time (background_work): a restart waiting on it asks every few
+    seconds, the watch every 2, and a busy chat's transcript grows all the time and runs to a hundred MB."""
+
+    def setUp(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, True)
+        self.transcript = Path(folder) / "chat.jsonl"
+
+    @staticmethod
+    def parsing():
+        """Every line Relay's transcript readers parse (Host.transcripts.record), noted."""
+        return mock.patch.object(transcripts, "json", wraps=json)
+
+    @staticmethod
+    def parsed(parsing) -> list:
+        return [call.args[0] for call in parsing.loads.call_args_list]
+
+    @staticmethod
+    def afresh(path: Path, since: float) -> list:
+        """What reading the whole transcript afresh says still runs: every line of it parsed, the last too if it
+        reads whole before its newline, folded."""
+        said = [transcripts.background_said(line) for line in map(transcripts.record, path.read_bytes().split(b"\n"))
+                if line is not None]
+        return transcripts.background_running(said, since)
+
+    def test_a_second_ask_parses_only_the_lines_written_since(self):   # restart-background
+        path = str(self.transcript)
+        host_fakes.run_in_background(self.transcript, "a1", agent=True)
+        host_fakes.ordinary_turns(self.transcript, PAST_TAIL)
+        host_fakes.run_in_background(self.transcript, "a2", agent=True)
+        with self.parsing() as parsing:
+            self.assertEqual(background_work(path), ["a1", "a2"])
+            # Only a line that names background work is parsed at all: the two results, not the 3,500 other lines.
+            self.assertEqual(len(self.parsed(parsing)), 2)
+            size = self.transcript.stat().st_size
+            host_fakes.background_done(self.transcript, "a1")
+            host_fakes.ordinary_turns(self.transcript, 16 * 1024)
+            host_fakes.run_in_background(self.transcript, "b3")
+            written = self.transcript.read_bytes()[size:].decode().splitlines()
+            parsing.reset_mock()
+            self.assertEqual(background_work(path), ["a2", "b3"])
+            self.assertEqual(self.parsed(parsing), [written[0], written[-1]])  # the notification, and b3's result
+            parsing.reset_mock()
+            self.assertEqual(background_work(path), ["a2", "b3"])  # unchanged: not read again
+            self.assertEqual(self.parsed(parsing), [])
+
+    def test_a_replaced_or_shrunk_transcript_is_read_from_the_top(self):   # restart-background
+        path = str(self.transcript)
+        for agent in ("a1", "a2"):
+            host_fakes.run_in_background(self.transcript, agent, agent=True)
+        self.assertEqual(background_work(path), ["a1", "a2"])
+        # Replaced: another file put in its place, longer, so only its inode says it's another.
+        other = self.transcript.with_name("other.jsonl")
+        for shell in ("b1", "b2", "b3"):
+            host_fakes.run_in_background(other, shell)
+        self.assertGreater(other.stat().st_size, self.transcript.stat().st_size)
+        os.replace(other, self.transcript)
+        self.assertEqual(background_work(path), ["b1", "b2", "b3"])
+        # Shrunk: written over where it is, shorter.
+        inode = self.transcript.stat().st_ino
+        self.transcript.write_text("")
+        host_fakes.run_in_background(self.transcript, "c1", agent=True)
+        self.assertEqual(self.transcript.stat().st_ino, inode)
+        self.assertEqual(background_work(path), ["c1"])
+
+    def test_a_line_still_being_written_is_read_whole_once_it_ends(self):   # restart-background
+        path = str(self.transcript)
+        host_fakes.ordinary_turns(self.transcript, PAST_TAIL)
+        host_fakes.run_in_background(self.transcript, "a1", agent=True)
+        whole = self.transcript.read_bytes()
+        line = whole[whole.rindex(b"\n", 0, len(whole) - 1) + 1:-1]  # the record of what the call started
+        cut = whole.rindex(b'"toolUseResult"')  # partway through it
+        self.transcript.write_bytes(whole[:cut])
+        with self.parsing() as parsing:
+            self.assertEqual(background_work(path), [])  # nothing started, as far as it's written
+            parsing.reset_mock()
+            with open(self.transcript, "ab") as stream:
+                stream.write(whole[cut:])  # the rest of it, as Claude Code's write ends
+            self.assertEqual(background_work(path), ["a1"])
+            self.assertEqual(self.parsed(parsing), [line.decode()])  # that line whole, once, and nothing before it
+
+    def test_a_changed_since_reads_the_transcript_from_the_top(self):   # restart-background
+        path, now = str(self.transcript), time.time()
+        host_fakes.run_in_background(self.transcript, "a1", at=now - 100, agent=True)
+        host_fakes.ordinary_turns(self.transcript, PAST_TAIL)
+        host_fakes.run_in_background(self.transcript, "a2", at=now - 10, agent=True)
+        self.assertEqual(background_work(path, now - 200), ["a1", "a2"])
+        with self.parsing() as parsing:
+            # The chat's program started again: what the one before ran ended with it.
+            self.assertEqual(background_work(path, now - 50), ["a2"])
+            self.assertEqual(len(self.parsed(parsing)), 2)  # from the top: both results, though nothing was written
+            self.assertEqual(background_work(path, now - 200), ["a1", "a2"])
+
+    def test_a_transcript_that_cant_be_read_reads_as_no_work_unless_strict(self):   # restart-background
+        self.assertEqual(background_work(None), [])
+        self.assertEqual(background_work(str(self.transcript)), [])  # not written yet, strict or not
+        self.assertEqual(background_work(str(self.transcript), strict=True), [])
+        self.transcript.mkdir()
+        self.assertEqual(background_work(str(self.transcript)), [])
+        with self.assertRaises(OSError):
+            background_work(str(self.transcript), strict=True)
+
+    def test_two_threads_asking_about_the_same_transcript_at_once_get_the_same_answer(self):   # restart-background
+        # The daemon's loop, an API request and a move each ask about a chat's background work, on threads of their
+        # own: each gets the whole answer, from a reader's first read on.
+        path, now = str(self.transcript), time.time()
+        for n in range(6):
+            host_fakes.run_in_background(self.transcript, f"a{n}", at=now - 60 + n, agent=True)
+        host_fakes.background_done(self.transcript, "a2")
+        host_fakes.ordinary_turns(self.transcript, PAST_TAIL)
+        answers, errors = [], []
+
+        def ask(barrier, since):
+            try:
+                barrier.wait(10)
+                answers.append(background_work(path, since))
+            except Exception as error:
+                errors.append(error)
+
+        def at_once(since):
+            """Eight threads asking at the same moment."""
+            answers.clear()
+            barrier = threading.Barrier(8)
+            threads = [threading.Thread(target=ask, args=(barrier, since)) for _ in range(8)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(30)
+            self.assertEqual(errors, [])
+            return answers
+        with mock.patch.object(transcripts, "READ_CHUNK", 16 * 1024):  # each read in many, so threads meet in one
+            for n in range(5):  # a first read each time: another `since`, as for a program started again
+                self.assertEqual(at_once(now - 120 - n), [["a0", "a1", "a3", "a4", "a5"]] * 8)
+            self.assertEqual(at_once(now - 124), [["a0", "a1", "a3", "a4", "a5"]] * 8)  # nothing new
+            host_fakes.background_done(self.transcript, "a4")
+            self.assertEqual(at_once(now - 124), [["a0", "a1", "a3", "a5"]] * 8)  # read on from where it stopped
+
+    def test_it_counts_what_the_whole_transcript_says_however_it_grows(self):   # restart-background
+        # Asked as the transcript grows, a write at a time, it counts just what reading the whole of it afresh
+        # counts. Relay's other readers read its last 4 KB here, in place of 4 MB, so work soon falls outside them.
+        tail, rand, now = 4096, random.Random(1129), time.time()
+        since = now - 500
+        whole, kinds, done = self.transcript.with_name("whole.jsonl"), {}, set()
+        for n in range(200):
+            pick = rand.random()
+            if pick < 0.3:
+                task = f"t{n:03d}"
+                kinds[task] = "agent" if rand.random() < 0.6 else "shell"
+                at = now - 1000 + n * 8  # the first part before the chat's program started, the rest after
+                host_fakes.run_in_background(whole, task, at=at, agent=kinds[task] == "agent")
+            elif pick < 0.45 and kinds:
+                task = rand.choice(sorted(kinds))
+                done.add(task)
+                host_fakes.background_done(whole, task, rand.choice(["completed", "failed", "killed", "stopped"]),
+                                           rand.choice(["queued", "attached", "turn"]))
+            else:
+                host_fakes.finish_turn(whole, "x" * rand.randint(10, 1500))
+            if n == 120:  # a record after something that isn't JSON, on one line: whole, it doesn't read as one
+                started = {"type": "user", "message": {"role": "user", "content": [
+                               {"tool_use_id": "toolu_cut", "type": "tool_result", "content": "Async agent launched"}]},
+                           "toolUseResult": {"isAsync": True, "status": "async_launched", "agentId": "t-cut"},
+                           "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now))}
+                with open(whole, "a") as stream:
+                    stream.write("cut" + json.dumps(started) + "\n")
+        data = whole.read_bytes()
+        starts = [0] + [n + 1 for n, byte in enumerate(data) if byte == 10][:-1]
+        # Where the transcript stands at each ask: anywhere, as a write can stop mid-line; a line whole but for its
+        # newline, or just begun; and nothing asked across a long stretch of it.
+        points = set(rand.sample(range(1, len(data)), 60)) | {start - 1 for start in rand.sample(starts[1:], 20)}
+        points |= set(rand.sample(starts[1:], 20)) | {len(data)}
+        points = sorted(point for point in points if not len(data) * 0.25 < point < len(data) * 0.6)
+        path, found = str(self.transcript), {}
+
+        def grow(check):
+            """The transcript written again from nothing, asked about at each point."""
+            if self.transcript.exists():
+                self.transcript.unlink()
+            with mock.patch.object(transcripts, "TRANSCRIPT_TAIL", tail):
+                for point in points:
+                    with open(self.transcript, "ab") as stream:
+                        stream.write(data[self.transcript.stat().st_size if self.transcript.exists() else 0:point])
+                    check(point, self.afresh(self.transcript, since))
+        grow(lambda point, expected: self.assertEqual(background_work(path, since), [task for task, _ in expected],
+                                                      f"at {point} bytes"))
+        reader = transcripts.Background(path, since)  # as the watch keeps one for a chat: each one's kind too
+
+        def read(point, expected):
+            found[point] = reader.read()
+            self.assertEqual(found[point], expected, f"at {point} bytes")
+        grow(read)
+
+        # Work started more than the last 4 KB back still counts, and the line that isn't a record never does.
+        def start_at(task):  # where the record of the call that started it is
+            return data.index(f'"{"agentId" if kinds[task] == "agent" else "backgroundTaskId"}": "{task}"'.encode())
+        running = [task for task, _ in found[len(data)]]
+        self.assertTrue([task for task in running if start_at(task) < len(data) - tail])
+        self.assertNotIn("t-cut", {task for answer in found.values() for task, _ in answer})
+        self.assertFalse(set(running) & done)
 
 
 class ContinuesTests(unittest.TestCase):
@@ -1885,17 +2133,59 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(sorted(self.sessions.turns_under_way()), ["building", "compacted"])
 
     def test_background_work_is_read_once_while_its_transcript_stays_as_it_was(self):   # G fix round, Minor 3
-        # A release waiting on it looks every 5 s: an unchanged transcript of up to 4 MB isn't parsed again each time.
+        # A release waiting on it looks every 5 s: an unchanged transcript isn't read again each time, and one that
+        # has grown only from where the last read stopped (restart-background).
         self.remote_chat("building")
         transcript = Path(self.db.get("sessions", "building")["transcript"])
         host_fakes.run_in_background(transcript, "b-build")
-        with mock.patch("Host.sessions.background_work", wraps=background_work) as reading:
+        with mock.patch.object(transcripts, "json", wraps=json) as parsing:
             for _ in range(3):
                 self.assertEqual(self.sessions.turns_under_way(), ["building"])
-            self.assertEqual(reading.call_count, 1)
+            self.assertEqual(parsing.loads.call_count, 1)  # the line that names the shell, once
             host_fakes.background_done(transcript, "b-build")
             self.assertEqual(self.sessions.turns_under_way(), [])
-            self.assertEqual(reading.call_count, 2)
+            self.assertEqual(parsing.loads.call_count, 2)  # and the notification written since
+
+    def test_a_chat_taken_up_at_a_compaction_counts_only_its_own_programs_work(self):   # fix round 1
+        # A server's chat Relay first takes up at a compaction's SessionStart, which doesn't say when its program
+        # started, has no last_start. Any program after that one would have sent a SessionStart of its own, so that
+        # program is its own, and it started before Relay took the chat up: work an earlier program left unfinished
+        # can't hold a release, and its own program's does.
+        transcript = self.cfg.plan_dir("a") / "projects" / "fake-project" / "adopted.jsonl"
+        transcript.parent.mkdir(parents=True, exist_ok=True)
+        now = time.time()
+        host_fakes.run_in_background(transcript, "a-left", at=now - 3 * 86400, agent=True)  # never said finished
+        taken_up = now - 60
+        record = {"t": taken_up, "event": "SessionStart", "relay": None, "config": str(self.cfg.plan_dir("a")),
+                  "data": {"session_id": "adopted", "hook_event_name": "SessionStart", "source": "compact",
+                           "cwd": str(self.project), "transcript_path": str(transcript)}}
+        with open(self.cfg.spool / "adopted.jsonl", "a") as stream:
+            stream.write(json.dumps(record) + "\n")
+        self.ingest.poll()
+        row = self.db.get("sessions", "adopted")
+        self.assertEqual((row["remote"], row["state"], row["last_start"], row["created"]),
+                         ("server", "idle", None, taken_up))
+        host_fakes.run_in_background(transcript, "b-dev", agent=False)  # its own program's: a dev server
+        self.assertEqual(self.sessions.background(row), ["b-dev"])
+        self.assertEqual(self.sessions.turns_under_way(servers_only=True), ["adopted"])
+        host_fakes.background_done(transcript, "b-dev")
+        self.assertEqual(self.sessions.background(row), [])
+        self.assertEqual(self.sessions.turns_under_way(servers_only=True), [])  # the earlier program's holds nothing
+
+    def test_work_started_before_the_transcripts_last_4_mb_keeps_its_chat_under_way(self):   # restart-background
+        # The reel chat: its server's program started 20 agents, and its transcript ran to 14 MB. A restart waits for
+        # every one still running, as Claude's apps show them, not only those named in the transcript's last 4 MB.
+        self.remote_chat("reels")
+        transcript = Path(self.db.get("sessions", "reels")["transcript"])
+        host_fakes.run_in_background(transcript, "a-reel", agent=True)
+        host_fakes.ordinary_turns(transcript, PAST_TAIL)
+        row = self.db.get("sessions", "reels")
+        self.assertEqual(self.sessions.background(row), ["a-reel"])
+        self.assertEqual(self.sessions.turns_under_way(servers_only=True), ["reels"])  # a release's restart waits
+        self.assertEqual(self.sessions.turns_under_way(), ["reels"])  # and a settings restart
+        host_fakes.background_done(transcript, "a-reel")
+        self.assertEqual(self.sessions.background(row), [])
+        self.assertEqual(self.sessions.turns_under_way(), [])
 
     def test_turns_under_way_are_those_running_or_about_to_carry_on(self):   # Ruling 21 and 22
         for sid in ("running", "unanswered", "continuing", "calm"):

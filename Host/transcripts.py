@@ -1,8 +1,9 @@
 """Claude Code's transcript of a conversation, as Relay reads it: the JSONL record it keeps under the account's
 projects folder. Claude Code calls the format internal, so each reader takes only the fields it needs, skips a line it
-can't read, and reads no more than the transcript's last TRANSCRIPT_TAIL bytes. A transcript that can't be read reads
-as nothing written; with strict, only a missing one does, and any other read error raises (Host.release_check, where
-an error must never read as Claude Code writing nothing)."""
+can't read, and reads no more than the transcript's last TRANSCRIPT_TAIL bytes, but for the background work the chat's
+program runs, which can have started anywhere in it (Background). A transcript that can't be read reads as nothing
+written; with strict, only a missing one does, and any other read error raises (Host.release_check, where an error
+must never read as Claude Code writing nothing)."""
 from __future__ import annotations
 
 import json
@@ -43,8 +44,17 @@ WRAPPERS = ("system-reminder", "local-command-caveat", "local-command-stdout", "
 # One of them and what it holds, to its end tag, or to the end of a text cut short.
 WRAPPED = re.compile(r"<(" + "|".join(WRAPPERS) + r")(?:\s[^>]*)?>.*?(?:</\1>|\Z)", re.S)
 NOTE = re.compile(r"\[[^\]\n]*\]")  # a note of Claude Code's own in brackets: "[This turn ended before it finished.]"
+# What a line holds when it says anything of background work (background_said): the key of a call's result that
+# names a task it started in the background, quoted, as JSON writes every key, or a notification that one finished.
+# A line without any of them isn't parsed for it (Background). The quotes make the search a third faster, and a text
+# that only mentions a key doesn't match.
+BACKGROUND_NAMES = (b'"backgroundTaskId"', b'"isAsync"', b"task-notification")
+READ_CHUNK = 4 * 1024 * 1024  # how much of a transcript Background reads at a time
+READERS = 64  # the transcripts whose readers background_work keeps, the one asked about longest ago going first
 _cache = {}  # path -> (its signature, when it was read, its records): _tail's, the read longest ago first
 _cache_lock = threading.Lock()
+_readers = {}  # path -> its Background: background_work's, the one asked about longest ago first
+_readers_lock = threading.Lock()
 
 
 def _text_of(content) -> str:
@@ -96,13 +106,13 @@ def _tail(path: Optional[str], strict: bool = False) -> list:
 
 def record(raw) -> Optional[dict]:
     """One line of a transcript as every reader here takes it: the JSON object it holds, or None for a line that
-    doesn't read as one, a line cut short among them. Bytes are read as _tail reads them, as UTF-8, with U+FFFD for a
-    byte that isn't."""
+    doesn't read as one, a line cut short among them, or one nested too deep for Python's JSON reader. Bytes are read
+    as _tail reads them, as UTF-8, with U+FFFD for a byte that isn't."""
     if isinstance(raw, bytes):
         raw = raw.decode("utf-8", "replace")
     try:
         line = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     return line if isinstance(line, dict) else None
 
@@ -415,8 +425,8 @@ def _started_in_background(line: dict) -> Optional[tuple]:
 def background_said(line: dict) -> tuple:
     """What one record of a transcript says of the chat's background work: the IDs of the tasks Claude Code's
     notifications in it say have finished, and the task its tool result started, as (its ID, "shell" or "agent",
-    Claude Code's time for the record), or None. A reader that takes a transcript a line at a time, as the watch
-    does, keeps these, and background_running folds them."""
+    Claude Code's time for the record), or None. Background keeps these as it reads a transcript a line at a time,
+    and background_running folds them."""
     finished = [task for text in _notes(line) if "<task-notification>" in text for note in NOTIFIED.findall(text)
                 if TASK_DONE.search(note) for task in TASK_ID.findall(note)]
     started = None
@@ -443,11 +453,122 @@ def background_running(said, since: float = 0.0) -> list:
     return [(task, kind) for task, kind in started.items() if task not in finished]
 
 
+class Background:
+    """The background work a chat's program runs, as its transcript says: each task started at or after `since`, by
+    Claude Code's time for the record that names it, that no notification has said has finished (background_running),
+    wherever in the transcript it is. A long chat's transcript runs to a hundred MB, so it isn't parsed afresh each
+    time it's asked about: the first read takes it from the top, and each after only what was written since, and only
+    a line that names background work at all (BACKGROUND_NAMES) is parsed. Claude Code's times don't say where a
+    program's lines begin: a line can be stamped days before the one written ahead of it, so none is passed over for
+    its time. The last line, while it's still being written, is kept and read whole once it ends; meanwhile it counts
+    if it already reads as a record, as _tail reads it. A transcript replaced since (another inode) or shrunk is read
+    from the top again; one written over in place as long or longer isn't noticed, as Claude Code only appends. The
+    daemon's loop, an API request and a move each ask on threads of their own: one reads at a time, and each gets the
+    whole answer."""
+
+    def __init__(self, path: Optional[str], since: float = 0.0):
+        self.path = path
+        self.since = since
+        self._lock = threading.Lock()
+        self._seen = None    # the transcript as last read: its size, time and inode
+        self._end = 0        # where its last line starts: every line before it has been read
+        self._partial = b""  # that line, as far as it's written
+        self._said = []      # what each line read said of background work (background_said), of those that said any
+        self._running = []
+
+    def read(self, strict: bool = False) -> list:
+        """The background work still running, oldest first: (its ID, "shell" or "agent") each. Nothing while the
+        transcript can't be read; with strict, only while it's missing, and any other error raises."""
+        if not self.path:
+            return []
+        with self._lock:
+            try:
+                with open(self.path, "rb") as stream:
+                    found = os.fstat(stream.fileno())
+                    seen = (found.st_size, found.st_mtime_ns, found.st_ino)
+                    if seen != self._seen:
+                        if (self._seen is None or found.st_ino != self._seen[2]
+                                or found.st_size < self._end + len(self._partial)):
+                            self._end, self._partial, self._said = 0, b"", []
+                        self._take(stream, found.st_size)
+                        last = _said(self._partial) if _names_background(self._partial) else None
+                        self._running = background_running(self._said + [last] if last else self._said, self.since)
+                        self._seen = seen
+            except OSError as error:
+                self._seen, self._end, self._partial, self._said, self._running = None, 0, b"", [], []
+                if strict and not isinstance(error, FileNotFoundError):
+                    raise
+            return list(self._running)
+
+    def _take(self, stream, size: int) -> None:
+        """Read on to `size`, READ_CHUNK at a time: what each line that ends says of background work, kept; the last,
+        which hasn't ended, kept to be read whole with what follows."""
+        at = self._end + len(self._partial)
+        stream.seek(at)
+        pieces = [self._partial]
+        while at < size:
+            chunk = stream.read(min(READ_CHUNK, size - at))
+            if not chunk:
+                break
+            at += len(chunk)
+            first = chunk.find(b"\n")
+            if first < 0:
+                pieces.append(chunk)
+                continue
+            line = b"".join(pieces) + chunk[:first]  # the line left unfinished, now whole
+            said = _said(line) if _names_background(line) else None
+            if said:
+                self._said.append(said)
+            last = chunk.rfind(b"\n")
+            self._said += _said_in(chunk, first + 1, last + 1)
+            self._end += len(line) + 1 + last - first
+            pieces = [chunk[last + 1:]]
+        self._partial = b"".join(pieces)
+
+
+def _names_background(raw: bytes) -> bool:
+    """Whether a line of a transcript holds any of BACKGROUND_NAMES: else it says nothing of background work."""
+    return any(name in raw for name in BACKGROUND_NAMES)
+
+
+def _said(raw: bytes) -> Optional[tuple]:
+    """What a line of a transcript says of background work (background_said), or None when it says none or doesn't
+    read as a record."""
+    line = record(raw)
+    said = background_said(line) if line is not None else None
+    return said if said and (said[0] or said[1]) else None
+
+
+def _said_in(data: bytes, start: int, end: int) -> list:
+    """What the whole lines of data[start:end] say of background work, in order. Only a line holding one of
+    BACKGROUND_NAMES is parsed, so a chunk of ordinary lines is only searched."""
+    lines = set()
+    for name in BACKGROUND_NAMES:
+        at = data.find(name, start, end)
+        while at >= 0:
+            begins = data.rfind(b"\n", start, at) + 1 or start
+            ends = data.find(b"\n", at, end)
+            lines.add((begins, ends))
+            at = data.find(name, ends + 1, end)
+    found = [_said(data[begins:ends]) for begins, ends in sorted(lines)]
+    return [said for said in found if said]
+
+
 def background_work(path: Optional[str], since: float = 0.0, strict: bool = False) -> list:
     """The background work Claude started in the chat, at or after `since` by Claude Code's time for the result that
-    names it, that Claude Code hasn't said has finished: a shell, or an agent (background_running). It runs in the
-    chat's program, so a stop cuts it. Claude Code tells Claude when each finishes, with a task-notification naming
-    it and its status (2.1.314, 2.1.330), and a conversation resumed after its program ended is told so of the work
-    that program left. Their IDs, oldest first."""
-    said = (background_said(line) for line in _records(path, strict, need_message=False))
-    return [task for task, _ in background_running(said, since)]
+    names it, that Claude Code hasn't said has finished, wherever in its transcript it started: a shell, or an agent
+    (Background). It runs in the chat's program, so a stop cuts it. Claude Code tells Claude when each finishes, with
+    a task-notification naming it and its status (2.1.314, 2.1.330), and a conversation resumed after its program
+    ended is told so of the work that program left. Their IDs, oldest first. The transcript's reader is kept, so
+    asking again reads only what was written since; asking with another `since`, as for a program started again,
+    reads it from the top. Any thread may ask."""
+    if not path:
+        return []
+    with _readers_lock:
+        reader = _readers.pop(path, None)
+        if reader is None or reader.since != since:
+            reader = Background(path, since)
+        _readers[path] = reader
+        while len(_readers) > READERS:
+            del _readers[next(iter(_readers))]  # the one asked about longest ago
+    return [task for task, _ in reader.read(strict)]

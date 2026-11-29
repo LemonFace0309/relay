@@ -57,3 +57,5 @@ On 29 November 2026, one `/usage` reading as the reader takes one, with Claude C
 - A notice dismissed on one Mac leaving the other Mac's panel.
 - A chat archived in Claude's apps since these fixes staying parked.
 - The watch opened by a double-click in Terminal, and over SSH from the MacBook.
+- A restart waiting for every agent a long chat's program runs, however far back in its transcript it started: the reel chat's transcript is 14 MB, and Relay counted only the agents named in its last 4 MB until this was fixed.
+- A release that background work alone has held for twelve hours going out, its notice naming the chats whose work it stopped.

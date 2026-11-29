@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
-from Host import HostError, daemon, processes, releases  # noqa: E402
+from Host import HostError, daemon, processes, releases, transcripts  # noqa: E402
 from Host.config import HostConfig  # noqa: E402
 from Host.daemon import HostApp  # noqa: E402
 from Host.db import HostDB, set_state  # noqa: E402
@@ -477,7 +477,7 @@ class DaemonTests(unittest.TestCase):
             self.app.settle_restarts(now + 24 * 3600 + 1)
         relaunch.assert_called_once_with(reason="update", servers_only=True, version="2.1.340")
 
-    def test_a_release_waits_for_background_work_however_long_it_takes(self):   # G5
+    def test_a_release_waits_for_background_work_that_ends_within_twelve_hours(self):   # G5, fix round 1
         # A chat at rest with a shell Claude started in the background: its server's restart would cut the shell.
         transcript = self.cfg.test_tmp / "building.jsonl"
         started = time.time() - 60
@@ -489,12 +489,95 @@ class DaemonTests(unittest.TestCase):
         self.app.updater.tick()
         now = time.time()
         with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch:
-            for later in (0, daemon.RESTART_WAIT, 24 * 3600):
+            for later in (0, daemon.RESTART_WAIT, 12 * 3600 - 1):
                 self.app.settle_restarts(now + later)
             relaunch.assert_not_called()
             host_fakes.background_done(transcript, "b8x2k4")
+            self.app.settle_restarts(now + 12 * 3600 - 1)
+        relaunch.assert_called_once_with(reason="update", servers_only=True, version="2.1.340")
+
+    def test_a_release_waits_for_agents_started_before_the_transcripts_last_4_mb(self):   # restart-background
+        # The reel chat: 20 agents started, its transcript 14 MB long, and the restart counted only those named in
+        # its last 4 MB. It waits for every agent its server's program still runs.
+        transcript = self.cfg.test_tmp / "reels.jsonl"
+        started = time.time() - 60
+        self.app.db.upsert("sessions", {"id": "reels", "plan": "a", "state": "idle", "remote": "server",
+                                        "cwd": str(self.cfg.projects_root), "created": started, "updated": started,
+                                        "last_activity": started, "last_start": started,
+                                        "transcript": str(transcript)})
+        host_fakes.run_in_background(transcript, "a71a32e2b6", agent=True)
+        host_fakes.ordinary_turns(transcript, transcripts.TRANSCRIPT_TAIL + 64 * 1024)
+        self.app.updater.tick()
+        now = time.time()
+        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch, \
+                self.assertLogs("relay.host", "INFO") as logged:
+            for later in (0, daemon.RESTART_WAIT, 12 * 3600 - 1):
+                self.app.settle_restarts(now + later)
+            relaunch.assert_not_called()
+            host_fakes.background_done(transcript, "a71a32e2b6")
+            self.app.settle_restarts(now + 12 * 3600 - 1)
+        relaunch.assert_called_once_with(reason="update", servers_only=True, version="2.1.340")
+        self.assertIn("INFO:relay.host:Claude Code 2.1.340 waits to go out until no turn or background work is under "
+                      "way in: reels", logged.output)
+
+    def reels(self) -> Path:
+        """A chat its folder's server runs, at rest, its program running an agent Claude started in the background:
+        its transcript."""
+        transcript = self.cfg.test_tmp / "reels.jsonl"
+        started = time.time() - 60
+        self.app.db.upsert("sessions", {"id": "reels", "plan": "a", "state": "idle", "remote": "server",
+                                        "cwd": str(self.cfg.projects_root), "created": started, "updated": started,
+                                        "last_activity": started, "last_start": started,
+                                        "transcript": str(transcript)})
+        host_fakes.run_in_background(transcript, "a71a32e2b6", agent=True)
+        return transcript
+
+    def test_a_turn_under_way_holds_a_release_past_its_wait_for_background_work(self):   # fix round 1, Ruling 35
+        # A release never cuts a turn, however long background work elsewhere has held it too. Once the turn ends,
+        # the background work alone has held it past its twelve hours, so it goes at once, cutting that work.
+        self.reels()
+        self.busy()
+        self.app.updater.tick()
+        now = time.time()
+        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch, \
+                self.assertLogs("relay.host", "INFO"):
+            for later in (0, 12 * 3600, 24 * 3600):
+                self.app.settle_restarts(now + later)
+            relaunch.assert_not_called()
+            set_state(self.app.db, "busy", "idle")
             self.app.settle_restarts(now + 24 * 3600 + 1)
         relaunch.assert_called_once_with(reason="update", servers_only=True, version="2.1.340")
+
+    def test_a_release_going_out_over_background_work_says_so_once(self):   # fix round 1
+        # Relay Host's log names the chats whose work it stops, and tried again after a relaunch that failed, it
+        # doesn't say so again.
+        self.reels()
+        self.app.updater.tick()
+        now = time.time()
+        refused = HostError("A transfer is already running.", 409)
+        with mock.patch.object(self.app.transfer, "relaunch", side_effect=[refused, RELAUNCHED]) as relaunch, \
+                self.assertLogs("relay.host", "WARNING") as logged:
+            for later in (0, 12 * 3600, 12 * 3600 + daemon.RESTART_RETRY):
+                self.app.settle_restarts(now + later)
+        self.assertEqual(relaunch.call_count, 2)
+        self.assertEqual([line for line in logged.output if "goes out now" in line], [
+            "WARNING:relay.host:Claude Code 2.1.340 waited 12 hours for the background work in reels, so it goes out "
+            "now and stops it"])
+
+    def test_a_settings_restart_still_waits_half_an_hour_at_most_for_background_work(self):   # fix round 1
+        # Its own wait is unchanged by a release's twelve hours: RESTART_WAIT from when the servers first refused,
+        # whatever runs, and the one relaunch takes the pinned release with it.
+        self.reels()
+        self.app.updater.tick()
+        now = time.time()
+        with mock.patch.object(self.app.servers, "refusing", return_value=["relay"]), \
+                mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch, \
+                self.assertLogs("relay.host", "WARNING"):
+            self.app.settle_restarts(now)
+            self.app.settle_restarts(now + daemon.RESTART_WAIT - 1)
+            relaunch.assert_not_called()
+            self.app.settle_restarts(now + daemon.RESTART_WAIT)
+        relaunch.assert_called_once_with(reason="update", servers_only=False, version="2.1.340")
 
     def test_a_release_waits_only_for_the_servers_chats_and_says_once_which(self):   # G fix round, review Minor 3
         # A release restarts the servers alone (Ruling 35): a chat window's turn and background work run on, on the
