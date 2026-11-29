@@ -411,10 +411,9 @@ def plan_name(plan: dict) -> str:
     return label or f"Plan {plan['id'].upper()}"
 
 
-def week(plan: dict, now: float) -> str:
-    """The share of the plan's week used, rounded down as Claude's /usage reads it, or ? when there's no reading, or
+def used(window, now: float) -> str:
+    """The share of a usage window used, rounded down as Claude's /usage reads it, or ? when there's no reading, or
     the window has reset since it."""
-    window = (plan.get("usage") or {}).get("sevenDay")
     if not isinstance(window, dict) or not number(window.get("usedPercentage")):
         return "?"
     if number(window.get("resetsAt")) and window["resetsAt"] <= now:
@@ -423,11 +422,16 @@ def week(plan: dict, now: float) -> str:
 
 
 def account(plans: tuple, now: float) -> str:
-    """The account everything runs on, and its week: "c.liu0309 active (week 0%)"."""
+    """The account everything runs on, its week, and each model's own week its reading has, by name, as the panel
+    lists them: "c.liu0309 active (week 2%, Fable 3%)"."""
     current = next((plan for plan in plans if plan.get("current")), None)
     if current is None:
         return "no account yet"
-    return f"{plan_name(current)} active (week {week(current, now)})"
+    usage = current.get("usage") or {}
+    models = usage.get("models") if isinstance(usage.get("models"), dict) else {}
+    weeks = [f"week {used(usage.get('sevenDay'), now)}"]
+    weeks += [f"{name} {used(models[name], now)}" for name in sorted(models)]
+    return f"{plan_name(current)} active ({', '.join(weeks)})"
 
 
 def serving(folders: tuple) -> str:
