@@ -202,6 +202,15 @@ class WorkTests(unittest.TestCase):
         self.assertEqual(self.chat(remote="window", launched=now - 600, last_start=now - 60).agents, 2)
         self.assertEqual(self.chat(remote="server", last_start=now - 10).agents, 0)
 
+    def test_a_chat_taken_up_at_a_compaction_counts_its_programs_work_from_then(self):   # fix round 1
+        # As Sessions.background has it: a server's chat with no last_start, as one Relay first took up at a
+        # compaction's SessionStart, has run only the program it was taken up in, so work an earlier program left
+        # unfinished doesn't count.
+        host_fakes.run_in_background(self.transcript, "a-left", at=NOW - 3 * 86400, agent=True)
+        host_fakes.run_in_background(self.transcript, "a71a32e2b6", at=NOW - 60, agent=True)
+        chat = self.chat(remote="server", created=NOW - 600)  # no last_start
+        self.assertEqual((chat.agents, chat.shells), (1, 0))
+
     def test_a_parked_or_stopped_chat_shows_none(self):
         host_fakes.run_in_background(self.transcript, "a71a32e2b6", agent=True)  # its program ended with it
         for state in ("parked", "stopped"):

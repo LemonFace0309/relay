@@ -2146,6 +2146,32 @@ class SessionsTests(unittest.TestCase):
             self.assertEqual(self.sessions.turns_under_way(), [])
             self.assertEqual(parsing.loads.call_count, 2)  # and the notification written since
 
+    def test_a_chat_taken_up_at_a_compaction_counts_only_its_own_programs_work(self):   # fix round 1
+        # A server's chat Relay first takes up at a compaction's SessionStart, which doesn't say when its program
+        # started, has no last_start. Any program after that one would have sent a SessionStart of its own, so that
+        # program is its own, and it started before Relay took the chat up: work an earlier program left unfinished
+        # can't hold a release, and its own program's does.
+        transcript = self.cfg.plan_dir("a") / "projects" / "fake-project" / "adopted.jsonl"
+        transcript.parent.mkdir(parents=True, exist_ok=True)
+        now = time.time()
+        host_fakes.run_in_background(transcript, "a-left", at=now - 3 * 86400, agent=True)  # never said finished
+        taken_up = now - 60
+        record = {"t": taken_up, "event": "SessionStart", "relay": None, "config": str(self.cfg.plan_dir("a")),
+                  "data": {"session_id": "adopted", "hook_event_name": "SessionStart", "source": "compact",
+                           "cwd": str(self.project), "transcript_path": str(transcript)}}
+        with open(self.cfg.spool / "adopted.jsonl", "a") as stream:
+            stream.write(json.dumps(record) + "\n")
+        self.ingest.poll()
+        row = self.db.get("sessions", "adopted")
+        self.assertEqual((row["remote"], row["state"], row["last_start"], row["created"]),
+                         ("server", "idle", None, taken_up))
+        host_fakes.run_in_background(transcript, "b-dev", agent=False)  # its own program's: a dev server
+        self.assertEqual(self.sessions.background(row), ["b-dev"])
+        self.assertEqual(self.sessions.turns_under_way(servers_only=True), ["adopted"])
+        host_fakes.background_done(transcript, "b-dev")
+        self.assertEqual(self.sessions.background(row), [])
+        self.assertEqual(self.sessions.turns_under_way(servers_only=True), [])  # the earlier program's holds nothing
+
     def test_work_started_before_the_transcripts_last_4_mb_keeps_its_chat_under_way(self):   # restart-background
         # The reel chat: its server's program started 20 agents, and its transcript ran to 14 MB. A restart waits for
         # every one still running, as Claude's apps show them, not only those named in the transcript's last 4 MB.

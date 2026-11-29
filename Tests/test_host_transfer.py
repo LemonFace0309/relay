@@ -1695,6 +1695,33 @@ class DaemonMoveTests(unittest.TestCase):
         notices = [e["data"] for e in self.daemon.db.events_after(0, 100000) if e["type"] == "notice"]
         self.assertEqual(notices, [{"text": "Restarted Claude Code 2.1.340 on Plan A", "level": "info"}])  # its version
 
+    def test_a_release_held_only_by_background_work_goes_out_after_twelve_hours_and_names_it(self):   # fix round 1
+        # A dev server Claude left running in a server's chat, and no turn: the release waits for it twelve hours at
+        # most, from when it first waited on it, then goes, and its notice names the chat whose work it stopped, as a
+        # move's does. Relay Host's log says so once.
+        self.chats()
+        set_state(self.daemon.db, "served", "idle")
+        host_fakes.run_in_background(Path(self.daemon.db.get("sessions", "served")["transcript"]), "b-dev-server")
+        self.daemon.updater._pin("2.1.340", host_fakes.install_claude(self.cfg, "2.1.340"))
+        now = time.time()
+        with self.assertLogs("relay.host", "INFO") as logged:
+            for later in (0, 12 * 3600 - 1):
+                self.daemon.settle_restarts(now + later)
+                self.assertEqual(self.daemon.db.rows("transfers"), [])
+            self.daemon.settle_restarts(now + 12 * 3600)
+            self.daemon.settle_restarts(now + 12 * 3600 + 1)  # it has gone out: nothing more
+        (journal,) = self.daemon.db.rows("transfers")
+        self.assertEqual((journal["phase"], journal["data"]["reason"]), ("done", "update"))
+        self.assertEqual({entry["id"]: entry["background"] for entry in journal["data"]["sessions"]},
+                         {"served": True, "served-old": False})
+        notices = [e["data"]["text"] for e in self.daemon.db.events_after(0, 100000) if e["type"] == "notice"]
+        self.assertEqual(notices, ["Restarted Claude Code 2.1.340 on Plan A and stopped background work in relay: Fix "
+                                   "the bug"])
+        cut = [line for line in logged.output if "goes out now" in line]
+        self.assertEqual(cut, ["WARNING:relay.host:Claude Code 2.1.340 waited 12 hours for the background work in "
+                               "served, so it goes out now and stops it"])
+        self.assertEqual(daemon.RELEASE_BACKGROUND_WAIT, 12 * 3600)
+
     def test_a_mini_restart_brings_back_the_chats_from_the_last_day(self):   # Review Focus 5
         pids = self.chats()
         spool_chat(self.cfg, "restored", self.folder, time.time() - 60)  # one its server will bring back itself

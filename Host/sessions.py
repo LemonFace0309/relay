@@ -143,9 +143,15 @@ def chat_args(conversation: str, settings: Path, effort: Optional[str] = None, n
 
 def background_since(row: dict) -> float:
     """When the chat's program started, as far as its background work goes (Sessions.background): only what that
-    program ran still runs. A chat window's started when Relay started it, a server's chat's at its last SessionStart;
-    0 when Relay doesn't know."""
-    return (row.get("launched") if row.get("remote") == "window" else row.get("last_start")) or 0
+    program ran still runs. A chat window's started when Relay started it, a server's chat's at its last SessionStart.
+    A chat with neither gets when Relay took it up (`created`): one Relay first took up at a compaction's
+    SessionStart, which doesn't say when its program started. Any program after that one would have sent a
+    SessionStart of its own, so `created` is never older than the chat's program, and nothing an earlier program left
+    unfinished counts, though what that program started before Relay heard of it doesn't either. (Or a row from before
+    Relay noted these, which its next SessionStart fills.) 0 only for a row with no time at all, which Relay never
+    makes."""
+    start = (row.get("launched") or row.get("last_start")) if row.get("remote") == "window" else row.get("last_start")
+    return start or row.get("created") or 0.0
 
 
 class Sessions:
@@ -511,23 +517,28 @@ class Sessions:
         return False
 
     def turns_under_way(self, servers_only: bool = False) -> list:
-        """The sessions in a turn, or about to be: running or waiting on you, or with a continue message, pasted and
-        not yet reported by Claude Code, or waiting to carry a cut-off turn on. Not a chat whose turn Charles stopped
-        in Claude's apps (turn_open sets it idle), nor one stopped before Claude's first reply, whatever its hooks
-        say: a chat window whose screen shows Claude idle at its prompt, or a server's chat whose prompt has had
-        nothing after it for longer than a first think takes (FIRST_THINK). And each with background work still
-        running (background), which a stop of its program would cut, whatever its turn. With `servers_only`, only the
-        chats a server runs, which are all a release's restart stops (Ruling 35)."""
-        busy = []
+        """The sessions in a turn, or about to be, and those with background work still running (under_way)."""
+        return list(self.under_way(servers_only))
+
+    def under_way(self, servers_only: bool = False) -> dict:
+        """What a stop of each session's program would cut now, by its ID, in the order Relay first knew them: "turn"
+        for one in a turn, or about to be: running or waiting on you, or with a continue message, pasted and not yet
+        reported by Claude Code, or waiting to carry a cut-off turn on. Not a chat whose turn Charles stopped in
+        Claude's apps (turn_open sets it idle), nor one stopped before Claude's first reply, whatever its hooks say: a
+        chat window whose screen shows Claude idle at its prompt, or a server's chat whose prompt has had nothing after
+        it for longer than a first think takes (FIRST_THINK). "background" for one with no turn whose program runs
+        background work (background). With `servers_only`, only the chats a server runs, which are all a release's
+        restart stops (Ruling 35)."""
+        busy = {}
         where = f"archived = 0 AND {LIVE_SQL}" + (" AND remote = 'server'" if servers_only else "")
         for row in self.db.rows("sessions", where, order="rowid"):
             if self.continues(row["id"]):
-                busy.append(row["id"])
+                busy[row["id"]] = "turn"
             elif (row.get("state") in MID_TURN and self.turn_open(row) and not self._idle_on_screen(row)
                   and not self._stopped_early(row)):
-                busy.append(row["id"])
+                busy[row["id"]] = "turn"
             elif self.background(row):
-                busy.append(row["id"])
+                busy[row["id"]] = "background"
         return busy
 
     def background(self, row: dict) -> list:
