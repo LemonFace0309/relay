@@ -119,7 +119,7 @@ def is_limited(usage: Optional[dict], now: float) -> bool:
 
 def _same_usage(a: Optional[dict], b: Optional[dict]) -> bool:
     a, b = a or {}, b or {}
-    return all(a.get(k) == b.get(k) for k in ("fiveHour", "sevenDay", "limitedUntil", "screen"))
+    return all(a.get(k) == b.get(k) for k in ("fiveHour", "sevenDay", "models", "limitedUntil", "screen"))
 
 
 def _signature(found: os.stat_result) -> tuple:
@@ -432,6 +432,8 @@ class Ingest:
         usage = usage_from(limits, t)
         if number(old.get("limitedUntil")) and old["limitedUntil"] > t:
             usage["limitedUntil"] = old["limitedUntil"]  # a rate_limit failure counts until its time passes
+        if isinstance(old.get("models"), dict):
+            usage["models"] = old["models"]  # each model's own week, which only the /usage screen reports
         if isinstance(old.get("screen"), dict):
             usage["screen"] = old["screen"]  # only the /usage screen's next reading replaces its last (Ruling 38)
         changed = not _same_usage(old, usage)

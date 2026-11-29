@@ -22,10 +22,12 @@ Relay Host (`Host/api.py`) serves this API and Relay for Mac (`Sources/RelayHost
  "status": "ok", "loginExpiresAt": 1766000000,
  "usage": {"fiveHour": {"usedPercentage": 12.0, "resetsAt": 1764030000},
            "sevenDay": {"usedPercentage": 78.0, "resetsAt": 1764290000},
+           "models": {"Fable": {"usedPercentage": 51.0, "resetsAt": 1764290000}},
            "observedAt": 1764020000.5}}
 ```
 - `status` is one of `ok`, `limited`, `signed_out` or `cooling` (for 2 minutes after a failed transfer). `limited` means a turn failed at a usage limit that still counts, or the plan's `/usage` screen read a window at 100% that hasn't reset. A chat's status line at 100% doesn't make a plan `limited` by itself: one read a week as full four minutes after `/usage` read it at 62%, and the plan wasn't.
 - `usage` is the latest reading, a chat's status line's or the plan's `/usage` screen's, whichever came last: the numbers the panel shows. `usage`, `fiveHour` and `sevenDay` may each be `null`, which means unknown, not 0.
+- `models` is each model's own weekly limit, as the plan's `/usage` screen last showed it ("Current week (Fable)"): a window like `sevenDay`, keyed by the name the screen shows (`Fable`, `Sonnet only`). It's `{}` when the screen showed none. Only the screen reports them, so a status line's reading keeps the screen's last. It's there once Relay Host has read the plan's `/usage` with this release; before that, a reading leaves it out, and a client reads that as none. A model's week at 100% doesn't make a plan `limited`: the plan's other models still work.
 - `usage` also holds what `limited` is decided by, which the panel needn't read: `screen`, the `/usage` screen's own latest reading (`{"fiveHour", "sevenDay", "observedAt"}`, as above), which a status line's coming after it doesn't replace, and `limitedUntil`, when a usage limit a turn failed at stops counting. Each is there once Relay Host has one.
 
 **Event**
@@ -50,7 +52,7 @@ What the panel reads:
 
 | type | data |
 |---|---|
-| `plan.usage` | `{"plan": "a", "usage": {…as in Plan…}}`, whenever a reading's numbers change, and at each `/usage` reading of the plan, every 30 minutes, though they be the same, so `observedAt` says how fresh they are |
+| `plan.usage` | `{"plan": "a", "usage": {…as in Plan…}}`, whenever a reading's numbers change, and at each `/usage` reading of the plan, every 5 minutes for the current plan and every 15 for the others, though they be the same, so `observedAt` says how fresh they are |
 | `plan.status` | `{"plan": Plan}`. When the current plan changes, as a move does, the plan it leaves and the plan it goes to each get one, in that order, stored in one write, so a screen keeps the plan it has as current until the second comes |
 | `transfer` | `{"id": "…", "target": "b", "phase": "started", "reason": "button", "relaunch": false}`; `phase` is `started`, `done` or `failed`. `reason` is `button` for a move. `relaunch` is `true` when nothing moves and what runs restarts on the current plan (the `target`): `reason` is then `update`, so that a new Claude Code release takes over (or one chosen by hand), which restarts the servers alone, their chats carried, or `settings`, so that a changed `rc-settings.json` does (each server keeps the file's hash from its start and starts no chat once it differs), which restarts everything |
 | `notice` | `{"text": "Moved to Plan B · A resets 3:40 PM", "level": "info"}`, or "Restarted Claude Code 2.1.340 on Plan A" after a restart for an update, naming the release it went to ("Restarted Claude Code on Plan A for a settings change" after one for `rc-settings.json`); `level` is `info` or `warn`. Every notice is host-wide. One that asks Charles to bring a chat back also has `"chat": "<the chat's ID>"` (below), which other notices leave out |

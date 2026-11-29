@@ -1,9 +1,13 @@
-"""Usage from `/usage`: Remote Control chats probably don't run Relay's status line, so each signed-in plan keeps one
-idle interactive `claude` in its own window (`usage-<plan>`) that is asked for `/usage` every 30 minutes. The panel
-costs no model call. Its numbers are stored the way the status line's are (Host.ingest), with `limitedUntil` kept, and
-as the screen's own reading too: only it and a usage-limit failure make a plan full (Ruling 38). Nothing is typed into
-a window that isn't at Claude's own prompt, and only the panel drawn for this `/usage`, with the numbers it fetched, is
-a reading. The idle claude never turns Remote Control on, whatever the shared settings say.
+"""Usage from `/usage`: Remote Control chats probably don't run Relay's status line, so each signed-in plan is asked
+for `/usage`, the active one every 5 minutes and the others every 15, by an idle interactive `claude` started in its
+own window (`usage-<plan>`) for that reading alone and closed once it's done: one that ran on kept showing the
+numbers it had fetched after the week was reset mid-way. The panel costs no model call. Its numbers are stored the
+way the status line's are (Host.ingest), with `limitedUntil` kept, and as the screen's own reading too: only it and a
+usage-limit failure make a plan full (Ruling 38). Each model's own week, "Current week (Fable)", is stored beside them
+in `models`, and makes nothing full. Nothing is typed into a window that isn't at Claude's own prompt but the Escape
+that answers the Claude in Chrome question as it starts, and only the panel drawn for this `/usage`, with the numbers
+it fetched, is a reading. The idle claude never turns Remote Control on, whatever the shared settings say, and as one
+starts every few minutes, it runs no hook and no MCP server, and what it saves of its session is removed.
 """
 from __future__ import annotations
 
@@ -14,34 +18,43 @@ from pathlib import Path
 import re
 import time
 from typing import Optional
+import uuid
 from zoneinfo import ZoneInfo
 
 from Contracts.tmux_session import TmuxError
-from Host import HostError
+from Host import HostError, processes
 from Host.config import HostConfig
 from Host.db import HostDB
 from Host.folders import usage_window
 from Host.ingest import _same_usage, number
 from Host.plans import Plans, claude_command
-from Host.screen import prompt_up
+from Host.screen import chrome_asking, prompt_up
 from Host.tmux import HostTmux
 
 log = logging.getLogger("relay.host")
 
-USAGE_SECONDS = 1800.0
+# How often a plan is read: the active one, which every server runs under and whose numbers move fastest, and the
+# others. A reading takes about 4 seconds, most of it the claude starting (measured with 2.1.330, 29 November).
+ACTIVE_SECONDS = 300.0
+OTHERS_SECONDS = 900.0
 RETRY_SECONDS = 300.0   # a plan whose panel couldn't be read is asked again sooner
 PANEL_WAIT = 10.0       # the real panel takes several seconds to show its numbers after Enter
 START_WAIT = 20.0       # for a new claude to show its prompt
-FAILURE_LIMIT = 2       # failed readings in a row before the plan's window is closed and started anew
 SETTLE = 1.0            # after the prompt first shows, for the input to be ready
+END_WAIT = 2.0          # for a closed window's claude to end, before what it saved of its session is removed
 # --settings outranks the shared settings, whose remoteControlAtStartup would make the idle claude a session in the
-# account's Claude apps, where a turn typed into it would run in Relay's window.
-SETTINGS = json.dumps({"remoteControlAtStartup": False}, separators=(",", ":"))
+# account's Claude apps, where a turn typed into it would run in Relay's window, and whose hooks would run for each
+# reading.
+SETTINGS = json.dumps({"remoteControlAtStartup": False, "disableAllHooks": True}, separators=(",", ":"))
 # Claude Code 2.1.330 draws the numbers it last knew at once and the fetched ones when they come; when the fetch fails
 # it keeps the ones it knew. Only fetched numbers are a reading.
 PENDING = ("Refreshing usage", "Loading usage data")
 STALE = ("Showing last-known usage", "Couldn't refresh usage data", "temporarily limiting requests to the usage page")
-TITLES = {"current session": "fiveHour", "current week (all models)": "sevenDay"}
+SESSION_TITLE = "current session"
+# "Current week (all models)", and each model's own week by the name the panel shows: "Current week (Fable)",
+# "Current week (Sonnet only)". A narrow terminal puts the reset on the title's line ("Current week (Fable) ·
+# Resets …"), which isn't one.
+WEEK_TITLE = re.compile(r"current week \((?P<name>[^()]+)\)", re.IGNORECASE)
 MONTHS = {name: number_ for number_, name in enumerate(
     ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
 USED = re.compile(r"(\d+(?:\.\d+)?)\s*%\s*used")
@@ -73,28 +86,63 @@ def _reset_time(match, now: float) -> Optional[float]:
         return None
 
 
+def _title(line: str) -> Optional[tuple]:
+    """The limit a block's title line names: ("fiveHour", None), ("sevenDay", None), or ("models", "Fable") for a
+    model's own week, by the name the panel shows. None for any other line."""
+    if line.lower() == SESSION_TITLE:
+        return "fiveHour", None
+    week = WEEK_TITLE.fullmatch(line)
+    if week is None:
+        return None
+    name = week["name"].strip()
+    return ("sevenDay", None) if name.lower() == "all models" else ("models", name)
+
+
 def parse_usage(screen: str, now: float) -> Optional[dict]:
-    """The usage object from a `/usage` panel, or None when it shows neither window. Only "Current session" (the
-    five-hour window) and "Current week (all models)" count; where a panel appears twice, the last one wins."""
-    found = {}
-    current = None
+    """The usage object from a `/usage` panel, or None when it shows neither the session nor the week for all models.
+    Those are "Current session" (the five-hour window) and "Current week (all models)"; each model's own week,
+    "Current week (Fable)", goes in `models` under its name. Nothing else on the panel is a limit, though it says
+    "% used". A block is its title, its "% used" line and the "Resets" line under that, so it ends there, or at a
+    blank line: another block's numbers are never taken for it. Where a block appears twice, the last one wins."""
+    found = {"fiveHour": None, "sevenDay": None, "models": {}}
+    current = None  # the block being read, as its window
     for raw in screen.splitlines():
         line = raw.strip()
-        if line.lower() in TITLES:
-            current = TITLES[line.lower()]
-            found[current] = {"usedPercentage": None, "resetsAt": None}
-        elif not line:
-            current = None  # a block ends at its blank line, so another block's numbers are never taken for it
+        title = _title(line)
+        if title is not None:
+            current = {"usedPercentage": None, "resetsAt": None}
+            kind, name = title
+            if name is None:
+                found[kind] = current
+            else:
+                found[kind][name] = current
         elif current is None:
             continue
-        elif (used := USED.search(line)) and found[current]["usedPercentage"] is None:
-            found[current]["usedPercentage"] = float(used.group(1))
-        elif (resets := RESETS.match(line)):
-            found[current]["resetsAt"] = _reset_time(resets, now)
-    windows = {name: window for name, window in found.items() if window["usedPercentage"] is not None}
-    if not windows:
+        elif not line:
+            current = None
+        elif current["usedPercentage"] is None:
+            used = USED.search(line)
+            if used:
+                current["usedPercentage"] = float(used.group(1))
+        else:  # the line under "% used": when the block's window resets, if it says, and the block's end
+            resets = RESETS.match(line)
+            if resets:
+                current["resetsAt"] = _reset_time(resets, now)
+            current = None
+
+    def shown(window):
+        return window if window is not None and window["usedPercentage"] is not None else None
+    five, week = shown(found["fiveHour"]), shown(found["sevenDay"])
+    if five is None and week is None:
         return None
-    return {"fiveHour": windows.get("fiveHour"), "sevenDay": windows.get("sevenDay"), "observedAt": now}
+    models = {name: window for name, window in found["models"].items() if shown(window)}
+    return {"fiveHour": five, "sevenDay": week, "models": models, "observedAt": now}
+
+
+def reader_args(session: str) -> list:
+    """The idle claude's arguments: its settings (SETTINGS), no MCP server, as /usage needs none and one starts every
+    few minutes, and the session it's to be, so that whatever it saves of it can be removed (UsageProbe._forget)."""
+    return ["--settings", SETTINGS, "--strict-mcp-config", "--session-id", session]
 
 
 class UsageProbe:
@@ -104,14 +152,20 @@ class UsageProbe:
         self.tmux = tmux
         self.plans = plans
         self._due = {}  # plan -> when it is next asked
-        self._failures = {}  # plan -> failed readings in a row
+        self._active = None  # the plan that was the active one at the last tick
         self.panel_wait = PANEL_WAIT
         self.start_wait = START_WAIT
         self.settle = SETTLE
 
     def tick(self, now: Optional[float] = None) -> list:
-        """Ask each signed-in plan whose time has come. Returns the plans whose numbers were read."""
+        """Ask each signed-in plan whose time has come: the active one ACTIVE_SECONDS after its last reading, and at
+        once when it has just become the active one, as a move makes it; the others OTHERS_SECONDS after theirs. A
+        reading that fails is asked again RETRY_SECONDS later. Returns the plans whose numbers were read."""
         now = time.time() if now is None else now
+        active = self.plans.current()
+        if active != self._active:
+            self._due.pop(active, None)
+            self._active = active
         read = []
         for row in self.plans.rows():
             plan_id = row["id"]
@@ -124,35 +178,72 @@ class UsageProbe:
                 usage = None
             if usage is None:
                 self._due[plan_id] = now + RETRY_SECONDS
-                self._failures[plan_id] = self._failures.get(plan_id, 0) + 1
-                if self._failures[plan_id] >= FAILURE_LIMIT:  # wedged on a dialog, say: the next try starts afresh
-                    self._failures[plan_id] = 0
-                    self.tmux.kill_window(usage_window(plan_id))
                 continue
-            self._failures[plan_id] = 0
-            self._due[plan_id] = now + USAGE_SECONDS
+            self._due[plan_id] = now + (ACTIVE_SECONDS if plan_id == active else OTHERS_SECONDS)
             self._store(plan_id, usage, now)
             read.append(plan_id)
         return read
 
     def close_windows(self) -> None:
-        """Close each plan's window, so its next reading starts a claude afresh: on the Claude Code Relay pins now. A
-        reading under way meanwhile fails, and is asked again RETRY_SECONDS later."""
+        """Close each plan's window: a reading under way on the Claude Code Relay pinned before fails, and is asked
+        again RETRY_SECONDS later, on the one it pins now, as every reading after it is (_read)."""
         for row in self.plans.rows():
             self.tmux.kill_window(usage_window(row["id"]))
 
     def _read(self, row: dict, now: float) -> Optional[dict]:
-        """The plan's usage from its window's panel (ask), or None. A window that fails FAILURE_LIMIT readings in a
-        row is started anew."""
+        """The plan's usage from the panel (ask) of a claude started for this reading alone, or None. Its window is
+        closed once the reading is done, whatever came of it, and one an earlier reading or an earlier Relay Host left
+        is closed first: a claude that runs on keeps showing the numbers it fetched, after a reset mid-week too, so no
+        reading ever goes to one an earlier reading asked, and a claude stuck on something never outlives its
+        reading."""
         name = usage_window(row["id"])
         plan_dir = Path(row["config"])
-        if not self.tmux.alive(name):
-            self.cfg.check_root.mkdir(parents=True, exist_ok=True)
-            self.plans.trust(plan_dir, self.cfg.check_root)
-            self.tmux.open(name, claude_command(self.cfg, plan_dir, ["--settings", SETTINGS]), self.cfg.check_root)
-            if self._wait(lambda: self._prompt(name), self.start_wait):
-                time.sleep(self.settle)
-        return self.ask(name, now)
+        session = str(uuid.uuid4())
+        self.tmux.kill_window(name)
+        pid = None
+        try:
+            pid = self._start(name, plan_dir, session)
+            return self.ask(name, now)
+        finally:
+            self.tmux.kill_window(name)
+            self._forget(plan_dir, session, pid)
+
+    def _start(self, name: str, plan_dir: Path, session: str) -> Optional[int]:
+        """Start the plan's idle claude in its window, as `session`, and wait start_wait at most for its prompt. One
+        that asks whether to use Claude in Chrome first is answered Escape, once, which keeps browser tools off, as they
+        were. Its pid."""
+        self.cfg.check_root.mkdir(parents=True, exist_ok=True)
+        self.plans.trust(plan_dir, self.cfg.check_root)
+        pid = self.tmux.open(name, claude_command(self.cfg, plan_dir, reader_args(session)), self.cfg.check_root)
+        answered = False
+
+        def ready() -> bool:
+            nonlocal answered
+            screen = self.tmux.capture(name, lines=0)
+            if prompt_up(screen, footer=None):
+                return True
+            if not answered and chrome_asking(screen):
+                answered = True
+                log.info("usage: %s's claude asked whether to use Claude in Chrome, and Escape kept browser tools "
+                         "off", name)
+                self.tmux.send_keys(name, "Escape")
+            return False
+        if self._wait(ready, self.start_wait):
+            time.sleep(self.settle)
+        return pid
+
+    def _forget(self, plan_dir: Path, session: str, pid: Optional[int]) -> None:
+        """Remove what the reader's claude saved of its session, once it has ended: its transcript in its project,
+        named by the session it was given. Claude Code 2.1.330 saves nothing of a session that only showed /usage, and
+        its --no-session-persistence refuses an interactive claude, but a release that saved one would leave one a
+        reading, every few minutes. Nothing else is touched."""
+        if pid is not None:
+            self._wait(lambda: processes.gone(pid), END_WAIT)
+        for saved in (plan_dir / "projects").glob(f"*/{session}.jsonl"):
+            try:
+                saved.unlink()
+            except OSError as error:
+                log.warning("usage: couldn't remove %s: %s", saved, error)
 
     def ask(self, name: str, now: float) -> Optional[dict]:
         """The usage `/usage` shows in the window's idle claude, or None. A window that isn't at Claude's prompt, as

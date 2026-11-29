@@ -74,7 +74,7 @@ from Host.store import atomic_json
 from Host.tmux import HostTmux
 from Host.transcripts import (FINISHED, remote_said, reply_blocks, tool_results, turn_ends, turn_stopped,
                               waits_for_charles)
-from Host.usage_probe import SETTINGS as IDLE_SETTINGS, UsageProbe
+from Host.usage_probe import UsageProbe, reader_args
 
 log = logging.getLogger("relay.host")
 
@@ -450,7 +450,7 @@ class ReleaseCheck:
         return None
 
     def _usage(self, run: _Run, deadline: float) -> Optional[str]:
-        self._open(run, IDLE, run.plan, ["--settings", IDLE_SETTINGS])  # as the usage probe runs its claude
+        self._open(run, IDLE, run.plan, reader_args(str(uuid.uuid4())))  # as the usage probe starts its claude
         failed = self._ready(IDLE, deadline, "The idle claude", footer=None)
         if failed:
             return failed

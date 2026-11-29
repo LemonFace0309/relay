@@ -1,9 +1,9 @@
 import RelayHostKit
 import SwiftUI
 
-/// One account: a dot that says whether everything runs on it, its name, and one line of usage, or why it can't be
-/// used. Pointing at it offers Switch; while everything moves to it, it says Switching…. Who it signs in as and when
-/// each window resets are in its tooltip.
+/// One account: a dot that says whether everything runs on it, its name, and a line for each usage window, or why it
+/// can't be used. An old reading says how old beside the name. Pointing at it offers Switch; while everything moves
+/// to it, it says Switching…. Who it signs in as and when each window resets are in its tooltip.
 struct AccountRow: View {
     let store: HostStore
     let plan: Plan
@@ -19,7 +19,7 @@ struct AccountRow: View {
     var body: some View {
         let offer = requested && !plan.current ? .switching : store.switchOffer(for: plan, at: now)
         VStack(alignment: .leading, spacing: 3) {
-            // Switch sits on the name's line, so the usage line has the row's whole width.
+            // Switch sits on the name's line, so the usage lines have the row's whole width.
             HStack(alignment: .center, spacing: 8) {
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
                     SpineMark { radio }
@@ -29,6 +29,15 @@ struct AccountRow: View {
                         .foregroundStyle(plan.signedIn ? Theme.primary : Theme.secondary)
                         .lineLimit(1)
                         .accessibilityValue(plan.current ? "Current account" : "")
+                    // "as of 25m ago": every line below is that old. The week's line has no room for it.
+                    if let age = readingAge {
+                        Text(age)
+                            .font(Theme.small)
+                            .foregroundStyle(Theme.muted)
+                            .monospacedDigit()
+                            .fixedSize()
+                            .padding(.leading, 6)
+                    }
                 }
                 Spacer(minLength: 8)
                 // Taller than the name's line, it reaches past it rather than making it taller.
@@ -71,19 +80,27 @@ struct AccountRow: View {
         .accessibilityHidden(true)
     }
 
+    /// How old its reading is, while its usage shows and the reading is old enough to say so.
+    private var readingAge: String? {
+        if let note = plan.note(at: now), note.replacesUsage { return nil }
+        return plan.meters(at: now).isEmpty ? nil : plan.readingAge(at: now)
+    }
+
     /// Its usage, or why it can't be read, and when its sign-in runs out.
     @ViewBuilder private var detail: some View {
         let note = plan.note(at: now)
         if let note, note.replacesUsage {
             noteLine(note)
         } else {
-            // "Limited" in amber, or "No usage reported yet", when no window shows.
+            // "Limited" in amber, or "No usage reported yet", when neither the session nor the week shows.
             if let empty = plan.usageNote(at: now) {
                 Text(empty.text)
                     .font(Theme.small)
                     .foregroundStyle(empty.warns ? Theme.signal : Theme.muted)
-            } else {
-                UsageLine(meters: plan.meters(at: now), stale: plan.usage?.isStale(at: now) == true)
+            }
+            let meters = plan.meters(at: now)
+            if !meters.isEmpty {
+                UsageLine(meters: meters, stale: plan.isStale(at: now))
             }
             if let note { noteLine(note) }
         }
@@ -155,32 +172,34 @@ struct AccountRow: View {
     }
 }
 
-/// "5h ▬▬▭▭ 3%   Week ▬▬▬▭ 86%": each window the account reports, on one line. When a reset joins one and the line has
-/// no room for it, a line each, the meters in a column.
+/// "5h ▬▬▭▭ 3%   Week ▬▬▬▭ 86%": each window the account reports, on one line while it has room. When it hasn't, as
+/// once the week says when it resets, or when a model's own week goes under the week, a line each, the meters in a
+/// column:
+///
+///     5h     ▭▭▭▭ 0%
+///     Week   ▬▬▬▬ 96% · resets 9h 39m
+///     Fable  ▬▭▭▭ 12%
 struct UsageLine: View {
     let meters: [UsageMeter]
     let stale: Bool
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 16) {
-                ForEach(meters) { meter in
-                    HStack(spacing: 6) {
-                        label(meter)
-                        Meter(meter: meter, stale: stale)
-                        amount(meter)
+        Group {
+            if meters.contains(where: \.window.isModel) {
+                lines
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 16) {
+                        ForEach(meters) { meter in
+                            HStack(spacing: 6) {
+                                label(meter)
+                                Meter(meter: meter, stale: stale)
+                                amount(meter)
+                            }
+                            .usageAccessibility(meter)
+                        }
                     }
-                    .usageAccessibility(meter)
-                }
-            }
-            Grid(alignment: .leading, horizontalSpacing: 6, verticalSpacing: 3) {
-                ForEach(meters) { meter in
-                    GridRow {
-                        label(meter)
-                        Meter(meter: meter, stale: stale)
-                        amount(meter)
-                    }
-                    .usageAccessibility(meter)
+                    lines
                 }
             }
         }
@@ -189,11 +208,24 @@ struct UsageLine: View {
         .lineLimit(1)
     }
 
+    private var lines: some View {
+        Grid(alignment: .leading, horizontalSpacing: 6, verticalSpacing: 3) {
+            ForEach(meters) { meter in
+                GridRow {
+                    label(meter)
+                    Meter(meter: meter, stale: stale)
+                    amount(meter)
+                }
+                .usageAccessibility(meter)
+            }
+        }
+    }
+
     private func label(_ meter: UsageMeter) -> some View {
         Text(meter.label).foregroundStyle(Theme.muted)
     }
 
-    /// "86%", or "96% · resets Mon" in amber.
+    /// "86% · resets Fri 3:59 AM", or "96% · resets 9h 39m" in amber.
     private func amount(_ meter: UsageMeter) -> some View {
         Text(meter.amount + (meter.reset.map { " · \($0)" } ?? ""))
             .foregroundStyle(meter.warns ? Theme.signal : Theme.secondary)
@@ -203,7 +235,7 @@ struct UsageLine: View {
 private extension View {
     func usageAccessibility(_ meter: UsageMeter) -> some View {
         accessibilityElement(children: .ignore)
-            .accessibilityLabel(meter.window == .fiveHour ? "5 hours" : "Week")
+            .accessibilityLabel(meter.window == .fiveHour ? "5 hours" : meter.label)
             .accessibilityValue("\(meter.amount) used" + (meter.reset.map { ", \($0)" } ?? ""))
     }
 }

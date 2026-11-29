@@ -7,15 +7,19 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   login keychain from it, and with {"auth_fails": true} it prints an error that isn't JSON and exits 1.
 - `auth login --claudeai` prints a sign-in link, reads a code, and signs the plan in for "good-code". With
   {"login_stays": true} it's still at work a minute after the code, its prompt and the code the last thing on screen.
-- Without --session-id or --resume it is a plain interactive claude. It draws in the alternate screen, as Claude
+- Without --session-id or --resume, or with --strict-mcp-config as the usage reader starts it, it is a plain
+  interactive claude ({"usage_transcript": true} saves the session --session-id names in its project, as a release
+  that saved one would, and logs usage-transcript). It draws in the alternate screen, as Claude
   Code's own does, Claude's prompt box as 2.1.330 draws it at idle in the default mode, and answers a typed `/usage`
   as 2.1.330 does: at once with the numbers it last knew (17% where Tests/fixtures/usage-2.1.330.txt has 42%) under
   "Refreshing usage…", then, {"usage_refresh_after": seconds} later (0.6), with the fixture. Escape takes it back to
   the prompt. It logs each Enter with the input it held. It turns Remote Control on, logging remote-control-on, when
   remoteControlAtStartup is true in its settings: --settings, a file or a JSON string, outranks the user's
   settings.json. fake-mode.json's {"no_prompt": true} draws nothing at start, {"first_run_dialog": true} draws a
-  question in the box's place that any Enter answers, {"usage_silent": true} never answers `/usage`, and
-  {"usage_stale": true} keeps the numbers it knew, as one that couldn't refresh.
+  question in the box's place that any Enter answers, {"chrome_dialog": true} first asks whether to use Claude in
+  Chrome, as 2.1.332 does with the extension installed, which takes every key and goes once Escape keeps browser
+  tools off (chrome-escape; {"chrome_dialog": "stays"} keeps asking), {"usage_silent": true} never answers
+  `/usage`, and {"usage_stale": true} keeps the numbers it knew, as one that couldn't refresh.
 - Anything else is a session: it runs its settings' hooks the way Claude Code does (SessionStart, then
   UserPromptSubmit and Stop for each prompt pasted and submitted), and stays up until it's told to end: on SIGTERM
   or SIGHUP it runs SessionEnd with reason "other" and exits, as 2.1.330 does, and SIGKILL ends it without a word,
@@ -262,9 +266,17 @@ if args[:1] == ["remote-control"]:
                       "Remote Control started, so this session did not start.", flush=True)
             os.unlink(asked)
 
-if "--resume" not in args and "--session-id" not in args:  # a plain interactive claude, which answers `/usage`
+if "--resume" not in args and ("--session-id" not in args or "--strict-mcp-config" in args):
+    # A plain interactive claude, which answers `/usage`.
     import tty
     log("idle")
+    if mode().get("usage_transcript") and "--session-id" in args:
+        saved = os.path.join(config, "projects", re.sub(r"[^A-Za-z0-9]", "-", os.getcwd()),
+                             args[args.index("--session-id") + 1] + ".jsonl")
+        os.makedirs(os.path.dirname(saved), exist_ok=True)
+        with open(saved, "a") as f:
+            f.write(json.dumps({"type": "summary"}) + "\n")
+        log("usage-transcript", path=saved)
 
     def setting(key):
         """The setting as Claude Code resolves it: --settings, a file or a JSON string, outranks settings.json."""
@@ -316,8 +328,15 @@ if "--resume" not in args and "--session-id" not in args:  # a plain interactive
     tty.setraw(0)
     os.write(1, b"\x1b[?1049h")  # the alternate screen, as Claude Code's own: it keeps no history
     asking = bool(mode().get("first_run_dialog"))
+    chrome = mode().get("chrome_dialog")
     if asking:
         draw("Choose the text style that looks best with your terminal\n\n \u276f 1. Dark mode\n   2. Light mode\n")
+    elif chrome:
+        draw("  Claude in Chrome extension detected\n\n  Claude will use your Chrome browser by default \u2014 "
+             "navigating sites, filling forms, and capturing screenshots in your existing session.\n\n  This "
+             "session is in Auto mode, which checks routine browser actions \u2014 you are only prompted when it is "
+             "unsure. Turn browser tools off for future sessions with /chrome.\n\n  \u276f No, keep browser tools "
+             "off\n    Yes, use my browser\n\n  Enter to confirm \u00b7 Esc to keep browser tools off\n")
     elif not mode().get("no_prompt"):
         idle()
     draft = b""
@@ -334,6 +353,13 @@ if "--resume" not in args and "--session-id" not in args:  # a plain interactive
                     log("dialog-answered")
                     asking = False
                     idle()
+                continue
+            if chrome:  # it takes every key too: Escape keeps browser tools off, as they were
+                if byte == 27:
+                    log("chrome-escape")
+                    if chrome != "stays":
+                        chrome = None
+                        idle()
                 continue
             if byte in (13, 10):
                 log("enter", draft=draft.decode("utf-8", "replace"))

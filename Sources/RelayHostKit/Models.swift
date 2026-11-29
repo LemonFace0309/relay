@@ -79,11 +79,16 @@ public struct UsageWindow: Codable, Hashable, Sendable {
 public struct PlanUsage: Codable, Hashable, Sendable {
     public var fiveHour: UsageWindow?
     public var sevenDay: UsageWindow?
+    /// Each model's own weekly limit, as the plan's /usage screen last showed it, keyed by the name it shows: "Fable",
+    /// "Sonnet only". Nil from a host that doesn't read them, or before its first /usage reading: none to show.
+    public var models: [String: UsageWindow]?
     public var observedAt: Double?
 
-    public init(fiveHour: UsageWindow?, sevenDay: UsageWindow?, observedAt: Double?) {
+    public init(fiveHour: UsageWindow?, sevenDay: UsageWindow?, models: [String: UsageWindow]? = nil,
+                observedAt: Double?) {
         self.fiveHour = fiveHour
         self.sevenDay = sevenDay
+        self.models = models
         self.observedAt = observedAt
     }
 }

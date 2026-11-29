@@ -4,7 +4,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from Host.screen import prompt_up, turn_under_way  # noqa: E402
+from Host.screen import asking, chrome_asking, prompt_up, turn_under_way  # noqa: E402
 
 RULE = "\u2500" * 60
 BYPASS = "  \u23f5\u23f5 bypass permissions on (shift+tab to cycle)"
@@ -119,6 +119,35 @@ class ScreenTests(unittest.TestCase):
         # A reply that only quotes the words, above an idle box, isn't a turn under way.
         self.assertFalse(turn_under_way(screen("Press esc to interrupt a turn.", RULE, "\u276f ", RULE, BYPASS)))
         self.assertFalse(turn_under_way(screen("esc to interrupt")))
+
+    def test_the_claude_in_chrome_question_is_known_by_its_title_and_its_options(self):
+        # Claude Code 2.1.332 asks it in place of the prompt as a claude starts, with the extension installed, as it
+        # did on the mini on 29 November.
+        title = "  Claude in Chrome extension detected"
+        body = ("  Claude will use your Chrome browser by default \u2014 navigating sites, filling forms, and "
+                "capturing screenshots in your existing session.",
+                "  This session is in Auto mode, which checks routine browser actions \u2014 you are only prompted "
+                "when it is unsure. Turn browser tools off for future sessions with /chrome.")
+        options = ("  \u276f No, keep browser tools off", "    Yes, use my browser")
+        footer = "  Enter to confirm \u00b7 Esc to keep browser tools off"
+        drawn = screen(title, "", body[0], "", body[1], "", *options, "", footer)
+        captured = screen(title, *body, *options, footer)  # the coordinator's capture, its blank lines dropped
+        # In a window an attached terminal narrowed, its words run to more lines.
+        narrow = screen(title, "", *[line for text in body for line in (text[:80], "  " + text[80:])], "", *options)
+        for shown in (drawn, captured, narrow):
+            with self.subTest(shown=shown):
+                self.assertTrue(chrome_asking(shown))
+                self.assertFalse(prompt_up(shown, footer=None))
+                # A chat window's screen doesn't know it: what a chat window does about it is unchanged.
+                self.assertIsNone(asking(shown))
+        # A reply that names it, above Claude's prompt, isn't it; nor is the title without its options, nor another
+        # question.
+        quoted = screen("Claude in Chrome extension detected, it said.", RULE, "\u276f ", RULE, BYPASS)
+        theme = screen("Choose the text style that looks best with your terminal", "", " \u276f 1. Dark mode",
+                       "   2. Light mode")
+        for shown in (quoted, screen(title, *body), theme, ""):
+            with self.subTest(shown=shown):
+                self.assertFalse(chrome_asking(shown))
 
 
 if __name__ == "__main__":

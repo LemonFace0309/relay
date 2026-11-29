@@ -9,8 +9,8 @@ How Relay is checked, and what has been seen on the mini. The designs and the re
 swift test
 ```
 
-- **Python, 689 tests.** Relay Host's tests (`Tests/test_host_*.py`) run the whole host against a fake `claude` (`Tests/host_fakes.py`) that records its arguments and environment, prints a sign-in link, plays a chat through Relay's real hook command, and stays up until it's killed. Each test gets a temp folder and a tmux socket of its own, and the ingest tests read real Claude Code 2.1.330 hook records (`Tests/fixtures/host-hooks-2.1.330.jsonl`). The contract suite's own parts are tested in `Tests/test_contracts_*.py`, and `python3 -m Host watch` runs in a terminal of the tests' own against a real tmux server (`Tests/test_host_watch.py`).
-- **Swift, 128 tests.** `RelayHostKitTests` covers Relay for Mac's models and their decoding, the API client, the event stream, the store that follows it, pairing, the token for a screen on the mini, and what the panel shows.
+- **Python, 705 tests.** Relay Host's tests (`Tests/test_host_*.py`) run the whole host against a fake `claude` (`Tests/host_fakes.py`) that records its arguments and environment, prints a sign-in link, plays a chat through Relay's real hook command, and stays up until it's killed. Each test gets a temp folder and a tmux socket of its own, and the ingest tests read real Claude Code 2.1.330 hook records (`Tests/fixtures/host-hooks-2.1.330.jsonl`). The contract suite's own parts are tested in `Tests/test_contracts_*.py`, and `python3 -m Host watch` runs in a terminal of the tests' own against a real tmux server (`Tests/test_host_watch.py`).
+- **Swift, 137 tests.** `RelayHostKitTests` covers Relay for Mac's models and their decoding, the API client, the event stream, the store that follows it, pairing, the token for a screen on the mini, and what the panel shows.
 - `swift test` has 0 warnings.
 
 The fake can't show what Claude Code itself does, which is what the next two checks are for.
@@ -46,8 +46,14 @@ From 29 November 2026, with Claude Code 2.1.332 and three plans:
   - Every one of Relay's windows stayed 200 × 50, and Relay's session kept its own window.
   - q and Esc came back to the list with nothing of the watch's left in Relay's tmux.
 
+## Seen on the MacBook
+
+On 29 November 2026, one `/usage` reading as the reader takes one, with Claude Code 2.1.330, the MacBook's own sign-in and a tmux server of its own: the prompt after 1.8 seconds, the panel 0.8 seconds after `/usage`, and 3.7 seconds from start to window closed. It saved no transcript of its session, and added one `/usage` line to the prompt history. `--no-session-persistence` refuses an interactive claude.
+
 ## Not seen yet
 
+- Each plan's `/usage` read by a claude of its own, the current plan's every 5 minutes and the others' every 15, and nothing of the readers' sessions left in the check folder's project, with the mini's 2.1.332.
+- Fable's week under every account's week on both Macs' panels, the 5-hour window's and the week's resets, and "as of" on an old reading.
 - A notice dismissed on one Mac leaving the other Mac's panel.
 - A chat archived in Claude's apps since these fixes staying parked.
 - The watch opened by a double-click in Terminal, and over SSH from the MacBook.

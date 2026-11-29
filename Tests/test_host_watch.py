@@ -431,10 +431,13 @@ class FolderTests(unittest.TestCase):
 
 
 def plan(plan_id="a", label="c.liu0309", current=True, signed_in=True, status="ok", week=0.0, resets=None,
-         expires=None) -> dict:
-    """A plan as Relay Host's Plans.objects() gives it, and GET /v1/state."""
+         expires=None, models=None) -> dict:
+    """A plan as Relay Host's Plans.objects() gives it, and GET /v1/state: with `models` as its /usage screen read
+    each model's own week, or without them, as a reading from before Relay read them."""
     usage = {"fiveHour": None, "sevenDay": None if week is None else {"usedPercentage": week, "resetsAt": resets},
              "observedAt": NOW - 60}
+    if models is not None:
+        usage["models"] = models
     return {"id": plan_id, "label": label, "priority": 0, "current": current, "signedIn": signed_in,
             "emailMasked": "c.•••@gmail.com", "subscription": "max", "status": status, "loginExpiresAt": expires,
             "usage": usage}
@@ -469,6 +472,25 @@ class HeaderTests(unittest.TestCase):
         self.assertEqual(account(plan(week=100.0, resets=NOW - 1)), "c.liu0309 active (week ?)")
         self.assertEqual(account(plan("a", current=False), plan("b", label=" ", week=12.0)), "Plan B active (week 12%)")
         self.assertEqual(account(), "no account yet")
+
+    def test_each_models_own_week_follows_the_week_when_the_reading_has_it(self):
+        def account(*plans):
+            return text(watch.header(snapshot(plans=plans, version=None, folders=()))).split(" · ")[1]
+        week = NOW + 3600
+        fable = {"usedPercentage": 3.9, "resetsAt": week}
+        self.assertEqual(account(plan(week=2.0, resets=week, models={"Fable": fable})),
+                         "c.liu0309 active (week 2%, Fable 3%)")
+        # A reading without it, or from before Relay read them, reads as before.
+        self.assertEqual(account(plan(week=2.0, models={})), "c.liu0309 active (week 2%)")
+        self.assertEqual(account(plan(week=2.0)), "c.liu0309 active (week 2%)")
+        # Each one the reading has, by name, as the panel lists them; one that has reset since is unknown, as the week.
+        both = {"Sonnet only": {"usedPercentage": 7.0, "resetsAt": week}, "Fable": fable}
+        self.assertEqual(account(plan(week=86.0, models=both)), "c.liu0309 active (week 86%, Fable 3%, Sonnet only 7%)")
+        gone = {"Fable": {"usedPercentage": 85.0, "resetsAt": NOW - 1}}
+        self.assertEqual(account(plan(week=None, models=gone)), "c.liu0309 active (week ?, Fable ?)")
+        # Only the active account's: another's Fable is the panel's to show.
+        self.assertEqual(account(plan(week=2.0), plan("b", "Work", current=False, models={"Fable": fable})),
+                         "c.liu0309 active (week 2%)")
 
     def test_a_problem_shows_in_the_panels_words_red_or_amber(self):
         snap = snapshot(answering=False, transfer={"id": "tr_1", "target": "b", "phase": "started", "reason": "button",
