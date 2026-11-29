@@ -133,6 +133,30 @@ class TranscriptTests(unittest.TestCase):
                              toolUseResult={"type": "text", "file": {"filePath": "/Users/charles/Host/transcripts.py"}}))
         self.assertEqual(background_work(str(self.path)), [])
 
+    def test_background_work_is_a_shell_or_an_agent_read_a_record_at_a_time(self):   # watch: subagents
+        # What the watch shows of it: Claude Code's record of each piece, read one line at a time (background_said),
+        # and what's still running, folded as background_work folds them (background_running), with its kind.
+        path, now = str(self.path), time.time()
+        host_fakes.run_in_background(self.path, "bdtaoz5og", at=now - 30)
+        host_fakes.run_in_background(self.path, "a71a32e2b6", at=now - 20, agent=True)
+        host_fakes.run_in_background(self.path, "a9c4e1f00d", at=now - 10, agent=True)
+        host_fakes.background_done(self.path, "a71a32e2b6", how="attached")
+        said = [transcripts.background_said(line) for line in _records(path, need_message=False)]
+        self.assertEqual([start[:2] for _, start in said if start],
+                         [("bdtaoz5og", "shell"), ("a71a32e2b6", "agent"), ("a9c4e1f00d", "agent")])
+        self.assertAlmostEqual([start for _, start in said if start][0][2], now - 30, delta=0.01)  # Claude Code's time
+        self.assertEqual([finished for finished, _ in said if finished], [["a71a32e2b6"]])
+        self.assertEqual(transcripts.background_running(said), [("bdtaoz5og", "shell"), ("a9c4e1f00d", "agent")])
+        self.assertEqual(transcripts.background_running(said, since=now - 15), [("a9c4e1f00d", "agent")])
+        self.assertEqual(background_work(path), ["bdtaoz5og", "a9c4e1f00d"])  # the same work, by its IDs
+
+    def test_a_line_reads_as_the_object_it_holds_from_text_or_bytes(self):   # watch: subagents
+        self.assertEqual(transcripts.record('{"type": "user"}'), {"type": "user"})
+        # Bytes as _tail reads them: UTF-8, and a byte that isn't, as U+FFFD; U+2028 inside a record is no line end.
+        self.assertEqual(transcripts.record(b'{"text": "caf\xc3\xa9 \xff \xe2\x80\xa8"}'), {"text": "café �  "})
+        for line in ("", "not JSON", "[1, 2]", '{"type": "user", "mess', b'{"type": "assi'):
+            self.assertIsNone(transcripts.record(line), line)
+
     def test_a_transcript_read_again_unchanged_is_parsed_once(self):   # /simplify D4
         path = str(self.path)
         self.write(self.user("Fix the login screen"), self.assistant({"type": "text", "text": "On it"}))
