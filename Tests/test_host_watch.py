@@ -925,6 +925,74 @@ class WatchingTests(unittest.TestCase):
         self.assertEqual(tmux(self.cfg, "show-options", "-gv", "key-table"), "root")
         self.assertEqual(tmux(self.cfg, "list-keys", "-T", "root"), self.root_keys)  # nothing bound for everyone
 
+    def many_lives(self, count, label="x" * 400):
+        return [watch.Live(f"chat:{n}", self.lives[0].window, f"{n:03d} {label}") for n in range(count)]
+
+    def test_forty_items_with_long_labels_open_each_with_its_keys_and_the_arrows_step_through_all_of_them(self):
+        lives = self.many_lives(40)
+        watching = watch.Watching(self.cfg, lives, start=0)
+        self.addCleanup(watching.close)
+        watching.open()
+        for n in range(40):
+            name = f"{self.base}-{n}"
+            self.assertEqual(tmux(self.cfg, "show-options", "-v", "-t", f"={name}:", "key-table"), name)
+            self.assertIn("make this window bigger", tmux(self.cfg, "show-options", "-v", "-t", f"={name}:",
+                                                          "status-right"))
+            self.assertTrue(tmux(self.cfg, "show-options", "-v", "-t", f"={name}:", "status-left")
+                            .startswith(f"Watching: {n:03d} xxx"))
+            keys = {" ".join(line.split()[3:]) for line in tmux(self.cfg, "list-keys", "-T", name).splitlines()}
+            self.assertEqual(keys, {"q detach-client", "Escape detach-client", "C-c detach-client",
+                                    "d detach-client", f"Left switch-client -t ={self.base}-{(n - 1) % 40}",
+                                    f"Right switch-client -t ={self.base}-{(n + 1) % 40}"})
+        client = Terminal(self, watching.attach_argv(), rows=30, cols=100,
+                          env=dict(os.environ, TERM="xterm-256color", LANG="en_US.UTF-8"))
+        client.until("Watching: 000 xxx")
+
+        def where():
+            return tmux(self.cfg, "list-clients", "-F", "#{client_session}", "-f", "#{!=:#{client_control_mode},1}")
+
+        client.read(0.3)
+        for n in range(1, 41):  # all the way round, to the first again
+            client.type(b"\x1b[C")
+            host_fakes.wait_until(lambda: where() == f"{self.base}-{n % 40}", message=f"→ stopped at {where()}")
+            client.read(0.1)
+        for n in range(39, -1, -1):  # and back, wrapping at the first
+            client.type(b"\x1b[D")
+            host_fakes.wait_until(lambda: where() == f"{self.base}-{n}", message=f"← stopped at {where()}")
+            client.read(0.1)
+        watching.close()
+        self.assertEqual(tmux(self.cfg, "list-sessions", "-F", "#{session_name}"), "relay")
+
+    def test_no_single_tmux_call_is_over_4_kb_whatever_the_number_of_items_or_the_length_of_a_label(self):
+        worst = "#%é" * 100 + "界" * 400  # as long as a label can be, in what tmux's reading doubles
+        watching = watch.Watching(self.cfg, self.many_lives(100, worst), start=0)
+        calls = []
+        real = watching._tmux
+
+        def seen(*args):
+            calls.append(sum(len(word.encode()) + 1 for word in args))
+            return real(*args)
+        self.addCleanup(watching.close)
+        with mock.patch.object(watching, "_tmux", side_effect=seen):
+            watching.open()
+        self.assertGreater(len(calls), 100)
+        self.assertLess(max(calls), 4096, calls)
+
+    def test_an_item_whose_call_fails_fails_the_open_in_tmuxs_words_and_leaves_nothing(self):
+        watching = watch.Watching(self.cfg, self.many_lives(5, "y"), start=0)
+        real = watching._tmux
+
+        def refusing(*args):
+            if args[:1] == ("new-session",) and args[3] == f"{self.base}-3":
+                return real("select-window", "-t", "=nowhere:")  # tmux's own refusal
+            return real(*args)
+        with mock.patch.object(watching, "_tmux", side_effect=refusing):
+            with self.assertRaisesRegex(watch.WatchError, "tmux couldn't open it: .*nowhere"):
+                watching.open()
+        self.assertEqual(tmux(self.cfg, "list-sessions", "-F", "#{session_name}"), "relay")
+        for n in range(5):
+            self.assertEqual(tmux(self.cfg, "list-keys", "-T", f"{self.base}-{n}"), "")
+
     def test_relays_windows_are_found_whatever_the_locale(self):
         with mock.patch.dict(os.environ, LANG="C", LC_ALL="C"):  # where tmux prints a tab as _
             windows = watch.tmux_windows(self.cfg)
