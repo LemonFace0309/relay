@@ -13,14 +13,29 @@ private let now = Date(timeIntervalSince1970: 1_764_020_000)
     #expect(UsageWindow(usedPercentage: .nan, resetsAt: nil).percent(at: now) == nil)
 }
 
-@Test func anOldReadingSaysHowOldItIs() {
+@Test func anOldReadingSaysHowOldOncePastTwiceHowOftenItsRead() {
+    // The host reads the active account every 5 minutes and the others every 15, so a reading twice that old means a
+    // read or more was missed: "as of 25m ago", muted. A fresh one says nothing of its age.
     let window = UsageWindow(usedPercentage: 10, resetsAt: now.timeIntervalSince1970 + 7200)
-    func help(readAgo: Double) -> String { account(five: window, seven: nil, readAgo: readAgo).usageHelp(at: now) }
-    #expect(help(readAgo: 50 * 60) == "c5•••@gmail.com · Max\n5h resets in 2h\nRead 50m ago")
-    #expect(help(readAgo: 5 * 3600) == "c5•••@gmail.com · Max\n5h resets in 2h\nRead 5h ago")
-    #expect(help(readAgo: 60) == "c5•••@gmail.com · Max\n5h resets in 2h")
-    #expect(PlanUsage(fiveHour: window, sevenDay: nil, observedAt: now.timeIntervalSince1970 - 50 * 60).isStale(at: now))
-    #expect(!PlanUsage(fiveHour: window, sevenDay: nil, observedAt: now.timeIntervalSince1970 - 60).isStale(at: now))
+    func age(current: Bool, readAgo: Double) -> String? {
+        var plan = account(five: window, seven: nil, readAgo: readAgo)
+        plan.current = current
+        #expect(plan.isStale(at: now) == (plan.readingAge(at: now) != nil))
+        return plan.readingAge(at: now)
+    }
+    #expect(age(current: true, readAgo: 10 * 60) == nil)
+    #expect(age(current: true, readAgo: 10 * 60 + 1) == "as of 10m ago")
+    #expect(age(current: true, readAgo: 25 * 60) == "as of 25m ago")
+    #expect(age(current: false, readAgo: 25 * 60) == nil)
+    #expect(age(current: false, readAgo: 30 * 60) == nil)
+    #expect(age(current: false, readAgo: 31 * 60) == "as of 31m ago")
+    #expect(age(current: false, readAgo: 3 * 3600) == "as of 3h ago")
+    var unread = account(five: nil, seven: nil)
+    unread.usage = nil
+    #expect(unread.readingAge(at: now) == nil)
+    // The row says it, so its tooltip no longer does.
+    #expect(account(five: window, seven: nil, readAgo: 3 * 3600).usageHelp(at: now)
+            == "c5•••@gmail.com · Max\n5h resets in 2h")
 }
 
 @Test func howLongAgoReadsInItsLargestWholeUnit() {
@@ -33,28 +48,40 @@ private let now = Date(timeIntervalSince1970: 1_764_020_000)
 }
 
 @Test func aReadingFromTheLastUsageProbeIsCurrent() {
-    // The host asks every plan for /usage every 30 minutes, so a reading that old is the latest there is.
+    // The host reads another account every 15 minutes, so a reading 14 minutes old is the latest there is.
     let window = UsageWindow(usedPercentage: 10, resetsAt: now.timeIntervalSince1970 + 7200)
-    #expect(account(five: window, seven: nil, readAgo: 32 * 60).usageHelp(at: now)
-            == "c5•••@gmail.com · Max\n5h resets in 2h")
-    #expect(!PlanUsage(fiveHour: window, sevenDay: nil, observedAt: now.timeIntervalSince1970 - 32 * 60).isStale(at: now))
+    #expect(!account(five: window, seven: nil, readAgo: 14 * 60).isStale(at: now))
+    #expect(account(five: window, seven: nil, readAgo: 14 * 60).readingAge(at: now) == nil)
 }
 
 // MARK: Usage, as an account's row shows it: "5h ▬▬▭▭ 3%   Week ▬▬▬▭ 86%"
 
-private func account(five: UsageWindow?, seven: UsageWindow?, status: PlanStatus = .ok, readAgo: Double = 60) -> Plan {
+private func account(five: UsageWindow?, seven: UsageWindow?, models: [String: UsageWindow]? = nil,
+                     status: PlanStatus = .ok, readAgo: Double = 60) -> Plan {
     Plan(id: "b", label: "c597liu", priority: 1, current: false, signedIn: true, emailMasked: "c5•••@gmail.com",
          subscription: "max", status: status,
-         usage: PlanUsage(fiveHour: five, sevenDay: seven, observedAt: now.timeIntervalSince1970 - readAgo))
+         usage: PlanUsage(fiveHour: five, sevenDay: seven, models: models,
+                          observedAt: now.timeIntervalSince1970 - readAgo))
 }
 
 private func window(_ used: Double, resetsIn: Double?) -> UsageWindow {
     UsageWindow(usedPercentage: used, resetsAt: resetsIn.map { now.timeIntervalSince1970 + $0 })
 }
 
-/// "Mon", as the row writes a reset more than a day away.
-private func weekday(in seconds: Double) -> String {
-    Date(timeIntervalSince1970: now.timeIntervalSince1970 + seconds).formatted(.dateTime.weekday(.abbreviated))
+/// "Mon 5:59 AM", or "Mon 6 AM" on the hour, in this Mac's time zone: as the row writes a reset more than a day away.
+private func day(in seconds: Double) -> String {
+    let date = Date(timeIntervalSince1970: now.timeIntervalSince1970 + seconds)
+    let style = Date.FormatStyle.dateTime.weekday(.abbreviated).hour()
+    return date.formatted(Calendar.current.component(.minute, from: date) == 0 ? style : style.minute())
+}
+
+/// The seconds from `now` to the next time this Mac's clock reads `hour`:00, at least `days` days away.
+private func onTheHour(_ hour: Int, daysAway days: Int) -> Double {
+    let calendar = Calendar.current
+    let start = calendar.date(byAdding: .day, value: days, to: now)!
+    let next = calendar.nextDate(after: start, matching: DateComponents(hour: hour, minute: 0, second: 0),
+                                 matchingPolicy: .nextTime)!
+    return next.timeIntervalSince(now)
 }
 
 @Test func aRowShowsEachWindowItsAccountReportsAndLeavesOutTheRest() {
@@ -80,13 +107,92 @@ private func weekday(in seconds: Double) -> String {
 @Test func aWindowNinetyPercentUsedTurnsAmberAndSaysWhenItResets() {
     let calm = account(five: window(89.9, resetsIn: 3600), seven: window(86, resetsIn: 2 * 86_400)).meters(at: now)
     #expect(calm.map(\.warns) == [false, false])
-    #expect(calm.map(\.reset) == [nil, nil])
+    #expect(calm.map(\.reset) == [nil, "resets " + day(in: 2 * 86_400)])  // the week says it whatever its share
     let week = account(five: window(3, resetsIn: 4 * 3600), seven: window(96, resetsIn: 2 * 86_400 + 3600))
         .meters(at: now)
     #expect(week.map(\.warns) == [false, true])
-    #expect(week.map(\.reset) == [nil, "resets " + weekday(in: 2 * 86_400 + 3600)])
+    #expect(week.map(\.reset) == [nil, "resets " + day(in: 2 * 86_400 + 3600)])
     let five = account(five: window(90, resetsIn: 2 * 3600 + 14 * 60), seven: nil).meters(at: now)
     #expect(five.map(\.reset) == ["resets 2h 14m"])
+}
+
+@Test func everyAccountsWeekSaysWhenItResets() {
+    // Charles's three accounts at 6:20am New York time on 29 November: c.liu0309's week at 44% resetting at 8am,
+    // c597liu's at 96% at 3:59pm, and superhappy's at 86% on 3 December, more than a day away.
+    let soon = account(five: nil, seven: window(44, resetsIn: 3600 + 40 * 60)).meters(at: now)
+    #expect(soon.map(\.reset) == ["resets 1h 40m"])
+    #expect(soon.map(\.warns) == [false])
+    let today = account(five: window(0, resetsIn: nil), seven: window(96, resetsIn: 9 * 3600 + 39 * 60)).meters(at: now)
+    #expect(today.map(\.reset) == [nil, "resets 9h 39m"])
+    let later = account(five: nil, seven: window(86, resetsIn: 4 * 86_400 + 7 * 3600 + 39 * 60)).meters(at: now)
+    #expect(later.map(\.reset) == ["resets " + day(in: 4 * 86_400 + 7 * 3600 + 39 * 60)])
+    // On the hour it says only the hour, as Claude's own /usage does ("Resets Dec 3 at 2pm").
+    let hour = onTheHour(4, daysAway: 2)
+    #expect(account(five: nil, seven: window(86, resetsIn: hour)).meters(at: now).map(\.reset)
+            == ["resets " + Date(timeIntervalSince1970: now.timeIntervalSince1970 + hour)
+                    .formatted(.dateTime.weekday(.abbreviated).hour())])
+    // A week whose reset isn't known says nothing of it.
+    #expect(account(five: nil, seven: window(30, resetsIn: nil)).meters(at: now).map(\.reset) == [nil])
+}
+
+@Test func aModelsOwnWeekShowsUnderTheWeekInItsStyle() {
+    let reset = 9 * 3600 + 39 * 60.0
+    func fable(_ used: Double, resetsIn: Double? = reset) -> [String: UsageWindow] {
+        ["Fable": window(used, resetsIn: resetsIn)]
+    }
+    let lines = account(five: window(0, resetsIn: nil), seven: window(96, resetsIn: reset), models: fable(12))
+        .meters(at: now)
+    #expect(lines.map(\.label) == ["5h", "Week", "Fable"])
+    #expect(lines.map(\.window) == [.fiveHour, .sevenDay, .model("Fable")])
+    #expect(lines.map(\.amount) == ["0%", "96%", "12%"])
+    #expect(lines.map(\.warns) == [false, true, false])
+    // Its reset is the week's, which the line above says.
+    #expect(lines.map(\.reset) == [nil, "resets 9h 39m", nil])
+    // Amber from 90%, as the week's line.
+    #expect(account(five: nil, seven: window(51, resetsIn: reset), models: fable(93)).meters(at: now).map(\.warns)
+            == [false, true])
+    // A reset of its own shows; one within a minute of the week's is the week's: a status line gives the week's to
+    // the second, and /usage the minute.
+    #expect(account(five: nil, seven: window(51, resetsIn: reset), models: fable(30, resetsIn: 2 * 3600))
+                .meters(at: now).map(\.reset) == ["resets 9h 39m", "resets 2h"])
+    #expect(account(five: nil, seven: window(51, resetsIn: reset - 59), models: fable(30)).meters(at: now)
+                .map(\.reset).last == .some(nil))
+    // With no week shown, nothing above says when it resets.
+    #expect(account(five: nil, seven: nil, models: fable(30)).meters(at: now).map(\.reset) == ["resets 9h 39m"])
+    #expect(account(five: nil, seven: window(51, resetsIn: -60), models: fable(30, resetsIn: 3600)).meters(at: now)
+                .map(\.reset) == ["resets 1h"])
+}
+
+@Test func everyOtherModelsWeekShowsTheSameWayUnderItsOwnName() {
+    let week = window(40, resetsIn: 2 * 86_400)
+    let both = account(five: nil, seven: week, models: ["Sonnet only": window(7, resetsIn: 2 * 86_400),
+                                                        "Fable": window(51, resetsIn: 2 * 86_400)])
+    #expect(both.meters(at: now).map(\.label) == ["Week", "Fable", "Sonnet only"])
+    #expect(both.meters(at: now).map(\.amount) == ["40%", "51%", "7%"])
+}
+
+@Test func anAccountWithNoModelsWeekShowsNoLineForOne() {
+    let week = window(40, resetsIn: 2 * 86_400)
+    #expect(account(five: nil, seven: week, models: [:]).meters(at: now).map(\.label) == ["Week"])
+    #expect(account(five: nil, seven: week, models: nil).meters(at: now).map(\.label) == ["Week"])
+    // One that has reset since its reading is unknown until the next, as any window is.
+    #expect(account(five: nil, seven: week, models: ["Fable": window(85, resetsIn: -1)]).meters(at: now)
+                .map(\.label) == ["Week"])
+}
+
+@Test func aModelsWeekNeverHoldsALimitedAccount() {
+    // A model's week used up leaves the account's other models working, so only the session or the week holds it.
+    let limited = account(five: window(20, resetsIn: 3600), seven: window(85, resetsIn: 2 * 86_400),
+                          models: ["Fable": window(99, resetsIn: 3 * 86_400)], status: .limited).meters(at: now)
+    #expect(limited.map(\.label) == ["5h", "Week", "Fable"])
+    #expect(limited.map(\.warns) == [false, true, true])
+    #expect(limited[1].reset == "resets " + day(in: 2 * 86_400))
+    // With neither the session nor the week to show, it says Limited above the model's line.
+    let reset = account(five: window(100, resetsIn: -60), seven: window(90, resetsIn: -60),
+                        models: ["Fable": window(40, resetsIn: 86_400 * 2)], status: .limited)
+    #expect(reset.meters(at: now).map(\.label) == ["Fable"])
+    #expect(reset.usageNote(at: now) == UsageNote(text: "Limited", warns: true))
+    #expect(account(five: nil, seven: nil, models: ["Fable": window(40, resetsIn: 86_400)]).usageNote(at: now) == nil)
 }
 
 @Test func aLimitedAccountSaysWhenItHasRoomAgain() {
@@ -100,7 +206,7 @@ private func weekday(in seconds: Double) -> String {
     let earlier = account(five: window(70, resetsIn: 3600), seven: window(85, resetsIn: 2 * 86_400), status: .limited)
         .meters(at: now)
     #expect(earlier.map(\.warns) == [false, true])
-    #expect(earlier.last?.reset == "resets " + weekday(in: 2 * 86_400))
+    #expect(earlier.last?.reset == "resets " + day(in: 2 * 86_400))
 }
 
 @Test func aLimitedAccountWithNoMeterToShowSaysLimitedInAmber() {
@@ -138,20 +244,21 @@ private func weekday(in seconds: Double) -> String {
     #expect(reset(in: 2 * 3600) == "resets 2h")
     #expect(reset(in: 4 * 3600 + 44 * 60) == "resets 4h 44m")
     #expect(reset(in: 23 * 3600 + 59 * 60) == "resets 23h 59m")
-    #expect(reset(in: 2 * 86_400) == "resets " + weekday(in: 2 * 86_400))
+    #expect(reset(in: 2 * 86_400) == "resets " + day(in: 2 * 86_400))
     #expect(UsageWindow(usedPercentage: 95, resetsAt: nil).shortReset(at: now) == nil)
 }
 
 @Test func aRowsTooltipSaysWhoItSignsInAsAndWhenEachWindowResets() {
     let mondayMorning = 2 * 86_400 + 3600
-    let resets = Date(timeIntervalSince1970: now.timeIntervalSince1970 + Double(mondayMorning))
-        .formatted(.dateTime.weekday(.abbreviated).hour().minute())
+    let resets = day(in: Double(mondayMorning))
     let monday = window(86, resetsIn: Double(mondayMorning))
-    let plan = account(five: window(3, resetsIn: 4 * 3600 + 44 * 60), seven: monday)
-    #expect(plan.usageHelp(at: now) == "c5•••@gmail.com · Max\n5h resets in 4h 44m\nWeek resets \(resets)")
-    // An old reading says how old, and a window that has reset since says it's waiting for the next.
+    let plan = account(five: window(3, resetsIn: 4 * 3600 + 44 * 60), seven: monday,
+                       models: ["Fable": window(51, resetsIn: Double(mondayMorning))])
+    #expect(plan.usageHelp(at: now)
+            == "c5•••@gmail.com · Max\n5h resets in 4h 44m\nWeek resets \(resets)\nFable resets \(resets)")
+    // A window that has reset since its reading waits for the next, and says nothing.
     let old = account(five: window(64, resetsIn: -60), seven: monday, readAgo: 50 * 60)
-    #expect(old.usageHelp(at: now) == "c5•••@gmail.com · Max\nWeek resets \(resets)\nRead 50m ago")
+    #expect(old.usageHelp(at: now) == "c5•••@gmail.com · Max\nWeek resets \(resets)")
     var bare = account(five: nil, seven: nil)
     bare.emailMasked = nil
     bare.subscription = nil

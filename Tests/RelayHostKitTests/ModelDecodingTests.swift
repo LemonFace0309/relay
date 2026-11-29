@@ -15,6 +15,7 @@ private let planJSON = """
  "status": "ok", "loginExpiresAt": 1766000000,
  "usage": {"fiveHour": {"usedPercentage": 12.0, "resetsAt": 1764030000},
            "sevenDay": {"usedPercentage": 78.0, "resetsAt": 1764290000},
+           "models": {"Fable": {"usedPercentage": 51.0, "resetsAt": 1764290000}},
            "observedAt": 1764020000.5}}
 """
 
@@ -47,7 +48,25 @@ private func event(_ type: String, _ data: String, session: String? = nil) throw
     #expect(plan.usage?.fiveHour?.resetsAt == 1764030000)
     #expect(plan.usage?.sevenDay?.usedPercentage == 78.0)
     #expect(plan.usage?.sevenDay?.resetsAt == 1764290000)
+    #expect(plan.usage?.models == ["Fable": UsageWindow(usedPercentage: 51, resetsAt: 1764290000)])
     #expect(plan.usage?.observedAt == 1764020000.5)
+}
+
+@Test func eachModelsOwnWeekDecodesByItsName() throws {
+    let usage = try decode(PlanUsage.self, """
+    {"fiveHour": null, "sevenDay": {"usedPercentage": 86.0, "resetsAt": 1764788400},
+     "models": {"Fable": {"usedPercentage": 51.0, "resetsAt": 1764788400},
+                "Sonnet only": {"usedPercentage": 7.5, "resetsAt": null}},
+     "observedAt": 1764020000.5, "screen": {"fiveHour": null, "sevenDay": null, "observedAt": 1764020000.5}}
+    """)
+    #expect(usage.models?["Fable"] == UsageWindow(usedPercentage: 51, resetsAt: 1764788400))
+    #expect(usage.models?["Sonnet only"] == UsageWindow(usedPercentage: 7.5, resetsAt: nil))
+    // A screen that showed none, and a reading from a host before them or from before its first /usage, which says
+    // nothing of them.
+    let none = try decode(PlanUsage.self, #"{"fiveHour": null, "sevenDay": null, "models": {}, "observedAt": 1.0}"#)
+    #expect(none.models == [:])
+    let older = try decode(PlanUsage.self, #"{"fiveHour": null, "sevenDay": null, "observedAt": 1.0}"#)
+    #expect(older.models == nil)
 }
 
 @Test func planUsageThatIsNullStaysUnknown() throws {
@@ -117,6 +136,14 @@ private func event(_ type: String, _ data: String, session: String? = nil) throw
     }
     #expect(data.plan == "a")
     #expect(data.usage?.sevenDay?.usedPercentage == 78)
+    guard case .planUsage(let fable) = try event("plan.usage", """
+    {"plan": "b", "usage": {"fiveHour": null, "sevenDay": {"usedPercentage": 96.0, "resetsAt": 1764449940},
+                            "models": {"Fable": {"usedPercentage": 12.0, "resetsAt": 1764449940}},
+                            "observedAt": 1764415200.0}}
+    """, session: nil).data else {
+        Issue.record("plan.usage with a model's week didn't decode"); return
+    }
+    #expect(fable.usage?.models?["Fable"]?.usedPercentage == 12)
 }
 
 @Test func planStatusCarriesThePlan() throws {
