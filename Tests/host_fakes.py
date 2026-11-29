@@ -7,7 +7,9 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   login keychain from it, and with {"auth_fails": true} it prints an error that isn't JSON and exits 1.
 - `auth login --claudeai` prints a sign-in link, reads a code, and signs the plan in for "good-code". With
   {"login_stays": true} it's still at work a minute after the code, its prompt and the code the last thing on screen.
-- Without --session-id or --resume it is a plain interactive claude. It draws in the alternate screen, as Claude
+- Without --session-id or --resume, or with --strict-mcp-config as the usage reader starts it, it is a plain
+  interactive claude ({"usage_transcript": true} saves the session --session-id names in its project, as a release
+  that saved one would, and logs usage-transcript). It draws in the alternate screen, as Claude
   Code's own does, Claude's prompt box as 2.1.330 draws it at idle in the default mode, and answers a typed `/usage`
   as 2.1.330 does: at once with the numbers it last knew (17% where Tests/fixtures/usage-2.1.330.txt has 42%) under
   "Refreshing usage…", then, {"usage_refresh_after": seconds} later (0.6), with the fixture. Escape takes it back to
@@ -264,9 +266,17 @@ if args[:1] == ["remote-control"]:
                       "Remote Control started, so this session did not start.", flush=True)
             os.unlink(asked)
 
-if "--resume" not in args and "--session-id" not in args:  # a plain interactive claude, which answers `/usage`
+if "--resume" not in args and ("--session-id" not in args or "--strict-mcp-config" in args):
+    # A plain interactive claude, which answers `/usage`.
     import tty
     log("idle")
+    if mode().get("usage_transcript") and "--session-id" in args:
+        saved = os.path.join(config, "projects", re.sub(r"[^A-Za-z0-9]", "-", os.getcwd()),
+                             args[args.index("--session-id") + 1] + ".jsonl")
+        os.makedirs(os.path.dirname(saved), exist_ok=True)
+        with open(saved, "a") as f:
+            f.write(json.dumps({"type": "summary"}) + "\n")
+        log("usage-transcript", path=saved)
 
     def setting(key):
         """The setting as Claude Code resolves it: --settings, a file or a JSON string, outranks settings.json."""

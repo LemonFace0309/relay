@@ -1,11 +1,13 @@
 from datetime import date, datetime
 import json
 from pathlib import Path
+import re
 import shutil
 import sys
 import threading
 import unittest
 from unittest import mock
+import uuid
 from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -190,21 +192,66 @@ class ProbeTests(unittest.TestCase):
         events = [e for e in self.db.events_after(0) if e["type"] == "plan.usage"]
         self.assertEqual(sorted(e["data"]["plan"] for e in events), ["a", "b"])
         self.assertEqual(len(host_fakes.calls(self.cfg, "usage")), 2)
-        self.assertEqual(self.probe.tick(self.now + 600), [])
+        self.assertEqual(self.probe.tick(self.now + 60), [])
         self.assertEqual(len(host_fakes.calls(self.cfg, "usage")), 2)
-        # Half an hour on, each plan is read again. Their numbers are the same, and each reading is announced all the
+        # Once both are due, each plan is read again. Their numbers are the same, and each reading is announced all the
         # same, with its time, so a screen says how fresh it is (E6).
-        later = self.now + usage_probe.USAGE_SECONDS + 1
+        later = self.now + usage_probe.OTHERS_SECONDS + 1
         self.assertEqual(self.probe.tick(later), ["a", "b"])
         self.assertEqual(len(host_fakes.calls(self.cfg, "usage")), 4)
         events = [e["data"] for e in self.db.events_after(0) if e["type"] == "plan.usage"]
         self.assertEqual([(e["plan"], e["usage"]["observedAt"]) for e in events[2:]], [("a", later), ("b", later)])
         self.assertEqual([e["usage"]["sevenDay"] for e in events[2:]], [e["usage"]["sevenDay"] for e in events[:2]])
 
+    def test_the_active_plan_is_read_every_five_minutes_and_the_others_every_fifteen(self):
+        # Charles's active account can run twenty Fable subagents, which move its numbers several points in ten
+        # minutes.
+        self.assertEqual((usage_probe.ACTIVE_SECONDS, usage_probe.OTHERS_SECONDS), (300.0, 900.0))
+        self.assertEqual(self.plans.current(), "a")
+        read = {t: self.probe.tick(self.now + t) for t in (0, 299, 300, 599, 600, 899, 900)}
+        self.assertEqual(read, {0: ["a", "b"], 299: [], 300: ["a"], 599: [], 600: ["a"], 899: [], 900: ["a", "b"]})
+
+    def test_a_plan_that_becomes_the_active_one_is_read_at_the_next_tick(self):
+        self.assertEqual(self.probe.tick(self.now), ["a", "b"])
+        self.plans.set_current("b")  # a move to it, from either Mac
+        # b at once, though it was read five seconds ago, and every five minutes from then; a when it was due as the
+        # active one, and every fifteen from then.
+        read = {t: self.probe.tick(self.now + t) for t in (5, 300, 305, 604, 605, 905, 1199, 1200)}
+        self.assertEqual(read, {5: ["b"], 300: ["a"], 305: ["b"], 604: [], 605: ["b"], 905: ["b"], 1199: [],
+                                1200: ["a"]})
+
+    def test_the_readers_claude_starts_with_no_hooks_no_mcp_server_and_a_session_of_its_own(self):
+        # A claude starts every few minutes for a reading: nothing of the shared settings' hooks or MCP servers runs
+        # for it, and the session it names is its own.
+        self.assertEqual(json.loads(usage_probe.SETTINGS), {"remoteControlAtStartup": False, "disableAllHooks": True})
+        self.assertEqual(self.probe.tick(self.now), ["a", "b"])
+        sessions = []
+        for call in host_fakes.calls(self.cfg, "idle"):
+            self.assertEqual(call["argv"][:4], ["--settings", usage_probe.SETTINGS, "--strict-mcp-config",
+                                                "--session-id"])
+            self.assertEqual(len(call["argv"]), 5)
+            sessions.append(str(uuid.UUID(call["argv"][4])))
+        self.assertEqual(len(set(sessions)), 2)
+
+    def test_what_a_readers_claude_saves_of_its_session_is_removed_once_its_reading_is_done(self):
+        # Claude Code 2.1.330 saves nothing of a session that only showed /usage, and its --no-session-persistence
+        # refuses an interactive claude. A release that saved one would leave one a reading, every few minutes, in the
+        # check folder's project: each is removed, by the session the reader named, and nothing else is.
+        host_fakes.set_mode(self.cfg, usage_transcript=True)
+        project = self.cfg.plan_dir("a") / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(self.cfg.check_root))
+        project.mkdir(parents=True, exist_ok=True)
+        other = project / f"{uuid.uuid4()}.jsonl"  # a chat of the release check's, say
+        other.write_text("{}\n")
+        self.assertEqual(self.probe.tick(self.now), ["a", "b"])
+        saved = [Path(call["path"]) for call in host_fakes.calls(self.cfg, "usage-transcript")]
+        self.assertEqual(len(saved), 2)
+        self.assertEqual([path.exists() for path in saved], [False, False])
+        self.assertTrue(other.exists())
+
     def test_a_tmux_server_that_went_away_is_started_again_for_the_next_reading(self):
         self.assertEqual(self.probe.tick(self.now), ["a", "b"])
         Tmux(socket=self.cfg.socket, binary=self.cfg.tmux_bin).kill_server()  # it crashed, or was killed
-        self.assertEqual(self.probe.tick(self.now + usage_probe.USAGE_SECONDS + 1), ["a", "b"])
+        self.assertEqual(self.probe.tick(self.now + usage_probe.OTHERS_SECONDS + 1), ["a", "b"])
         self.assertEqual(len(host_fakes.calls(self.cfg, "usage")), 4)
 
     def test_a_limit_already_noted_survives_a_reading(self):
@@ -261,7 +308,7 @@ class ProbeTests(unittest.TestCase):
                                                          ["--settings", usage_probe.SETTINGS]), self.cfg.check_root)
         host_fakes.wait_until(lambda: host_fakes.calls(self.cfg, "idle"))
         self.assertEqual(self.probe.tick(self.now), ["a", "b"])
-        self.assertEqual(self.probe.tick(self.now + usage_probe.USAGE_SECONDS + 1), ["a", "b"])
+        self.assertEqual(self.probe.tick(self.now + usage_probe.OTHERS_SECONDS + 1), ["a", "b"])
         started = [call["pid"] for call in host_fakes.calls(self.cfg, "idle")]
         asked = [call["pid"] for call in host_fakes.calls(self.cfg, "usage")]
         # Each /usage went to the claude started for its reading, a's and b's, then a's and b's again.

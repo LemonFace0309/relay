@@ -30,7 +30,7 @@ from Host.release_check import (ASK, NAME, RECALL, REMEMBER, RUN, STOP, CheckRes
 from Host.sessions import Sessions, chat_args  # noqa: E402
 from Host.tmux import HostTmux  # noqa: E402
 from Host.transcripts import remote_said, reply_blocks, turn_ends, turn_stopped  # noqa: E402
-from Host.usage_probe import SETTINGS as IDLE_SETTINGS  # noqa: E402
+from Host.usage_probe import reader_args  # noqa: E402
 
 SHORT = 3.0  # the step limit for a check meant to fail partway
 SID = "0b7a3c1e-2d4f-4a6b-8c9d-0e1f2a3b4c5d"
@@ -199,9 +199,13 @@ class ReleaseCheckTests(unittest.TestCase):
         self.assertEqual(moved["argv"][:2], ["--resume", sid])
         self.assertEqual([(c["cwd"], c["env"]["CLAUDE_CONFIG_DIR"]) for c in (chat, moved)],
                          [(check_root, plan_a), (check_root, plan_b)])
+        # /usage in an idle claude started as the usage probe starts its own, so a release it doesn't start on fails
+        # here, rather than every reading after the pin.
         (idle,) = host_fakes.calls(self.cfg, "idle")
+        session = idle["argv"][-1]
         self.assertEqual((idle["argv"], idle["cwd"], idle["env"]["CLAUDE_CONFIG_DIR"]),
-                         (["--settings", IDLE_SETTINGS], check_root, plan_a))
+                         (reader_args(session), check_root, plan_a))
+        self.assertEqual(str(uuid.UUID(session)), session)
         # The conversation's code word, a turn stopped once its reply had begun, then the word asked for after the
         # move. Nothing invites Claude to keep the word anywhere but in this conversation.
         remember, stop, run, ask, recall = (c["text"] for c in host_fakes.calls(self.cfg, "prompt"))
