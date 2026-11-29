@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
-from Host import HostError, daemon, processes, releases  # noqa: E402
+from Host import HostError, daemon, processes, releases, transcripts  # noqa: E402
 from Host.config import HostConfig  # noqa: E402
 from Host.daemon import HostApp  # noqa: E402
 from Host.db import HostDB, set_state  # noqa: E402
@@ -495,6 +495,30 @@ class DaemonTests(unittest.TestCase):
             host_fakes.background_done(transcript, "b8x2k4")
             self.app.settle_restarts(now + 24 * 3600 + 1)
         relaunch.assert_called_once_with(reason="update", servers_only=True, version="2.1.340")
+
+    def test_a_release_waits_for_agents_started_before_the_transcripts_last_4_mb(self):   # restart-background
+        # The reel chat: 20 agents started, its transcript 14 MB long, and the restart counted only those named in
+        # its last 4 MB. It waits for every agent its server's program still runs.
+        transcript = self.cfg.test_tmp / "reels.jsonl"
+        started = time.time() - 60
+        self.app.db.upsert("sessions", {"id": "reels", "plan": "a", "state": "idle", "remote": "server",
+                                        "cwd": str(self.cfg.projects_root), "created": started, "updated": started,
+                                        "last_activity": started, "last_start": started,
+                                        "transcript": str(transcript)})
+        host_fakes.run_in_background(transcript, "a71a32e2b6", agent=True)
+        host_fakes.ordinary_turns(transcript, transcripts.TRANSCRIPT_TAIL + 64 * 1024)
+        self.app.updater.tick()
+        now = time.time()
+        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch, \
+                self.assertLogs("relay.host", "INFO") as logged:
+            for later in (0, daemon.RESTART_WAIT, 24 * 3600):
+                self.app.settle_restarts(now + later)
+            relaunch.assert_not_called()
+            host_fakes.background_done(transcript, "a71a32e2b6")
+            self.app.settle_restarts(now + 24 * 3600 + 1)
+        relaunch.assert_called_once_with(reason="update", servers_only=True, version="2.1.340")
+        self.assertIn("INFO:relay.host:Claude Code 2.1.340 waits to go out until no turn or background work is under "
+                      "way in: reels", logged.output)
 
     def test_a_release_waits_only_for_the_servers_chats_and_says_once_which(self):   # G fix round, review Minor 3
         # A release restarts the servers alone (Ruling 35): a chat window's turn and background work run on, on the

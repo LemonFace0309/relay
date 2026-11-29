@@ -1160,6 +1160,31 @@ def background_done(transcript: Path, task: str, status: str = "completed", how:
     _write_turn(transcript, [line])
 
 
+def ordinary_turns(transcript: Path, size: int, at: Optional[float] = None) -> None:
+    """Ordinary turns, as Claude Code 2.1.330 writes them, adding at least `size` bytes to the transcript: a prompt,
+    Claude's thinking, its Bash call and the call's result, and its reply, then what it records as the turn ends.
+    None starts or finishes background work. Each line has Claude Code's timestamp for `at`, or now."""
+    end = (transcript.stat().st_size if transcript.exists() else 0) + size
+    turn = 0
+    while not transcript.exists() or transcript.stat().st_size < end:
+        turn += 1
+        call, listed = f"toolu_turn_{turn}", "beats.md\nhook.md\nmusic.md\n" * 20
+        _write_turn(transcript, [
+            _asked(f"Plan reel {turn}: the hook, the beats and the music"),
+            {"type": "assistant", "message": {"role": "assistant", "model": "claude-opus-5-5", "content": [
+                {"type": "thinking", "thinking": "Reading the reference first. " * 40, "signature": "fake"}]}},
+            {"type": "assistant", "message": {"role": "assistant", "model": "claude-opus-5-5", "content": [
+                {"type": "tool_use", "id": call, "name": "Bash",
+                 "input": {"command": f"ls reels/{turn}", "description": "List the reel's files"}}]}},
+            {"type": "user", "message": {"role": "user", "content": [
+                {"tool_use_id": call, "type": "tool_result", "content": listed, "is_error": False}]},
+             "toolUseResult": {"stdout": listed, "stderr": "", "interrupted": False}},
+            {"type": "assistant", "message": {"role": "assistant", "model": "claude-opus-5-5", "content": [
+                {"type": "text", "text": f"Reel {turn}, in four beats: the “hook”, the café, the turn. " * 60}]}},
+            {"type": "system", "subtype": "stop_hook_summary", "isMeta": False},
+            {"type": "system", "subtype": "turn_duration", "isMeta": False}], at)
+
+
 def fail_turn(transcript: Path, kind: str, text: str) -> None:
     """Claude Code's record of the API error that ended a turn, as its transcripts hold it: a synthetic assistant record
     with the error's kind ("rate_limit" for a usage limit, "server_error", "invalid_request") and what it showed."""

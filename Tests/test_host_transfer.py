@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
 from Contracts.tmux_session import Tmux  # noqa: E402
-from Host import HostError, daemon, hook, overlay, processes, servers  # noqa: E402
+from Host import HostError, daemon, hook, overlay, processes, servers, transcripts  # noqa: E402
 from Host import sessions as host_sessions  # noqa: E402
 from Host.db import HostDB, LIVE_STATES, set_state  # noqa: E402
 from Host.folders import Folders  # noqa: E402
@@ -517,6 +517,34 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(sorted(self.transfer.run("b")["moved"]), ["building", "done", "serving"])
         self.assertEqual(self.host_notices(), [  # each by name, as the brief asks (review, Minor 2)
             "Moved to Plan B and stopped background work in gleam: Fix the build and gleam: Run the dev server"])
+
+    def test_a_moves_journal_counts_agents_started_before_the_transcripts_last_4_mb(self):   # restart-background
+        # Each chat's journal entry says whether a stop cut background work, read before its program stops: a
+        # server's chat's before the servers stop, a chat window's before it's told to. Both count agents however far
+        # back in a long transcript they started.
+        folder = self.serve("gleam")
+        self.adopt("reels", folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Plan the reels"}))
+        host_fakes.finish_turn(self.transcript("reels"), "Started the agents")
+        spool_chat_hook(self.cfg, "reels", "Stop")
+        self.adopt("windowed", folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Check the cuts"}))
+        host_fakes.finish_turn(self.transcript("windowed"), "Started an agent")
+        spool_chat_hook(self.cfg, "windowed", "Stop")
+        self.pump()
+        set_state(self.db, "windowed", "parked")  # its server ended it, and it's back in a window of its own
+        self.sessions.resume("windowed")
+        self.wait(lambda: self.state("windowed") == "idle", "windowed's window never started")
+        for sid in ("reels", "windowed"):
+            host_fakes.run_in_background(self.transcript(sid), f"a-{sid}", agent=True)
+            host_fakes.ordinary_turns(self.transcript(sid), transcripts.TRANSCRIPT_TAIL + 64 * 1024)
+        result = self.transfer.run("b")
+        self.assertEqual(sorted(result["moved"]), ["reels", "windowed"])
+        journal = self.db.get("transfers", result["id"])["data"]
+        self.assertEqual({entry["id"]: entry.get("background") for entry in journal["sessions"]},
+                         {"reels": True, "windowed": True})
+        (notice,) = self.host_notices()
+        self.assertTrue(notice.startswith("Moved to Plan B and stopped background work in "), notice)
+        self.assertIn("gleam: Plan the reels", notice)
+        self.assertIn("gleam: Check the cuts", notice)
 
     def test_a_turn_stopped_in_claudes_apps_is_not_continued_after_a_move(self):
         folder = self.serve()

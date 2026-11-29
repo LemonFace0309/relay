@@ -170,8 +170,6 @@ class Sessions:
         # Each chat window's transcript, as Relay last read it with no word of its chat ended in Claude's apps, and its
         # program's start then: one that hasn't changed since isn't read again (_ended_in_apps).
         self._unended: dict = {}
-        # Each chat's background work as last read, with its transcript and its program's start then (background).
-        self._background: dict = {}
 
     # Rows
 
@@ -535,23 +533,10 @@ class Sessions:
     def background(self, row: dict) -> list:
         """The background work the chat's program runs, a shell or an agent Claude started there
         (Host.transcripts.background_work): only since that program started, as what an earlier program ran ended
-        with it. A chat window's started when Relay started it; a server's chat's at its last SessionStart. A
-        transcript that hasn't changed since it was last read, for the same program, isn't read again: a restart that
-        waits on it looks every few seconds."""
-        since = background_since(row)
-        transcript = row.get("transcript")
-        try:
-            found = os.stat(transcript) if transcript else None
-        except OSError:
-            found = None
-        seen = (found.st_size, found.st_mtime_ns, found.st_ino, since) if found else None
-        kept = self._background.get(row["id"])
-        if seen is not None and kept is not None and kept[0] == seen:
-            return kept[1]
-        work = background_work(transcript, since)
-        if seen is not None:
-            self._background[row["id"]] = (seen, work)
-        return work
+        with it, and wherever in the transcript it started. A chat window's started when Relay started it; a server's
+        chat's at its last SessionStart. The transcript's reader reads on from where it last stopped, so a restart
+        that waits on it, looking every few seconds, reads only what was written since."""
+        return background_work(row.get("transcript"), background_since(row))
 
     def _idle_on_screen(self, row: dict) -> bool:
         """Whether a chat window shows Claude idle at its prompt. A local Escape before Claude's first reply leaves
