@@ -152,14 +152,20 @@ def work_of(transcript: Optional[str], running: list) -> Work:
     return Work(len(agents), len(running) - len(agents), subagents_written(transcript, agents))
 
 
+AGENT_ID = re.compile(r"[A-Za-z0-9_-]+")  # a subagent's ID as Claude Code names its transcript after it
+
+
 def subagents_written(transcript: Optional[str], agents: list) -> Optional[float]:
     """When the subagents' transcripts were last written, or None when none can be read. Claude Code 2.1.332 keeps
-    each beside the chat's, in <project>/<session-id>/subagents/agent-<agentId>.jsonl."""
+    each beside the chat's, in <project>/<session-id>/subagents/agent-<agentId>.jsonl. An ID comes from the
+    transcript, so only one that's a plain name is looked for: never a path out of that folder."""
     if not transcript:
         return None
     folder = Path(transcript).with_suffix("") / "subagents"
     times = []
     for agent in agents:
+        if not AGENT_ID.fullmatch(agent):
+            continue
         try:
             times.append(os.stat(folder / f"agent-{agent}.jsonl").st_mtime)
         except OSError:

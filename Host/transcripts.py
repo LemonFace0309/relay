@@ -105,13 +105,13 @@ def _tail(path: Optional[str], strict: bool = False) -> list:
 
 def record(raw) -> Optional[dict]:
     """One line of a transcript as every reader here takes it: the JSON object it holds, or None for a line that
-    doesn't read as one, a line cut short among them. Bytes are read as _tail reads them, as UTF-8, with U+FFFD for a
-    byte that isn't."""
+    doesn't read as one, a line cut short among them, or one nested too deep for Python's JSON reader. Bytes are read
+    as _tail reads them, as UTF-8, with U+FFFD for a byte that isn't."""
     if isinstance(raw, bytes):
         raw = raw.decode("utf-8", "replace")
     try:
         line = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     return line if isinstance(line, dict) else None
 

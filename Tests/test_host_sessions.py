@@ -160,6 +160,17 @@ class TranscriptTests(unittest.TestCase):
         for line in ("", "not JSON", "[1, 2]", '{"type": "user", "mess', b'{"type": "assi'):
             self.assertIsNone(transcripts.record(line), line)
 
+    def test_a_line_nested_too_deep_to_read_is_no_record(self):   # restart-background, watch review Minor 1
+        # Python's JSON reader gives up on one with RecursionError, not ValueError: every reader of the transcript
+        # skips it, as any line that doesn't read, rather than stopping at it.
+        deep = '{"isAsync": true, "x": ' + "[" * 100000 + "]" * 100000 + "}"
+        self.assertIsNone(transcripts.record(deep))
+        self.assertIsNone(transcripts.record(deep.encode()))
+        self.write(deep)
+        host_fakes.run_in_background(self.path, "a71a32e2b6", agent=True)
+        self.assertEqual(background_work(str(self.path)), ["a71a32e2b6"])
+        self.assertFalse(turn_finished(str(self.path)))
+
     def test_background_work_counts_work_started_before_the_transcripts_last_4_mb(self):   # restart-background
         # The reel chat's transcript ran to 14 MB, and a restart counted only the work named in its last 4 MB: 9 of
         # its 20 agents. Everything its program started counts, wherever it is in the transcript.

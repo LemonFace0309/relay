@@ -233,6 +233,21 @@ class WorkTests(unittest.TestCase):
         host_fakes.background_done(self.transcript, "a9c4e1f00d")
         self.assertEqual(ago(), 600)
 
+    def test_only_a_subagent_whose_id_is_a_plain_name_is_looked_for(self):   # restart-background, review Minor 2
+        # Its ID comes from the transcript: one with a NUL in it would stop the screen, and one with a / would look
+        # outside the subagents folder.
+        for agent in ("a71a32e2b6", "nul\x00led", "sub/../../written"):
+            host_fakes.run_in_background(self.transcript, agent, agent=True)
+        subagents = self.transcript.with_suffix("") / "subagents"
+        (subagents / "agent-sub").mkdir(parents=True)
+        for path, seconds in ((subagents / "agent-a71a32e2b6.jsonl", 30), (subagents.parent / "written.jsonl", 1)):
+            path.write_text("{}\n")
+            os.utime(path, (NOW - seconds, NOW - seconds))
+        os.utime(self.transcript, (NOW - 600, NOW - 600))
+        (chat,) = watch.chats([row(transcript=str(self.transcript), updated=NOW - 900, last_activity=NOW - 900)],
+                              WINDOWS, SERVED, NOW)
+        self.assertEqual((chat.agents, round(NOW - chat.active)), (3, 30))
+
     REELS = "Charles moved a batch of reel plans here from the old folder"
 
     def reels(self, **fields) -> watch.Chat:
