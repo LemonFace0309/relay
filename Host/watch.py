@@ -849,6 +849,7 @@ SMALL = ("#{?#{||:#{e|<:#{client_width},#{window_width}},#{e|<:#{client_height},
 # The whole bottom line: the hint on the left and SMALL on the right, with no list of Relay's windows between them.
 STATUS = ("#[align=left]#{T;=/#{status-left-length}:status-left}"
           "#[align=right]#{T;=/#{status-right-length}:status-right}")
+LABEL = 120  # the most of an item's label the bottom line names it by: what keeps a tmux call small
 WATCH_SESSION = re.compile(r"relay-watch-(\d+)-\d+")
 
 
@@ -898,23 +899,26 @@ class Watching:
         return [self.cfg.tmux_bin, "-N", "-L", self.cfg.socket]
 
     def commands(self) -> list:
-        """tmux's commands for every session, as one command line, `;` between them."""
-        count, words = len(self.lives), []
+        """tmux's commands for every session: for each item one command line, `;` between its commands. Each goes in a
+        call of its own, as tmux refuses a client's command line of about 16 KB, which one line for every item reaches
+        at ten. An item's line is about 1.5 KB, its label cut to LABEL characters first, whatever the number of items."""
+        count, lines = len(self.lives), []
         for n, live in enumerate(self.lives):
             name, target = self.name(n), f"={self.name(n)}:"
             options = (("key-table", name), ("prefix", "None"), ("prefix2", "None"), ("destroy-unattached", "off"),
                        ("status", "on"), ("status-style", "bg=colour236,fg=colour252"), ("status-left-length", "300"),
-                       ("status-left", "Watching: " + literal(live.label) + self.hint), ("status-right-length", "60"),
-                       ("status-right", SMALL), ("status-format[0]", STATUS))
-            words += ["new-session", "-d", "-s", name, "-t", "=" + self.cfg.tmux_session, ";",
-                      "select-window", "-t", target + live.window, ";"]
+                       ("status-left", "Watching: " + literal(cut(live.label, LABEL)) + self.hint),
+                       ("status-right-length", "60"), ("status-right", SMALL), ("status-format[0]", STATUS))
+            words = ["new-session", "-d", "-s", name, "-t", "=" + self.cfg.tmux_session, ";",
+                     "select-window", "-t", target + live.window, ";"]
             for option, value in options:
                 words += ["set-option", "-t", target, option, value, ";"]
             for key in ("q", "Escape", "C-c", "d"):  # with no prefix key, Ctrl-b d, as before, comes back too
                 words += ["bind-key", "-T", name, key, "detach-client", ";"]
             for key, step in (("Left", -1), ("Right", 1)):
                 words += ["bind-key", "-T", name, key, "switch-client", "-t", "=" + self.name((n + step) % count), ";"]
-        return words[:-1]
+            lines.append(words[:-1])
+        return lines
 
     def open(self) -> str:
         """Make the sessions, and attach the control client that keeps the windows' size. The session to attach to.
@@ -922,11 +926,12 @@ class Watching:
         it is left (close)."""
         self.clear()
         try:
-            made = self._tmux(*self.commands())
-            if made.returncode != 0:
-                raise WatchError("Relay's tmux server isn't running, so there's nothing to watch."
-                                 if self._tmux("has-session", "-t", "=" + self.cfg.tmux_session).returncode != 0
-                                 else f"tmux couldn't open it: {made.stderr.strip()[-200:]}")
+            for line in self.commands():
+                made = self._tmux(*line)
+                if made.returncode != 0:
+                    raise WatchError("Relay's tmux server isn't running, so there's nothing to watch."
+                                     if self._tmux("has-session", "-t", "=" + self.cfg.tmux_session).returncode != 0
+                                     else f"tmux couldn't open it: {made.stderr.strip()[-200:]}")
             self.anchor = subprocess.Popen([*self._client(), "-C", "attach-session", "-f", "no-output", "-t",
                                             "=" + self.name(0)], env=unnested(), stdin=subprocess.PIPE,
                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
