@@ -47,7 +47,7 @@ The first plan becomes the current one. To work under another, choose Switch on 
 
 ## Watch the mini
 
-`/usr/bin/python3 -m Host watch` is one live screen of what Relay is doing on the mini: the active account, the Claude Code it runs and any problem, in the panel's words; the chats live or active in the last hour; each folder's server; and Relay Host's latest log lines. ↑↓ choose, Enter watches a chat or a server live, read-only (← → step to the others, q or Esc comes back), and q quits. It changes nothing of Relay's. On the mini, `~/Desktop/Relay – watch.command` opens it in Terminal (it links to `scripts/watch-mini.command`); from the MacBook, run `ssh -t charless-mac-mini-m6 'cd ~/Developer/relay && /usr/bin/python3 -m Host watch'`.
+`/usr/bin/python3 -m Host watch` is one live screen of what Relay is doing on the mini: the active account, the Claude Code it runs and any problem, in the panel's words; the chats live or active in the last hour, each with the subagents and background shells its program still runs (`9 subagents working`), as a restart would wait for them; each folder's server; and Relay Host's latest log lines. ↑↓ choose, Enter watches a chat or a server live, read-only (← → step to the others, q or Esc comes back), and q quits. It changes nothing of Relay's. On the mini, `~/Desktop/Relay – watch.command` opens it in Terminal (it links to `scripts/watch-mini.command`); from the MacBook, run `ssh -t charless-mac-mini-m6 'cd ~/Developer/relay && /usr/bin/python3 -m Host watch'`.
 
 ## Build and test
 
