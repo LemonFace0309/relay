@@ -124,8 +124,8 @@ class ScreenTests(unittest.TestCase):
         # Claude Code 2.1.332 asks it in place of the prompt as a claude starts, with the extension installed, as it
         # did on the mini on 29 November.
         title = "  Claude in Chrome extension detected"
-        body = ("  Claude will use your Chrome browser by default \u2014 navigating sites, filling forms, and capturing "
-                "screenshots in your existing session.",
+        body = ("  Claude will use your Chrome browser by default \u2014 navigating sites, filling forms, and "
+                "capturing screenshots in your existing session.",
                 "  This session is in Auto mode, which checks routine browser actions \u2014 you are only prompted "
                 "when it is unsure. Turn browser tools off for future sessions with /chrome.")
         options = ("  \u276f No, keep browser tools off", "    Yes, use my browser")

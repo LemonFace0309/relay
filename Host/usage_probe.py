@@ -14,7 +14,6 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 import json
 import logging
-import os
 from pathlib import Path
 import re
 import time
@@ -23,7 +22,7 @@ import uuid
 from zoneinfo import ZoneInfo
 
 from Contracts.tmux_session import TmuxError
-from Host import HostError
+from Host import HostError, processes
 from Host.config import HostConfig
 from Host.db import HostDB
 from Host.folders import usage_window
@@ -146,16 +145,6 @@ def reader_args(session: str) -> list:
     return ["--settings", SETTINGS, "--strict-mcp-config", "--session-id", session]
 
 
-def _runs(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
 class UsageProbe:
     def __init__(self, db: HostDB, cfg: HostConfig, tmux: HostTmux, plans: Plans):
         self.db = db
@@ -249,7 +238,7 @@ class UsageProbe:
         its --no-session-persistence refuses an interactive claude, but a release that saved one would leave one a
         reading, every few minutes. Nothing else is touched."""
         if pid is not None:
-            self._wait(lambda: not _runs(pid), END_WAIT)
+            self._wait(lambda: processes.gone(pid), END_WAIT)
         for saved in (plan_dir / "projects").glob(f"*/{session}.jsonl"):
             try:
                 saved.unlink()

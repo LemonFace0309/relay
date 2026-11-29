@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
 from Contracts.tmux_session import Tmux  # noqa: E402
-from Host import usage_probe  # noqa: E402
+from Host import processes, usage_probe  # noqa: E402
 from Host import ingest as ingest_module  # noqa: E402
 from Host.db import HostDB  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
@@ -316,7 +316,7 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(len(set(asked)), 4)
         # None is left running once its reading is done, and the one from before is gone.
         self.assertEqual(usage_windows(self.tmux), [])
-        host_fakes.wait_until(lambda: not host_fakes._runs(left), message="the claude left from before still runs")
+        host_fakes.wait_until(lambda: processes.gone(left), message="the claude left from before still runs")
 
     def test_a_claude_that_never_answers_is_closed_and_the_next_reading_starts_its_own(self):
         host_fakes.set_mode(self.cfg, usage_silent=True)
