@@ -107,13 +107,42 @@ private func onTheHour(_ hour: Int, daysAway days: Int) -> Double {
 @Test func aWindowNinetyPercentUsedTurnsAmberAndSaysWhenItResets() {
     let calm = account(five: window(89.9, resetsIn: 3600), seven: window(86, resetsIn: 2 * 86_400)).meters(at: now)
     #expect(calm.map(\.warns) == [false, false])
-    #expect(calm.map(\.reset) == [nil, "resets " + day(in: 2 * 86_400)])  // the week says it whatever its share
+    #expect(calm.map(\.reset) == ["resets 1h", "resets " + day(in: 2 * 86_400)])  // whatever their share
     let week = account(five: window(3, resetsIn: 4 * 3600), seven: window(96, resetsIn: 2 * 86_400 + 3600))
         .meters(at: now)
     #expect(week.map(\.warns) == [false, true])
-    #expect(week.map(\.reset) == [nil, "resets " + day(in: 2 * 86_400 + 3600)])
+    #expect(week.map(\.reset) == ["resets 4h", "resets " + day(in: 2 * 86_400 + 3600)])
     let five = account(five: window(90, resetsIn: 2 * 3600 + 14 * 60), seven: nil).meters(at: now)
     #expect(five.map(\.reset) == ["resets 2h 14m"])
+}
+
+@Test func theFiveHourLineSaysWhenItResetsAtAnyShare() {
+    // Charles asked for every expiration to show: c.liu0309's session at 38%, resetting in 3h 12m, says so, in the
+    // week's form, and a session at 0% too.
+    let low = account(five: window(38, resetsIn: 3 * 3600 + 12 * 60), seven: window(44, resetsIn: 3600 + 40 * 60))
+        .meters(at: now)
+    #expect(low.map(\.label) == ["5h", "Week"])
+    #expect(low.map(\.warns) == [false, false])
+    #expect(low.map(\.reset) == ["resets 3h 12m", "resets 1h 40m"])
+    #expect(account(five: window(0, resetsIn: 2 * 3600 + 10 * 60), seven: nil).meters(at: now).map(\.reset)
+            == ["resets 2h 10m"])
+}
+
+@Test func aFiveHourLineWithNoResetSaysNone() {
+    // c597liu's session on 29 November: "0% used", and no Resets line under it.
+    let idle = account(five: window(0, resetsIn: nil), seven: window(96, resetsIn: 9 * 3600 + 39 * 60)).meters(at: now)
+    #expect(idle.map(\.reset) == [nil, "resets 9h 39m"])
+    #expect(account(five: window(91, resetsIn: nil), seven: nil).meters(at: now).map(\.reset) == [nil])
+}
+
+@Test func aModelsWeekStillLeavesOutAResetThatIsTheWeeksAndShowsItsOwn() {
+    let week = 9 * 3600 + 39 * 60.0
+    func resets(fable: Double) -> [String?] {
+        account(five: window(38, resetsIn: 3 * 3600 + 12 * 60), seven: window(96, resetsIn: week),
+                models: ["Fable": window(12, resetsIn: fable)]).meters(at: now).map(\.reset)
+    }
+    #expect(resets(fable: week) == ["resets 3h 12m", "resets 9h 39m", nil])
+    #expect(resets(fable: 2 * 3600) == ["resets 3h 12m", "resets 9h 39m", "resets 2h"])
 }
 
 @Test func everyAccountsWeekSaysWhenItResets() {

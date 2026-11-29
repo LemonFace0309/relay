@@ -73,8 +73,8 @@ public struct UsageMeter: Hashable, Sendable, Identifiable {
     public var percent: Double
     /// Amber: 90% or more used, or the window that holds a limited account.
     public var warns: Bool
-    /// When it resets: on the week's line always, on a model's line when that isn't the week's, and on the 5-hour
-    /// line only while it warns. Otherwise the row's tooltip says it.
+    /// When it resets: on the 5-hour and week lines whenever the reading says, and on a model's line when that isn't
+    /// the week's, which the line above says.
     public var reset: String?
 
     public var id: Window { window }
@@ -114,8 +114,7 @@ extension Plan {
             guard let percent = window.percent(at: date) else { return nil }
             let warns = percent >= Self.nearlyUsedUp
             let reset: String? = switch kind {
-            case .fiveHour: warns ? window.shortReset(at: date) : nil
-            case .sevenDay: window.shortReset(at: date)
+            case .fiveHour, .sevenDay: window.shortReset(at: date)
             case .model: window.resetsWith(week) && week?.percent(at: date) != nil ? nil : window.shortReset(at: date)
             }
             return UsageMeter(window: kind, percent: percent, warns: warns, reset: reset)
@@ -126,7 +125,6 @@ extension Plan {
         if status == .limited, !holding.contains(where: { meters[$0].warns }),
            let fullest = holding.max(by: { meters[$0].percent < meters[$1].percent }) {
             meters[fullest].warns = true
-            meters[fullest].reset = windows.first { $0.0 == meters[fullest].window }?.1.shortReset(at: date)
         }
         return meters
     }
