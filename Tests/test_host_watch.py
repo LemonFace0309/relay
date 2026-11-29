@@ -2,9 +2,11 @@
 import fcntl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
+import json
 import os
 from pathlib import Path
 import pty
+import random
 import re
 import select
 import shutil
@@ -26,10 +28,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
-from Host import cli, watch  # noqa: E402
+from Host import cli, transcripts, watch  # noqa: E402
 from Host.config import HostConfig  # noqa: E402
 from Host.db import HostDB  # noqa: E402
 from Host.tmux import HostTmux  # noqa: E402
+from Host.transcripts import background_work  # noqa: E402
 
 NOW = 1_790_000_000.0
 FIRST = "7f3c9a1e-0000-4000-8000-000000000001"
@@ -51,8 +54,8 @@ def row(sid=FIRST, **fields) -> dict:
     return base
 
 
-def listed(*rows, windows=WINDOWS, served=SERVED, waits=lambda row: False, written=lambda row: None) -> list:
-    return watch.chats(list(rows), windows, served, NOW, waits=waits, written=written)
+def listed(*rows, windows=WINDOWS, served=SERVED, waits=lambda row: False, written=lambda row: None, **work) -> list:
+    return watch.chats(list(rows), windows, served, NOW, waits=waits, written=written, **work)
 
 
 def text(segments) -> str:
@@ -140,6 +143,255 @@ class ChatTests(unittest.TestCase):
         line = watch.chat_line(chat, NOW, width=100, folder_width=5)
         self.assertIn("untitled", text(line))
         self.assertEqual({tone for part, tone in line if part.strip()}, {"dim"})
+
+
+class WorkTests(unittest.TestCase):
+    """The background work a live chat's program runs, its subagents and background shells, read from its transcript
+    as Relay counts it when a restart waits for it (Host.transcripts.background_work)."""
+
+    def setUp(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        self.transcript = tmp / f"{FIRST}.jsonl"
+
+    def chat(self, **fields) -> watch.Chat:
+        (chat,) = listed(row(transcript=str(self.transcript), **fields))
+        return chat
+
+    def test_the_words_for_subagents_shells_and_both(self):
+        for (agents, shells), full, short in (((1, 0), "1 subagent working", "1 subagent"),
+                                              ((9, 0), "9 subagents working", "9 subagents"),
+                                              ((0, 1), "1 background shell", "1 shell"),
+                                              ((0, 2), "2 background shells", "2 shells"),
+                                              ((9, 1), "9 subagents, 1 shell working", "9 subagents, 1 shell"),
+                                              ((1, 2), "1 subagent, 2 shells working", "1 subagent, 2 shells"),
+                                              ((0, 0), "", "")):
+            self.assertEqual(watch.work_words(agents, shells), full)
+            self.assertEqual(watch.work_words(agents, shells, short=True), short)
+            self.assertTrue(full.isascii())  # the same in a terminal that isn't UTF-8
+
+    def test_a_live_chat_counts_the_subagents_and_shells_its_program_runs(self):
+        host_fakes.run_in_background(self.transcript, "bdtaoz5og")  # a shell
+        for agent in ("a71a32e2b6", "a9c4e1f00d"):
+            host_fakes.run_in_background(self.transcript, agent, agent=True)
+        for state in ("idle", "running", "needs_you", "starting", "error"):
+            chat = self.chat(state=state)
+            self.assertEqual((chat.agents, chat.shells), (2, 1), state)
+        self.assertEqual(len(background_work(str(self.transcript))), 3)  # what a restart would wait for
+
+    def test_work_claude_code_says_has_finished_no_longer_counts(self):
+        host_fakes.run_in_background(self.transcript, "bdtaoz5og")
+        for agent in ("a71a32e2b6", "a9c4e1f00d"):
+            host_fakes.run_in_background(self.transcript, agent, agent=True)
+        host_fakes.background_done(self.transcript, "a71a32e2b6")  # queued for Claude's next turn
+        self.assertEqual((self.chat().agents, self.chat().shells), (1, 1))
+        host_fakes.background_done(self.transcript, "bdtaoz5og", status="killed", how="attached")
+        host_fakes.background_done(self.transcript, "a9c4e1f00d", status="failed", how="turn")
+        self.assertEqual((self.chat().agents, self.chat().shells), (0, 0))
+
+    def test_work_started_before_the_chats_program_doesnt_count(self):
+        now = time.time()
+        host_fakes.run_in_background(self.transcript, "a71a32e2b6", at=now - 120, agent=True)
+        host_fakes.run_in_background(self.transcript, "a9c4e1f00d", at=now - 30, agent=True)
+        host_fakes.run_in_background(self.transcript, "bdtaoz5og", at=now - 30)
+        # As Sessions.background reads it: a server's chat's program started at its last SessionStart, a chat
+        # window's when Relay started it.
+        self.assertEqual((self.chat(remote="server", last_start=now - 60).agents,
+                          self.chat(remote="server", last_start=now - 60).shells), (1, 1))
+        self.assertEqual(self.chat(remote="window", launched=now - 60, last_start=now - 600).agents, 1)
+        self.assertEqual(self.chat(remote="window", launched=now - 600, last_start=now - 60).agents, 2)
+        self.assertEqual(self.chat(remote="server", last_start=now - 10).agents, 0)
+
+    def test_a_parked_or_stopped_chat_shows_none(self):
+        host_fakes.run_in_background(self.transcript, "a71a32e2b6", agent=True)  # its program ended with it
+        for state in ("parked", "stopped"):
+            chat = self.chat(state=state, updated=NOW - 60)
+            self.assertEqual((chat.agents, chat.shells), (0, 0), state)
+        work = mock.Mock(return_value=watch.Work(9, 1))
+        listed(row(state="parked", updated=NOW - 60), work=work)
+        work.assert_not_called()  # not even read
+
+    def test_a_chat_was_active_when_its_running_subagents_last_wrote(self):
+        for agent in ("a71a32e2b6", "a9c4e1f00d"):
+            host_fakes.run_in_background(self.transcript, agent, agent=True)
+        # Claude Code 2.1.332 keeps each subagent's transcript beside the chat's, with a .meta.json.
+        subagents = self.transcript.with_suffix("") / "subagents"
+        subagents.mkdir(parents=True)
+        for agent, seconds in (("a71a32e2b6", 3), ("a9c4e1f00d", 40), ("ad0daff6bf", 1)):  # the last isn't running
+            for suffix in (".jsonl", ".meta.json"):
+                (subagents / f"agent-{agent}{suffix}").write_text("{}\n")
+            os.utime(subagents / f"agent-{agent}.jsonl", (NOW - seconds, NOW - seconds))
+
+        def ago():
+            os.utime(self.transcript, (NOW - 600, NOW - 600))  # the chat's own last write
+            (chat,) = watch.chats([row(transcript=str(self.transcript), updated=NOW - 900, last_activity=NOW - 900)],
+                                  WINDOWS, SERVED, NOW)
+            return round(NOW - chat.active)
+        self.assertEqual(ago(), 3)
+        host_fakes.background_done(self.transcript, "a71a32e2b6")
+        self.assertEqual(ago(), 40)
+        host_fakes.background_done(self.transcript, "a9c4e1f00d")
+        self.assertEqual(ago(), 600)
+
+    REELS = "Charles moved a batch of reel plans here from the old folder"
+
+    def reels(self, **fields) -> watch.Chat:
+        """The chat Charles asked about: a server's chat in claude-editing, idle, its program running 9 subagents."""
+        chat = dict(id=FIRST, title=self.REELS, folder="claude-editing", state="idle", active=NOW - 3, live=True,
+                    in_apps=True, server="claude-editing", window="@3", agents=9, shells=0)
+        chat.update(fields)
+        return watch.Chat(**chat)
+
+    def test_a_chats_background_work_shows_between_its_title_and_where_it_runs(self):
+        chats = (self.reels(),
+                 self.reels(id=SECOND, title="Fix the build", folder="relay", state="working", active=NOW - 20,
+                            in_apps=False, server=None, window="@5", agents=0, shells=1),
+                 self.reels(id=THIRD, title="Tidy the README", folder="relay", state="parked", active=NOW - 600,
+                            live=False, in_apps=False, server=None, window=None, agents=0))
+        snap = snapshot(chats=chats, folders=())
+        lines = [text(line.parts) for line in watch.screen(snap, f"chat:{FIRST}", 200, 24)]
+        self.assertEqual(lines[3:6], [
+            "› ● idle       claude-editing  " + self.REELS.ljust(127) + "  9 subagents working   in claude.ai    3s",
+            "  ● working    relay           " + "Fix the build".ljust(127) + "  1 background shell  " + " " * 16
+            + " 20s",
+            "  ● parked     relay           " + "Tidy the README".ljust(127) + " " * 22 + " " * 16 + " 10m"])
+        self.assertEqual({len(line) for line in lines[3:6]}, {200})
+        (reels,) = [line for line in watch.screen(snap, None, 200, 24) if "9 subagents" in text(line.parts)]
+        self.assertIn(("9 subagents working ", "green"), reels.parts)  # in the working colour
+
+    def test_a_narrower_row_shortens_its_note_then_drops_it_before_where_and_how_long_ago(self):
+        chat = self.reels()
+        work = watch.work_columns([chat])
+
+        def shown(width):
+            return text(watch.chat_line(chat, NOW, width, 14, work))
+        start, end = "  ● idle       claude-editing  ", "  in claude.ai    3s"
+        self.assertEqual(shown(93), start + "Charles moved a bat…" + "  9 subagents working " + end)  # title 20
+        self.assertEqual(shown(92), start + "Charles moved a batch of r…" + "  9 subagents " + end)  # full: 19
+        self.assertEqual(shown(85), start + "Charles moved a bat…" + "  9 subagents " + end)
+        self.assertEqual(shown(84), start + "Charles moved a batch of reel pl…" + end)  # short: 19, so none
+        self.assertEqual(shown(52), start + "…" + end)
+        self.assertEqual({width: len(shown(width)) for width in (93, 92, 85, 84, 52)},
+                         {93: 93, 92: 92, 85: 85, 84: 84, 52: 52})
+        # A count passing ten moves nothing: the column has room for ten subagents however many run.
+        self.assertEqual(shown(200), text(watch.chat_line(chat._replace(agents=10), NOW, 200, 14, work))
+                         .replace("10 subagents working", "9 subagents working "))
+
+
+class BackgroundTests(unittest.TestCase):
+    """Reading a live chat's transcript for its background work a little at a time, as the screen does every 2 s: a
+    busy chat's transcript grows all the time, and runs to a hundred MB."""
+
+    def setUp(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        self.transcript = tmp / "chat.jsonl"
+
+    @staticmethod
+    def parsing():
+        """Every line Relay's transcript readers parse (Host.transcripts.record), counted."""
+        return mock.patch.object(transcripts, "json", wraps=json)
+
+    def test_a_second_read_parses_only_the_lines_written_since(self):
+        for agent in ("a1", "a2", "a3"):
+            host_fakes.run_in_background(self.transcript, agent, agent=True)  # two lines each: the call, its result
+        reader = watch.Background(str(self.transcript), 0.0)
+        with self.parsing() as parsing:
+            self.assertEqual(reader.read(), [("a1", "agent"), ("a2", "agent"), ("a3", "agent")])
+            first = parsing.loads.call_count
+            self.assertEqual(reader.read(), [("a1", "agent"), ("a2", "agent"), ("a3", "agent")])
+            self.assertEqual(parsing.loads.call_count, first)  # unchanged, so not read again
+            host_fakes.background_done(self.transcript, "a2")  # one line
+            host_fakes.run_in_background(self.transcript, "bdtaoz5og")  # two
+            self.assertEqual(reader.read(), [("a1", "agent"), ("a3", "agent"), ("bdtaoz5og", "shell")])
+            self.assertEqual(parsing.loads.call_count - first, 3)
+
+    def test_a_replaced_or_shrunk_transcript_is_read_from_the_top(self):
+        for agent in ("a1", "a2"):
+            host_fakes.run_in_background(self.transcript, agent, agent=True)
+        reader = watch.Background(str(self.transcript), 0.0)
+        self.assertEqual(reader.read(), [("a1", "agent"), ("a2", "agent")])
+        # Replaced: another file put in its place, longer, so only its inode says it's another.
+        other = self.transcript.with_name("other.jsonl")
+        for shell in ("b1", "b2", "b3"):
+            host_fakes.run_in_background(other, shell)
+        self.assertGreater(other.stat().st_size, self.transcript.stat().st_size)
+        os.replace(other, self.transcript)
+        self.assertEqual(reader.read(), [("b1", "shell"), ("b2", "shell"), ("b3", "shell")])
+        # Shrunk: written over where it is, shorter.
+        inode = self.transcript.stat().st_ino
+        self.transcript.write_text("")
+        host_fakes.run_in_background(self.transcript, "c1", agent=True)
+        self.assertEqual(self.transcript.stat().st_ino, inode)
+        self.assertEqual(reader.read(), [("c1", "agent")])
+
+    def test_a_line_still_being_written_is_read_whole_once_it_ends(self):
+        host_fakes.run_in_background(self.transcript, "a1", agent=True)
+        whole = self.transcript.read_bytes()
+        cut = whole.index(b'"toolUseResult"')  # partway through the record of what the call started
+        self.transcript.write_bytes(whole[:cut])
+        reader = watch.Background(str(self.transcript), 0.0)
+        with self.parsing() as parsing:
+            self.assertEqual(reader.read(), [])  # nothing started, as far as it's written
+            before = parsing.loads.call_count
+            with open(self.transcript, "ab") as stream:
+                stream.write(whole[cut:])  # the rest of it, as Claude Code's write ends
+            self.assertEqual(reader.read(), [("a1", "agent")])
+            self.assertEqual(parsing.loads.call_count - before, 1)  # that line whole, and nothing before it again
+
+    def test_it_counts_just_what_background_work_counts_as_the_transcript_grows(self):
+        # Relay reads a transcript's last TRANSCRIPT_TAIL bytes (Host.transcripts._tail): 4 KB here in place of
+        # 4 MB, so as the transcript grows, the bytes read move past work begun earlier and cut lines at their start.
+        tail, rand, now = 4096, random.Random(1129), time.time()
+        since = now - 500
+        whole, kinds, done = self.transcript.with_name("whole.jsonl"), {}, set()
+        for n in range(200):
+            pick = rand.random()
+            if pick < 0.3:
+                task = f"t{n:03d}"
+                kinds[task] = "agent" if rand.random() < 0.6 else "shell"
+                at = now - 1000 + n * 8  # the first part before the chat's program started, the rest after
+                host_fakes.run_in_background(whole, task, at=at, agent=kinds[task] == "agent")
+            elif pick < 0.45 and kinds:
+                task = rand.choice(sorted(kinds))
+                done.add(task)
+                host_fakes.background_done(whole, task, rand.choice(["completed", "failed", "killed", "stopped"]),
+                                           rand.choice(["queued", "attached", "turn"]))
+            else:
+                host_fakes.finish_turn(whole, "x" * rand.randint(10, 1500))
+            if n == 120:  # a record after something that isn't JSON, on one line: whole, it doesn't read as one
+                brace = whole.stat().st_size + len("cut")
+                started = {"type": "user", "message": {"role": "user", "content": [
+                               {"tool_use_id": "toolu_cut", "type": "tool_result", "content": "Async agent launched"}]},
+                           "toolUseResult": {"isAsync": True, "status": "async_launched", "agentId": "t-cut"},
+                           "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now))}
+                with open(whole, "a") as stream:
+                    stream.write("cut" + json.dumps(started) + "\n")
+        kinds["t-cut"] = "agent"
+        data = whole.read_bytes()
+        starts = [0] + [n + 1 for n, byte in enumerate(data) if byte == 10][:-1]
+        # Where the transcript stands at each read: anywhere, as a write can stop mid-line; a line whole but for its
+        # newline; just where a line starts or one byte past it at the start of what Relay reads; and nothing read
+        # across three times that.
+        points = set(rand.sample(range(1, len(data)), 60)) | {start - 1 for start in rand.sample(starts[1:], 20)}
+        points |= {start + tail + extra for start in rand.sample(starts, 20) + [brace] for extra in (0, 1)}
+        points.add(len(data))
+        points = sorted(point for point in points if not len(data) * 0.25 < point < len(data) * 0.25 + 3 * tail)
+        reader, found = watch.Background(str(self.transcript), since), {}
+        with mock.patch.object(transcripts, "TRANSCRIPT_TAIL", tail):
+            for point in (point for point in points if point <= len(data)):
+                with open(self.transcript, "ab") as stream:
+                    stream.write(data[self.transcript.stat().st_size if self.transcript.exists() else 0:point])
+                found[point] = reader.read()
+                self.assertEqual([task for task, _ in found[point]], background_work(str(self.transcript), since),
+                                 f"at {point} bytes")
+                self.assertEqual([kind for _, kind in found[point]], [kinds[task] for task, _ in found[point]])
+        # Work the bytes read moved past stopped counting, finished or not, and the record cut where Relay began
+        # reading counted only as it read as a record there.
+        counted = {task for running in found.values() for task, _ in running}
+        self.assertTrue(counted - done - {task for task, _ in found[len(data)]})
+        self.assertIn(("t-cut", "agent"), found[brace + tail])
+        self.assertNotIn(("t-cut", "agent"), found[brace + tail + 1])
 
 
 BLOCKED = ("The Claude app on the mini serves gleam. Turn Remote Control off for it there, and Relay serves it again "
@@ -505,6 +757,26 @@ class SourceTests(unittest.TestCase):
             self.assertEqual(source.read().chats[0].state, "working")  # answered
             self.assertEqual(read.call_count, 2)
 
+    def test_a_live_chats_background_work_is_read_on_from_where_the_last_read_stopped(self):
+        transcript = self.cfg.test_tmp / "chat.jsonl"
+        for agent in ("a71a32e2b6", "a9c4e1f00d"):
+            host_fakes.run_in_background(transcript, agent, agent=True)
+        db = HostDB(self.cfg.db_path)
+        self.addCleanup(db.close)
+        db.upsert("sessions", {"id": FIRST, "state": "idle", "transcript": str(transcript),
+                               "last_start": time.time() - 3600})
+        source = watch.Source(self.cfg, answers=lambda cfg: True)
+        with mock.patch.object(transcripts, "json", wraps=json) as parsing:
+            self.assertEqual(source.read().chats[0].agents, 2)
+            first = parsing.loads.call_count
+            host_fakes.background_done(transcript, "a71a32e2b6")
+            self.assertEqual(source.read().chats[0].agents, 1)
+            self.assertEqual(parsing.loads.call_count - first, 1)  # the one line written since
+            # Its program started again, at a SessionStart: what the last one ran ended with it. Read from the top.
+            db.upsert("sessions", {"id": FIRST, "last_start": time.time() + 5})
+            self.assertEqual(source.read().chats[0].agents, 0)
+            self.assertEqual(parsing.loads.call_count - first, 1 + 5)
+
     def test_a_host_that_never_ran_says_so_and_nothing_is_made(self):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, True)
@@ -869,6 +1141,19 @@ class LiveScreenTests(unittest.TestCase):
                               message="the watch's sessions stayed")
         screen.type(b"q")
         self.assertEqual(screen.wait(), 0)
+
+    def test_a_chats_subagents_and_shells_show_in_its_row(self):
+        transcript = self.cfg.test_tmp / "chat.jsonl"
+        host_fakes.run_in_background(transcript, "bdtaoz5og")
+        for agent in ("a71a32e2b6", "a9c4e1f00d"):
+            host_fakes.run_in_background(transcript, agent, agent=True)
+        HostDB(self.cfg.db_path).upsert("sessions", {"id": FIRST, "transcript": str(transcript)})
+        for env in ({}, {"LANG": "C", "LC_ALL": "C"}):  # the same words in a terminal that isn't UTF-8
+            with self.subTest(**env):
+                screen = self.watch(**env)
+                screen.until("Run ls with Bash, write ok", "2 subagents, 1 shell working", " quit")
+                screen.type(b"q")
+                self.assertEqual(screen.wait(), 0)
 
     def test_a_terminal_that_isnt_utf8_gets_plain_characters(self):
         screen = self.watch(LANG="C", LC_ALL="C")  # Python 3.9 runs in UTF-8 mode here; curses doesn't

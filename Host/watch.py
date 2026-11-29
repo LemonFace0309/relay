@@ -31,13 +31,15 @@ from typing import Callable, Iterator, NamedTuple, Optional
 import unicodedata
 from urllib.parse import quote
 
+from Host import transcripts
 from Host.config import HostConfig
 from Host.db import LIVE_STATES, HostDB, folder_name
 from Host.folders import Folders, folder_of, server_window
 from Host.ingest import number
-from Host.plans import Plans
+from Host.plans import Plans, plural
+from Host.sessions import background_since
 from Host.tmux import HEIGHT, WIDTH, HostTmux
-from Host.transcripts import waits_for_charles
+from Host.transcripts import background_running, background_said, record, waits_for_charles
 from Host.transfer import Transfer
 from Host.updater import Updater
 
@@ -83,6 +85,25 @@ class Chat(NamedTuple):
     in_apps: bool         # its folder's server runs it, with no screen of its own
     server: Optional[str]  # the served folder whose server runs it
     window: Optional[str]  # the window that shows it: its own, or its folder's server's for one in claude.ai
+    agents: int = 0       # the subagents its program runs in the background (Work)
+    shells: int = 0       # and the shells
+
+
+class Work(NamedTuple):
+    """The background work a live chat's program runs, as Relay counts it when a restart waits for it (Background)."""
+    agents: int = 0                  # subagents
+    shells: int = 0                  # background shells
+    written: Optional[float] = None  # when the running subagents' transcripts were last written
+
+
+def work_words(agents: int, shells: int, short: bool = False) -> str:
+    """The background work a chat's program runs, in words: "9 subagents working", "2 background shells", "9
+    subagents, 1 shell working"; `short`, as a narrow row has room for: "9 subagents", "2 shells", "9 subagents, 1
+    shell". Empty when it runs none."""
+    if not agents:
+        return (plural(shells, "shell") if short else plural(shells, "background shell")) if shells else ""
+    words = plural(agents, "subagent") + (f", {plural(shells, 'shell')}" if shells else "")
+    return words if short else words + " working"
 
 
 def chat_state(row: dict, waits: bool = False) -> str:
@@ -101,7 +122,8 @@ def shown(row: dict, now: float) -> bool:
 
 def active_at(row: dict, written: Optional[float] = None) -> float:
     """When the chat was last active: its last prompt or reply, its last change of state, and for a live chat the
-    last write to its transcript (`written`), as Claude writes there while it works."""
+    last write to its transcript, or to a transcript of a subagent it runs (`written`), as Claude writes there while
+    it works."""
     times = [row.get("last_activity"), row.get("updated")]
     if row.get("state") in LIVE_STATES:
         times.append(written)
@@ -122,11 +144,153 @@ def written_at(row: dict) -> Optional[float]:
         return None
 
 
+class Background:
+    """The background work a live chat's program runs, as Relay counts it when a restart waits for it
+    (Host.transcripts.background_work, from `since` as Sessions.background has it): what Claude Code's records in the
+    last TRANSCRIPT_TAIL bytes of the chat's transcript say of it, as Relay reads them, the end of the line cut at
+    their start too. A busy chat's transcript grows all the time and runs to a hundred MB, so it isn't parsed afresh
+    each time the screen reads: the first read takes those bytes, and each after only the lines written since,
+    keeping what each line that names background work said while the line is among those bytes. The last line, while
+    it's still being written, is kept and read whole once it ends. A transcript replaced or shrunk since is read from
+    the top of its last TRANSCRIPT_TAIL bytes again, as is one that has grown by more than that; a chat whose program
+    started again gets a new Background (Source)."""
+
+    def __init__(self, path: Optional[str], since: float):
+        self.path = path
+        self.since = since
+        self.seen = None      # the transcript as it was last read: its size, time and inode
+        self.inode = None
+        self.end = 0          # where its last line starts: everything before it has been read
+        self.partial = b""    # that line, as far as it's written
+        self.cut = False      # that line began before the first read did, so isn't one whole
+        self.said = []        # (where its line starts, what it said: background_said) for each line that said any
+        self.running = []
+
+    def read(self) -> list:
+        """The background work still running, oldest first: (its ID, "shell" or "agent") each. Nothing while the
+        transcript can't be read."""
+        if not self.path:
+            return []
+        try:
+            with open(self.path, "rb") as stream:
+                found = os.fstat(stream.fileno())
+                seen = (found.st_size, found.st_mtime_ns, found.st_ino)
+                if seen != self.seen:
+                    read_to = self.end + len(self.partial)
+                    if (found.st_ino != self.inode or found.st_size < read_to
+                            or found.st_size - transcripts.TRANSCRIPT_TAIL > read_to):
+                        self._start(stream, found)
+                    stream.seek(self.end + len(self.partial))
+                    self._take(stream.read())
+                    self.running = self._running(stream)
+                    self.seen = seen
+        except OSError:
+            self.seen = self.inode = None
+            self.running = []
+        return self.running
+
+    def _start(self, stream, found) -> None:
+        """Read from the top: from the start of the transcript's last TRANSCRIPT_TAIL bytes, as Relay reads it."""
+        self.inode = found.st_ino
+        self.end = max(0, found.st_size - transcripts.TRANSCRIPT_TAIL)
+        self.partial, self.said = b"", []
+        self.cut = not _starts_line(stream, self.end)
+
+    def _take(self, data: bytes) -> None:
+        """The lines read, from the start of the last: what each that ends says of background work, kept with where
+        it starts; the last, which hasn't, kept to be read with what follows."""
+        *lines, self.partial = (self.partial + data).split(b"\n")
+        for raw in lines:
+            said = None if self.cut else _said(raw)  # a line cut where the first read began isn't whole
+            if said:
+                self.said.append((self.end, said))
+            self.cut = False
+            self.end += len(raw) + 1
+
+    def _running(self, stream) -> list:
+        """What the transcript's last TRANSCRIPT_TAIL bytes hold, as background_work reads them: the end of the line
+        cut at their start, the lines that start in them, and the last, though it hasn't ended."""
+        size = self.end + len(self.partial)
+        start = max(0, size - transcripts.TRANSCRIPT_TAIL)
+        self.said = [(at, said) for at, said in self.said if at >= start]
+        said = [said for _, said in self.said]
+        if not _starts_line(stream, start):
+            said.insert(0, _said_from(stream, start, size))
+        if self.partial and not self.cut and self.end >= start:
+            said.append(_said(self.partial))
+        return background_running((each for each in said if each), self.since)
+
+    def work(self) -> Work:
+        """The work, counted, and when the subagents among it last wrote their transcripts."""
+        running = self.read()
+        agents = [task for task, kind in running if kind == "agent"]
+        return Work(len(agents), len(running) - len(agents), subagents_written(self.path, agents))
+
+
+def _starts_line(stream, at: int) -> bool:
+    """Whether a line of the transcript starts at the byte `at`."""
+    if at == 0:
+        return True
+    stream.seek(at - 1)
+    return stream.read(1) == b"\n"
+
+
+def _said_from(stream, at: int, size: int) -> Optional[tuple]:
+    """What the transcript's line holding the byte `at` says of background work from there to its end, as _tail reads
+    the line cut at the start of what it reads (_said). Only a record says any, and a record starts with {, after any
+    spaces: a line of a photo's MBs that starts otherwise isn't read to its end."""
+    stream.seek(at)
+    return _said(_rest_of_line(stream, at, size)) if stream.read(1) in (b"{", b" ", b"\t", b"\r") else None
+
+
+def _rest_of_line(stream, at: int, size: int) -> bytes:
+    """The transcript from the byte `at` to the end of its line, or to `size` at most."""
+    stream.seek(at)
+    rest = b""
+    while len(rest) < size - at:
+        chunk = stream.read(min(65536, size - at - len(rest)))
+        if not chunk:
+            break
+        if b"\n" in chunk:
+            return rest + chunk[:chunk.index(b"\n")]
+        rest += chunk
+    return rest
+
+
+def _said(raw: bytes) -> Optional[tuple]:
+    """What a line of a transcript says of background work (background_said), or None when it says none or doesn't
+    read as a record."""
+    line = record(raw)
+    said = background_said(line) if line is not None else None
+    return said if said and (said[0] or said[1]) else None
+
+
+def subagents_written(transcript: Optional[str], agents: list) -> Optional[float]:
+    """When the subagents' transcripts were last written, or None when none can be read. Claude Code 2.1.332 keeps
+    each beside the chat's, in <project>/<session-id>/subagents/agent-<agentId>.jsonl."""
+    if not transcript:
+        return None
+    folder = Path(transcript).with_suffix("") / "subagents"
+    times = []
+    for agent in agents:
+        try:
+            times.append(os.stat(folder / f"agent-{agent}.jsonl").st_mtime)
+        except OSError:
+            continue
+    return max(times, default=None)
+
+
+def background(row: dict) -> Work:
+    """The background work the live chat's program runs (Background), read afresh."""
+    return Background(row.get("transcript"), background_since(row)).work()
+
+
 def chats(rows: list, windows: dict, served: list, now: float, waits: Callable[[dict], bool] = asks,
-          written: Callable[[dict], Optional[float]] = written_at) -> list:
+          written: Callable[[dict], Optional[float]] = written_at, work: Callable[[dict], Work] = background) -> list:
     """The chats the list shows (shown), newest activity first. `windows` is Relay's tmux windows by name, each
     (its ID, whether its program has ended), and `served` the folders table's rows. A question can wait only in a
-    turn, so only a running chat's transcript is read for one."""
+    turn, so only a running chat's transcript is read for one; background work runs in a chat's program, so only a
+    live chat's is read for it (`work`)."""
     folders = {Path(folder["path"]).resolve(): folder for folder in served}
     found = []
     for row in rows:
@@ -138,24 +302,49 @@ def chats(rows: list, windows: dict, served: list, now: float, waits: Callable[[
             window = windows.get(server_window(served_by)) if served_by else None
         else:
             window = windows.get(row["id"])  # a chat window is named after its chat
+        live = row.get("state") in LIVE_STATES
+        doing = work(row) if live else Work()
+        latest = max((at for at in (written(row), doing.written) if at is not None), default=None)
         found.append(Chat(id=row["id"], title=row.get("title"), folder=folder_name(row.get("cwd")) or "-",
                           state=chat_state(row, row.get("state") == "running" and waits(row)),
-                          active=active_at(row, written(row)), live=row.get("state") in LIVE_STATES,
+                          active=active_at(row, latest), live=live,
                           in_apps=in_apps, server=served_by["name"] if served_by else None,
-                          window=window[0] if window else None))
+                          window=window[0] if window else None, agents=doing.agents, shells=doing.shells))
     return sorted(found, key=lambda chat: (-chat.active, chat.id))
 
 
-def chat_line(chat: Chat, now: float, width: int, folder_width: int) -> list:
-    """The chat's row, as (text, tone) parts: its mark, state, folder, title, where it runs and how long ago it was
-    active, `width` wide. A chat at rest is dimmed whole."""
+TITLE_KEPT = 20  # the columns a chat's title keeps: its row's note of background work shortens, then goes, first
+
+
+def work_columns(chats) -> tuple:
+    """How wide the chat rows' column for the background work their programs run is (work_words), in full words and
+    in short ones: as wide as the longest, and as ten subagents' words, so a count passing ten moves nothing. (0, 0)
+    when no chat runs any."""
+    counts = [(chat.agents, chat.shells) for chat in chats if chat.agents or chat.shells]
+    if not counts:
+        return 0, 0
+    return tuple(max(len(work_words(agents, shells, short)) for agents, shells in counts + [(10, 0)])
+                 for short in (False, True))
+
+
+def chat_line(chat: Chat, now: float, width: int, folder_width: int, work: tuple = (0, 0)) -> list:
+    """The chat's row, as (text, tone) parts: its mark, state, folder, title, the background work its program runs,
+    where it runs and how long ago it was active, `width` wide. The work shows in a column of the list's (`work`, its
+    widths: work_columns), in the working colour: in full words while the title keeps TITLE_KEPT columns, else in
+    short ones, else not at all. A chat at rest is dimmed whole."""
     tone = TONES.get(chat.state)
     left = [("  ", None), (DOT, tone), (" ", None), (f"{chat.state:<9}", tone), ("  ", None),
             (f"{chat.folder:<{folder_width}}", None), ("  ", None)]
     right = f"  {IN_APPS if chat.in_apps else '':<12}  {ago(now - chat.active):>4}"
     room = width - sum(len(part) for part, _ in left) - len(right)
+    note = []
+    for short, column in zip((False, True), work):
+        if column and room - 2 - column >= TITLE_KEPT:
+            note = [("  ", None), (f"{work_words(chat.agents, chat.shells, short):<{column}}", TONES["working"])]
+            room -= 2 + column
+            break
     title = cut(chat.title or "untitled", room).ljust(max(0, room))
-    line = left + [(title, None if chat.title else "dim"), (right, None)]
+    line = left + [(title, None if chat.title else "dim")] + note + [(right, None)]
     return line if chat.live else [(part, "dim") for part, _ in line]
 
 
@@ -464,8 +653,9 @@ def screen(snap: Snapshot, selected: Optional[str], width: int, height: int, not
     width = max(1, width)
     folder_width = min(20, max([5] + [len(chat.folder) for chat in snap.chats]
                                + [len(folder.name) for folder in snap.folders]))
+    work = work_columns(snap.chats)
     rows = [([("Chats", "bold"), (" · live, or active in the last hour", "dim")], None)]
-    rows += [(chat_line(chat, snap.now, width, folder_width), f"chat:{chat.id}") for chat in snap.chats] or [
+    rows += [(chat_line(chat, snap.now, width, folder_width, work), f"chat:{chat.id}") for chat in snap.chats] or [
         ([("  No chat is live or was active in the last hour.", "dim")], None)]
     rows += [([], None), ([("Folders", "bold")], None)]
     rows += [(folder_line(folder, width, folder_width), f"folder:{folder.name}") for folder in snap.folders] or [
@@ -560,6 +750,7 @@ class Source:
         self._states = {}  # each folder's name: what its last folder.state event said
         self._seen = 0     # the last folder.state event read
         self._asked = {}   # a transcript: (its size, time and inode, whether a question in it waits for Charles)
+        self._work = {}    # a live chat's ID: its Background, which reads on from where it last stopped
 
     def read(self) -> Snapshot:
         now = time.time()
@@ -574,8 +765,9 @@ class Source:
             self.close()
             return Snapshot(now, answering, f"Relay Host's records can't be read: {error}", log=tuple(recent(log, {})))
         asked, self._asked = self._asked, {}
+        readers, self._work = self._work, {}
         listed = chats([row for row in sessions if not row.get("archived")], windows, served, now,
-                       waits=lambda row: self._waits(row, asked))
+                       waits=lambda row: self._waits(row, asked), work=lambda row: self._background(row, readers))
         titles = {}
         for row in sessions:
             if row.get("transcript"):
@@ -629,6 +821,17 @@ class Source:
         waits = kept[1] if kept is not None and kept[0] == signature else waits_for_charles(path)
         self._asked[path] = (signature, waits)
         return waits
+
+    def _background(self, row: dict, readers: dict) -> Work:
+        """The background work the live chat's program runs (Background), read on from where the last read, which
+        `readers` holds, stopped; from the top for another transcript, or a program that started since (its
+        `since`)."""
+        path, since = row.get("transcript"), background_since(row)
+        reader = readers.get(row["id"])
+        if reader is None or (reader.path, reader.since) != (path, since):
+            reader = Background(path, since)
+        self._work[row["id"]] = reader
+        return reader.work()
 
     def close(self) -> None:
         if self.db is not None:

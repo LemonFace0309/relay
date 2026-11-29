@@ -141,6 +141,13 @@ def chat_args(conversation: str, settings: Path, effort: Optional[str] = None, n
     return args
 
 
+def background_since(row: dict) -> float:
+    """When the chat's program started, as far as its background work goes (Sessions.background): only what that
+    program ran still runs. A chat window's started when Relay started it, a server's chat's at its last SessionStart;
+    0 when Relay doesn't know."""
+    return (row.get("launched") if row.get("remote") == "window" else row.get("last_start")) or 0
+
+
 class Sessions:
     def __init__(self, db: HostDB, cfg: HostConfig, tmux: Optional[HostTmux] = None, plans: Optional[Plans] = None,
                  sync=None):
@@ -531,7 +538,7 @@ class Sessions:
         with it. A chat window's started when Relay started it; a server's chat's at its last SessionStart. A
         transcript that hasn't changed since it was last read, for the same program, isn't read again: a restart that
         waits on it looks every few seconds."""
-        since = (row.get("launched") if row.get("remote") == "window" else row.get("last_start")) or 0
+        since = background_since(row)
         transcript = row.get("transcript")
         try:
             found = os.stat(transcript) if transcript else None
