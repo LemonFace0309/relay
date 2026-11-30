@@ -2,6 +2,7 @@ from pathlib import Path
 import re
 import sys
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -45,12 +46,16 @@ class FoldersTests(unittest.TestCase):
             self.folders.add(str(self.cfg.test_tmp / "a" / "app"), spawn="bogus")
         self.assertEqual(bogus.exception.status, 400)
 
-    def test_seed_adds_the_default_folders_that_exist_once(self):
+    def test_a_first_run_serves_no_folder_by_itself_and_seeds_once(self):
+        # Relay for Mac asks which folders to serve as it sets a Mac up: a new host serves none of its own accord,
+        # whatever folders its projects folder holds.
         for name in ("pathlete", "relay"):
             (self.cfg.projects_root / name).mkdir(parents=True)
-        self.assertEqual(self.folders.seed(), ["pathlete", "relay"])
-        self.folders.remove("relay")
         self.assertEqual(self.folders.seed(), [])
+        self.assertEqual(self.folders.rows(), [])
+        self.assertTrue(self.db.setting("folders_seeded"))
+        with mock.patch("Host.folders.DEFAULT_FOLDERS", ("relay",)):
+            self.assertEqual(self.folders.seed(), [])  # once seeded, never again
 
     def test_each_folders_server_window_has_a_plain_name_of_its_own(self):
         names = {"C#Sharp": "rc-c-sharp-", "café": "rc-cafe-", "My App": "rc-my-app-", "a+b": "rc-a-b-",

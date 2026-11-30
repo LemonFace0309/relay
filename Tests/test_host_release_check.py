@@ -309,7 +309,7 @@ class ReleaseCheckTests(unittest.TestCase):
         self.mode(no_hooks=["PreToolUse"])
         self.assertEqual(self.run_check(timeout=SHORT), CheckResult(False, "chat", (
             "Claude Code asked before the Bash tool ran in the chat started in Manual, though Relay's settings answer "
-            "every tool call: a chat Claude's apps start in Manual or Auto would ask Charles before each tool.")))
+            "every tool call: a chat Claude's apps start in Manual or Auto would ask you before each tool.")))
         self.assertEqual(len(host_fakes.calls(self.cfg, "permission-asked")), 1)
 
     def test_a_manual_chat_that_runs_in_bypass_proves_nothing_and_fails_at_chat(self):   # G fix round, Minor 5
@@ -325,8 +325,8 @@ class ReleaseCheckTests(unittest.TestCase):
         # release that gave AskUserQuestion another name would have Relay answer Claude's questions for Charles.
         self.mode(aliases={"AskUserQuestion": ["AskUser"]})
         self.assertEqual(self.run_check(timeout=SHORT), CheckResult(False, "chat", (
-            "Relay's settings answered Claude's question for Charles in the chat started in Manual: a question or a "
-            "plan to approve would go on without him.")))
+            "Relay's settings answered Claude's question for you in the chat started in Manual: a question or a "
+            "plan to approve would go on without you.")))
         self.assertEqual(len(host_fakes.calls(self.cfg, "question-answered")), 1)
 
     def test_claude_not_asking_when_told_to_is_no_verdict_on_the_release(self):   # G fix round, Minor 6

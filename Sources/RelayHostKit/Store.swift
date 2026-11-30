@@ -34,6 +34,11 @@ public final class HostStore {
     public private(set) var notices: [HostNotice] = []
     /// The last thing this Mac asked for that failed, in a sentence.
     public private(set) var problem: String?
+    /// How the host runs, as a screen can change it. Nil from a host from before it had any.
+    public private(set) var settings: HostSettings?
+    /// What this Mac calls the host's Mac, from its list of Macs, for the words that name it: "Check that Mac mini
+    /// is awake". Nil names it "the mini".
+    public var hostLabel: String?
     /// The words of the release news Charles dismissed, which stays dismissed until one of Relay's looks finds
     /// something else, across relaunches when there's somewhere to keep it.
     private var dismissedNews: String?
@@ -155,6 +160,7 @@ public final class HostStore {
         host = state.host
         claude = state.claude
         folders = state.folders
+        settings = state.settings
         // A move under way as this Mac connects, from the command line say, which its events end.
         transfer = state.transfer.flatMap { finishedTransfers.contains($0.id) ? nil : $0 }
         if state.lastSeq < lastSeq {
@@ -220,6 +226,10 @@ public final class HostStore {
         case .claudeStatus(let change):
             claude = change.claude
             host?.claudeVersion = change.claude.version
+        case .planRemoved(let removal):
+            plans.removeAll { $0.id == removal.plan }
+        case .settings(let change):
+            settings = change.settings
         case .unknown:
             break
         }
@@ -238,8 +248,52 @@ public final class HostStore {
         }
     }
 
-    public func projects() async throws -> ProjectList {
-        try await client.projects()
+    public func projects(path: String? = nil) async throws -> ProjectList {
+        try await client.projects(path: path)
+    }
+
+    /// Takes an account off the host, and off the list at once; it comes back if the host refuses.
+    public func removePlan(_ id: String) async throws {
+        guard let index = plans.firstIndex(where: { $0.id == id }) else { return }
+        let removed = plans.remove(at: index)
+        do {
+            try await client.removePlan(id)
+        } catch {
+            if !plans.contains(where: { $0.id == id }) { plans.insert(removed, at: min(index, plans.count)) }
+            throw error
+        }
+    }
+
+    /// Holds the host's Mac awake while it's on power, or lets it sleep, shown at once.
+    public func setKeepAwake(_ on: Bool) async throws {
+        let before = settings
+        settings = HostSettings(keepAwake: on)
+        do {
+            settings = try await client.setKeepAwake(on)
+        } catch {
+            settings = before
+            throw error
+        }
+    }
+
+    public func createPairing() async throws -> PairingCreated {
+        try await client.createPairing()
+    }
+
+    public func devices() async throws -> DeviceList {
+        try await client.devices()
+    }
+
+    public func forgetDevice(_ id: String) async throws {
+        try await client.forgetDevice(id)
+    }
+
+    public func access() async throws -> Access {
+        try await client.access()
+    }
+
+    public func enableAccess() async throws -> Access {
+        try await client.enableAccess()
     }
 
     public func doctor() async throws -> DoctorReport {

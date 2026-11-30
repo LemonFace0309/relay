@@ -2,10 +2,11 @@ import AppKit
 import RelayHostKit
 import SwiftUI
 
-/// The windows the panel opens. Pairing and signing in both send you to another app (Terminal on the mini, a
-/// browser), and the panel closes as soon as you switch, so each opens in a small window of its own.
+/// The windows the panel opens. Setting up and signing in both send you to another app (Terminal, a browser), and
+/// the panel closes as soon as you switch, so each opens in a small window of its own.
 enum PanelWindow {
-    static let pairing = "pairing"
+    /// Setting Relay up: a first Mac, another Mac, or pairing again.
+    static let setup = "setup"
     static let addAccount = "add-account"
     /// Signing an account in again, by its plan's ID.
     static let signIn = "sign-in"
@@ -31,8 +32,8 @@ private let screenMargin: CGFloat = 40
 /// The share of the panel's room its messages take at most. Past that they scroll, and the sections keep the rest.
 private let messageShare: CGFloat = 0.4
 
-/// Relay for Mac's menu bar panel: what needs Charles, the accounts and their usage, the folders the mini serves, and
-/// a line for the connection and the Claude Code it runs.
+/// Relay for Mac's menu bar panel: what needs you, the accounts and their usage, the folders the Mac it follows
+/// serves, and a line for that Mac and the Claude Code it runs, with the menu that switches between Macs.
 struct AccountsPanel: View {
     let model: AppModel
     @Environment(\.openWindow) private var openWindow
@@ -51,12 +52,14 @@ struct AccountsPanel: View {
                                   messageRoom: (screenHeight - screenMargin) * messageShare, open: open,
                                   signIn: signIn)
                 } else {
-                    Connecting(store: store) { open(PanelWindow.pairing) }
+                    Connecting(store: store) { setUp(.pair(nil)) }
                 }
+            } else if let host = model.activeHost {
+                NotRunning(host: host) { setUp(host.isLocal ? .place : .pair(nil)) }
             } else {
-                Unpaired { open(PanelWindow.pairing) }
+                Unpaired { setUp(.welcome) }
             }
-            Foot(store: model.store, openAtLogin: model.openAtLogin, open: open)
+            Foot(model: model, open: open, setUp: setUp)
                 .padding(.trailing, overflows && model.store?.isLoaded == true ? Scrollers.shared.width : 0)
         }
         // With the rows' own padding, the first and last words sit as far from the panel's top and foot.
@@ -72,12 +75,19 @@ struct AccountsPanel: View {
             if let screen { screenHeight = screen.visibleFrame.height }
             // System Settings can turn it on or off meanwhile.
             model.openAtLogin.refresh()
+            // Relay Host on this Mac may have started since, or come back with a new token.
+            if model.store == nil || model.store?.connection == .unauthorized { model.connectActive() }
         })
     }
 
     private func open(_ window: String) {
         openWindow(id: window)
         NSApp.activate()
+    }
+
+    private func setUp(_ start: SetupFlow.Start) {
+        model.setupStart = start
+        open(PanelWindow.setup)
     }
 
     private func signIn(_ plan: Plan) {
@@ -184,7 +194,7 @@ private struct AccountsSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if store.plans.isEmpty {
-                Text("No accounts on the mini yet")
+                Text("No accounts yet")
                     .font(Theme.control)
                     .foregroundStyle(Theme.secondary)
                     .padding(.leading, PanelGrid.spine)
@@ -196,7 +206,7 @@ private struct AccountsSection: View {
             Button(action: addAccount) { AddLabel(title: "Add account…") }
                 .buttonStyle(QuietButtonStyle(rest: Theme.muted))
                 .disabled(store.connection != .live)
-                .help("Sign another Claude account in on the mini")
+                .help("Sign another Claude account in, to switch to when one runs out")
         }
         .padding(.horizontal, PanelGrid.edge)
         // When the host says a switch landed, from this Mac or another, the dot travels to its account. With Reduce
@@ -245,7 +255,7 @@ private struct FoldersSection: View {
             }
             AddFolderMenu(store: store, list: list, problem: listProblem, add: add, retry: { Task { await loadList() } })
                 .disabled(store.waitReason != nil)
-                .help(store.waitReason ?? listProblem ?? "Serve another of the mini's folders")
+                .help(store.waitReason ?? listProblem ?? "Serve another folder to Claude")
         }
         .padding(.horizontal, PanelGrid.edge)
         .task(id: openings) { await loadList() }
@@ -416,10 +426,10 @@ private struct AddFolderMenu: View {
                     }
                 }
             } else if problem != nil {
-                Text("Couldn't list the mini's folders")
+                Text("Couldn't list the folders")
                 Button("Try again", action: retry)
             } else {
-                Text("Reading the mini's folders…")
+                Text("Reading the folders…")
             }
         } label: {
             QuietButtonStyle.Quiet(label: AddLabel(title: "Add folder…"), rest: Theme.muted)
@@ -547,24 +557,58 @@ private struct HostWords: View {
 
 // MARK: Before there's anything to show
 
+/// Nothing set up yet: the way into setup.
 private struct Unpaired: View {
-    let pair: () -> Void
+    let setUp: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Pair with your Mac mini")
+                Text("Set up Relay")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Theme.primary)
-                Text("See your Claude accounts and the folders the mini serves. Pair once with Relay Host on the mini.")
+                Text("Run your Claude Code chats on a Mac that stays on, under each of your Claude accounts.")
                     .font(Theme.small)
                     .foregroundStyle(Theme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Button("Pair…", action: pair)
+            Button("Get Started…", action: setUp)
                 .buttonStyle(PillButtonStyle(prominent: true))
         }
         .padding(.leading, PanelGrid.spine)
+        .padding(.horizontal, PanelGrid.edge)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// The Mac the panel follows can't be reached with what this Mac has: Relay Host on this Mac isn't running, or a
+/// paired Mac's token is gone.
+private struct NotRunning: View {
+    let host: SavedHost
+    let setUp: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                SpineMark { Dot(color: Theme.signal, size: PanelGrid.mark) }
+                    .centeredOnCapHeight(of: 13)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(host.isLocal ? "Relay Host isn't running here" : "\(host.name) needs pairing again")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.primary)
+                        .lineLimit(1)
+                    Text(host.isLocal ? "Set it up again, or switch to another Mac from the menu below."
+                         : "This Mac's token for it is gone. Make a new pairing link on that Mac.")
+                        .font(Theme.small)
+                        .foregroundStyle(Theme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Button(host.isLocal ? "Set Up Again…" : "Pair Again…", action: setUp)
+                .buttonStyle(PillButtonStyle(prominent: true))
+                .padding(.leading, PanelGrid.spine)
+        }
         .padding(.horizontal, PanelGrid.edge)
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -624,42 +668,56 @@ private struct Connecting: View {
 
 // MARK: The foot
 
-/// One quiet line for where the host stands and the Claude Code it runs, and the menu for pairing, the host's
-/// checks, opening at login, settings and quitting.
+/// One quiet line for the Mac the panel follows and the Claude Code it runs, and the menu: the Macs to switch between,
+/// adding one, the host's checks, opening at login, settings and quitting.
 private struct Foot: View {
-    let store: HostStore?
-    let openAtLogin: OpenAtLogin
+    let model: AppModel
     let open: (String) -> Void
+    let setUp: (SetupFlow.Start) -> Void
     @Environment(\.openSettings) private var openSettings
     @State private var hoveringGear = false
+
+    private var store: HostStore? { model.store }
 
     var body: some View {
         HStack(spacing: 0) {
             if let store, store.isLoaded {
                 TimelineView(.periodic(from: .now, by: 30)) { context in
-                    FootText(line: store.footLine(at: context.date), short: store.connection == .unauthorized)
+                    FootText(line: store.footLine(at: context.date, name: model.activeHost?.name),
+                             short: store.connection == .unauthorized)
                 }
             }
             Spacer(minLength: 8)
             if let store, store.isLoaded, store.connection == .unauthorized {
-                Button("Pair again…") { open(PanelWindow.pairing) }
+                Button("Pair Again…") { setUp(.pair(nil)) }
                     .buttonStyle(PillButtonStyle(compact: true))
                     .padding(.trailing, 8)
             }
             Menu {
-                Button(store == nil ? "Pair…" : "Pair again…") { open(PanelWindow.pairing) }
+                if model.hosts.hosts.count > 1 {
+                    Section("Macs") {
+                        ForEach(model.hosts.hosts) { host in
+                            Toggle(isOn: Binding(get: { model.activeHost?.id == host.id },
+                                                 set: { if $0 { model.activate(host.id) } })) {
+                                Label(host.name, systemImage: MacKind(host.model).symbol)
+                            }
+                        }
+                    }
+                }
+                Button("Add a Mac…") { setUp(.place) }
                 if store != nil {
-                    Button("Host checks…") { open(PanelWindow.checks) }
+                    Button("Host Checks…") { open(PanelWindow.checks) }
                 }
                 Divider()
-                Toggle("Open at login", isOn: Binding(get: { openAtLogin.isOn }, set: { openAtLogin.set($0) }))
+                Toggle("Open at Login", isOn: Binding(get: { model.openAtLogin.isOn },
+                                                      set: { model.openAtLogin.set($0) }))
                 Button("Settings…") {
                     openSettings()
                     NSApp.activate()
                 }
                 .keyboardShortcut(",")
                 Divider()
-                Button("Quit Relay for Mac") { NSApp.terminate(nil) }
+                Button("Quit Relay") { NSApp.terminate(nil) }
                     .keyboardShortcut("q")
             } label: {
                 Image(systemName: "gearshape")
@@ -676,8 +734,8 @@ private struct Foot: View {
             .animation(.easeOut(duration: 0.15), value: hoveringGear)
             // The glyph, not its hit area, ends on the panel's edge.
             .offset(x: 8)
-            .help("Pairing, the host's checks, opening at login, settings and quitting")
-            .accessibilityLabel("Relay for Mac menu")
+            .help("Your Macs, adding one, the host's checks, opening at login, settings and quitting")
+            .accessibilityLabel("Relay menu")
         }
         .padding(.horizontal, PanelGrid.edge)
         .padding(.top, 7)

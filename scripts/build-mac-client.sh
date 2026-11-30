@@ -21,7 +21,14 @@ for size in 16 32 128 256 512; do
     sips -z "$double_size" "$double_size" "$icon_dir/icon.png" --out "$icon_dir/RelayForMac.iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$icon_dir/RelayForMac.iconset" -o "$app_dir/Contents/Resources/RelayForMac.icns"
-/usr/bin/python3 - "$app_dir" <<'PY'
+# Relay Host, which the app installs on a Mac it sets up (Sources/RelayForMac/LocalHost.swift): Host/ and the parts
+# of Contracts/ it imports, without tests' results or caches, and BUILD, the hash of every file, so the app knows
+# when the copy it installed is older than its own.
+host_dir="$app_dir/Contents/Resources/RelayHost"
+mkdir -p "$host_dir"
+rsync -a --exclude '__pycache__/' --exclude '*.pyc' --exclude 'results/' "$source_dir/Host" "$source_dir/Contracts" "$host_dir/"
+(cd "$host_dir" && find Host Contracts -type f -name '*.py' | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -c1-16) > "$host_dir/BUILD"
+/usr/bin/python3 - "$app_dir" "$(git -C "$source_dir" rev-list --count HEAD 2>/dev/null || print 1)" <<'PY'
 import plistlib, sys
 from pathlib import Path
 info = {
@@ -30,8 +37,8 @@ info = {
     'CFBundleIdentifier': 'com.charles.relayformac',
     'CFBundleExecutable': 'RelayForMac',
     'CFBundlePackageType': 'APPL',
-    'CFBundleShortVersionString': '0.1',
-    'CFBundleVersion': '1',
+    'CFBundleShortVersionString': '1.0',
+    'CFBundleVersion': sys.argv[2],
     'CFBundleIconFile': 'RelayForMac.icns',
     'LSMinimumSystemVersion': '14.0',
     'LSApplicationCategoryType': 'public.app-category.developer-tools',
@@ -42,6 +49,8 @@ info = {
     # Plain HTTP only to this Mac and the local network, for a host on http://127.0.0.1 while developing.
     # The mini itself is reached over HTTPS through tailscale serve.
     'NSAppTransportSecurity': {'NSAllowsLocalNetworking': True},
+    # relay://pair?… opens setup at pairing, with the link a Mac running Relay made.
+    'CFBundleURLTypes': [{'CFBundleURLName': 'Relay pairing link', 'CFBundleURLSchemes': ['relay']}],
 }
 with (Path(sys.argv[1]) / 'Contents/Info.plist').open('wb') as f:
     plistlib.dump(info, f)

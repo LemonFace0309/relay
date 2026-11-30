@@ -14,7 +14,9 @@ from Host.config import HostConfig
 from Host.db import HostDB
 
 SPAWN_MODES = ("same-dir", "worktree")
-DEFAULT_FOLDERS = ("pathlete", "humanpost", "gleam", "claude-editing", "relay")
+# The folders a first run serves by itself: none. Relay for Mac asks which as it sets a Mac up, and Add folder adds
+# more. (The first hosts served a fixed list of Charles's; a host that did keeps them, as seeding runs once.)
+DEFAULT_FOLDERS: tuple = ()
 PREFIX = "rc-"  # every window named so is a server
 STARTED = "server_started:"  # the setting, per folder, for when its server now running started (Folders.server_started)
 

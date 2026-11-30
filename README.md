@@ -1,75 +1,90 @@
 # Relay
 
-Relay runs Charles's Claude Code work on his Mac mini under several Claude subscriptions ("plans"), one at a time, and moves everything from one to another when he says so. The conversations live in Claude's own apps (the desktop app, claude.ai/code and the phone), through the Remote Control server Relay runs on the mini for each folder it serves.
+Relay keeps your Claude Code chats running on a Mac that stays on, under each of your Claude accounts, and moves every chat to another account when one runs out.
 
-It has two parts:
+You use the chats from Claude's own apps: the desktop app, [claude.ai/code](https://claude.ai/code) and the Claude app on your iPhone. Relay serves your folders to them through Claude Code's Remote Control, from a Mac mini, an iMac, or the Mac you're on.
 
-- **Relay Host** (`Host/`, Python 3.9 standard library only) runs on the mini, started by its LaunchAgent. It keeps each plan's sign-in and usage, reading each plan's `/usage` with a `claude` started for that reading, the active plan's every 5 minutes and the others' every 15, runs one `claude remote-control` server per served folder under the current plan, brings chats back after a restart, moves everything to another plan when asked, and tries each new Claude Code release on the mini before it uses it. Its API listens on `127.0.0.1:7788`, and `tailscale serve` publishes it to the tailnet. [Host/README.md](Host/README.md) covers it in detail.
-- **Relay for Mac** (`Sources/RelayForMac`, with its API client in `Sources/RelayHostKit`) is a menu bar panel for that API, run on the MacBook and on the mini, where a plan is an account: each account's usage and sign-in (its 5-hour window and its week, each with when it resets, each model's own week such as Fable's under it, and how old a reading is once it's past twice how often the mini reads it), Switch, which moves everything to that account, Add account…, the folders the mini serves and Add folder…, the Claude Code in use and what's new about it, and the notices that ask something of Charles. A notice dismissed on one Mac disappears on the other, and switching the active account from either shows on both. It opens at login, and the gear menu has an Open at login toggle.
+- **Always on.** Each folder you choose shows up in Claude as a place to start chats, on any device. Chats keep running when your laptop sleeps, and come back by themselves after a restart or a crash.
+- **Every account.** Add each Claude subscription you have. The menu bar shows each one's 5-hour window and its week, and Switch moves every chat to another account in a few seconds. Replies that were cut off carry on there.
+- **Up to date, safely.** Relay tries each new Claude Code release on your Mac before it uses it, and stays on the one that works if a release breaks something Relay relies on.
+- **Your sign-ins stay put.** Each account signs in with Claude Code's own `claude auth login`, kept in that Mac's Keychain. Relay never reads, copies or moves a sign-in token.
 
-Relay never reads, copies or moves a sign-in token. Each plan signs in with Claude Code's own `claude auth login --claudeai` on the mini, and the sign-in stays in the mini's Keychain.
+## What you need
 
-## Set up the mini
+- A Mac with Apple silicon on macOS 14 or later, that stays on. A Mac mini is ideal; a MacBook works while it's awake.
+- A Claude subscription (Pro, Max, Team or Enterprise): Remote Control needs a claude.ai sign-in.
+- On that Mac: Apple's Command Line Tools, [tmux](https://github.com/tmux/tmux) and [Claude Code](https://docs.anthropic.com/en/docs/claude-code). Setup checks for each, and gives you the command for any that's missing.
+- To use it from another Mac: [Tailscale](https://tailscale.com) on both, signed in to one account, with HTTPS certificates turned on for your tailnet (Tailscale's admin console › DNS).
 
-A new mini needs its groundwork first (tmux, Claude Code, Tailscale, Remote Login, automatic login): [docs/mini-setup-prompt.md](docs/mini-setup-prompt.md). Then, in the mini's GUI session (Terminal there, or Screen Sharing), not over SSH:
+## Set it up
+
+Open Relay for Mac. Setup takes about five minutes:
+
+1. **Where should Claude run?** Choose This Mac to run Relay here, or Another Mac to pair with Relay on a Mac you've already set up.
+2. **This Mac:** Relay checks for what it needs, installs Relay Host, and offers to keep the Mac awake while it's plugged in.
+3. **Your Claude account:** sign in on the page that opens, and paste back the code it shows. Add more accounts now or later.
+4. **Folders:** choose the folders to work in. Each one becomes an environment in Claude's apps.
+5. Open Claude, pick one of your folders, and start a chat. On your iPhone, it's in the Claude app under Code.
+
+Relay lives in the menu bar from then on: your accounts and their usage, Switch, your folders, and the Claude Code your Mac runs.
+
+### A Mac mini you use from your laptop
+
+1. Set Relay up on the mini first, as This Mac (in person or over Screen Sharing).
+2. On the mini, open Relay's **Settings › Macs**, turn on **Remote access** (Relay asks Tailscale to publish it to your tailnet, and nowhere else), and choose **Pair a Mac…**. Copy the link.
+3. On your laptop, open Relay for Mac, choose **Another Mac**, and paste the link. With Universal Clipboard, copying on the mini is enough. A link works once, for 15 minutes.
+
+The laptop now shows the mini's accounts and folders, and can switch accounts, add accounts and serve folders there. Pair as many Macs as you like. Each one is in Settings › Macs, where you can also revoke one.
+
+### More than one Mac running Relay
+
+Relay can run on several Macs at once: a mini at home, a Mac Studio at work, and your laptop itself. Each serves its own folders under its own current account. The menu bar follows one at a time. Switch between them from the gear menu, or in Settings › Macs, where each Mac keeps its own settings.
+
+## Switching accounts
+
+Choose Switch on an account in the menu bar. Relay stops each chat, confirms it's gone, starts your folders again under that account, and brings back every chat from the last day, with replies that were cut off carried on. Claude's prompt cache doesn't carry across accounts, so each chat's next reply costs a little more than usual.
+
+A chat shows in the Claude apps of the account it runs on. After a switch, your chats are under the new account in Claude's apps: sign in to that account there to see them. A browser profile per account keeps each one signed in, so seeing them is a click rather than a sign-in: [docs/switching-accounts.md](docs/switching-accounts.md) says how, on a Mac and on an iPhone.
+
+## How safe is it
+
+Relay is built for chats that run while you're away, so **every chat runs in bypass mode: Claude's tools run without asking for permission**, whatever mode Claude's apps started the chat in. Claude's questions and plans to approve still reach you. Serve only folders you'd let Claude work in unattended, on a Mac you'd let it work on.
+
+- Relay Host listens on 127.0.0.1 only. Another Mac reaches it through Tailscale, on your tailnet, never the public internet.
+- Every request needs a device token. Relay Host stores only each token's SHA-256, and a pairing link carries a one-time code, not a token.
+- Relay never holds a prompt, a question or an approval, and only pastes one message of its own: "continue", into a reply that a switch or a restart cut off.
+- Your Claude settings, CLAUDE.md, skills and MCP servers are shared by every account, and Relay never changes them.
+
+## Turning it off
+
+Settings › Macs › This Mac › **Turn Off Relay Host** stops its folders and chats and keeps it from starting at login. Your accounts and records stay in `~/Library/Application Support/Claude Relay`, for when you set it up again. Delete that folder too to remove everything.
+
+## When something's wrong
+
+- **A folder says Blocked:** Claude's desktop app serves that folder on the same Mac. Turn Remote Control off for it there, and Relay takes it over within 5 minutes.
+- **Chats drop when the Mac sleeps:** turn on Keep this Mac awake in Settings › Macs, or set the Mac's Energy settings so it doesn't sleep.
+- **Another Mac can't reach it:** check that Tailscale is connected on both, and that remote access is on in Settings › Macs on the Mac that runs Relay.
+- **An account says Signed out:** choose Sign in again… on it in the menu bar.
+- **Host Checks…** in the gear menu runs Relay Host's own health checks.
+
+## Build it yourself
+
+Relay needs Swift 6.2 or later and the system Python 3.9 from the Command Line Tools.
 
 ```sh
-cd ~/Developer/relay
-/usr/bin/python3 -m Host install     # writes the LaunchAgent dev.relay.host and starts it
-/usr/bin/python3 -m Host doctor
-tailscale serve --bg --https=443 http://127.0.0.1:7788
+/usr/bin/python3 -m unittest discover -s Tests -p "test_*.py"   # Relay Host
+swift test                                                      # Relay for Mac's model
+scripts/build-mac-client.sh                                     # signs .build/Relay for Mac.app
 ```
 
-`scripts/deploy-host.sh` does the same from the MacBook over SSH, copying the repository there first. [HANDOFF.md](HANDOFF.md) says how a change reaches the mini after that.
+The app carries its own copy of Relay Host (`Contents/Resources/RelayHost`), installs it to `~/Library/Application Support/Claude Relay/runtime`, and keeps that copy up to date. A Relay Host installed from a checkout of this repository (`python3 -m Host install`) is left as it is, and the app connects to it.
 
-## Pair a Mac
-
-On the mini:
-
-```sh
-/usr/bin/python3 -m Host pair "MacBook"
-```
-
-It prints a token once. In Relay for Mac, choose Pair…, then enter the mini's address (`https://<mini>.<tailnet>.ts.net`) and the token. The app keeps the token in its Keychain, and the host keeps only its SHA-256.
-
-Relay for Mac on the mini itself needs no pairing. Relay Host keeps a token for it in `~/Library/Application Support/Claude Relay/host/local-token` (mode 0600), and the app there reads it and connects to `http://127.0.0.1:7788`. Its footer reads "This Mac · Claude Code <version>", or "Relay Host not answering" in amber.
-
-## Add a plan
-
-In Relay for Mac, choose Add account…, name it, open the sign-in page it shows, sign in with that Claude account and paste the code back. On the mini, the same is:
-
-```sh
-/usr/bin/python3 -m Host plans add b "Work"
-/usr/bin/python3 -m Host plans login b
-```
-
-The first plan becomes the current one. To work under another, choose Switch on its row, or run `/usr/bin/python3 -m Host transfer b`: the servers start again under it, and each chat from the last day carries on there.
-
-## Watch the mini
-
-`/usr/bin/python3 -m Host watch` is one live screen of what Relay is doing on the mini: the active account and its week, with each model's own week its reading has (`c.liu0309 active (week 2%, Fable 3%)`), the Claude Code it runs and any problem, in the panel's words; the chats live or active in the last hour, each with the subagents and background shells its program still runs (`9 subagents working`), as a restart would wait for them; each folder's server; and Relay Host's latest log lines. ↑↓ choose, Enter watches a chat or a server live, read-only (← → step to the others, q or Esc comes back), and q quits. It changes nothing of Relay's. On the mini, `~/Desktop/Relay – watch.command` opens it in Terminal (it links to `scripts/watch-mini.command`); from the MacBook, run `ssh -t charless-mac-mini-m6 'cd ~/Developer/relay && /usr/bin/python3 -m Host watch'`.
-
-## Build and test
-
-Relay needs an Apple Silicon Mac with macOS 14 or later, Swift 6.2 or later, and the system Python 3.9 from the Xcode Command Line Tools.
-
-```sh
-/usr/bin/python3 -m unittest discover -s Tests -p "test_*.py"
-swift test
-scripts/build-mac-client.sh          # signs .build/Relay for Mac.app, and installs nothing
-```
-
-On both Macs the app lives at `~/Applications/Relay for Mac.app`: build it, then copy `.build/Relay for Mac.app` there. On the mini, build from a window of Relay's tmux server (`tmux -L relay`), because codesign needs the login keychain, which plain SSH can't reach.
-
-`scripts/mock-host.py` stands in for Relay Host, for working on the panel without the mini. `Contracts/` runs the real `claude` against what Relay Host relies on: see [Contracts/README.md](Contracts/README.md).
+[DEVELOPING.md](DEVELOPING.md) covers working on Relay: trial runs that touch nothing of your real setup, the mock host, and how each screen is checked. [HANDOFF.md](HANDOFF.md) is for whoever works on Relay next, and [VERIFICATION.md](VERIFICATION.md) says what has been checked and how.
 
 ## Where things are
 
-- `Host/`: Relay Host. Its API, which both parts follow exactly, is [docs/superpowers/specs/2026-11-25-relay-host-api.md](docs/superpowers/specs/2026-11-25-relay-host-api.md).
-- `Sources/RelayHostKit` and `Sources/RelayForMac`: Relay for Mac.
-- `Contracts/`: the contract suite, and its results for each Claude Code version.
-- `Tests/`: the Python tests (`test_host_*.py`, `test_contracts_*.py`) and the Swift tests (`RelayHostKitTests`).
-- `scripts/`: building Relay for Mac, deploying Relay Host, and the mock host.
-- `docs/superpowers/`: the designs and plans, kept as history. The current design is [docs/superpowers/specs/2026-11-26-relay-on-remote-control-design.md](docs/superpowers/specs/2026-11-26-relay-on-remote-control-design.md).
-
-[HANDOFF.md](HANDOFF.md) is for whoever works on Relay next, and [VERIFICATION.md](VERIFICATION.md) says what has been checked and how.
+- `Host/`: Relay Host, Python 3.9 standard library only. [Host/README.md](Host/README.md) covers it in detail.
+- `Sources/RelayForMac`: Relay for Mac, the menu bar app, setup and Settings. `Sources/RelayHostKit`: its model and API client.
+- `docs/superpowers/specs/2026-11-25-relay-host-api.md`: the API, which both parts follow exactly.
+- `Contracts/`: the contract suite, which runs the real `claude` against what Relay Host relies on.
+- `Tests/`: the Python tests and the Swift tests (`RelayHostKitTests`).

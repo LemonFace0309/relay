@@ -12,6 +12,7 @@ import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
+import os
 from pathlib import Path
 import re
 import socket
@@ -19,11 +20,12 @@ import threading
 import time
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from Host import VERSION, HostError
+from Host import VERSION, HostError, access, settings
 
 log = logging.getLogger("relay.host")
 
 MAX_BODY = 4 * 1024 * 1024
+PROJECTS_LIMIT = 500  # folders listed at most, so a folder that holds thousands stays one quick answer
 LAST_SEEN_EVERY = 60.0
 ID = r"([A-Za-z0-9._-]+)"
 NAME = r"([^/]+)"  # a folder's name: any letters but /, percent-encoded in the path ("My%20App", "caf%C3%A9")
@@ -78,9 +80,12 @@ def state(h, app, query, body):
         folders = app.servers.states()
         notices = app.sessions.notices()  # what a screen that wasn't connected then still needs to hear
         transfer = app.transfer.under_way()
+        chosen = settings.current(app.db)
+    this_mac = access.machine()
     return 200, {"plans": plans, "folders": folders, "lastSeq": last,
-                 "host": {"version": VERSION, "claudeVersion": claude["version"]}, "claude": claude,
-                 "notices": notices, "transfer": transfer}
+                 "host": {"version": VERSION, "claudeVersion": claude["version"], "name": this_mac["name"],
+                          "model": this_mac["model"]},
+                 "claude": claude, "notices": notices, "transfer": transfer, "settings": chosen}
 
 
 def events(h, app, query, body):
@@ -146,6 +151,13 @@ def plan_code(h, app, plan_id, query, body):
     return 200, {"plan": status["plan"]}
 
 
+def remove_plan(h, app, plan_id, query, body):
+    if app.transfer.under_way() is not None:
+        raise HostError("A move is under way. Remove the account once it's done.", 409)
+    app.plans.remove(plan_id)
+    return 200, {}
+
+
 def add_folder(h, app, query, body):
     folder = app.folders.add(_text(body, "path", required=True), _text(body, "spawn") or "same-dir")
     app.servers.start(folder["name"])
@@ -171,13 +183,61 @@ def dismiss_notice(h, app, seq, query, body):
 
 
 def projects(h, app, query, body):
-    root = Path(app.cfg.projects_root)
+    """The folders in the projects folder, or in ?path=, which Add folder offers, and the folder above it."""
+    asked = (query.get("path") or [None])[0]
+    if asked:
+        root = Path(os.path.expanduser(asked))
+        if not root.is_absolute():
+            raise HostError("path is a full path, such as ~/Code or /Users/you/Code.", 400)
+        if not root.is_dir():
+            raise HostError(f"There's no folder at {asked}.", 404)
+    else:
+        root = app.cfg.projects_home()
     try:
         entries = sorted(root.iterdir(), key=lambda p: p.name.lower())
     except OSError:
         entries = []
     found = [{"name": p.name, "path": str(p)} for p in entries if not p.name.startswith(".") and p.is_dir()]
-    return 200, {"root": str(root), "projects": found}
+    parent = str(root.parent) if root.parent != root else None
+    return 200, {"root": str(root), "projects": found[:PROJECTS_LIMIT], "parent": parent}
+
+
+def settings_route(h, app, query, body):
+    chosen = settings.change(app.db, body)
+    app.awake.sync()  # at once, not at the loop's next check
+    return 200, {"settings": chosen}
+
+
+def pairings_route(h, app, query, body):
+    """A one-time pairing link for another Mac, with this Mac's tailnet address once Tailscale publishes the API."""
+    reach = access.status(app.cfg.api_port)
+    address = reach["address"] if reach["state"] == "on" else None
+    pairing = app.pairings.create(address, access.machine()["name"])
+    return 201, {"pairing": pairing, "access": reach}
+
+
+def pair(h, app, query, body):
+    """The route that needs no token: a pairing link's code, exchanged once for a device token."""
+    paired = app.pairings.redeem(body.get("code"), body.get("device"))
+    this_mac = access.machine()
+    return 201, dict(paired, host={"name": this_mac["name"], "model": this_mac["model"]})
+
+
+def devices(h, app, query, body):
+    return 200, {"devices": app.pairings.devices(), "you": h.device}
+
+
+def forget_device(h, app, device_id, query, body):
+    app.pairings.forget(device_id, asking=h.device)
+    return 200, {}
+
+
+def access_route(h, app, query, body):
+    return 200, {"access": access.status(app.cfg.api_port)}
+
+
+def enable_access(h, app, query, body):
+    return 200, {"access": access.enable(app.cfg.api_port)}
 
 
 def doctor(h, app, query, body):
@@ -191,12 +251,22 @@ ROUTES = [(method, re.compile(pattern), handler) for method, pattern, handler in
     ("POST", r"/v1/transfer", post_transfer),
     ("POST", r"/v1/plans", add_plan),
     ("POST", rf"/v1/plans/{ID}/code", plan_code),
+    ("DELETE", rf"/v1/plans/{ID}", remove_plan),
     ("POST", r"/v1/folders", add_folder),
     ("DELETE", rf"/v1/folders/{NAME}", remove_folder),
     ("DELETE", r"/v1/notices/(\d+)", dismiss_notice),
     ("GET", r"/v1/projects", projects),
     ("GET", r"/v1/doctor", doctor),
+    ("POST", r"/v1/settings", settings_route),
+    ("POST", r"/v1/pairings", pairings_route),
+    ("POST", r"/v1/pair", pair),
+    ("GET", r"/v1/devices", devices),
+    ("DELETE", rf"/v1/devices/{ID}", forget_device),
+    ("GET", r"/v1/access", access_route),
+    ("POST", r"/v1/access", enable_access),
 )]
+# The one route that needs no token: a pairing link's code is what it checks.
+PUBLIC = {pair}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -219,7 +289,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         self._handle("DELETE")
 
+    device = None  # the paired device asking, once _authorized has found it
+
     def _authorized(self) -> bool:
+        self.device = None
         scheme, _, token = (self.headers.get("Authorization") or "").partition(" ")
         token = token.strip()
         if scheme.lower() != "bearer" or not token:
@@ -229,6 +302,7 @@ class Handler(BaseHTTPRequestHandler):
         rows = db.rows("devices", "token_hash = ?", (digest,))
         if not rows or not hmac.compare_digest(rows[0]["token_hash"], digest):
             return False
+        self.device = rows[0]["id"]
         now = time.time()
         if not rows[0].get("last_seen") or now - rows[0]["last_seen"] > LAST_SEEN_EVERY:
             db.upsert("devices", {"id": rows[0]["id"], "last_seen": now})
@@ -275,13 +349,14 @@ class Handler(BaseHTTPRequestHandler):
         app = self.server.app
         try:
             url = urlsplit(self.path)
-            if not self._authorized():
-                self.close_connection = True  # an unauthorized body is never read
-                self._send(401, {"error": "unauthorized"})
-                return
             matches = [(m, handler, found.groups()) for m, pattern, handler in ROUTES
                        for found in [pattern.fullmatch(url.path)] if found]
             chosen = next(((handler, groups) for m, handler, groups in matches if m == method), None)
+            public = chosen is not None and chosen[0] in PUBLIC
+            if not public and not self._authorized():
+                self.close_connection = True  # an unauthorized body is never read
+                self._send(401, {"error": "unauthorized"})
+                return
             if chosen is None:
                 self.close_connection = True
                 self._send(405 if matches else 404, {"error": "There's no such route." if not matches else

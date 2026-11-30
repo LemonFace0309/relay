@@ -10,16 +10,19 @@ struct RelayForMacApp: App {
     }
 
     var body: some Scene {
-        MenuBarExtra("Relay for Mac", systemImage: "macmini") {
+        MenuBarExtra("Relay", systemImage: "macmini") {
             AccountsPanel(model: model)
         }
         .menuBarExtraStyle(.window)
 
-        Window("Connect to your Mac mini", id: PanelWindow.pairing) {
-            PairingView(model: model)
+        // Setting Relay up: on a first launch it opens by itself (relay://setup on macOS 14), and a relay://pair
+        // link opens it at pairing.
+        Window("Set Up Relay", id: PanelWindow.setup) {
+            SetupWindow(model: model)
+                .onAppear { RelayEnvironment.applyAppearance() }
         }
-        // With nothing paired, there's nothing in the panel yet, so pairing opens by itself.
-        .utilityWindow(opensAtLaunch: model.store == nil)
+        .utilityWindow(opensAtLaunch: model.needsSetup || SetupTour.requested)
+        .handlesExternalEvents(matching: ["pair", "setup"])
 
         Window("Add an account", id: PanelWindow.addAccount) {
             HostWindow(model: model) { AddPlanView(store: $0) }
@@ -37,7 +40,7 @@ struct RelayForMacApp: App {
         .utilityWindow()
 
         Settings {
-            SettingsView(model: model)
+            SettingsWindow(model: model)
         }
     }
 }
@@ -54,7 +57,7 @@ extension Scene {
     }
 }
 
-/// A window about the paired host. It closes if the host is forgotten while it's open.
+/// A window about the Mac the panel follows. It closes if that Mac is forgotten while it's open.
 private struct HostWindow<Content: View>: View {
     let model: AppModel
     @ViewBuilder let content: (HostStore) -> Content

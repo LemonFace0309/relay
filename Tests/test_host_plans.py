@@ -94,14 +94,15 @@ class PlansTests(unittest.TestCase):
         def slow(plan_dir):
             time.sleep(0.5)  # auth status on a busy mini
             return {"loggedIn": True, "authMethod": "claude.ai", "email": f"{Path(plan_dir).name}@example.com"}
-        recorded, upsert = [], self.db.upsert
+        recorded, update = [], self.db.update
 
         def recording(table, row):
             if "auth" in row:
                 recorded.append((threading.get_ident(), row["id"]))
-            return upsert(table, row)
+            return update(table, row)
+        # A sign-in is recorded only on a plan that's there (HostDB.update), so one removed meanwhile stays gone.
         with mock.patch.object(self.plans, "auth_status", side_effect=slow), \
-                mock.patch.object(self.db, "upsert", side_effect=recording):
+                mock.patch.object(self.db, "update", side_effect=recording):
             began = time.monotonic()
             self.plans.refresh()
             self.assertLess(time.monotonic() - began, 1.2)  # not one after another

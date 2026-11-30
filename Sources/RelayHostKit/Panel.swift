@@ -314,8 +314,9 @@ extension HostStore {
     /// "charless-mac-mini-m6", or "Relay Host" for the one on this Mac.
     public var hostName: String { Self.isLocal(hostURL) ? "Relay Host" : Self.shortName(of: hostURL) }
 
-    /// "the mini", or "Relay Host" on the mini itself, where "the mini" would be this Mac.
-    var place: String { Self.isLocal(hostURL) ? "Relay Host" : "the mini" }
+    /// "the mini", or the Mac's name in the list (hostLabel), or "Relay Host" on the Mac it runs on, where a name
+    /// would be this Mac.
+    var place: String { Self.isLocal(hostURL) ? "Relay Host" : hostLabel ?? "the mini" }
 
     /// What to do while the host can't be reached, or refuses this Mac. Nil while connected.
     public var connectionAdvice: String? {
@@ -323,16 +324,16 @@ extension HostStore {
         case .live, .connecting: nil
         case .reconnecting, .offline:
             Self.isLocal(hostURL) ? "Check that Relay Host is running on this Mac. Relay for Mac keeps trying."
-                : "Check that the mini is awake and on your tailnet. Relay for Mac keeps trying."
+                : "Check that \(place) is awake and on your tailnet. Relay for Mac keeps trying."
         case .unauthorized: "Pair again with a new token from \(place)."
         }
     }
 
     /// "Mini connected · Claude Code 2.1.332", or on the mini itself "This Mac · Claude Code 2.1.332", or where the
     /// connection stands, with the host's address and the rest in its tooltip.
-    public func footLine(at date: Date) -> FootLine {
+    public func footLine(at date: Date, name saved: String? = nil) -> FootLine {
         let local = Self.isLocal(hostURL)
-        let name = local ? "Relay Host" : "Mini"
+        let name = local ? "Relay Host" : saved ?? "Mini"
         let trouble = [hostURL.absoluteString, connectionDetail, connectionAdvice].compactMap { $0 }
             .joined(separator: "\n")
         switch connection {
@@ -342,7 +343,7 @@ extension HostStore {
             // On the mini the accounts and the Claude Code are this Mac's own, so the line names it, as the MacBook's
             // names the mini; a host on the same Mac is there unless it has stopped, which the line says in amber.
             let text = local ? version.map { "This Mac · Claude Code \($0)" } ?? "Relay Host connected"
-                : "Mini connected" + (version.map { " · Claude Code \($0)" } ?? "")
+                : (saved ?? "Mini connected") + (version.map { " · Claude Code \($0)" } ?? "")
             return FootLine(text: text, short: "Connected", tone: .quiet, help: help)
         case .connecting:
             return FootLine(text: "Connecting to \(place)…", short: "Connecting…", tone: .working, help: trouble)
@@ -353,7 +354,7 @@ extension HostStore {
             // a connection of its own.
             return local
                 ? FootLine(text: "Relay Host not answering", short: "Not answering", tone: .warning, help: trouble)
-                : FootLine(text: "Mini not connected", short: "Not connected", tone: .warning, help: trouble)
+                : FootLine(text: "\(name) not connected", short: "Not connected", tone: .warning, help: trouble)
         case .unauthorized:
             // The refusal is the whole story: why an earlier attempt failed no longer matters.
             let help = [hostURL.absoluteString, connectionAdvice].compactMap { $0 }.joined(separator: "\n")

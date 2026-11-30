@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Optional
 
 from Contracts.tmux_session import TmuxError
-from Host import HostError, processes
+from Host import HostError, access, processes
 from Host.config import HostConfig
 from Host.db import HostDB
 from Host.folders import PREFIX, Folders, server_window
@@ -100,7 +100,7 @@ def _end(family: Optional[dict]) -> bool:
 def _served_elsewhere(name: str, known: bool) -> str:
     """Why a folder is blocked while another `claude remote-control` on the mini serves it: someone else's, or, when
     not `known`, one Relay couldn't tell whose (Servers._wait_for_holder)."""
-    served = f"Another claude remote-control on the mini serves {name}"
+    served = f"Another claude remote-control on {access.where()} serves {name}"
     if not known:
         return f"{served}, and Relay couldn't tell whose. Relay will try again."
     return f"{served}. Stop it, and Relay serves it again within {plural(BLOCKED_RETRY / 60, 'minute')}."
@@ -599,7 +599,7 @@ class Servers:
                      name, plural(BLOCKED_RETRY / 60, "minute"))
             record["next"] = now + BLOCKED_RETRY
             # The mini's own Claude app: Charles has one on his MacBook and his phone too.
-            self._set(folder, record, "blocked", "", f"The Claude app on the mini serves {name}. Turn Remote Control "
+            self._set(folder, record, "blocked", "", f"The Claude app on {access.where()} serves {name}. Turn Remote Control "
                       f"off for it there, and Relay serves it again within {plural(BLOCKED_RETRY / 60, 'minute')}.",
                       now, changed)
             return

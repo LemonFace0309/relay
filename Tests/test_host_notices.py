@@ -1,6 +1,7 @@
 from pathlib import Path
 import sys
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -9,6 +10,18 @@ from Host import notices  # noqa: E402
 CHAT = {"id": "7f3c9a1e-5b2d-4c8e", "cwd": "/Users/charles/Developer/gleam", "title": "Fix the login screen"}
 NAME = "gleam: Fix the login screen"
 
+
+
+# The host names its Mac in what it says (Host.access.where): here it's "the mini", whatever Mac runs the tests.
+_NAMED = mock.patch("Host.access.machine", return_value={"name": "the mini", "model": "Mac mini"})
+
+
+def setUpModule():
+    _NAMED.start()
+
+
+def tearDownModule():
+    _NAMED.stop()
 
 class NoticesTests(unittest.TestCase):
     def test_a_chat_is_named_by_its_folder_and_title_or_whichever_it_has(self):

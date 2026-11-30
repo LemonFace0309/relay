@@ -34,7 +34,7 @@ private struct SheetLayout<Content: View, Actions: View>: View {
 }
 
 /// A labelled field on a faint well, with a soft accent ring while it has focus.
-private struct Field: View {
+struct Field: View {
     let label: String
     let prompt: String
     @Binding var text: String
@@ -71,7 +71,7 @@ private struct Field: View {
 }
 
 /// A command to run somewhere else, with a button that copies it.
-private struct CommandChip: View {
+struct CommandChip: View {
     let command: String
     @State private var copied = false
 
@@ -112,7 +112,7 @@ private struct CommandChip: View {
     }
 }
 
-private struct ProblemText: View {
+struct ProblemText: View {
     let text: String
 
     var body: some View {
@@ -121,61 +121,6 @@ private struct ProblemText: View {
             .foregroundStyle(Theme.problem)
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
-    }
-}
-
-// MARK: Pairing
-
-struct PairingView: View {
-    let model: AppModel
-    @Environment(\.dismiss) private var dismiss
-    @State private var host = ""
-    @State private var token = ""
-    @State private var pairing = false
-    @State private var error: String?
-
-    var body: some View {
-        SheetLayout(title: "Connect to your Mac mini",
-                    subtitle: "Relay Host on the mini keeps your Claude accounts and serves your folders. Pair this Mac with it once; the token stays in this Mac's Keychain.") {
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("On the mini, run").font(Theme.meta).foregroundStyle(Theme.secondary)
-                    CommandChip(command: "python3 -m Host pair macbook")
-                }
-                Field(label: "Host", prompt: "https://charless-mac-mini-m6.tailnet.ts.net", text: $host)
-                Field(label: "Token", prompt: "Paste the token it printed", text: $token, secure: true, mono: true)
-                if let error { ProblemText(text: error) }
-            }
-        } actions: {
-            if pairing { ProgressView().controlSize(.small) }
-            Spacer()
-            Button("Cancel", role: .cancel) { dismiss() }
-                .buttonStyle(PillButtonStyle())
-                .keyboardShortcut(.cancelAction)
-            Button("Pair", action: pair)
-                .buttonStyle(PillButtonStyle(prominent: true))
-                .keyboardShortcut(.defaultAction)
-                .disabled(pairing || host.isEmpty || token.isEmpty)
-        }
-        .onAppear { host = model.hostURL?.absoluteString ?? "" }
-        // Paired some other way meanwhile, as a development build does from its environment.
-        .onChange(of: model.hostURL) { _, paired in
-            if paired != nil { dismiss() }
-        }
-    }
-
-    private func pair() {
-        pairing = true
-        error = nil
-        Task {
-            do {
-                try await model.pair(host: host, token: token)
-                dismiss()
-            } catch {
-                self.error = error.localizedDescription
-            }
-            pairing = false
-        }
     }
 }
 
@@ -356,48 +301,5 @@ struct HostChecksView: View {
             self.error = "Couldn't run the checks. \(error.localizedDescription)"
         }
         checking = false
-    }
-}
-
-// MARK: Settings
-
-struct SettingsView: View {
-    let model: AppModel
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        Form {
-            Section {
-                LabeledContent("Host") {
-                    Text(model.hostURL?.absoluteString ?? "Not paired").textSelection(.enabled)
-                }
-                if let host = model.store?.host {
-                    LabeledContent("Relay Host") {
-                        Text("API \(host.version)" + (host.claudeVersion.map { " · Claude Code \($0)" } ?? ""))
-                    }
-                }
-            }
-            Section {
-                HStack {
-                    Button("Pair Again…", action: openPairing)
-                    Spacer()
-                    Button("Forget Token", role: .destructive) {
-                        model.unpair()
-                        openPairing()
-                    }
-                    // Only a pairing typed in has a token here: Relay Host keeps the mini's own.
-                    .disabled(model.link?.source != .paired)
-                    .help(model.link?.source == .local ? "Relay Host on this Mac keeps its token, so there's none here."
-                          : "Removes this Mac's token from the Keychain and disconnects.")
-                }
-            }
-        }
-        .formStyle(.grouped)
-        .frame(width: 460)
-    }
-
-    private func openPairing() {
-        openWindow(id: PanelWindow.pairing)
-        NSApp.activate()
     }
 }

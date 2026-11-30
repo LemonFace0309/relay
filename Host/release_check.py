@@ -356,7 +356,7 @@ class ReleaseCheck:
         how = self._until(tool, deadline)
         if how == "asked":
             return ("Claude Code asked before the Bash tool ran in the chat started in Manual, though Relay's settings "
-                    "answer every tool call: a chat Claude's apps start in Manual or Auto would ask Charles before "
+                    "answer every tool call: a chat Claude's apps start in Manual or Auto would ask you before "
                     "each tool.")
         if how != "ran":
             return f"{who} didn't run its Bash tool within {self._limit()}." + self._said(IN_MANUAL)
@@ -372,8 +372,8 @@ class ReleaseCheck:
             raise _NotAsked(f"{who} didn't call AskUserQuestion")
         self._settle(deadline)  # a moment for an answer to come, which none should
         if not waits_for_charles(path, strict=True):
-            return ("Relay's settings answered Claude's question for Charles in the chat started in Manual: a question "
-                    "or a plan to approve would go on without him.")
+            return ("Relay's settings answered Claude's question for you in the chat started in Manual: a question "
+                    "or a plan to approve would go on without you.")
         return None
 
     def _started(self, run: _Run, deadline: float) -> Optional[str]:

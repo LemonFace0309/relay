@@ -3,6 +3,8 @@ that waits for him ends with the command that brings it back on the mini (by_han
 chat's row and what happened to it, which Host.sessions stores (HostDB.notice)."""
 from __future__ import annotations
 
+from Host import access
+
 import os
 from typing import Optional
 
@@ -74,43 +76,43 @@ def cut_short(row: dict, cut: str, stopped: Optional[str] = None, lost: bool = F
 
 def stopped_mid_turn(row: dict) -> str:
     """A chat whose program ended mid-turn without Charles ending it, which waits for him (Sessions._rest)."""
-    return (f"Claude Code stopped mid-turn in {chat_name(row)}. Bring it back on the mini with: "
+    return (f"Claude Code stopped mid-turn in {chat_name(row)}. Bring it back on {access.where()} with: "
             f"{by_hand('resume', row['id'])}")
 
 
 def folder_removed(row: dict) -> str:
     """A server's chat that stopped mid-turn as its folder was removed from Relay (Sessions._rest_ended)."""
-    return (f"{chat_name(row)} stopped mid-turn because its folder was removed from Relay. Bring it back on the mini "
+    return (f"{chat_name(row)} stopped mid-turn because its folder was removed from Relay. Bring it back on {access.where()} "
             f"with: {by_hand('resume', row['id'])}")
 
 
 def window_kept(row: dict) -> str:
     """Relay's own window for a chat another program took up won't close (Sessions.yield_window)."""
-    return (f"{chat_name(row)} was opened in another program on the mini, but Relay's own window for it won't close, "
+    return (f"{chat_name(row)} was opened in another program on {access.where()}, but Relay's own window for it won't close, "
             f"so both have it open. Relay keeps trying. See it with: {by_hand('attach', row['id'])}")
 
 
 def window_closed(row: dict) -> str:
     """Relay closed its own window for a chat another program took up (Sessions.yield_window)."""
-    return f"{chat_name(row)} was opened in another program on the mini, so Relay closed its own window for it."
+    return f"{chat_name(row)} was opened in another program on {access.where()}, so Relay closed its own window for it."
 
 
 def unchecked(row: dict, continuing: object) -> str:
     """A chat that didn't come back, as Relay couldn't list the mini's programs to see who has it open
     (Sessions._bring_back)."""
-    return (f"Relay couldn't check whether another program on the mini has {chat_name(row)} open, so it didn't start "
-            f"it again{cut_turn(continuing)}. Try again on the mini with: {by_hand('resume', row['id'])}")
+    return (f"Relay couldn't check whether another program on {access.where()} has {chat_name(row)} open, so it didn't start "
+            f"it again{cut_turn(continuing)}. Try again on {access.where()} with: {by_hand('resume', row['id'])}")
 
 
 def held(row: dict, continuing: object) -> str:
     """A chat that didn't come back, as another program on the mini has it open (Sessions._bring_back)."""
-    return (f"{chat_name(row)} is open in another program on the mini, so Relay didn't start it again"
+    return (f"{chat_name(row)} is open in another program on {access.where()}, so Relay didn't start it again"
             f"{cut_turn(continuing)}. Once it's closed there, bring it back with: {by_hand('resume', row['id'])}")
 
 
 def start_failed(row: dict, continuing: object) -> str:
     """A chat Relay couldn't start again (Sessions._bring_back)."""
-    return (f"Relay couldn't start {chat_name(row)} again{cut_turn(continuing)}. Try again on the mini with: "
+    return (f"Relay couldn't start {chat_name(row)} again{cut_turn(continuing)}. Try again on {access.where()} with: "
             f"{by_hand('resume', row['id'])}")
 
 
@@ -129,4 +131,4 @@ def remote_failed(row: dict, continuing: object, said: str) -> str:
     text = f"Remote Control didn't start for {chat_name(row)}, so Relay stopped it there{cut_turn(continuing)}."
     if said:
         text += f" Claude Code said: {_sentence(said[:200])}"
-    return text + f" Try again on the mini with: {by_hand('resume', row['id'])}"
+    return text + f" Try again on {access.where()} with: {by_hand('resume', row['id'])}"
