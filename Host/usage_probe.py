@@ -141,8 +141,9 @@ def parse_usage(screen: str, now: float) -> Optional[dict]:
 
 def reader_args(session: str) -> list:
     """The idle claude's arguments: its settings (SETTINGS), no MCP server, as /usage needs none and one starts every
-    few minutes, and the session it's to be, so that whatever it saves of it can be removed (UsageProbe._forget)."""
-    return ["--settings", SETTINGS, "--strict-mcp-config", "--session-id", session]
+    few minutes, no Claude in Chrome (--no-chrome: its "extension detected" startup dialog would fail a reading), and
+    the session it's to be, so that whatever it saves of it can be removed (UsageProbe._forget). The session is last."""
+    return ["--settings", SETTINGS, "--strict-mcp-config", "--no-chrome", "--session-id", session]
 
 
 class UsageProbe:

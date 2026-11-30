@@ -227,10 +227,11 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(self.probe.tick(self.now), ["a", "b"])
         sessions = []
         for call in host_fakes.calls(self.cfg, "idle"):
-            self.assertEqual(call["argv"][:4], ["--settings", usage_probe.SETTINGS, "--strict-mcp-config",
-                                                "--session-id"])
-            self.assertEqual(len(call["argv"]), 5)
-            sessions.append(str(uuid.UUID(call["argv"][4])))
+            # --no-chrome: no "Claude in Chrome extension detected" dialog to fail a reading
+            self.assertEqual(call["argv"][:5], ["--settings", usage_probe.SETTINGS, "--strict-mcp-config",
+                                                "--no-chrome", "--session-id"])
+            self.assertEqual(len(call["argv"]), 6)
+            sessions.append(str(uuid.UUID(call["argv"][5])))
         self.assertEqual(len(set(sessions)), 2)
 
     def test_what_a_readers_claude_saves_of_its_session_is_removed_once_its_reading_is_done(self):

@@ -182,7 +182,7 @@ class ReleaseCheckTests(unittest.TestCase):
         chat, manual, moved = host_fakes.calls(self.cfg, "session")
         sid = chat["session"]
         # Started as Relay starts its own chats, an effort among the arguments (Host.sessions.chat_args), on Haiku.
-        self.assertEqual(chat["argv"], ["--session-id", sid, "--remote-control", "--name", NAME, "--permission-mode",
+        self.assertEqual(chat["argv"], ["--session-id", sid, "--remote-control", NAME, "--name", NAME, "--permission-mode",
                                         "bypassPermissions", "--settings", settings, "--model", "haiku", "--effort",
                                         "low"])
         self.assertEqual(chat["argv"], chat_args(sid, Path(settings), effort="low", new=True, name=NAME,

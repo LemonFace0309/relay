@@ -1726,6 +1726,49 @@ class SessionsTests(unittest.TestCase):
         self.assertTrue(alive(pids["kept"]))
         self.assertEqual(self.sessions.revive(), [])
 
+    def titled_launch(self, sid, custom=None, **fields):
+        """The arguments a chat is brought back with, once resumed with these fields, and its custom-title.json."""
+        self.remote_chat(sid, state="parked", **fields)
+        if custom is not None:
+            folder = Path(self.db.get("sessions", sid)["transcript"]).with_suffix("")
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "custom-title.json").write_text(json.dumps({"customTitle": custom}))
+        self.sessions.resume(sid)
+        return self.launches(sid, 1)[0]["argv"]
+
+    def test_a_chat_comes_back_named_by_its_own_title_in_claudes_apps(self):
+        argv = self.titled_launch("t-custom", custom="Reel plans batch handoff", title="first prompt of the chat")
+        self.assertEqual(argv[:6], ["--resume", "t-custom", "--remote-control", "Reel plans batch handoff", "--name",
+                                    "Reel plans batch handoff"])
+
+    def test_a_chat_with_no_title_of_its_own_comes_back_named_by_its_first_prompt_cut_at_a_word(self):
+        argv = self.titled_launch("t-prompt", title="  Fix the   login page\nso it works  ")
+        self.assertEqual(argv[2:6], ["--remote-control", "Fix the login page so it works", "--name",
+                                     "Fix the login page so it works"])
+        long = " ".join(["word"] * 30)  # 149 characters
+        argv = self.titled_launch("t-long", title=long)
+        name = argv[argv.index("--name") + 1]
+        self.assertEqual(name, " ".join(["word"] * 12) + "\u2026")  # 59 + the ellipsis is 60; a 13th word would pass it
+        self.assertLessEqual(len(name), 60)
+        self.assertEqual(argv[3], name)
+        argv = self.titled_launch("t-unbroken", title="x" * 100)
+        self.assertEqual(argv[3], "x" * 59 + "\u2026")
+
+    def test_a_chat_with_no_title_at_all_comes_back_unnamed(self):
+        argv = self.titled_launch("t-none")
+        self.assertEqual(argv, ["--resume", "t-none", "--remote-control", "--permission-mode", "bypassPermissions",
+                                "--settings", str(self.cfg.rc_settings)])
+
+    def test_a_title_with_quotes_spaces_or_a_leading_dash_arrives_as_one_argument_no_flag_can_be_read_from(self):
+        tricky = 'say "hi" and \'bye\''
+        argv = self.titled_launch("t-quotes", custom=tricky)
+        self.assertEqual(argv[3], tricky)
+        self.assertEqual(argv[5], tricky)
+        argv = self.titled_launch("t-dash", custom="--dangerously-skip-permissions now")
+        self.assertEqual(argv[2], "--remote-control=--dangerously-skip-permissions now")  # one argument: no value to read
+        self.assertEqual(argv[3:5], ["--name", "--dangerously-skip-permissions now"])
+        self.assertEqual(argv[5], "--permission-mode")
+
     def test_revive_brings_back_a_servers_chats_once_that_server_has_ended(self):
         # A server's chats are known only by their hooks, and a server that ended (with the mini, or on its own) sent
         # none for them. A server started again brings back its recent chats itself, and each reports starting:

@@ -15,6 +15,7 @@ the transcript is checked, and Charles is told rather than the message sent agai
 from __future__ import annotations
 
 from contextlib import contextmanager
+import json
 import logging
 import os
 from pathlib import Path
@@ -129,16 +130,48 @@ def chat_args(conversation: str, settings: Path, effort: Optional[str] = None, n
     Control on, in bypass with the settings, at the effort it last ran with, which Claude Code doesn't keep. A resumed
     conversation keeps the model Claude Code saved with it. Relay's release check starts its own chats with these too
     (Host.release_check), so what it tests is what Relay runs: one `new`, begun with that ID and `name`, in another
-    `mode`, as Claude's apps can start one, and each on a `model` of the check's."""
-    args = ["--session-id" if new else "--resume", conversation, "--remote-control"]
-    if name:
-        args += ["--name", name]
+    `mode`, as Claude's apps can start one, and each on a `model` of the check's.
+
+    A `name` goes to --remote-control, so the session in Claude's apps carries it, and to --name, for the prompt box and
+    the resume picker. --remote-control's value is optional, and Claude Code reads a next argument that starts with "-"
+    as a flag, so a name that does is joined with "=", which makes it the value whatever it says."""
+    args = ["--session-id" if new else "--resume", conversation]
+    if name and name.startswith("-"):
+        args += [f"--remote-control={name}", "--name", name]
+    elif name:
+        args += ["--remote-control", name, "--name", name]
+    else:
+        args.append("--remote-control")
     args += ["--permission-mode", mode, "--settings", str(settings)]
     if model:
         args += ["--model", model]
     if effort:
         args += ["--effort", effort]
     return args
+
+
+TITLE_LENGTH = 60  # the most characters of a chat's first prompt that name it in Claude's apps
+
+
+def chat_name(row: dict) -> Optional[str]:
+    """What Relay names a chat it brings back, so Claude's apps list it as itself: its own title, which Claude Code keeps
+    in custom-title.json beside the transcript's name; else Relay's stored title (the first prompt), on one line and
+    cut at a word to TITLE_LENGTH characters with "…" when cut; None for a chat with neither."""
+    transcript = row.get("transcript")
+    if transcript:
+        try:
+            custom = json.loads((Path(transcript).with_suffix("") / "custom-title.json").read_text())
+            title = custom.get("customTitle") if isinstance(custom, dict) else None
+            if isinstance(title, str) and title.strip():
+                return title.strip()
+        except (OSError, ValueError):
+            pass
+    title = " ".join(str(row.get("title") or "").split())
+    if len(title) <= TITLE_LENGTH:
+        return title or None
+    room = title[:TITLE_LENGTH - 1]  # leaves room for the "…"
+    cut = room.rsplit(" ", 1)[0] if title[TITLE_LENGTH - 1] != " " and " " in room else room
+    return cut.rstrip() + "\u2026"
 
 
 def background_since(row: dict) -> float:
@@ -338,7 +371,8 @@ class Sessions:
         plan_dir = Path(self.plans.require(plan_id)["config"])
         self.tmux.ensure_server()  # refused for a command over SSH while Relay Host hasn't started it, before anything
         self.plans.trust(plan_dir, row["cwd"])
-        args = chat_args(self.claude_id(row), self.cfg.rc_settings, effort=row.get("effort"))
+        args = chat_args(self.claude_id(row), self.cfg.rc_settings, effort=row.get("effort"),
+                         name=chat_name(row))
         if not self.cfg.rc_settings.exists():
             write_rc_settings(self.cfg)
         argv = claude_command(self.cfg, plan_dir, args, extra_env={"RELAY_SESSION": sid})
