@@ -6,6 +6,8 @@ public enum APIError: Error, Hashable, Sendable, LocalizedError {
     /// 409: the host refused, as things stand: a plan that can't take a move, a folder served already, or a server
     /// that wouldn't stop.
     case conflict(String?)
+    /// A pairing link the host wouldn't take: used already, made by another Mac, or run out. The host's words.
+    case pairingRefused(String)
     case http(status: Int, message: String?)
     case invalidResponse
     case decoding(String)
@@ -14,6 +16,7 @@ public enum APIError: Error, Hashable, Sendable, LocalizedError {
         switch self {
         case .unauthorized: "The host didn't accept this Mac's token."
         case .conflict(let message): message ?? "The host refused that."
+        case .pairingRefused(let message): message
         case .http(let status, let message): message ?? "The host answered with HTTP \(status)."
         case .invalidResponse: "The host's answer wasn't HTTP."
         case .decoding(let detail): "The host's answer didn't match the API: \(detail)"
@@ -96,8 +99,78 @@ public struct APIClient: Sendable {
         let _: JSONValue = try await send("DELETE", ["v1", "notices", String(seq)])
     }
 
-    public func projects() async throws -> ProjectList {
-        try await send("GET", ["v1", "projects"])
+    /// The folders in the host's projects folder, or in `path` on the host, and the folder above it.
+    public func projects(path: String? = nil) async throws -> ProjectList {
+        try await send("GET", ["v1", "projects"], query: path.map { ["path": $0] } ?? [:])
+    }
+
+    /// Takes an account off the host: never the one everything runs on.
+    public func removePlan(_ plan: String) async throws {
+        let _: JSONValue = try await send("DELETE", ["v1", "plans", plan], timeout: 45)
+    }
+
+    /// Changes how the host runs, and returns every setting as it is now.
+    public func setKeepAwake(_ on: Bool) async throws -> HostSettings {
+        let response: SettingsResponse = try await send("POST", ["v1", "settings"],
+                                                        body: .object(["keepAwake": .bool(on)]))
+        return response.settings
+    }
+
+    /// A one-time link that pairs another Mac with this host, and how that Mac can reach it.
+    public func createPairing() async throws -> PairingCreated {
+        try await send("POST", ["v1", "pairings"], body: .object([:]), timeout: 30)
+    }
+
+    public func devices() async throws -> DeviceList {
+        try await send("GET", ["v1", "devices"])
+    }
+
+    /// Revokes a paired Mac's token.
+    public func forgetDevice(_ id: String) async throws {
+        let _: JSONValue = try await send("DELETE", ["v1", "devices", id])
+    }
+
+    /// How another Mac can reach the host, over Tailscale.
+    public func access() async throws -> Access {
+        let response: AccessResponse = try await send("GET", ["v1", "access"], timeout: 30)
+        return response.access
+    }
+
+    /// Publishes the host on the tailnet with `tailscale serve`, and returns how it stands after.
+    public func enableAccess() async throws -> Access {
+        let response: AccessResponse = try await send("POST", ["v1", "access"], body: .object([:]), timeout: 45)
+        return response.access
+    }
+
+    /// Exchanges a pairing link's one-time code for a token of this Mac's own, at the host the link names. It's the
+    /// one call that sends no token.
+    public static func redeem(_ link: PairingLink, device: String,
+                              transport: any HTTPTransport = URLSessionTransport()) async throws -> PairingRedeemed {
+        var url = link.host
+        for component in ["v1", "pair"] { url.append(component: component) }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONEncoder().encode(JSONValue.object(["code": .string(link.code),
+                                                                       "device": .string(device)]))
+        let (data, response) = try await transport.send(request)
+        switch response.statusCode {
+        case 200..<300:
+            do {
+                return try JSONDecoder().decode(PairingRedeemed.self, from: data)
+            } catch {
+                throw APIError.decoding(String(describing: error))
+            }
+        case 400, 401, 410:
+            throw APIError.pairingRefused(errorMessage(in: data) ?? "This pairing link didn't work. Make a new one.")
+        case 404:
+            // A host from before pairing links, or something else answering at that address.
+            throw APIError.pairingRefused("The Mac at \(HostStore.shortName(of: link.host)) doesn't take pairing links. "
+                                          + "Update Relay there, then make a new link.")
+        default:
+            throw APIError.http(status: response.statusCode, message: errorMessage(in: data))
+        }
     }
 
     public func doctor() async throws -> DoctorReport {
@@ -122,10 +195,13 @@ public struct APIClient: Sendable {
 
     // MARK: Plumbing
 
-    private func makeRequest(_ method: String, _ path: [String], body: JSONValue? = nil,
+    private func makeRequest(_ method: String, _ path: [String], body: JSONValue? = nil, query: [String: String] = [:],
                              timeout: TimeInterval = 20) -> URLRequest {
         var url = baseURL
         for component in path { url.append(component: component) }
+        if !query.isEmpty {
+            url.append(queryItems: query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) })
+        }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
         request.httpMethod = method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -138,8 +214,10 @@ public struct APIClient: Sendable {
     }
 
     private func send<Response: Decodable>(_ method: String, _ path: [String], body: JSONValue? = nil,
+                                           query: [String: String] = [:],
                                            timeout: TimeInterval = 20) async throws -> Response {
-        let (data, response) = try await transport.send(makeRequest(method, path, body: body, timeout: timeout))
+        let (data, response) = try await transport.send(makeRequest(method, path, body: body, query: query,
+                                                                    timeout: timeout))
         switch response.statusCode {
         case 200..<300:
             do {

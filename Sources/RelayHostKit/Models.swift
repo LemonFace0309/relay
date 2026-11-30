@@ -132,6 +132,33 @@ public struct HostInfo: Codable, Hashable, Sendable {
     public var version: String
     /// `claude.version`.
     public var claudeVersion: String?
+    /// The Mac's own name, as its Sharing settings have it ("Charles's Mac mini"). Nil from a host that doesn't say.
+    public var name: String?
+    /// What kind of Mac it is ("Mac mini", "MacBook Pro"), for its picture. Nil when the host doesn't say.
+    public var model: String?
+
+    public init(version: String, claudeVersion: String? = nil, name: String? = nil, model: String? = nil) {
+        self.version = version
+        self.claudeVersion = claudeVersion
+        self.name = name
+        self.model = model
+    }
+}
+
+/// What a screen can change of how Relay Host runs (`POST /v1/settings`), as the state and the `settings` event carry
+/// it. Each is off on a host from before it.
+public struct HostSettings: Codable, Hashable, Sendable {
+    /// The host holds its Mac awake while it's on power, for as long as Relay Host runs.
+    public var keepAwake: Bool
+
+    public init(keepAwake: Bool = false) {
+        self.keepAwake = keepAwake
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        keepAwake = try container.decodeIfPresent(Bool.self, forKey: .keepAwake) ?? false
+    }
 }
 
 /// The Claude Code every launch on the mini uses, and how Relay's last look for a newer release went: `claude` in
@@ -217,6 +244,8 @@ public enum EventData: Hashable, Sendable {
     case noticeDismissed(NoticeDismissed)
     case folderState(FolderStateChange)
     case claudeStatus(ClaudeStatusChange)
+    case planRemoved(PlanRemoved)
+    case settings(SettingsChange)
     case unknown(JSONValue)
 
     /// The contract's name for this data's event type.
@@ -232,6 +261,8 @@ public enum EventData: Hashable, Sendable {
         case .noticeDismissed: "notice.dismissed"
         case .folderState: "folder.state"
         case .claudeStatus: "claude.status"
+        case .planRemoved: "plan.removed"
+        case .settings: "settings"
         case .unknown: nil
         }
     }
@@ -252,6 +283,8 @@ public enum EventData: Hashable, Sendable {
         case "notice.dismissed": typed(NoticeDismissed.self).map(EventData.noticeDismissed)
         case "folder.state": typed(FolderStateChange.self).map(EventData.folderState)
         case "claude.status": typed(ClaudeStatusChange.self).map(EventData.claudeStatus)
+        case "plan.removed": typed(PlanRemoved.self).map(EventData.planRemoved)
+        case "settings": typed(SettingsChange.self).map(EventData.settings)
         default: nil
         }
         return decoded ?? .unknown(json)
@@ -274,6 +307,8 @@ public enum EventData: Hashable, Sendable {
         case .noticeDismissed(let payload): value(payload)
         case .folderState(let payload): value(payload)
         case .claudeStatus(let payload): value(payload)
+        case .planRemoved(let payload): value(payload)
+        case .settings(let payload): value(payload)
         case .unknown(let json): json
         }
     }
@@ -401,6 +436,18 @@ public struct ClaudeStatusChange: Codable, Hashable, Sendable {
     public init(claude: ClaudeStatus) { self.claude = claude }
 }
 
+/// `plan.removed`'s data: an account taken off the host, from this screen or another.
+public struct PlanRemoved: Codable, Hashable, Sendable {
+    public var plan: String
+    public init(plan: String) { self.plan = plan }
+}
+
+/// `settings`'s data: every setting, as it is after a change from any screen.
+public struct SettingsChange: Codable, Hashable, Sendable {
+    public var settings: HostSettings
+    public init(settings: HostSettings) { self.settings = settings }
+}
+
 public struct FolderResponse: Codable, Hashable, Sendable {
     public var folder: ServedFolder
 }
@@ -422,9 +469,12 @@ public struct HostState: Codable, Hashable, Sendable {
     /// The move or restart under way, as its `transfer` event carried it. Nil while none is, and from a host from
     /// before the state said.
     public var transfer: TransferProgress?
+    /// Nil from a host from before it had settings a screen can change.
+    public var settings: HostSettings?
 
     public init(plans: [Plan], lastSeq: Int, host: HostInfo? = nil, folders: [ServedFolder] = [],
-                claude: ClaudeStatus? = nil, notices: [Event] = [], transfer: TransferProgress? = nil) {
+                claude: ClaudeStatus? = nil, notices: [Event] = [], transfer: TransferProgress? = nil,
+                settings: HostSettings? = nil) {
         self.plans = plans
         self.lastSeq = lastSeq
         self.host = host
@@ -432,6 +482,7 @@ public struct HostState: Codable, Hashable, Sendable {
         self.claude = claude
         self.notices = notices
         self.transfer = transfer
+        self.settings = settings
     }
 
     public init(from decoder: any Decoder) throws {
@@ -443,6 +494,7 @@ public struct HostState: Codable, Hashable, Sendable {
         claude = try container.decodeIfPresent(ClaudeStatus.self, forKey: .claude)
         notices = try container.decodeIfPresent([Event].self, forKey: .notices) ?? []
         transfer = try container.decodeIfPresent(TransferProgress.self, forKey: .transfer)
+        settings = try container.decodeIfPresent(HostSettings.self, forKey: .settings)
     }
 }
 
@@ -471,6 +523,104 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
 public struct ProjectList: Codable, Hashable, Sendable {
     public var root: String
     public var projects: [Project]
+    /// The folder above `root`, to browse up to. Nil at the top, and from a host that doesn't say.
+    public var parent: String?
+
+    public init(root: String, projects: [Project], parent: String? = nil) {
+        self.root = root
+        self.projects = projects
+        self.parent = parent
+    }
+}
+
+// MARK: Pairing, devices and reaching a Mac
+
+/// A one-time pairing link the host made (`POST /v1/pairings`), for another Mac to pair with it.
+public struct Pairing: Codable, Hashable, Sendable {
+    public var code: String
+    public var expiresAt: Double
+    /// `relay://pair?…`, or nil while Tailscale doesn't publish the host: there's no address to put in one.
+    public var link: String?
+    public var address: String?
+}
+
+public struct PairingCreated: Codable, Hashable, Sendable {
+    public var pairing: Pairing
+    public var access: Access
+}
+
+/// What `POST /v1/pair` gives a Mac for a pairing link's code: a device token of its own, and who it paired with.
+public struct PairingRedeemed: Codable, Hashable, Sendable {
+    public struct Device: Codable, Hashable, Sendable {
+        public var id: String
+        public var name: String
+    }
+    public var token: String
+    public var device: Device
+    public var host: HostInfo.Machine?
+}
+
+extension HostInfo {
+    /// A Mac's name and kind, as `POST /v1/pair` says them.
+    public struct Machine: Codable, Hashable, Sendable {
+        public var name: String?
+        public var model: String?
+        public init(name: String?, model: String?) {
+            self.name = name
+            self.model = model
+        }
+    }
+}
+
+/// How another Mac can reach the host: over Tailscale, which publishes it on the tailnet with HTTPS.
+public struct Access: Codable, Hashable, Sendable {
+    public struct State: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        /// Published, at `address`.
+        public static let on = State(rawValue: "on")
+        /// Everything it needs is there: turning it on publishes it.
+        public static let ready = State(rawValue: "ready")
+        /// Something's missing, which `detail` says.
+        public static let unavailable = State(rawValue: "unavailable")
+    }
+    public var state: State
+    /// `missing`, `stopped`, `signed_out`, `no_https`, `taken` or `error` while unavailable.
+    public var reason: String?
+    public var address: String?
+    /// What to do, in a sentence, or what turning it on does.
+    public var detail: String?
+
+    public init(state: State, reason: String? = nil, address: String? = nil, detail: String? = nil) {
+        self.state = state
+        self.reason = reason
+        self.address = address
+        self.detail = detail
+    }
+}
+
+public struct AccessResponse: Codable, Hashable, Sendable {
+    public var access: Access
+}
+
+/// A screen paired with the host.
+public struct Device: Codable, Hashable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    public var created: Double?
+    public var lastSeen: Double?
+    /// The screen on the host's own Mac, whose token the host keeps.
+    public var local: Bool
+}
+
+public struct DeviceList: Codable, Hashable, Sendable {
+    public var devices: [Device]
+    /// The device asking.
+    public var you: String?
+}
+
+public struct SettingsResponse: Codable, Hashable, Sendable {
+    public var settings: HostSettings
 }
 
 public struct DoctorReport: Codable, Hashable, Sendable {

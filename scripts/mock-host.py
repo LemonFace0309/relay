@@ -5,7 +5,10 @@ It follows docs/superpowers/specs/2026-11-25-relay-host-api.md for what the pane
 folders (one blocked by the mini's Claude app), the Claude Code in use, one live event stream, moving everything to
 another plan, adding a plan, adding and removing a folder, the project list and the host checks.
 
-    python3 scripts/mock-host.py [--port 7799] [--token mock-token]
+    python3 scripts/mock-host.py [--port 7799] [--token mock-token] [--fresh]
+
+--fresh starts with no plans and no folders, as a Mac just set up, for walking through Relay's setup. Pair with it
+from setup's Another Mac with: relay://pair?host=http%3A%2F%2F127.0.0.1%3A7799&code=mock-code&name=Mock%20mini
 
 Then pair Relay for Mac with http://127.0.0.1:7799 and the token, or launch it with RELAY_FOR_MAC_HOST and
 RELAY_FOR_MAC_TOKEN set to them. Routes for testing, same token:
@@ -21,7 +24,7 @@ import time
 import uuid
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 DEVELOPER = "/Users/charles/Developer"
 PROJECTS = ["Daygram", "OpenCut", "Tracker", "gleam", "pathlete", "relay", "videos"]
@@ -44,8 +47,13 @@ def folder(name, state="serving", detail=""):
 class Host:
     """The mock's state and event log. Every change is an event, stored before it's sent."""
 
-    def __init__(self, ping):
+    def __init__(self, ping, fresh=False):
         self.ping = ping
+        self.settings = {"keepAwake": False}
+        self.devices = [{"id": "local", "name": "This Mac", "created": time.time() - 86400, "lastSeen": time.time(),
+                         "local": True},
+                        {"id": "mock", "name": "Charles's MacBook Pro", "created": time.time() - 3600,
+                         "lastSeen": time.time() - 120, "local": False}]
         self.lock = threading.Condition()
         self.events = []
         self.generation = 0
@@ -73,6 +81,8 @@ class Host:
         ]
         self.claude = {"version": "2.1.332", "candidate": None, "checkedAt": now - 2 * 3600, "result": "current",
                        "step": None, "detail": None}
+        if fresh:
+            self.plans, self.folders = [], []
 
     # Events and state
 
@@ -90,7 +100,9 @@ class Host:
     def state(self):
         with self.lock:
             return {"plans": self.plans, "folders": self.folders, "claude": self.claude, "notices": [],
-                    "lastSeq": len(self.events), "host": {"version": "1", "claudeVersion": self.claude["version"]}}
+                    "lastSeq": len(self.events), "settings": self.settings,
+                    "host": {"version": "1", "claudeVersion": self.claude["version"], "name": "Mock Mac mini",
+                             "model": "Mac mini"}}
 
     # Folders
 
@@ -171,6 +183,8 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         query = parse_qs(url.query)
         body = self.read_body()
+        if method == "POST" and url.path == "/v1/pair":
+            return self.post_pair(query, body)
         if self.headers.get("Authorization") != "Bearer " + self.server.token:
             return self.reply(401, {"error": "unauthorized"}, method, url.path)
         if url.path.startswith("/mock/"):
@@ -269,7 +283,8 @@ class Handler(BaseHTTPRequestHandler):
         else:
             taken = {p["id"] for p in self.host.plans}
             pid = body.get("id") or next(c for c in "abcdefghijklmnopqrstuvwxyz" if c not in taken)
-            plan = {"id": pid, "label": label, "priority": len(self.host.plans), "current": False, "signedIn": False,
+            first = not any(p["current"] for p in self.host.plans)
+            plan = {"id": pid, "label": label, "priority": len(self.host.plans), "current": first, "signedIn": False,
                     "emailMasked": None, "subscription": None, "status": "signed_out", "loginExpiresAt": None,
                     "usage": None}
             self.host.plans.append(plan)
@@ -300,7 +315,57 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, {}, note=" %s" % name)
 
     def get_projects(self, query, body):
-        self.reply(200, {"root": DEVELOPER, "projects": [{"name": n, "path": DEVELOPER + "/" + n} for n in PROJECTS]})
+        root = (query.get("path") or [DEVELOPER])[0].rstrip("/") or "/"
+        names = PROJECTS if root == DEVELOPER else ["api", "web", "notes"]
+        parent = root.rsplit("/", 1)[0] or "/" if root != "/" else None
+        self.reply(200, {"root": root, "parent": parent,
+                         "projects": [{"name": n, "path": root + "/" + n} for n in names]})
+
+    def post_pair(self, query, body):
+        if body.get("code") != "mock-code":
+            return self.reply(401, {"error": "This pairing link has been used, or it's for another Mac. Make a new "
+                                             "one in Relay on the Mac you're pairing with."})
+        device = {"id": uuid.uuid4().hex[:8], "name": body.get("device") or "A Mac", "created": time.time(),
+                  "lastSeen": time.time(), "local": False}
+        self.host.devices.append(device)
+        self.reply(201, {"token": self.server.token, "device": {"id": device["id"], "name": device["name"]},
+                         "host": {"name": "Mock Mac mini", "model": "Mac mini"}})
+
+    def post_pairings(self, query, body):
+        address = "https://mock-mini.tailnet.ts.net"
+        link = "relay://pair?host=" + quote(address, safe="") + "&code=mock-code&name=Mock%20Mac%20mini"
+        self.reply(201, {"pairing": {"code": "mock-code", "expiresAt": time.time() + 900, "link": link,
+                                     "address": address},
+                         "access": {"state": "on", "reason": None, "address": address, "detail": None}})
+
+    def get_devices(self, query, body):
+        self.reply(200, {"devices": self.host.devices, "you": "mock"})
+
+    def delete_device(self, query, body, device_id):
+        self.host.devices = [d for d in self.host.devices if d["id"] != device_id]
+        self.reply(200, {})
+
+    def get_access(self, query, body):
+        self.reply(200, {"access": {"state": "on", "reason": None, "address": "https://mock-mini.tailnet.ts.net",
+                                    "detail": None}})
+
+    def post_settings(self, query, body):
+        if set(body) - {"keepAwake"} or not isinstance(body.get("keepAwake"), bool):
+            return self.reply(400, {"error": "Relay has no such setting."})
+        self.host.settings = {"keepAwake": body["keepAwake"]}
+        self.host.emit("settings", {"settings": self.host.settings})
+        self.reply(200, {"settings": self.host.settings})
+
+    def delete_plan(self, query, body, pid):
+        plan = self.host.plan(pid)
+        if plan is None:
+            return self.reply(404, {"error": "There's no plan %s." % pid})
+        if plan["current"]:
+            return self.reply(409, {"error": "Everything runs on %s now. Switch to another account before removing "
+                                             "it." % plan["label"]})
+        self.host.plans.remove(plan)
+        self.host.emit("plan.removed", {"plan": pid})
+        self.reply(200, {})
 
     def get_doctor(self, query, body):
         self.reply(200, {"checks": [
@@ -334,15 +399,22 @@ ROUTES = {
         (r"/v1/events", Handler.get_events),
         (r"/v1/projects", Handler.get_projects),
         (r"/v1/doctor", Handler.get_doctor),
+        (r"/v1/devices", Handler.get_devices),
+        (r"/v1/access", Handler.get_access),
     ],
     "POST": [
         (r"/v1/transfer", Handler.post_transfer),
         (r"/v1/plans", Handler.post_plan),
         (r"/v1/plans/([^/]+)/code", Handler.post_code),
         (r"/v1/folders", Handler.post_folder),
+        (r"/v1/pairings", Handler.post_pairings),
+        (r"/v1/settings", Handler.post_settings),
+        (r"/v1/access", Handler.get_access),
     ],
     "DELETE": [
         (r"/v1/folders/([^/]+)", Handler.delete_folder),
+        (r"/v1/devices/([^/]+)", Handler.delete_device),
+        (r"/v1/plans/([^/]+)", Handler.delete_plan),
     ],
 }
 
@@ -352,10 +424,11 @@ def main():
     parser.add_argument("--port", type=int, default=7799)
     parser.add_argument("--token", default="mock-token")
     parser.add_argument("--ping", type=float, default=15.0, help="seconds between : ping comments")
+    parser.add_argument("--fresh", action="store_true", help="start with no plans and no folders, as a new Mac")
     args = parser.parse_args()
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     server.daemon_threads = True
-    server.relay = Host(args.ping)
+    server.relay = Host(args.ping, fresh=args.fresh)
     server.token = args.token
     log("Mock Relay Host on http://127.0.0.1:%d, token %s" % (args.port, args.token))
     try:
