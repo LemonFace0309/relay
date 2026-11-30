@@ -5,7 +5,7 @@ Relay Host (`Host/api.py`) serves this API and Relay for Mac (`Sources/RelayHost
 ## Transport
 
 - The host listens on `127.0.0.1:7788`. On the mini, `tailscale serve` publishes it to the tailnet as `https://<mini>.<tailnet>.ts.net`.
-- Every request needs `Authorization: Bearer <token>`. Tokens come from `python3 -m Host pair <device>` and are stored hashed. A missing or wrong token gets `401 {"error": "unauthorized"}`.
+- Every request but `POST /v1/pair` needs `Authorization: Bearer <token>`. Tokens come from a pairing link's one-time code (`POST /v1/pair`, below) or from `python3 -m Host pair <device>`, and are stored hashed. A missing or wrong token gets `401 {"error": "unauthorized"}`.
 - A screen on the mini itself doesn't pair. Each time the host starts, it makes sure of a device for it, `This Mac`, and of its token in `<host>/local-token` (`~/Library/Application Support/Claude Relay/host/local-token` on the mini): the token and nothing else, readable by Charles's user only, and written whole. A client there reads the file and sends `Authorization: Bearer <the file's contents>` to `http://127.0.0.1:7788`. The token stays the same across restarts of the host. Once the file or the device is gone, the next start makes a new token, and the old one stops working, so a client that gets `401` reads the file again: Relay for Mac tries the token it finds there once, then offers pairing. No response carries it, and the host never logs it.
 - Request and response bodies are JSON (UTF-8). An error is `{"error": "<plain sentence>"}` with a 4xx or 5xx status. A route the host doesn't have answers `404 {"error": "There's no such route."}`.
 - Times are Unix seconds as numbers. Fields that may be missing are `null`, never absent.
@@ -29,6 +29,18 @@ Relay Host (`Host/api.py`) serves this API and Relay for Mac (`Sources/RelayHost
 - `usage` is the latest reading, a chat's status line's or the plan's `/usage` screen's, whichever came last: the numbers the panel shows. `usage`, `fiveHour` and `sevenDay` may each be `null`, which means unknown, not 0.
 - `models` is each model's own weekly limit, as the plan's `/usage` screen last showed it ("Current week (Fable)"): a window like `sevenDay`, keyed by the name the screen shows (`Fable`, `Sonnet only`). It's `{}` when the screen showed none. Only the screen reports them, so a status line's reading keeps the screen's last. It's there once Relay Host has read the plan's `/usage` with this release; before that, a reading leaves it out, and a client reads that as none. A model's week at 100% doesn't make a plan `limited`: the plan's other models still work.
 - `usage` also holds what `limited` is decided by, which the panel needn't read: `screen`, the `/usage` screen's own latest reading (`{"fiveHour", "sevenDay", "observedAt"}`, as above), which a status line's coming after it doesn't replace, and `limitedUntil`, when a usage limit a turn failed at stops counting. Each is there once Relay Host has one.
+
+**Host** (the state's `host`)
+```json
+{"version": "1", "claudeVersion": "2.1.332", "name": "Charles’s Mac mini", "model": "Mac mini"}
+```
+- `name` is the Mac's own name, as its Sharing settings have it, and `model` its kind as System Information names it ("Mac mini", "MacBook Pro"), which a screen shows it by. Either is `null` when the host can't read it.
+
+**Settings** (the state's `settings`)
+```json
+{"keepAwake": false}
+```
+- `keepAwake`: the host holds its Mac awake while it's on power, for as long as Relay Host runs (`caffeinate -s -w <its pid>`), so a Mac that sleeps when idle doesn't take every server off the network. Off unless a screen turns it on; Relay for Mac offers it as it sets up a Mac that stays on.
 
 **Event**
 ```json
@@ -61,6 +73,8 @@ What the panel reads:
 | `claude.status` | `{"claude": Claude}`, as in the state, whenever any of it changes: a pin, or a look for a newer release (`checkedAt` moves with each) |
 | `session.state` | `{"state": "running", "error": null}`, whenever a chat's state changes; `error` is StopFailure's type, e.g. `"rate_limit"`. A chat that waits for Charles stops waiting once its state is one in which a program runs |
 | `session.created`, `session.updated` | `{"session": Session}`, the chat as it is now, once Relay first knows it and after its title, folder, plan, model or permission mode changed. An archived chat stops waiting for Charles |
+| `plan.removed` | `{"plan": "b"}`: the plan was removed (`DELETE /v1/plans/{id}`), from this screen or another, so every screen takes it off |
+| `settings` | `{"settings": Settings}`, every setting as it is after a change from any screen |
 
 The rest of Relay Host's record of each chat goes out too, with the chat's ID in `session`: `session.moved`, `message.user` and `prompt.status`. `message.user` says a prompt reached the chat, with nothing of what was asked: only `promptId`, the prompt Relay pasted, or `null` for one typed in Claude's apps. Claude's own apps show what a chat did. No client reads them, they may change, and a client skips them like any type it doesn't know.
 
@@ -95,7 +109,7 @@ Relay launches its own copy of Claude Code, pinned in the mini's `host/claude/<v
 
 | Method and path | Body | Response |
 |---|---|---|
-| `GET /v1/state` | | `{"plans": [Plan], "folders": [Folder], "claude": Claude, "notices": [Event], "transfer": {"id": "…", "target": "b", "phase": "started", "reason": "button", "relaunch": false}, "lastSeq": 42, "host": {"version": "1", "claudeVersion": "2.1.332"}}`; `claudeVersion` is `claude.version`, `notices` are the warnings a screen that connects now still needs (below), and `transfer` is the move or restart under way, as its `transfer` event carries it, or `null` while none is, so a screen that connects mid-move knows of it |
+| `GET /v1/state` | | `{"plans": [Plan], "folders": [Folder], "claude": Claude, "notices": [Event], "transfer": {"id": "…", "target": "b", "phase": "started", "reason": "button", "relaunch": false}, "lastSeq": 42, "host": Host, "settings": Settings}`; `claudeVersion` is `claude.version`, `notices` are the warnings a screen that connects now still needs (below), and `transfer` is the move or restart under way, as its `transfer` event carries it, or `null` while none is, so a screen that connects mid-move knows of it |
 | `GET /v1/events` | `Last-Event-ID: 42` header or `?after=42` | `text/event-stream`, described below |
 | `POST /v1/transfer` | `{"plan": "b"}` | `202 {"transfer": {"id": "…", "target": "b", "phase": "started"}}`. `409` before anything stops when the plan is signed out ("Plan B is signed out."), its sign-in has expired ("Plan B's sign-in expired. Sign in again first.") or it's limited ("Plan B has no room until 3:40 PM."), is already current, or another transfer is running; `404` for an unknown plan |
 | `POST /v1/plans` | `{"label": "work"}`, or `{"id": "b", "label": "work"}` to sign plan b in again | `201 {"plan": Plan, "signin": {"url": "https://…"}}`. With `id`, the plan the mini has under it keeps its place and gets a new link: the panel's Sign in again… on a plan that's signed out or whose sign-in runs out within a week, and its sheet's every retry, so no try makes another plan |
@@ -103,8 +117,18 @@ Relay launches its own copy of Claude Code, pinned in the mini's `host/claude/<v
 | `POST /v1/folders` | `{"path": "/Users/charles/Developer/relay", "spawn": "same-dir"}` | `201 {"folder": Folder}`; `spawn` is `same-dir` (the default) or `worktree`. `400` for a path that isn't a folder, `409` when a folder with that name is already served |
 | `DELETE /v1/folders/{name}` | | `{name}` is the folder's name, percent-encoded (`My%20App`, `caf%C3%A9`; a `+` may stay as it is). `200 {}` once that folder's server and the chats it ran have stopped, which can take up to a minute while a chat finishes (a server gives its chats 30 s). Those chats rest, and `python3 -m Host resume <short id>` on the mini brings one back. `404` for a name Relay doesn't serve, `409` when the server wouldn't stop |
 | `DELETE /v1/notices/{seq}` | | `200 {}` once no screen is shown that `warn` notice again, and no chat waits with it, and its `notice.dismissed` event is stored; `404` for a seq that's no `warn` notice, or one dismissed already, which stores no event |
-| `GET /v1/projects` | | `{"root": "/Users/charles/Developer", "projects": [{"name": "relay", "path": "/Users/charles/Developer/relay"}]}` |
+| `GET /v1/projects` | `?path=~/Code`, optional | `{"root": "/Users/charles/Developer", "parent": "/Users/charles", "projects": [{"name": "relay", "path": "/Users/charles/Developer/relay"}]}`: the folders in `path`, or in the projects folder, which is `RELAY_HOST_PROJECTS`, else `~/Developer`, else the first of `~/Code`, `~/Projects`, `~/src`… there is, else the home folder; hidden ones left out, 500 at most. `parent` is the folder above, `null` at `/`. `400` for a `path` that isn't a full path, `404` for one that isn't a folder |
+| `DELETE /v1/plans/{id}` | | `200 {}` once the plan is signed out with Claude Code's own `claude auth logout` and its row is gone, with a `plan.removed` event. Its folder stays, so its ID is never given to another plan. `409` for the current plan ("Everything runs on Work now. Switch to another account before removing it.") and while a move is under way; `404` for an unknown plan |
+| `POST /v1/settings` | `{"keepAwake": true}` | `200 {"settings": Settings}`, every setting as it is now, and a `settings` event when one changed. `400` for a setting Relay doesn't have (`{"autoTransfer": …}` among them: the automatic move stays gone) or a value of the wrong type |
+| `POST /v1/pairings` | `{}` | `201 {"pairing": {"code": "…", "expiresAt": 1764020900.0, "link": "relay://pair?host=https%3A%2F%2Fmini.tailnet.ts.net&code=…&name=Charles%E2%80%99s%20Mac%20mini", "address": "https://mini.tailnet.ts.net"}, "access": Access}`: a one-time code for another Mac, which works once, for 15 minutes; the host keeps its SHA-256. `link` and `address` are `null` while Tailscale doesn't publish the host (`access` says why) |
+| `POST /v1/pair` | `{"code": "…", "device": "Charles's MacBook Pro"}` | **No token.** `201 {"token": "…", "device": {"id": "…", "name": "…"}, "host": {"name": "…", "model": "…"}}`: the code exchanged, once, for a device token of the Mac asking. `401` for a code this host never made or that's been used, `410` for one that ran out, `400` for a device name that isn't 1 to 60 characters |
+| `GET /v1/devices` | | `{"devices": [{"id": "…", "name": "MacBook", "created": 1764020000.0, "lastSeen": 1764020100.0, "local": false}], "you": "…"}`: the screens paired, oldest first, `local` for the screen on the host's own Mac; `you` is the device asking |
+| `DELETE /v1/devices/{id}` | | `200 {}`: that device's token stops working. `409` for the host's own screen (`local`) and for the device asking; `404` for an unknown one |
+| `GET /v1/access` | | `{"access": Access}`, how another Mac can reach the host: `{"state": "on", "reason": null, "address": "https://mini.tailnet.ts.net", "detail": null}`. `state` is `on` (Tailscale publishes the API at `address`, to the tailnet only), `ready` (`POST /v1/access` can publish it) or `unavailable`, with `reason` one of `missing`, `stopped`, `signed_out`, `no_https` (HTTPS certificates are off for the tailnet), `taken` (Tailscale publishes something else at that address) or `error`, and `detail`, a sentence that says what to do |
+| `POST /v1/access` | `{}` | `200 {"access": Access}` after `tailscale serve --bg --https=443 http://127.0.0.1:7788`. `409` with what's missing, in `detail`'s words, or what Tailscale said; while Serve is off for the tailnet, the link Tailscale prints to turn it on |
 | `GET /v1/doctor` | | `{"checks": [{"name": "Plan b signed in", "ok": false, "detail": "Signed out. To sign it in again, choose Sign in again… on the plan in Relay for Mac, or run on the mini: python3 -m Host plans login b"}]}` |
+
+Relay Host runs Tailscale's CLI with `TERM` set: Tailscale.app's own binary acts as its CLI only then, and under launchd, which sets none, it tries to open the app instead.
 
 A new plan gets its ID from the mini: the first of `a`, `b`, `c`… that no plan uses and no folder left by an earlier plan holds, since that folder keeps its old sign-in. The returned `Plan` carries the ID to send the sign-in code to. A client may still pass `id` (letters, digits, `-` and `_`) to choose it.
 

@@ -18,6 +18,9 @@ Relay is Relay Host, on Charles's Mac mini (charless-mac-mini-m6), and Relay for
 - Relay Host is Python 3.9 standard library only.
 - Relay never reads, copies or moves a sign-in token, cookie or Keychain item.
 - Copy is plain English in sentence case, and labels have no trailing periods.
+- A pairing link carries a one-time code, never a token, and the host keeps only codes' and tokens' SHA-256.
+- Relay for Mac never installs over a Relay Host it didn't install: a LaunchAgent running from another folder, as the mini's checkout, is only connected to.
+- Only `Plans.add` makes a plan's row. Everything else writes a plan with `HostDB.update`, so a removed plan stays gone.
 
 ## Deploy
 
@@ -36,6 +39,17 @@ Then, over SSH on the mini: `git merge --ff-only macbook/relay-host-core && laun
 - A folder can be served by one Remote Control server per Mac. If the mini's Claude app serves one of Relay's folders, it can take it in the moment a Relay server restarts: Relay's server exits 69, the folder shows blocked, and Relay tries again every 5 minutes.
 - Claude Code registers a new Remote Control environment each time a server starts, so a phone chat open on the old one shows "Not connected" after a restart. There's no fix for it in Claude Code 2.1.332.
 - Each new Claude Code release passes Relay's release test on the mini (`Host/release_check.py`) before Relay pins it. The contract suite (`Contracts/`) checks the assumptions under that.
+
+## Since the launch work (30 November 2026)
+
+Relay was made for anyone to set up, as well as Charles: [docs/superpowers/specs/2026-11-30-launch-design.md](docs/superpowers/specs/2026-11-30-launch-design.md) has the decisions and the design, and [DEVELOPING.md](DEVELOPING.md) the trial runs and captures that check each screen without touching the real setup.
+
+- Relay for Mac follows any number of Macs (`HostList`), one at a time in the panel, switched from the gear menu or Settings › Macs. On first launch it migrates the one pairing it had (`hostURL` in the defaults, the token in the Keychain, whose service and account are unchanged). The bundle ID is still `com.charles.relayformac`.
+- Setup (`Sources/RelayForMac/Setup`) opens by itself when the app knows no Mac. This Mac installs the Relay Host inside the app to `Claude Relay/runtime`, and the app updates that copy when its own is newer (`runtime/BUILD`). On the mini, Relay Host runs from `~/Developer/relay`, so the app connects to it and changes nothing.
+- `relay://pair?…` and `relay://setup` are the app's URL scheme (`CFBundleURLTypes`, written by `scripts/build-mac-client.sh`).
+- New host routes: `POST /v1/pair` (no token), `POST /v1/pairings`, `GET`/`DELETE /v1/devices`, `GET`/`POST /v1/access`, `POST /v1/settings`, `DELETE /v1/plans/{id}`, and `?path=` on `/v1/projects`. A new host no longer serves a fixed list of Charles's folders: setup asks.
+- Notices name the host's own Mac (`Host.access.where`) instead of "the mini". The tests pin it to "the mini".
+- Still to do before a public download: a Developer ID signature and notarization (`scripts/build-mac-client.sh` signs with Apple Development or ad hoc), and a choice for people who don't want every chat in bypass (today every chat is, as Charles chose; the README says so plainly).
 
 ## Tests
 
