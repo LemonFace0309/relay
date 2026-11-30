@@ -909,7 +909,7 @@ class TransferTests(unittest.TestCase):
         set_state(self.db, "held", "needs_you")
         self.assertEqual(self.transfer.relaunch(reason="settings")["moved"], ["held"])
         self.assertEqual(self.launches("held", 2)[-1]["argv"][:4],
-                         ["--resume", "held", "--remote-control", "--permission-mode"])
+                         ["--resume", "held", "--remote-control", "Push the fix"])  # named by its first prompt
         self.wait(lambda: self.state("held") == "idle", "the chat never came back")
         for _ in range(10):
             self.pump()
@@ -960,7 +960,8 @@ class TransferTests(unittest.TestCase):
         # stays stopped.
         self.assertEqual(result["moved"], ["stopped"])
         launch = self.launches("stopped", 2)[-1]
-        self.assertEqual(launch["argv"], ["--resume", "stopped", "--remote-control", "--permission-mode",
+        self.assertEqual(launch["argv"], ["--resume", "stopped", "--remote-control", "Delete the old migrations",
+                                          "--name", "Delete the old migrations", "--permission-mode",
                                           "bypassPermissions", "--settings", str(self.cfg.rc_settings)])
         self.assertEqual(launch["env"]["CLAUDE_CONFIG_DIR"], str(self.cfg.plan_dir("b")))
         self.wait(lambda: self.state("stopped") == "idle", "the moved chat never started")
