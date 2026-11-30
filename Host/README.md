@@ -17,7 +17,7 @@ On the mini:
 
 - Host state (database, spool, Remote Control settings, logs, and the token of a screen on the mini): `~/Library/Application Support/Claude Relay/host`
 - Plan folders, one `CLAUDE_CONFIG_DIR` each: `~/Library/Application Support/Claude Relay/profiles/<plan>`. Everything in them but `.claude.json` links to the one Claude home, so a conversation written under one plan is already on the other's disk.
-- The shared Claude home: `~/.claude`. Your `settings.json` is never changed: Relay's hooks come in through `--settings host/rc-settings.json`.
+- The shared Claude home: `~/.claude`. Your `settings.json` is never changed: Relay's hooks come in through `--settings host/rc-settings.json`. That file also sets `CLAUDE_CODE_REMOTE_MEMORY_DIR` to the shared home's real path, so a Claude Code memory note saves with no permission prompt: each plan's `projects` is a symlink to the shared home's, and Claude Code 2.1.332 asks before any write that resolves through a symlink. Memory is then `<shared home>/projects/<project>/memory`, the same files as before, and a subagent's "local" memory moves from `<project>/.claude/agent-memory-local/<name>` to `<shared home>/projects/<project>/agent-memory-local/<name>`.
 - tmux socket `relay`, API on `127.0.0.1:7788`.
 
 For development, `RELAY_HOST_ROOT=<folder>` puts all of it in that folder instead: `<folder>/host`, `<folder>/relay` (the plan folders) and `<folder>/home` (a stand-in Claude home), with its own tmux socket (`relay-dev-…`), so it can't touch the mini's real setup. Other overrides: `RELAY_HOST_PORT`, `RELAY_HOST_SOCKET`, `RELAY_HOST_PROJECTS` (the folder `/v1/projects` lists, `~/Developer` by default) and `RELAY_CLAUDE_BIN` (which `claude` to run).
