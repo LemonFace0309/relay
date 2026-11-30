@@ -269,7 +269,7 @@ class ReleaseCheckTests(unittest.TestCase):
         # Its hooks run as Relay's chats' do, so a release that changes what they report fails the check, but they
         # spool where ingest never reads, so Relay never adopts the check's chats.
         check = ReleaseCheck(self.cfg, self.tmux, self.plans)
-        later = lambda cfg, root=None: dict(rc_settings(cfg, root), spinnerTipsEnabled=False)  # one day's setting
+        later = lambda cfg, root=None, mode=None: dict(rc_settings(cfg, root, mode), spinnerTipsEnabled=False)  # one day's
         with mock.patch.object(release_check, "rc_settings", later):
             settings = check._settings()
         self.assertEqual(settings, later(self.cfg, self.cfg.host / "check-hooks"))

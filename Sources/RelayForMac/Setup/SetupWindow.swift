@@ -107,6 +107,7 @@ private struct SetupContent: View {
         case .place: PlaceStep(flow: flow)
         case .thisMac: ThisMacStep(flow: flow)
         case .pair: PairStep(flow: flow)
+        case .approvals: ApprovalsStep(flow: flow)
         case .account: AccountStep(flow: flow)
         case .folders: FoldersStep(flow: flow)
         case .ready: ReadyStep(flow: flow)
@@ -144,6 +145,9 @@ private struct SetupContent: View {
             pose.kind = .there
             pose.host = "Mac mini"
             pose.working = flow.pairing
+        case .approvals:
+            pose.kind = .here
+            pose.host = here
         case .account:
             pose.kind = .account
             pose.host = running
@@ -187,7 +191,7 @@ private struct SetupBar: View {
         .transaction { $0.animation = nil }
     }
 
-    private var busy: Bool { flow.settingUp || flow.pairing || flow.signingIn || flow.serving }
+    private var busy: Bool { flow.settingUp || flow.pairing || flow.signingIn || flow.serving || flow.savingApprovals }
 
     @ViewBuilder private var actions: some View {
         switch flow.step {
@@ -205,6 +209,8 @@ private struct SetupBar: View {
             }
         case .pair:
             primary("Pair", busy: flow.pairing, enabled: flow.canPair) { flow.pair() }
+        case .approvals:
+            primary("Continue", busy: flow.savingApprovals) { flow.saveApprovals() }
         case .account:
             if flow.signIn?.started != nil {
                 Button("Cancel") { flow.cancelSignIn() }.buttonStyle(PillButtonStyle()).disabled(flow.signingIn)
@@ -673,6 +679,32 @@ private struct PairStep: View {
             Label("Both Macs need Tailscale, signed in to the same account", systemImage: "network")
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.muted)
+        }
+    }
+}
+
+// MARK: 3c. Asking first
+
+/// Whether this Mac's chats run their tools without asking or ask first: a choice for the whole Mac, made as it's set
+/// up, and changed later in Settings › Macs.
+private struct ApprovalsStep: View {
+    let flow: SetupFlow
+
+    var body: some View {
+        SetupPage(title: "Should Claude ask first?",
+                  subtitle: "For every chat on this Mac, from any of your devices. Change it any time in Settings.") {
+            VStack(spacing: 10) {
+                ChoiceRow(symbol: "bolt", title: "Run without asking",
+                          detail: "Claude works while you're away. Its questions and plans still come to you.",
+                          selected: flow.approvals == .bypass) { flow.approvals = .bypass }
+                ChoiceRow(symbol: "hand.raised", title: "Ask in Claude's apps",
+                          detail: "Claude asks before it runs a command or changes a file.",
+                          selected: flow.approvals == .ask) { flow.approvals = .ask }
+                if let problem = flow.setUpProblem {
+                    ProblemText(text: problem).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .animation(Theme.spring, value: flow.approvals)
         }
     }
 }

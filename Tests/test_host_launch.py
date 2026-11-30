@@ -210,15 +210,16 @@ class SettingsTests(HostCase):
     def test_the_state_carries_the_settings_and_the_macs_name_and_kind(self):
         status, state = self.request("GET", "/v1/state")
         self.assertEqual(status, 200)
-        self.assertEqual(state["settings"], {"keepAwake": False})
+        self.assertEqual(state["settings"], {"keepAwake": False, "approvals": "bypass"})
         self.assertEqual((state["host"]["name"], state["host"]["model"]), ("Test Mac mini", "Mac mini"))
 
     def test_keep_awake_is_changed_announced_and_checked(self):
         with mock.patch.object(self.app.awake, "sync") as sync:
             self.assertEqual(self.request("POST", "/v1/settings", {"keepAwake": True}),
-                             (200, {"settings": {"keepAwake": True}}))
+                             (200, {"settings": {"keepAwake": True, "approvals": "bypass"}}))
         sync.assert_called_once_with()
-        self.assertEqual([e["data"] for e in self.events("settings")], [{"settings": {"keepAwake": True}}])
+        self.assertEqual([e["data"] for e in self.events("settings")],
+                         [{"settings": {"keepAwake": True, "approvals": "bypass"}}])
         with mock.patch.object(self.app.awake, "sync"):
             self.request("POST", "/v1/settings", {"keepAwake": True})  # no change, no event
         self.assertEqual(len(self.events("settings")), 1)
@@ -439,3 +440,127 @@ class CommandTests(HostCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ApprovalsTests(unittest.TestCase):
+    """A Mac's approvals: bypass, as Relay always ran chats, or ask, where each chat keeps the mode Claude's apps
+    started it in and asks there."""
+
+    def setUp(self):
+        from Host.db import HostDB
+        from Host.ingest import Ingest
+        from Host.plans import Plans
+        from Host.sessions import Sessions
+        from Host.tmux import HostTmux
+        self.cfg = host_fakes.make_host(self)
+        self.db = HostDB(self.cfg.db_path)
+        self.addCleanup(self.db.close)
+        self.tmux = HostTmux(self.cfg)
+        self.plans = Plans(self.db, self.cfg, self.tmux)
+        self.plans.add("a", "Plan A")
+        host_fakes.sign_in(self.cfg, "a")
+        self.sessions = Sessions(self.db, self.cfg, self.tmux, self.plans, sync=Ingest(self.db, self.cfg).poll)
+        self.project = self.cfg.test_tmp / "projects" / "gleam"
+        self.project.mkdir(parents=True)
+
+    def chat(self, sid, mode):
+        """A chat a server ran, at rest, whose hooks last said it ran in `mode`."""
+        transcript = self.cfg.plan_dir("a") / "projects" / "fake-project" / f"{sid}.jsonl"
+        transcript.parent.mkdir(parents=True, exist_ok=True)
+        transcript.touch()
+        t = time.time()
+        self.db.upsert("sessions", {"id": sid, "plan": "a", "cwd": str(self.project), "state": "parked",
+                                    "created": t, "updated": t, "last_start": t, "last_activity": t,
+                                    "transcript": str(transcript), "remote": "server", "permission_mode": mode})
+
+    def launched_mode(self, sid):
+        found = lambda: [c for c in host_fakes.calls(self.cfg, "session") if c["session"] == sid]
+        host_fakes.wait_until(lambda: found(), message=f"{sid} wasn't started")
+        argv = found()[-1]["argv"]
+        return argv[argv.index("--permission-mode") + 1]
+
+    def test_the_settings_file_follows_the_setting_and_bypass_is_as_it_always_was(self):
+        from Host import overlay
+        bypass = overlay.rc_settings(self.cfg)
+        self.assertEqual(overlay.approvals(self.cfg), "bypass")  # unless set
+        self.assertIn("PreToolUse", bypass["hooks"])
+        self.assertEqual(bypass["permissions"], {"defaultMode": "bypassPermissions"})
+        self.assertEqual(list(bypass), ["hooks", "statusLine", "skipDangerousModePermissionPrompt", "permissions",
+                                        "env"])  # the order Relay always wrote, so the file's bytes don't change
+        self.db.set_setting("approvals", "ask")
+        self.assertEqual(overlay.approvals(self.cfg), "ask")
+        ask = overlay.rc_settings(self.cfg)
+        self.assertEqual(list(ask), ["hooks", "statusLine", "env"])
+        self.assertEqual(list(ask["hooks"]), list(overlay.RC_HOOK_EVENTS))  # reporting only: no allow hook
+        self.assertEqual((ask["statusLine"], ask["env"]), (bypass["statusLine"], bypass["env"]))
+        self.assertEqual(overlay.rc_settings(self.cfg, mode="bypass"), bypass)  # the release check's, always
+        self.db.set_setting("approvals", "nonsense")
+        self.assertEqual(overlay.approvals(self.cfg), "bypass")
+
+    def test_servers_start_chats_in_bypass_or_in_manual_on_a_mac_that_asks(self):
+        from Host import servers
+        self.assertEqual(servers.server_mode("bypass"), "bypassPermissions")
+        self.assertEqual(servers.server_mode("ask"), "manual")
+        args = servers.server_args("same-dir", Path("/s.json"), "relay", mode="manual")
+        self.assertEqual(args[args.index("--permission-mode") + 1], "manual")
+        self.assertEqual(servers.server_args("same-dir", Path("/s.json"), "relay")[4], "bypassPermissions")
+
+    def test_a_chat_brought_back_keeps_its_own_mode_on_a_mac_that_asks(self):
+        from Host.sessions import resume_mode
+        self.assertEqual(resume_mode("bypass", "acceptEdits"), "bypassPermissions")
+        # Claude Code's hooks call Manual "default", which --permission-mode doesn't take.
+        for recorded, expected in (("acceptEdits", "acceptEdits"), ("auto", "auto"), ("plan", "plan"),
+                                   ("default", "manual"), ("bypassPermissions", "manual"), (None, "manual")):
+            with self.subTest(recorded=recorded):
+                self.assertEqual(resume_mode("ask", recorded), expected)
+        self.chat("bypassed", "acceptEdits")
+        self.sessions.resume("bypassed")
+        self.assertEqual(self.launched_mode("bypassed"), "bypassPermissions")
+        self.db.set_setting("approvals", "ask")
+        self.chat("edits", "acceptEdits")
+        self.sessions.resume("edits")
+        self.assertEqual(self.launched_mode("edits"), "acceptEdits")
+        self.chat("manual", "default")
+        self.sessions.resume("manual")
+        self.assertEqual(self.launched_mode("manual"), "manual")
+
+    def test_a_change_starts_every_folder_again_on_the_file_that_goes_with_it(self):
+        from Host.overlay import rc_settings_current, write_rc_settings
+        app = HostApp(self.cfg)
+        write_rc_settings(self.cfg)
+        self.assertTrue(rc_settings_current(self.cfg))
+        self.db.set_setting("approvals", "ask")
+        self.assertFalse(rc_settings_current(self.cfg))
+        with mock.patch.object(app.plans, "current", return_value="a"), \
+                mock.patch.object(app.servers, "running", return_value=True), \
+                mock.patch.object(app, "_relaunch") as relaunch:
+            app.keep_settings()
+        relaunch.assert_called_once_with({"settings"})
+        # With no server running, the file is simply written.
+        with mock.patch.object(app.servers, "running", return_value=False):
+            app.keep_settings()
+        self.assertTrue(rc_settings_current(self.cfg))
+        self.assertNotIn("PreToolUse", json.loads(self.cfg.rc_settings.read_text())["hooks"])
+
+
+class ApprovalsAPITests(HostCase):
+    def setUp(self):
+        super().setUp()
+        self.serve()
+
+    def test_approvals_are_bypass_or_ask_and_a_change_starts_everything_again(self):
+        self.assertEqual(self.request("GET", "/v1/state")[1]["settings"], {"keepAwake": False, "approvals": "bypass"})
+        started = []
+        with mock.patch.object(self.app, "keep_settings", side_effect=lambda: started.append(True)):
+            self.assertEqual(self.request("POST", "/v1/settings", {"approvals": "ask"}),
+                             (200, {"settings": {"keepAwake": False, "approvals": "ask"}}))
+            host_fakes.wait_until(lambda: started, message="the folders weren't started again")
+            started.clear()
+            self.request("POST", "/v1/settings", {"keepAwake": True})  # approvals as they were: nothing restarts
+            time.sleep(0.3)
+        self.assertEqual(started, [])
+        self.assertEqual([e["data"]["settings"]["approvals"] for e in self.events("settings")], ["ask", "ask"])
+        for bad in ("auto", True, ""):
+            with self.subTest(bad=bad):
+                status, body = self.request("POST", "/v1/settings", {"approvals": bad})
+                self.assertEqual((status, body), (400, {"error": "approvals is one of: bypass, ask."}))

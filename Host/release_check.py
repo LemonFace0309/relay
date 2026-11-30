@@ -233,7 +233,8 @@ class ReleaseCheck:
     def _settings(self) -> dict:
         """The settings Relay's Remote Control chats get (rc_settings), their hooks and status line spooling in the
         check's own folder for them (records), where ingest never reads, so Relay never adopts the check's chats."""
-        return rc_settings(self.cfg, root=self.records)
+        # What a Mac in bypass relies on, whatever this one's setting: a release that breaks it fails for everyone.
+        return rc_settings(self.cfg, root=self.records, mode="bypass")
 
     def _other_plan(self, plan_id: str) -> Optional[dict]:
         """The first other plan a move by hand would take (Plans.no_room), or None."""

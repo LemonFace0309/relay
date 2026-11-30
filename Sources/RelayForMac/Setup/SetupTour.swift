@@ -25,7 +25,9 @@ enum SetupTour {
         await show("3 place another mac") { flow.place = .anotherMac }
         await show("4 this mac") { flow.place = .thisMac; flow.go(.thisMac) }
         await show("4b this mac working") { flow.settingUp = true }
-        await show("5 pair") { flow.settingUp = false; flow.place = .anotherMac; flow.linkText = ""; flow.go(.pair) }
+        await show("4c approvals") { flow.settingUp = false; flow.go(.approvals) }
+        await show("4d approvals ask") { flow.approvals = .ask }
+        await show("5 pair") { flow.place = .anotherMac; flow.linkText = ""; flow.go(.pair) }
         await show("6 pair with a link") {
             flow.linkText = "relay://pair?host=https%3A%2F%2Fmac-mini.tailnet.ts.net&code=mock-code&name=Mock%20Mac%20mini"
         }

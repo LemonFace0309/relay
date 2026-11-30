@@ -21,7 +21,7 @@ from Host import HostError, access, processes
 from Host.config import HostConfig
 from Host.db import HostDB
 from Host.folders import PREFIX, Folders, server_window
-from Host.overlay import rc_settings_current
+from Host.overlay import approvals, rc_settings_current
 from Host.plans import Plans, claude_command, plural
 from Host.screen import ENABLE_ASK
 from Host.tmux import HostTmux
@@ -106,11 +106,16 @@ def _served_elsewhere(name: str, known: bool) -> str:
     return f"{served}. Stop it, and Relay serves it again within {plural(BLOCKED_RETRY / 60, 'minute')}."
 
 
-def server_args(spawn: str, settings: Path, prefix: str) -> list:
-    """claude's arguments for a Remote Control server: chats spawned as `spawn`, in bypass with the settings file,
-    named after the prefix, and no empty chat made at its start."""
-    return ["remote-control", "--spawn", spawn, "--permission-mode", "bypassPermissions", "--settings", str(settings),
+def server_args(spawn: str, settings: Path, prefix: str, mode: str = "bypassPermissions") -> list:
+    """claude's arguments for a Remote Control server: chats spawned as `spawn`, in `mode` (bypass, unless the Mac
+    asks: server_mode) with the settings file, named after the prefix, and no empty chat made at its start."""
+    return ["remote-control", "--spawn", spawn, "--permission-mode", mode, "--settings", str(settings),
             "--remote-control-session-name-prefix", prefix, "--no-create-session-in-dir"]
+
+
+def server_mode(approvals: str) -> str:
+    """The mode a server's chats start in when Claude's apps don't say: bypass, or Manual on a Mac that asks."""
+    return "bypassPermissions" if approvals == "bypass" else "manual"
 
 
 def serving(screen: str) -> Optional[str]:
@@ -201,7 +206,8 @@ class Servers:
 
     def argv(self, folder: dict, plan_id: str) -> list:
         plan_dir = Path(self.plans.require(plan_id)["config"])
-        return claude_command(self.cfg, plan_dir, server_args(folder["spawn"], self.cfg.rc_settings, folder["name"]))
+        return claude_command(self.cfg, plan_dir, server_args(folder["spawn"], self.cfg.rc_settings, folder["name"],
+                                                              mode=server_mode(approvals(self.cfg))))
 
     def states(self) -> list:
         return [self._state(folder) for folder in self.folders.rows()]

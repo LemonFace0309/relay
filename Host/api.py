@@ -203,9 +203,23 @@ def projects(h, app, query, body):
 
 
 def settings_route(h, app, query, body):
+    before = settings.current(app.db)
     chosen = settings.change(app.db, body)
     app.awake.sync()  # at once, not at the loop's next check
+    if chosen["approvals"] != before["approvals"]:
+        # Every server and chat window starts again on the settings file that goes with it, chats carried: on a
+        # thread of its own, as a relaunch waits for programs to stop (HostApp.keep_settings).
+        threading.Thread(target=_keep_settings, args=(app,), name="relay-settings", daemon=True).start()
     return 200, {"settings": chosen}
+
+
+def _keep_settings(app) -> None:
+    try:
+        app.keep_settings()
+    except BaseException:
+        log.exception("couldn't start the folders again for the approvals setting; Relay Host's next start does")
+    finally:
+        app.db.close()
 
 
 def pairings_route(h, app, query, body):

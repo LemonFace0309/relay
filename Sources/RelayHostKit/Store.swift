@@ -266,10 +266,24 @@ public final class HostStore {
 
     /// Holds the host's Mac awake while it's on power, or lets it sleep, shown at once.
     public func setKeepAwake(_ on: Bool) async throws {
+        var changed = settings ?? HostSettings()
+        changed.keepAwake = on
+        try await change(to: changed) { try await $0.setKeepAwake(on) }
+    }
+
+    /// Bypass, or ask in Claude's apps, shown at once: the host starts every folder and chat again on it.
+    public func setApprovals(_ approvals: HostSettings.Approvals) async throws {
+        var changed = settings ?? HostSettings()
+        changed.approvals = approvals
+        try await change(to: changed) { try await $0.setApprovals(approvals) }
+    }
+
+    /// Shows the settings at once, then as the host has them, or as they were if it refuses.
+    private func change(to shown: HostSettings, _ send: (APIClient) async throws -> HostSettings) async throws {
         let before = settings
-        settings = HostSettings(keepAwake: on)
+        settings = shown
         do {
-            settings = try await client.setKeepAwake(on)
+            settings = try await send(client)
         } catch {
             settings = before
             throw error

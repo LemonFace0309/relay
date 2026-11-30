@@ -49,7 +49,7 @@ class Host:
 
     def __init__(self, ping, fresh=False):
         self.ping = ping
-        self.settings = {"keepAwake": False}
+        self.settings = {"keepAwake": False, "approvals": "bypass"}
         self.devices = [{"id": "local", "name": "This Mac", "created": time.time() - 86400, "lastSeen": time.time(),
                          "local": True},
                         {"id": "mock", "name": "Charles's MacBook Pro", "created": time.time() - 3600,
@@ -350,9 +350,10 @@ class Handler(BaseHTTPRequestHandler):
                                     "detail": None}})
 
     def post_settings(self, query, body):
-        if set(body) - {"keepAwake"} or not isinstance(body.get("keepAwake"), bool):
+        if not body or set(body) - {"keepAwake", "approvals"} or not isinstance(body.get("keepAwake", False), bool) \
+                or body.get("approvals", "bypass") not in ("bypass", "ask"):
             return self.reply(400, {"error": "Relay has no such setting."})
-        self.host.settings = {"keepAwake": body["keepAwake"]}
+        self.host.settings = dict(self.host.settings, **body)
         self.host.emit("settings", {"settings": self.host.settings})
         self.reply(200, {"settings": self.host.settings})
 
