@@ -26,10 +26,10 @@ import time
 from typing import Optional
 
 from Contracts.claude import clean_env_command, plan_env
-from Host import HostError
+from Host import HostError, access
 from Host.config import HostConfig
 from Host.db import HostDB
-from Host.folders import login_window
+from Host.folders import login_window, usage_window
 from Host.ingest import is_limited, number, parse_iso
 from Host.store import Store, atomic_json, identifier, read_object, user_config_lock
 from Host.tmux import HostTmux
@@ -89,7 +89,7 @@ def ago(at: float, now: Optional[float] = None) -> str:
 def sign_in_again(plan_id: str) -> str:
     """How Charles signs a plan in again, to end a sentence with: in the panel, or the command on the mini, whole, to
     copy. Adding the plan again would make another plan, and leave this one signed out."""
-    return (f"choose Sign in again… on the plan in Relay for Mac, or run on the mini: python3 -m Host plans login "
+    return (f"choose Sign in again… on the plan in Relay for Mac, or run on {access.where()}: python3 -m Host plans login "
             f"{plan_id}")
 
 
@@ -212,7 +212,8 @@ class Plans:
                     auth = dict(kept, error=auth["error"], errorAt=now)
                 else:
                     auth = dict(auth, checkedAt=now)
-                self.db.upsert("plans", {"id": row["id"], "auth": auth})
+                if not self.db.update("plans", {"id": row["id"], "auth": auth}):
+                    continue  # removed while its sign-in was read: it stays gone
                 if any(old.get(k) != auth.get(k) for k in AUTH_FIELDS):
                     self.emit(row["id"])
         self.check_statuses()
@@ -297,10 +298,12 @@ class Plans:
         return [self.plan_object(row, current=current) for row in self.rows()]
 
     def emit(self, plan_id: str) -> None:
-        """Store a plan.status event with the plan as it is now."""
-        row = self.require(plan_id)
+        """Store a plan.status event with the plan as it is now. A plan removed meanwhile has none."""
+        row = self.get(plan_id)
+        if row is None:
+            return
         plan = self.plan_object(row)
-        self.db.upsert("plans", {"id": plan_id, "status": plan["status"]})
+        self.db.update("plans", {"id": plan_id, "status": plan["status"]})
         self.db.add_event(None, "plan.status", {"plan": plan})
 
     def check_statuses(self, now: Optional[float] = None) -> list:
@@ -312,8 +315,35 @@ class Plans:
                 changed.append(row["id"])
         return changed
 
+    # Removing
+
+    def remove(self, plan_id: str) -> None:
+        """Forget a plan that's no longer wanted, as one added by mistake or a subscription that ended: never the
+        current plan, which everything runs on. Its sign-in and usage windows close, Claude Code's own `claude auth
+        logout` signs its folder out, and its row goes, with a plan.removed event. The folder stays, so its ID is never
+        given to another plan (free_id): a sign-in that logout couldn't remove would come back under it. Nothing else
+        writes a plan's row back once it's gone (HostDB.update)."""
+        row = self.require(plan_id)
+        if plan_id == self.current():
+            raise HostError(f"Everything runs on {row.get('label') or plan_id} now. Switch to another account before "
+                            "removing it.", 409)
+        for window in (login_window(plan_id), usage_window(plan_id)):
+            try:
+                self.tmux.kill_window(window)
+            except Exception:  # no tmux server, as over SSH before the host runs: no window to close
+                pass
+        try:
+            subprocess.run(claude_command(self.cfg, Path(row["config"]), ["auth", "logout"]), capture_output=True,
+                           text=True, timeout=SIGNIN_SECONDS)
+        except Exception as error:  # the row goes all the same: the folder, kept, holds whatever is left
+            log.warning("couldn't sign plan %s's folder out as it was removed: %s", plan_id, error)
+        with self.db.transaction():
+            self.db.delete("plans", plan_id)
+            self.db.add_event(None, "plan.removed", {"plan": plan_id})
+        log.info("removed plan %s (%s); its folder stays, so its ID isn't used again", plan_id, row.get("label"))
+
     def cool(self, plan_id: str, seconds: float = COOLDOWN_SECONDS) -> None:
-        self.db.upsert("plans", {"id": plan_id, "cooldown_until": time.time() + seconds})
+        self.db.update("plans", {"id": plan_id, "cooldown_until": time.time() + seconds})
         self.check_statuses()
 
     # Trust

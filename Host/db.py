@@ -35,6 +35,7 @@ CREATE INDEX IF NOT EXISTS transfers_open ON transfers(started) WHERE finished I
 CREATE TABLE IF NOT EXISTS folders(name TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE,
                                    spawn TEXT NOT NULL DEFAULT 'same-dir', added REAL);
 CREATE TABLE IF NOT EXISTS dismissed(seq INTEGER PRIMARY KEY, t REAL);
+CREATE TABLE IF NOT EXISTS pairings(code_hash TEXT PRIMARY KEY, created REAL NOT NULL, expires REAL NOT NULL);
 """
 
 TABLES = ("sessions", "plans", "prompts", "devices", "transfers")
@@ -223,6 +224,19 @@ class HostDB:
         with self.transaction() as conn:
             conn.execute(f"INSERT INTO {table}({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)}) "
                          f"ON CONFLICT(id) DO UPDATE SET {updates}", [values[c] for c in columns])
+
+    def update(self, table: str, row: dict) -> bool:
+        """Update only the columns the row names, of a row that's there: unlike upsert, never a new row. What reads
+        and writes a plan on a thread of its own (a usage reading, a sign-in check) uses it, so a plan removed
+        meanwhile stays gone. True when a row was updated."""
+        if table not in TABLES or "id" not in row or len(row) < 2:
+            raise ValueError(f"can't update {table!r} without an id and a column")
+        values = {k: (_dump(v) if k in JSON_COLUMNS.get(table, ()) and v is not None else v)
+                  for k, v in row.items() if k != "id"}
+        sets = ", ".join(f"{c} = ?" for c in values)
+        with self.transaction() as conn:
+            cursor = conn.execute(f"UPDATE {table} SET {sets} WHERE id = ?", [*values.values(), row["id"]])
+            return cursor.rowcount > 0
 
     def get(self, table: str, id: str) -> Optional[dict]:
         if table not in TABLES:

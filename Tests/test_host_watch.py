@@ -607,7 +607,7 @@ def seed(cfg) -> None:
     parked two hours ago, an archived chat, and host.log."""
     db = HostDB(cfg.db_path)
     now = time.time()
-    auth = {"loggedIn": True, "authMethod": "claude.ai", "email": "c.liu0309@gmail.com", "subscriptionType": "max",
+    auth = {"loggedIn": True, "authMethod": "claude.ai", "email": "c.liu0309@example.com", "subscriptionType": "max",
             "checkedAt": now}
     usage = {"fiveHour": {"usedPercentage": 3.0, "resetsAt": now + 3600},
              "sevenDay": {"usedPercentage": 7.9, "resetsAt": now + 86400}, "observedAt": now}

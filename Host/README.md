@@ -20,7 +20,9 @@ On the mini:
 - The shared Claude home: `~/.claude`. Your `settings.json` is never changed: Relay's hooks come in through `--settings host/rc-settings.json`. That file also sets `CLAUDE_CODE_REMOTE_MEMORY_DIR` to the shared home's real path, so a Claude Code memory note saves with no permission prompt: each plan's `projects` is a symlink to the shared home's, and Claude Code 2.1.332 asks before any write that resolves through a symlink. Memory is then `<shared home>/projects/<project>/memory`, the same files as before, and a subagent's "local" memory moves from `<project>/.claude/agent-memory-local/<name>` to `<shared home>/projects/<project>/agent-memory-local/<name>`.
 - tmux socket `relay`, API on `127.0.0.1:7788`.
 
-For development, `RELAY_HOST_ROOT=<folder>` puts all of it in that folder instead: `<folder>/host`, `<folder>/relay` (the plan folders) and `<folder>/home` (a stand-in Claude home), with its own tmux socket (`relay-dev-…`), so it can't touch the mini's real setup. Other overrides: `RELAY_HOST_PORT`, `RELAY_HOST_SOCKET`, `RELAY_HOST_PROJECTS` (the folder `/v1/projects` lists, `~/Developer` by default) and `RELAY_CLAUDE_BIN` (which `claude` to run).
+Relay for Mac installs Relay Host itself, from the copy inside the app, into `~/Library/Application Support/Claude Relay/runtime`, with the LaunchAgent below run from there. A LaunchAgent that runs it from a checkout of this repository, as on Charles's mini, is left to whoever installed it.
+
+For development, `RELAY_HOST_ROOT=<folder>` puts all of it in that folder instead: `<folder>/host`, `<folder>/relay` (the plan folders) and `<folder>/home` (a stand-in Claude home), with its own tmux socket (`relay-dev-…`), so it can't touch the mini's real setup. Other overrides: `RELAY_HOST_PORT`, `RELAY_HOST_SOCKET`, `RELAY_HOST_PROJECTS` (the folder `/v1/projects` lists: `~/Developer` when unset and there, else the first of `~/Code`, `~/Projects`, `~/src` and the like there is, else the home folder), `RELAY_HOST_LABEL` (the LaunchAgent's label, for a trial install beside the real one) and `RELAY_CLAUDE_BIN` (which `claude` to run).
 
 Run every command from the repository root, with the system Python: `cd ~/Developer/relay && /usr/bin/python3 -m Host <command>`.
 
@@ -59,7 +61,7 @@ cd ~/Developer/relay
 
 `install` writes `~/Library/LaunchAgents/dev.relay.host.plist` and starts it. The agent runs only in the logged-in GUI session (`LimitLoadToSessionType Aqua`), is restarted if it stops (`KeepAlive`), and runs as `ProcessType Interactive`. The host launches its own copy of Claude Code, kept in `host/claude/<version>/claude` and pinned there on its first start, never the one Claude Code's installer updates (see Claude Code updates below). Logs go to `host/logs/host.log`: each server's start, exit and block, each chat that ends, rests, parks or comes back and why, and what became of each cut-off turn, by ID, never what was asked or answered. A command writes there too, each line marked with it, such as `[python3 -m Host transfer]`. Running `install` again after an update restarts the host; the sessions keep running in tmux.
 
-Then publish the API to your tailnet (HTTPS, tailnet only, nothing on the public internet):
+Then publish the API to your tailnet (HTTPS, tailnet only, nothing on the public internet). Settings › Macs › Remote access › Turn On does this (`POST /v1/access`), and says what's missing first: Tailscale itself, its sign-in, HTTPS certificates for the tailnet, or another site at that address. Relay Host runs Tailscale.app's CLI with `TERM` set, as that binary is a CLI only then; under launchd, which sets none, it tries to open the app. By hand:
 
 ```sh
 tailscale serve --bg --https=443 http://127.0.0.1:7788
@@ -71,13 +73,30 @@ Run commands in the GUI session until the host is running: over SSH, neither a c
 
 ## Pair a device
 
+Relay for Mac on the host's Mac makes a pairing link (Settings › Macs › Pair a Mac…), or, over SSH:
+
 ```sh
-/usr/bin/python3 -m Host pair "MacBook"
+/usr/bin/python3 -m Host pair --link      # relay://pair?host=…&code=…&name=…, once Tailscale publishes the API
+/usr/bin/python3 -m Host pair "MacBook"   # a token, printed once, for an address-and-token pairing
 ```
 
-It prints a token once. In Relay for Mac, enter the host's address and the token; the app keeps it in its Keychain. The host stores only the token's SHA-256. Every API request needs `Authorization: Bearer <token>`. `pair` is for a Mac other than the mini, such as the MacBook.
+A link carries the host's tailnet address, its name and a one-time code: Relay for Mac on the other Mac sends the code to `POST /v1/pair`, the one route that needs no token, and gets a token of its own. A code works once, for 15 minutes, and the host keeps only its SHA-256. Settings › Macs lists the Macs paired, and removes one (`DELETE /v1/devices/{id}`), whose token then stops working.
+
+`pair "MacBook"` prints a token once. In Relay for Mac, enter the host's address and the token; the app keeps it in its Keychain. The host stores only the token's SHA-256. Every API request needs `Authorization: Bearer <token>`. `pair` is for a Mac other than the mini, such as the MacBook.
 
 A screen on the mini itself needs no pairing. Each time the host starts, it makes sure of a device for it, "This Mac", whose token it keeps in `host/local-token`: the token and nothing else, readable by your user only, and written whole. A client on the mini reads the file and sends its contents as the Bearer token to `http://127.0.0.1:7788`. The token stays the same when the host restarts, so an app running there stays connected. Delete the file to replace the token: the next start makes a new one, and the old one stops working.
+
+## Keep the Mac awake
+
+With `keepAwake` on (Settings › Macs, or `POST /v1/settings {"keepAwake": true}`), Relay Host runs `caffeinate -s -w <its pid>`: the Mac stays awake while it's on power, the display can still sleep, and the assertion ends with the host however it ends. Relay for Mac turns it on as it sets up a Mac that isn't a laptop. A command never holds the Mac awake.
+
+## Turn it off
+
+```sh
+/usr/bin/python3 -m Host uninstall
+```
+
+Stops Relay Host, removes its LaunchAgent, and stops Relay's tmux server, with every server and chat window in it. The accounts, records and chats stay, for `install` to pick up again. Settings › Macs › Turn Off Relay Host runs it for Relay for Mac's own install.
 
 ## Add and sign in plans
 
@@ -86,6 +105,8 @@ A screen on the mini itself needs no pairing. Each time the host starts, it make
 /usr/bin/python3 -m Host plans login b          # prints a link; open it anywhere, sign in, paste the code back
 /usr/bin/python3 -m Host plans                  # each plan: current (*), status, who, 5h and 7d usage
 ```
+
+A plan that isn't current can be removed (`DELETE /v1/plans/{id}`, Settings › Macs › an account's ⋯ › Remove…): Claude Code's own `claude auth logout` signs its folder out, and its row goes. The folder stays, so its ID is never given to another plan. Only `Plans.add` makes a plan's row; whatever reads a plan on a thread of its own (a usage reading, a sign-in check) writes with `HostDB.update`, which never makes one, so a plan removed meanwhile stays gone.
 
 `plans login` runs `claude auth login --claudeai` in tmux window `login-<plan>` and reads its link from the screen. Relay for Mac does the same through `POST /v1/plans` and `POST /v1/plans/{id}/code`, and the host records the sign-in at once. After `plans login`, the host records it at its next check, within 10 minutes, and over SSH `plans login` can't confirm it itself and says so. A plan's status is `ok`, `limited`, `signed_out`, or `cooling` for two minutes after a transfer to it failed. `limited` means a turn failed at a usage limit that still counts, or the plan's `/usage` screen showed the session or the week for all models at 100%, not yet reset. A chat's status line at 100% alone doesn't count: one once read a week as full while `/usage` read 62%. The status line still updates the numbers shown.
 

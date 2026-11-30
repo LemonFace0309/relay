@@ -39,8 +39,10 @@ USAGE = """usage: python3 -m Host <command>
   claude check                   try Claude Code's latest release now, and use it if it passes
   claude use <version>           use a Claude Code version Relay keeps, such as the one before
   pair <device>                  pair a screen and print its token
+  pair --link                    print a one-time link that pairs another Mac's Relay
   doctor                         check the host's health
   install                        install and start the LaunchAgent (on the mini)
+  uninstall                      stop Relay Host and its chats, and keep it from starting at login
 """
 
 
@@ -265,6 +267,22 @@ def _checked(status: dict, before: str) -> str:
 
 
 def pair(cfg, args, out, stdin) -> int:
+    if args == ["--link"]:
+        from Host import access
+        from Host.pairing import PAIRING_SECONDS
+        app = _app(cfg)
+        reach = access.status(cfg.api_port)
+        if reach["state"] != "on":
+            out.write("Another Mac reaches this one over Tailscale, which doesn't publish Relay Host yet. "
+                      + (reach["detail"] or "") + "\n")
+            if reach["state"] == "ready":
+                out.write("Publish it with Turn on in Relay's settings on this Mac, or run: tailscale serve --bg "
+                          f"--https=443 http://127.0.0.1:{cfg.api_port}\n")
+            return 1
+        made = app.pairings.create(reach["address"], access.machine()["name"])
+        out.write(f"Open this link on the Mac to pair, or paste it into Relay there. It works once, for "
+                  f"{PAIRING_SECONDS / 60:.0f} minutes:\n\n    {made['link']}\n")
+        return 0
     name = " ".join(args).strip()
     if not name or len(name) > 60:
         out.write("usage: python3 -m Host pair <device name>\n")
@@ -286,6 +304,15 @@ def doctor(cfg, args, out, stdin) -> int:
     return 0 if all(c["ok"] for c in results) else 1
 
 
+def uninstall(cfg, args, out, stdin) -> int:
+    had = launchagent.uninstall(cfg)
+    from Contracts.tmux_session import Tmux
+    Tmux(socket=cfg.socket, binary=cfg.tmux_bin).kill_server()  # its servers and chats end with it
+    out.write(("Stopped Relay Host and removed its LaunchAgent." if had else "Relay Host wasn't installed.")
+              + f" Its accounts and records stay in {cfg.host.parent}, for when it's installed again.\n")
+    return 0
+
+
 def install(cfg, args, out, stdin) -> int:
     path = launchagent.install(cfg)
     out.write(f"Installed and started {path}\n"
@@ -295,7 +322,8 @@ def install(cfg, args, out, stdin) -> int:
 
 
 COMMANDS = {"serve": serve, "plans": plans, "ls": ls, "watch": watch, "attach": attach, "resume": resume,
-            "transfer": transfer, "claude": claude, "pair": pair, "doctor": doctor, "install": install}
+            "transfer": transfer, "claude": claude, "pair": pair, "doctor": doctor, "install": install,
+            "uninstall": uninstall}
 
 
 def main(argv: list, cfg: Optional[HostConfig] = None, out=None, stdin=None) -> int:

@@ -18,6 +18,10 @@ PYTHON = "/usr/bin/python3"
 TMUX_SESSION = "relay"
 TMUX_FALLBACK = "/opt/homebrew/bin/tmux"  # launchd's PATH has no /opt/homebrew/bin
 MINI_SUPPORT = Path.home() / "Library" / "Application Support" / "Claude Relay"
+LABEL = "dev.relay.host"  # the LaunchAgent's, unless $RELAY_HOST_LABEL names another, as a trial install does
+# Where people keep their code, in the order a projects folder that isn't set is looked for in the home folder.
+PROJECT_ROOTS = ("Developer", "Code", "code", "Projects", "projects", "src", "dev", "repos", "GitHub",
+                 "Documents/GitHub", "workspace")
 
 
 class HostConfig:
@@ -29,7 +33,7 @@ class HostConfig:
                  socket: Optional[str] = None, api_port: int = DEFAULT_PORT, claude_bin: Optional[str] = None,
                  tmux_bin: Optional[str] = None, projects_root: Optional[Path] = None,
                  heartbeat: float = HEARTBEAT_SECONDS, poll_interval: float = POLL_SECONDS, python: str = PYTHON,
-                 launch_agents: Optional[Path] = None):
+                 launch_agents: Optional[Path] = None, label: str = LABEL):
         self.root = Path(root) if root is not None else None
         if self.root is None and (host is None or store_root is None or shared_home is None):
             raise ValueError("HostConfig needs a root, or host, store_root and shared_home")
@@ -50,6 +54,8 @@ class HostConfig:
         self.claude_bin = claude_bin
         self.tmux_bin = tmux_bin or shutil.which("tmux") or TMUX_FALLBACK
         self.projects_root = Path(projects_root) if projects_root is not None else Path.home() / "Developer"
+        self.projects_set = projects_root is not None  # else the first of PROJECT_ROOTS there is (projects_home)
+        self.label = label
         self.heartbeat = float(heartbeat)
         self.poll_interval = float(poll_interval)
         self.python = python
@@ -75,6 +81,14 @@ class HostConfig:
             return self.claude_bin
         return find_claude()
 
+    def projects_home(self) -> Path:
+        """The folder whose folders Add folder offers: the one set, else ~/Developer, else the first of
+        PROJECT_ROOTS there is in the home folder, else the home folder itself."""
+        if self.projects_set or Path(self.projects_root).is_dir():
+            return Path(self.projects_root)
+        home = Path.home()
+        return next((home / name for name in PROJECT_ROOTS if (home / name).is_dir()), home)
+
     def plan_dir(self, plan_id: str) -> Path:
         return self.store_root / "profiles" / plan_id
 
@@ -96,6 +110,8 @@ def load(environ: Optional[Mapping[str, str]] = None) -> HostConfig:
         overrides["projects_root"] = Path(env["RELAY_HOST_PROJECTS"]).expanduser()
     if env.get("RELAY_CLAUDE_BIN"):
         overrides["claude_bin"] = env["RELAY_CLAUDE_BIN"]
+    if env.get("RELAY_HOST_LABEL"):
+        overrides["label"] = env["RELAY_HOST_LABEL"]
     root = env.get(ROOT_ENV)
     if root:
         return HostConfig(Path(os.path.realpath(os.path.expanduser(root))), **overrides)

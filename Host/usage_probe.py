@@ -298,6 +298,7 @@ class UsageProbe:
             usage["screen"] = {name: usage.get(name) for name in ("fiveHour", "sevenDay", "observedAt")}
             if number(old.get("limitedUntil")) and old["limitedUntil"] > now:
                 usage["limitedUntil"] = old["limitedUntil"]  # a rate_limit failure counts until its time passes
-            self.db.upsert("plans", {"id": plan_id, "usage": usage})
+            if not self.db.update("plans", {"id": plan_id, "usage": usage}):
+                return  # removed while it was read: it stays gone
             if not _same_usage(old, usage) or usage.get("observedAt") != old.get("observedAt"):
                 self.db.add_event(None, "plan.usage", {"plan": plan_id, "usage": usage})

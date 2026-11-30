@@ -33,7 +33,20 @@ def process_exists(pid):
     return True
 
 
+# The host names its Mac in what it says (Host.access.where): here it's "the mini", whatever Mac runs the tests.
+_NAMED = mock.patch("Host.access.machine", return_value={"name": "the mini", "model": "Mac mini"})
+
+
+def setUpModule():
+    _NAMED.start()
+
+
+def tearDownModule():
+    _NAMED.stop()
+
+
 @unittest.skipIf(shutil.which("tmux") is None, "tmux not installed")
+
 class ServersTests(unittest.TestCase):
     def setUp(self):
         self.cfg = host_fakes.make_host(self)

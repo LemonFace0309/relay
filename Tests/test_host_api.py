@@ -223,7 +223,8 @@ class APITests(unittest.TestCase):
         status, state = self.request("GET", "/v1/state")
         self.assertEqual(status, 200)
         # What the panel draws: no list of chats, which Claude's own apps keep now.
-        self.assertEqual(set(state), {"plans", "folders", "lastSeq", "host", "claude", "notices", "transfer"})
+        self.assertEqual(set(state), {"plans", "folders", "lastSeq", "host", "claude", "notices", "transfer",
+                                      "settings"})
         self.assertEqual((state["folders"], state["notices"], state["transfer"]), ([], [], None))
         # Nothing pinned or looked for yet: the host hasn't started.
         self.assertEqual(state["claude"], {"version": None, "candidate": None, "checkedAt": None, "result": None,
@@ -509,10 +510,12 @@ class APITests(unittest.TestCase):
         (self.cfg.projects_root / ".hidden").mkdir()
         (self.cfg.projects_root / "notes.txt").write_text("")
         self.assertEqual(self.request("GET", "/v1/projects"), (200, {
-            "root": str(self.cfg.projects_root),
+            "root": str(self.cfg.projects_root), "parent": str(self.cfg.projects_root.parent),
             "projects": [{"name": "gleam", "path": str(self.project)},
                          {"name": "relay", "path": str(self.cfg.projects_root / "relay")}]}))
-        self.assertEqual(self.request("POST", "/v1/settings", {"autoTransfer": False})[0], 404)
+        # The automatic move at a usage limit was removed on request, and its setting with it.
+        self.assertEqual(self.request("POST", "/v1/settings", {"autoTransfer": False}),
+                         (400, {"error": "Relay has no setting autoTransfer."}))
         status, doctor = self.request("GET", "/v1/doctor")
         self.assertEqual(status, 200)
         names = {c["name"]: c for c in doctor["checks"]}

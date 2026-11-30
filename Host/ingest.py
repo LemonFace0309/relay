@@ -437,7 +437,8 @@ class Ingest:
         if isinstance(old.get("screen"), dict):
             usage["screen"] = old["screen"]  # only the /usage screen's next reading replaces its last (Ruling 38)
         changed = not _same_usage(old, usage)
-        self.db.upsert("plans", {"id": plan_id, "usage": usage})
+        if not self.db.update("plans", {"id": plan_id, "usage": usage}):
+            return  # removed meanwhile: it stays gone
         if changed:
             self.db.add_event(None, "plan.usage", {"plan": plan_id, "usage": usage})
 
@@ -449,7 +450,8 @@ class Ingest:
         # A real failure: every window at 100% says when it ends, a status line's too, which the failure bears out.
         resets = [w["resetsAt"] for w in full_windows(usage, t) if number(w.get("resetsAt"))]
         usage["limitedUntil"] = max(resets) if resets else t + LIMIT_FALLBACK
-        self.db.upsert("plans", {"id": plan_id, "usage": usage})
+        if not self.db.update("plans", {"id": plan_id, "usage": usage}):
+            return  # removed meanwhile: it stays gone
         self.db.add_event(None, "plan.usage", {"plan": plan_id, "usage": usage})
 
     # Prompts and turns

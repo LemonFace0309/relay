@@ -155,6 +155,14 @@ if args[:2] == ["auth", "status"]:
     except OSError:
         print(json.dumps({"loggedIn": False}))
     sys.exit(0)
+if args[:2] == ["auth", "logout"]:
+    log("auth-logout")
+    try:
+        os.remove(os.path.join(config, "fake-auth.json"))
+    except OSError:
+        pass
+    print("Successfully logged out from your Anthropic account.")
+    sys.exit(0)
 if args[:2] == ["auth", "login"]:
     log("auth-login")
     print("Opening your browser to sign in to your Claude account...", flush=True)
@@ -842,6 +850,10 @@ def make_host(test, **overrides) -> HostConfig:
     own = mock.patch.object(Sessions, "_programs", _own_programs)
     own.start()
     test.addCleanup(own.stop)
+    # The host names its Mac in its notices (Host.access.where): the tests' Mac is "the mini", whatever runs them.
+    named = mock.patch("Host.access.machine", return_value={"name": "the mini", "model": "Mac mini"})
+    named.start()
+    test.addCleanup(named.stop)
     return cfg
 
 

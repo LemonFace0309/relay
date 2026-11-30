@@ -36,6 +36,8 @@ from Host.folders import Folders
 from Host.ingest import Ingest, number
 from Host.locks import exclusive, take
 from Host.overlay import hook_runs, rc_settings_current, write_hook, write_rc_settings
+from Host.pairing import Pairings
+from Host.power import KeepAwake
 from Host.plans import (Plans, ago, checked_by_host, expires_at, in_about, mask_email, over_ssh, sign_in_again,
                         signed_in)
 from Host.release_check import ReleaseCheck
@@ -89,6 +91,8 @@ class HostApp:
         self.check = ReleaseCheck(cfg, self.tmux, self.plans)
         self.updater = Updater(self.db, cfg, self.plans, self.transfer, self.check)
         self.updater.apply()
+        self.pairings = Pairings(self.db)
+        self.awake = KeepAwake(self.db, holds=not command)  # only Relay Host's own process holds the Mac awake
         self._probing = None
         self._updating = None
         self.stopping = threading.Event()
@@ -348,6 +352,7 @@ class HostApp:
         if now - self._last["check"] >= CHECK_SECONDS:
             self._last["check"] = now
             self.plans.check_statuses()
+            self.awake.sync()
             self.serve_folders()
             self.revive_served()
             self.rest_ended()
@@ -419,12 +424,14 @@ class HostApp:
     def serve_forever(self) -> None:
         self.startup(refresh=False)
         self.clear_checks()
+        self.awake.sync()
         self.start_api()
         try:
             self.plans.refresh()  # once screens can connect: each plan's `auth status` can take seconds
             self.loop()
         finally:
             self.stop_api()
+            self.awake.stop()
 
 
 def doctor(app: HostApp) -> list:
