@@ -73,14 +73,14 @@ Run commands in the GUI session until the host is running: over SSH, neither a c
 
 ## Pair a device
 
-Relay for Mac on the host's Mac makes a pairing link (Settings › Macs › Pair a Mac…), or, over SSH:
+Relay for Mac on the host's Mac makes a pairing link (Make Link…, under "Access to …" on the Mac's page in Relay's Settings), or, over SSH:
 
 ```sh
 /usr/bin/python3 -m Host pair --link      # relay://pair?host=…&code=…&name=…, once Tailscale publishes the API
 /usr/bin/python3 -m Host pair "MacBook"   # a token, printed once, for an address-and-token pairing
 ```
 
-A link carries the host's tailnet address, its name and a one-time code: Relay for Mac on the other Mac sends the code to `POST /v1/pair`, the one route that needs no token, and gets a token of its own. A code works once, for 15 minutes, and the host keeps only its SHA-256. Settings › Macs lists the Macs paired, and removes one (`DELETE /v1/devices/{id}`), whose token then stops working.
+A link carries the host's tailnet address, its name and a one-time code: Relay for Mac on the other Mac sends the code to `POST /v1/pair`, the one route that needs no token, and gets a token of its own. A code works once, for 15 minutes, and the host keeps only its SHA-256. The same "Access to …" section in Settings lists the Macs paired, and removes one (`DELETE /v1/devices/{id}`), whose token then stops working.
 
 `pair "MacBook"` prints a token once. In Relay for Mac, enter the host's address and the token; the app keeps it in its Keychain. The host stores only the token's SHA-256. Every API request needs `Authorization: Bearer <token>`. `pair` is for a Mac other than the mini, such as the MacBook.
 
