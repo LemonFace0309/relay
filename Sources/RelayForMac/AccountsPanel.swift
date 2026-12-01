@@ -11,6 +11,7 @@ enum PanelWindow {
     /// Signing an account in again, by its plan's ID.
     static let signIn = "sign-in"
     static let checks = "checks"
+    static let settings = "settings"
 }
 
 /// The panel's grid: every mark (an account's dot, the plus of Add…, what needs you) sits on one spine, and every
@@ -46,6 +47,10 @@ struct AccountsPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            // The Mac whose accounts and folders these are, which runs their chats: the panel's one heading.
+            if model.activeHost != nil || model.store != nil {
+                MacHeader(model: model, setUp: setUp)
+            }
             if let store = model.store {
                 if store.isLoaded {
                     PanelSections(store: store, openings: openings, overflows: $overflows,
@@ -598,7 +603,7 @@ private struct NotRunning: View {
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(Theme.primary)
                         .lineLimit(1)
-                    Text(host.isLocal ? "Set it up again, or switch to another Mac from the menu below."
+                    Text(host.isLocal ? "Set it up again, or choose another Mac above."
                          : "This Mac's token for it is gone. Make a new pairing link on that Mac.")
                         .font(Theme.small)
                         .foregroundStyle(Theme.secondary)
@@ -674,7 +679,6 @@ private struct Foot: View {
     let model: AppModel
     let open: (String) -> Void
     let setUp: (SetupFlow.Start) -> Void
-    @Environment(\.openSettings) private var openSettings
     @State private var hoveringGear = false
 
     private var store: HostStore? { model.store }
@@ -683,8 +687,7 @@ private struct Foot: View {
         HStack(spacing: 0) {
             if let store, store.isLoaded {
                 TimelineView(.periodic(from: .now, by: 30)) { context in
-                    FootText(line: store.footLine(at: context.date, name: model.activeHost?.name),
-                             short: store.connection == .unauthorized)
+                    FootText(line: line(store, at: context.date), short: store.connection == .unauthorized)
                 }
             }
             Spacer(minLength: 8)
@@ -694,28 +697,14 @@ private struct Foot: View {
                     .padding(.trailing, 8)
             }
             Menu {
-                if model.hosts.hosts.count > 1 {
-                    Section("Macs") {
-                        ForEach(model.hosts.hosts) { host in
-                            Toggle(isOn: Binding(get: { model.activeHost?.id == host.id },
-                                                 set: { if $0 { model.activate(host.id) } })) {
-                                Label(host.name, systemImage: MacKind(host.model).symbol)
-                            }
-                        }
-                    }
-                }
-                Button("Add a Mac…") { setUp(.place) }
                 if store != nil {
                     Button("Host Checks…") { open(PanelWindow.checks) }
                 }
-                Divider()
                 Toggle("Open at Login", isOn: Binding(get: { model.openAtLogin.isOn },
                                                       set: { model.openAtLogin.set($0) }))
-                Button("Settings…") {
-                    openSettings()
-                    NSApp.activate()
-                }
-                .keyboardShortcut(",")
+                Divider()
+                Button("Settings…") { open(PanelWindow.settings) }
+                    .keyboardShortcut(",")
                 Divider()
                 Button("Quit Relay") { NSApp.terminate(nil) }
                     .keyboardShortcut("q")
@@ -734,12 +723,80 @@ private struct Foot: View {
             .animation(.easeOut(duration: 0.15), value: hoveringGear)
             // The glyph, not its hit area, ends on the panel's edge.
             .offset(x: 8)
-            .help("Your Macs, adding one, the host's checks, opening at login, settings and quitting")
+            .help("The host's checks, opening at login, settings and quitting")
             .accessibilityLabel("Relay menu")
+            .tourTarget("panel.gear")
         }
         .padding(.horizontal, PanelGrid.edge)
         .padding(.top, 7)
         .frame(minHeight: PanelGrid.row)
+    }
+
+    /// The host's line, its Claude Code alone while it's connected: the heading already names the Mac.
+    private func line(_ store: HostStore, at date: Date) -> FootLine {
+        var line = store.footLine(at: date, name: model.activeHost?.name)
+        if store.connection == .live, let version = store.claude?.version ?? store.host?.claudeVersion {
+            line.text = "Claude Code \(version)"
+        }
+        return line
+    }
+}
+
+/// The Mac the panel shows, which runs the chats in its folders: its name, and the menu that shows another Mac
+/// instead, or adds one.
+private struct MacHeader: View {
+    let model: AppModel
+    let setUp: (SetupFlow.Start) -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Menu {
+            if model.hosts.hosts.count > 1 {
+                ForEach(model.hosts.hosts) { host in
+                    Toggle(isOn: Binding(get: { model.activeHost?.id == host.id },
+                                         set: { if $0 { model.activate(host.id) } })) {
+                        Label(host.name, systemImage: MacKind(host.model).symbol)
+                    }
+                }
+                Divider()
+            }
+            Button("Add a Mac…") { setUp(.place) }
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                SpineMark {
+                    Image(systemName: symbol)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .fixedSize()
+                        .accessibilityHidden(true)
+                }
+                .centeredOnCapHeight(of: 13)
+                Text(model.activeName)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.primary)
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(hovering ? Theme.secondary : Theme.muted)
+                    .padding(.leading, 5)
+                Spacer(minLength: 0)
+            }
+            .frame(height: PanelGrid.row)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.15), value: hovering)
+        .padding(.horizontal, PanelGrid.edge)
+        .padding(.bottom, 2)
+        .help("Chats in these folders run on \(model.activeName). Show another Mac, or add one.")
+        .accessibilityLabel("\(model.activeName), the Mac these chats run on")
+        .tourTarget("panel.mac")
+    }
+
+    private var symbol: String {
+        MacKind(model.activeHost?.model ?? (model.activeHost?.isLocal == true ? ThisMac.current.model : nil)).symbol
     }
 }
 

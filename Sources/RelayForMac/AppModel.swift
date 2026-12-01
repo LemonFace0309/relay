@@ -48,7 +48,9 @@ final class AppModel {
             store.onChatNotification = { notification in Task { await notifier.post(notification) } }
             return store
         }
-        let loginItem: any LoginItemService = environment.isSandbox ? NoLoginItem() : MainAppLoginItem()
+        // A tour's trial opens at login as a real setup does, in memory only.
+        let loginItem: any LoginItemService = if !environment.isSandbox { MainAppLoginItem() }
+            else if SetupTour.requested { TourLoginItem() } else { NoLoginItem() }
         openAtLogin = OpenAtLogin(service: loginItem, defaults: environment.defaults)
         localHost = LocalHost(environment: environment)
         claudeApps = ClaudeApps(environment: environment)
@@ -225,4 +227,12 @@ struct NoLoginItem: LoginItemService {
     var isAvailable: Bool { false }
     func register() throws {}
     func unregister() throws {}
+}
+
+/// A tour's trial: opens at login as far as it shows, and registers nothing with the system.
+final class TourLoginItem: LoginItemService {
+    private(set) var isEnabled = false
+    var isAvailable: Bool { true }
+    func register() throws { isEnabled = true }
+    func unregister() throws { isEnabled = false }
 }

@@ -20,19 +20,19 @@ final class SetupFlow {
 
         static func < (a: Step, b: Step) -> Bool { a.rawValue < b.rawValue }
 
-        /// Its dot among the steps: setting up this Mac and pairing are one step, two ways.
-        var dot: Int {
+        /// Its dot among the steps that do something: setting up this Mac and pairing are one step, two ways. The
+        /// welcome and the end are no steps, and have none.
+        var dot: Int? {
             switch self {
-            case .welcome: 0
-            case .place: 1
-            case .thisMac, .pair, .approvals: 2
-            case .account: 3
-            case .folders: 4
-            case .ready: 5
+            case .welcome, .ready: nil
+            case .place: 0
+            case .thisMac, .pair, .approvals: 1
+            case .account: 2
+            case .folders: 3
             }
         }
 
-        static let dots = 6
+        static let dots = 4
     }
 
     enum Place: Equatable {

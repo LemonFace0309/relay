@@ -51,6 +51,7 @@ struct AccountRow: View {
         .frame(minHeight: 44)
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
+        .tourTarget("panel.row.\(plan.id)")
         .help(plan.usageHelp(at: now))
         .accessibilityElement(children: .contain)
         // Switch shows only under the pointer, so VoiceOver gets it from the row as well.
@@ -140,7 +141,7 @@ struct AccountRow: View {
             }
             .transition(.opacity)
         case .available, .unavailable:
-            let shown = hovering || switchFocused
+            let shown = hovering || switchFocused || SetupTour.state.hoverPlan == plan.id
             // It takes a click 28 points tall, the panel's height to click, from the row's top edge down.
             Button("Switch", action: switchHere)
                 .buttonStyle(PillButtonStyle(compact: true, reach: 3))
@@ -150,6 +151,7 @@ struct AccountRow: View {
                 .animation(.easeOut(duration: 0.15), value: shown)
                 .help(switchHelp(offer))
                 .accessibilityLabel("Switch to \(plan.displayName)")
+                .tourTarget("panel.switch.\(plan.id)")
         case .current, .signIn:
             EmptyView()
         }

@@ -6,7 +6,7 @@ A chat Relay runs belongs to the Claude account it runs on: Claude's apps show i
 
 Relay can keep a copy of the Claude app for each of your accounts, each signed in once:
 
-1. In Relay's Settings › Claude, turn on **Open Claude when you switch**.
+1. In Relay's Settings › Claude app, turn on **Open Claude when you switch**.
 2. Open each account there once, and sign in to Claude as that account. Its row shows who to sign in as.
 
 From then on, Switch opens Claude as the account you switched to and quits the copy for the account you left, whether the switch was made on this Mac or another. **Claude · Relay**, which Relay puts in Applications, opens Claude as the account in use. Give it a shortcut in Spotlight or Raycast: its name never changes with the account's, so one shortcut always opens the right one.

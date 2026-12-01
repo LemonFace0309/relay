@@ -31,14 +31,14 @@ Relay lives in the menu bar from then on: your accounts and their usage, Switch,
 ### A Mac mini you use from your laptop
 
 1. Set Relay up on the mini first, as This Mac (in person or over Screen Sharing).
-2. On the mini, open Relay's **Settings › Macs**, turn on **Remote access** (Relay asks Tailscale to publish it to your tailnet, and nowhere else), and choose **Pair a Mac…**. Copy the link.
+2. On the mini, open Relay's **Settings**, choose **This Mac**, turn on **Remote access** (Relay asks Tailscale to publish it to your tailnet, and nowhere else), and choose **Pair a Mac…**. Copy the link.
 3. On your laptop, open Relay for Mac, choose **Another Mac**, and paste the link. With Universal Clipboard, copying on the mini is enough. A link works once, for 15 minutes.
 
-The laptop now shows the mini's accounts and folders, and can switch accounts, add accounts and serve folders there. Pair as many Macs as you like. Each one is in Settings › Macs, where you can also revoke one.
+The laptop now shows the mini's accounts and folders, and can switch accounts, add accounts and serve folders there. Pair as many Macs as you like. The mini's page in Settings lists each one, and removes one.
 
 ### More than one Mac running Relay
 
-Relay can run on several Macs at once: a mini at home, a Mac Studio at work, and your laptop itself. Each serves its own folders under its own current account. The menu bar follows one at a time. Switch between them from the gear menu, or in Settings › Macs, where each Mac keeps its own settings.
+Relay can run on several Macs at once: a mini at home, a Mac Studio at work, and your laptop itself. Each runs the chats in its own folders, under its own current account. The menu bar shows one at a time, named at the top of the panel: choose its name to show another. In Settings, each Mac has a page of its own.
 
 ## Switching accounts
 
@@ -46,7 +46,7 @@ Choose Switch on an account in the menu bar. Relay stops each chat, confirms it'
 
 A chat shows in the Claude apps of the account it runs on, so after a switch your chats are under the new account. You never need to sign out to see them:
 
-- **The Claude app on a Mac:** turn on Settings › Claude › Open Claude when you switch. Relay keeps a copy of the Claude app for each account, signed in once, and opens the new account's Claude when you switch. Claude · Relay, which it puts in Applications, opens the one in use from Spotlight or Raycast.
+- **The Claude app on a Mac:** turn on Settings › Claude app › Open Claude when you switch. Relay keeps a copy of the Claude app for each account, signed in once, and opens the new account's Claude when you switch. Claude · Relay, which it puts in Applications, opens the one in use from Spotlight or Raycast.
 - **Your phone:** the Claude app keeps every account signed in and switches between them.
 - **A browser:** a profile per account.
 
@@ -54,7 +54,7 @@ A chat shows in the Claude apps of the account it runs on, so after a switch you
 
 ## How safe is it
 
-Each Mac that runs Relay makes one choice for its chats, at setup and in Settings › Macs:
+Each Mac that runs Relay makes one choice for its chats, at setup and on its page in Settings:
 
 - **Run without asking.** Claude's tools run without asking for permission, whatever mode Claude's apps started the chat in, so work carries on while you're away. Claude's questions and plans to approve still reach you. Serve only folders you'd let Claude work in unattended, on a Mac you'd let it work on.
 - **Ask in Claude's apps.** Each chat keeps the mode you chose in Claude's apps (Manual, Auto, Accept edits or Plan), and Claude asks there before it runs a command or changes a file. A switch or a restart brings each chat back in its own mode.
@@ -68,13 +68,13 @@ Changing it starts that Mac's folders and chats again, their chats carried.
 
 ## Turning it off
 
-Settings › Macs › This Mac › **Turn Off Relay Host** stops its folders and chats and keeps it from starting at login. Your accounts and records stay in `~/Library/Application Support/Claude Relay`, for when you set it up again. Delete that folder too to remove everything.
+Settings › This Mac › **Turn Off Relay Host** stops its folders and chats and keeps it from starting at login. Your accounts and records stay in `~/Library/Application Support/Claude Relay`, for when you set it up again. Delete that folder too to remove everything.
 
 ## When something's wrong
 
 - **A folder says Blocked:** Claude's desktop app serves that folder on the same Mac. Turn Remote Control off for it there, and Relay takes it over within 5 minutes.
-- **Chats drop when the Mac sleeps:** turn on Keep this Mac awake in Settings › Macs, or set the Mac's Energy settings so it doesn't sleep.
-- **Another Mac can't reach it:** check that Tailscale is connected on both, and that remote access is on in Settings › Macs on the Mac that runs Relay.
+- **Chats drop when the Mac sleeps:** turn on Keep awake while plugged in, in Settings › This Mac, or set the Mac's Energy settings so it doesn't sleep.
+- **Another Mac can't reach it:** check that Tailscale is connected on both, and that remote access is on in Settings on the Mac that runs Relay.
 - **An account says Signed out:** choose Sign in again… on it in the menu bar.
 - **Host Checks…** in the gear menu runs Relay Host's own health checks.
 

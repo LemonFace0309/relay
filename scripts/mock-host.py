@@ -27,7 +27,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 DEVELOPER = "/Users/charles/Developer"
+# What the mock calls its Mac, and what kind of Mac it is (--name, --model).
+NAME = "Mock Mac mini"
+MODEL = "Mac mini"
 PROJECTS = ["Daygram", "OpenCut", "Tracker", "gleam", "pathlete", "relay", "videos"]
+# Who each sign-in turns out to be, in turn: the masked email, the plan, and the first usage reading (5 hours, week).
+SIGNINS = [("ch•••@gmail.com", "max", 18.0, 41.0), ("ch•••@relay.dev", "max", 0.0, 7.0),
+           ("st•••@gmail.com", "pro", 4.0, 12.0)]
 
 
 def log(message):
@@ -50,6 +56,9 @@ class Host:
     def __init__(self, ping, fresh=False):
         self.ping = ping
         self.settings = {"keepAwake": False, "approvals": "bypass"}
+        # The device asking: this Mac's own screen, until a Mac pairs, as every client shares the mock's one token.
+        self.you = "local"
+        self.signins = 0
         self.devices = [{"id": "local", "name": "This Mac", "created": time.time() - 86400, "lastSeen": time.time(),
                          "local": True},
                         {"id": "mock", "name": "Charles's MacBook Pro", "created": time.time() - 3600,
@@ -101,8 +110,8 @@ class Host:
         with self.lock:
             return {"plans": self.plans, "folders": self.folders, "claude": self.claude, "notices": [],
                     "lastSeq": len(self.events), "settings": self.settings,
-                    "host": {"version": "1", "claudeVersion": self.claude["version"], "name": "Mock Mac mini",
-                             "model": "Mac mini"}}
+                    "host": {"version": "1", "claudeVersion": self.claude["version"], "name": NAME,
+                             "model": MODEL}}
 
     # Folders
 
@@ -296,7 +305,15 @@ class Handler(BaseHTTPRequestHandler):
         plan = self.host.plan(pid)
         if not plan:
             return self.reply(404, {"error": "No such plan."})
-        plan.update({"signedIn": True, "status": "ok", "emailMasked": "ne•••@gmail.com", "subscription": "pro"})
+        # Each sign-in another person's account, with a first reading of its usage, as Relay Host takes one.
+        email, subscription, session, week = SIGNINS[self.host.signins % len(SIGNINS)]
+        self.host.signins += 1
+        now = time.time()
+        plan.update({"signedIn": True, "status": "ok", "emailMasked": email, "subscription": subscription,
+                     "loginExpiresAt": now + 30 * 86400,
+                     "usage": {"fiveHour": {"usedPercentage": session, "resetsAt": now + 3 * 3600 + 12 * 60},
+                               "sevenDay": {"usedPercentage": week, "resetsAt": now + 4 * 86400 + 7 * 3600},
+                               "observedAt": now}})
         self.host.emit("plan.status", {"plan": plan})
         self.reply(200, {"plan": plan})
 
@@ -328,8 +345,9 @@ class Handler(BaseHTTPRequestHandler):
         device = {"id": uuid.uuid4().hex[:8], "name": body.get("device") or "A Mac", "created": time.time(),
                   "lastSeen": time.time(), "local": False}
         self.host.devices.append(device)
+        self.host.you = device["id"]
         self.reply(201, {"token": self.server.token, "device": {"id": device["id"], "name": device["name"]},
-                         "host": {"name": "Mock Mac mini", "model": "Mac mini"}})
+                         "host": {"name": NAME, "model": MODEL}})
 
     def post_pairings(self, query, body):
         address = "https://mock-mini.tailnet.ts.net"
@@ -339,7 +357,7 @@ class Handler(BaseHTTPRequestHandler):
                          "access": {"state": "on", "reason": None, "address": address, "detail": None}})
 
     def get_devices(self, query, body):
-        self.reply(200, {"devices": self.host.devices, "you": "mock"})
+        self.reply(200, {"devices": self.host.devices, "you": self.host.you})
 
     def delete_device(self, query, body, device_id):
         self.host.devices = [d for d in self.host.devices if d["id"] != device_id]
@@ -421,12 +439,16 @@ ROUTES = {
 
 
 def main():
+    global NAME, MODEL
     parser = argparse.ArgumentParser(description="A mock Relay Host API for Relay for Mac's panel.")
     parser.add_argument("--port", type=int, default=7799)
     parser.add_argument("--token", default="mock-token")
     parser.add_argument("--ping", type=float, default=15.0, help="seconds between : ping comments")
     parser.add_argument("--fresh", action="store_true", help="start with no plans and no folders, as a new Mac")
+    parser.add_argument("--name", default=NAME, help="what the mock calls its Mac")
+    parser.add_argument("--model", default=MODEL, help="what kind of Mac it is, such as Mac Studio")
     args = parser.parse_args()
+    NAME, MODEL = args.name, args.model
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     server.daemon_threads = True
     server.relay = Host(args.ping, fresh=args.fresh)

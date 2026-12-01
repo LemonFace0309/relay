@@ -19,7 +19,7 @@ final class LocalHost {
         case checking
         /// There, with its version when it says one.
         case ok(String?)
-        /// Not there, or too old: what to run.
+        /// Not there, or too old: what to run, and why it won't do when that's more than missing ("" when it isn't).
         case missing(command: String?, note: String)
     }
 
@@ -52,12 +52,20 @@ final class LocalHost {
 
     var ready: Bool { Requirement.allCases.allSatisfy { if case .ok = found[$0] { true } else { false } } }
 
+    /// Some requirement is still being looked for, as on the first look.
+    var checking: Bool { found.values.contains(.checking) }
+
     // MARK: What it needs
 
     /// Looks for each requirement afresh. Nothing here runs /usr/bin/python3, which asks to install the Command Line
     /// Tools in a dialog of its own when they aren't there: whether they are is xcode-select's to say.
     func check() async {
         existing = Self.existing(environment)
+        if let missing = SetupTour.missingRequirements {
+            // A development tour's look at a Mac with nothing installed (SetupTour).
+            found = missing
+            return
+        }
         async let tools = Self.commandLineTools()
         async let tmux = Self.tmux()
         async let claude = Self.claude()
@@ -70,18 +78,17 @@ final class LocalHost {
     nonisolated private static func commandLineTools() async -> Found {
         let result = await Shell.run("/usr/bin/xcode-select", ["-p"])
         guard result.status == 0, !result.out.isEmpty else {
-            return .missing(command: "xcode-select --install",
-                            note: "Apple's developer tools, which bring the Python Relay Host runs on")
+            return .missing(command: "xcode-select --install", note: "")
         }
         return .ok(nil)
     }
 
     nonisolated private static func tmux() async -> Found {
         let brew = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"].first(where: Shell.isExecutable)
-        let install = brew == nil ? "Install Homebrew from brew.sh, then: brew install tmux" : "brew install tmux"
         guard let tmux = ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/opt/local/bin/tmux"]
             .first(where: Shell.isExecutable) else {
-            return .missing(command: brew == nil ? nil : "brew install tmux", note: install)
+            return brew == nil ? .missing(command: nil, note: "Install Homebrew from brew.sh, then: brew install tmux")
+                : .missing(command: "brew install tmux", note: "")
         }
         let said = await Shell.run(tmux, ["-V"]).out
         guard let version = Versions.tmux(said) else { return .ok(nil) }
@@ -96,14 +103,16 @@ final class LocalHost {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         guard let claude = ["\(home)/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
             .first(where: Shell.isExecutable) else {
-            return .missing(command: "curl -fsSL https://claude.ai/install.sh | bash",
-                            note: "Anthropic's command-line Claude Code, which Relay runs your chats in")
+            return .missing(command: "curl -fsSL https://claude.ai/install.sh | bash", note: "")
         }
         return .ok(Versions.claude(await Shell.run(claude, ["--version"], timeout: 20).out))
     }
 
     /// How the LaunchAgent stands: none, Relay for Mac's own, or one that runs from another folder.
     nonisolated static func existing(_ environment: RelayEnvironment) -> Existing {
+        if let marker = environment.fakeInstallMarker {
+            return FileManager.default.fileExists(atPath: marker.path) ? .ours : .none
+        }
         let plist = FileManager.default.homeDirectoryForCurrentUser
             .appending(path: "Library/LaunchAgents/\(environment.label).plist")
         guard let data = try? Data(contentsOf: plist),
@@ -148,7 +157,13 @@ final class LocalHost {
     func installHere() async throws {
         install = .working("Copying Relay Host")
         do {
-            if case .elsewhere = Self.existing(environment) {
+            if let marker = environment.fakeInstallMarker {
+                // A development tour's stand-in: the same steps at about their real pace, installing nothing.
+                try await Task.sleep(for: .seconds(1.1))
+                install = .working("Starting Relay Host")
+                try await Task.sleep(for: .seconds(1.4))
+                FileManager.default.createFile(atPath: marker.path, contents: Data())
+            } else if case .elsewhere = Self.existing(environment) {
                 install = .working("Waiting for Relay Host")
             } else {
                 try await copyRuntime()
@@ -168,7 +183,7 @@ final class LocalHost {
     /// its chats run on in tmux while it restarts. True when it was updated.
     @discardableResult
     func updateIfNeeded() async -> Bool {
-        guard Self.existing(environment) == .ours, let source = Self.bundledHost(),
+        guard environment.fakeInstallMarker == nil, Self.existing(environment) == .ours, let source = Self.bundledHost(),
               let bundled = Self.build(at: source), bundled != Self.build(at: environment.runtime) else { return false }
         do {
             try await copyRuntime()
@@ -181,7 +196,11 @@ final class LocalHost {
 
     /// Stops Relay Host and its chats on this Mac, and keeps it from starting at login. Its accounts stay.
     func turnOff() async throws {
-        try await runHost(["uninstall"])
+        if let marker = environment.fakeInstallMarker {
+            try? FileManager.default.removeItem(at: marker)
+        } else {
+            try await runHost(["uninstall"])
+        }
         existing = Self.existing(environment)
     }
 
