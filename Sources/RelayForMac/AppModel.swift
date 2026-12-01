@@ -9,6 +9,9 @@ import ServiceManagement
 @Observable
 final class AppModel {
     let environment = RelayEnvironment.current
+    /// How Relay for Mac reaches a Mac's host: over Tailscale's own interface for a Mac on the tailnet, so another
+    /// VPN's routes can't take it, and through URLSession for any other.
+    let transport = AutomaticTransport()
     let hosts: HostList
     let connector: HostConnector
     let openAtLogin: OpenAtLogin
@@ -24,6 +27,7 @@ final class AppModel {
 
     init() {
         let environment = self.environment
+        let transport = self.transport
         // Relay Host on this Mac is there while its LaunchAgent is installed: its token file outlives it, so a token
         // alone, after it was turned off, never makes it look reachable.
         let localToken: @MainActor @Sendable () -> String? = {
@@ -32,7 +36,8 @@ final class AppModel {
         hosts = HostList(defaults: environment.defaults, tokens: environment.tokens, localURL: environment.localURL,
                          localToken: localToken)
         connector = HostConnector(localToken: localToken) { link in
-            HostStore(client: APIClient(baseURL: link.url, token: link.token), defaults: environment.defaults)
+            HostStore(client: APIClient(baseURL: link.url, token: link.token, transport: transport),
+                      defaults: environment.defaults)
         }
         let loginItem: any LoginItemService = environment.isSandbox ? NoLoginItem() : MainAppLoginItem()
         openAtLogin = OpenAtLogin(service: loginItem, defaults: environment.defaults)
@@ -125,7 +130,7 @@ final class AppModel {
 
     /// Pairs this Mac with the Mac a pairing link names, keeps its token, and follows it.
     func pair(_ link: PairingLink) async throws {
-        let paired = try await APIClient.redeem(link, device: thisMac.name)
+        let paired = try await APIClient.redeem(link, device: thisMac.name, transport: transport)
         try hosts.addRemote(url: link.host, token: paired.token, name: paired.host?.name ?? link.name,
                             model: paired.host?.model)
         connectActive()
@@ -138,7 +143,7 @@ final class AppModel {
         guard !token.isEmpty else { throw PairingError.noToken }
         let state: HostState
         do {
-            state = try await APIClient(baseURL: url, token: token).state()
+            state = try await APIClient(baseURL: url, token: token, transport: transport).state()
         } catch APIError.unauthorized {
             throw PairingError.refused
         }

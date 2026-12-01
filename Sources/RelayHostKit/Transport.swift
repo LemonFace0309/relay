@@ -1,6 +1,7 @@
 import Foundation
 
-/// How the client reaches the host. Tests inject their own; the app uses `URLSessionTransport`.
+/// How the client reaches the host. Tests inject their own; the app uses `AutomaticTransport`, which sends each
+/// request through `URLSessionTransport`, or `TailscaleTransport` to a Mac on the tailnet.
 public protocol HTTPTransport: Sendable {
     /// Sends a request and returns its body and response, whatever the status.
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
