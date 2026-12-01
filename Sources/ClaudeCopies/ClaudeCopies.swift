@@ -246,9 +246,14 @@ public enum ClaudeApp {
     ///
     /// Relay never edits, replaces or deletes its copy once it's made. Claude's own updater keeps it current, macOS
     /// can refuse changes to another developer's app once it has opened, and replacing it could break one that runs.
-    nonisolated static func appToOpen(in root: URL, installed: URL?, clone: (URL, URL) throws -> Void) -> URL? {
+    /// Copies left half made beside it go once it's there (`clearLeftovers`).
+    nonisolated static func appToOpen(in root: URL, installed: URL?, now: Date = .now,
+                                      clone: (URL, URL) throws -> Void) -> URL? {
         let copy = relayCopy(in: root)
-        if isClaude(copy) { return copy }
+        if isClaude(copy) {
+            clearLeftovers(beside: copy, now: now)
+            return copy
+        }
         guard let installed else { return nil }
         if FileManager.default.fileExists(atPath: copy.path) {
             log.error("\(copy.path, privacy: .public) isn't Claude's app just now, so it's left as it is and \(installed.path, privacy: .public) opens")
@@ -269,7 +274,8 @@ public enum ClaudeApp {
         let folder = copy.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         // Hidden, and with no .app at its end, so macOS never takes it for an app.
-        let making = folder.appending(path: ".\(copyName)-\(UUID().uuidString).making", directoryHint: .isDirectory)
+        let making = folder.appending(path: ".\(copyName)-\(UUID().uuidString)\(makingEnd)",
+                                      directoryHint: .isDirectory)
         do {
             try clone(installed, making)
             guard renamex_np(making.path, copy.path, UInt32(RENAME_EXCL)) == 0 else {
@@ -281,6 +287,33 @@ public enum ClaudeApp {
             // Made meanwhile, as by Claude · Relay while Relay for Mac made it too: that one stands.
             guard isClaude(copy) else { throw error }
             log.notice("\(copy.path, privacy: .public) was made meanwhile, and stands")
+        }
+    }
+
+    /// How the name of a copy being made ends.
+    nonisolated static let makingEnd = ".making"
+
+    /// How long a copy can take to make, at most: longer than any clone takes, or a rename after it.
+    nonisolated static let makingTime: TimeInterval = 10 * 60
+
+    /// Takes away copies left half made beside `copy`, as by Relay stopping between a clone and its rename: each keeps
+    /// the Claude app it was cloned from, about 650 MB once Claude updates. One changed in the last 10 minutes may be
+    /// Relay's other app making the copy now, and stays. Its creation date can't tell, as a clone keeps the
+    /// original's, so it's judged by when its attributes last changed, which a clone can't keep.
+    nonisolated static func clearLeftovers(beside copy: URL, now: Date) {
+        let folder = copy.deletingLastPathComponent()
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return }
+        for name in names where name.hasPrefix(".") && name.hasSuffix(makingEnd) {
+            let leftover = folder.appending(path: name, directoryHint: .isDirectory)
+            guard let changed = try? leftover.resourceValues(forKeys: [.attributeModificationDateKey])
+                    .attributeModificationDate,
+                  now.timeIntervalSince(changed) > makingTime else { continue }
+            do {
+                try FileManager.default.removeItem(at: leftover)
+                log.notice("Took away \(leftover.path, privacy: .public), a copy left half made")
+            } catch {
+                log.error("Couldn't take away \(leftover.path, privacy: .public), a copy left half made: \(error, privacy: .public)")
+            }
         }
     }
 

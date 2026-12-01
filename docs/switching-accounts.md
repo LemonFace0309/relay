@@ -11,13 +11,13 @@ Relay can keep a copy of the Claude app for each of your accounts, each signed i
 
 From then on, Switch opens Claude as the account you switched to and quits the copy for the account you left, whether the switch was made on this Mac or another. **Claude · Relay**, which Relay puts in Applications, opens Claude as the account in use. Give it a shortcut in Spotlight or Raycast: its name never changes with the account's, so one shortcut always opens the right one.
 
-How it works: each copy is Relay's own copy of the Claude app, opened with a data folder of its own (`--user-data-dir`) and a Claude Code folder of its own (`CLAUDE_CONFIG_DIR`), in `~/Library/Application Support/Claude Relay/Claude apps/<Mac>/<account letter>`. Relay's app is `Claude apps/App.noindex/Claude (Relay).app`, a clone of the Claude app you installed, made the first time it's needed and kept up to date by Claude itself. Because it's a separate app, opening Claude from the Dock, Spotlight or a shortcut always opens your own, and Spotlight doesn't list Relay's. Your own Claude app is never touched, and Relay never reads what Claude keeps in a copy's folder. A copy belongs to its Mac's address and its account's letter, so renaming an account changes nothing. If a Mac gives a removed account's letter to a new account, the old copy goes to the Trash first, so the new account never opens signed in as the old one.
+How it works: each copy is Relay's own copy of the Claude app, opened with a data folder of its own (`--user-data-dir`) and a Claude Code folder of its own (`CLAUDE_CONFIG_DIR`), in `~/Library/Application Support/Claude Relay/Claude apps/<Mac>/<account letter>`. Relay's app is `Claude apps/App.noindex/Claude (Relay).app`, a clone of the Claude app you installed, made the first time it's needed and kept up to date by Claude itself. Because it's a separate app, opening Claude from the Dock, Spotlight or a shortcut opens yours, not the account's, and Spotlight doesn't list Relay's. Your own Claude app is never touched, and Relay never reads what Claude keeps in a copy's folder. A copy belongs to its Mac's address and its account's letter, so renaming an account changes nothing. If a Mac gives a removed account's letter to a new account, the old copy goes to the Trash first, so the new account never opens signed in as the old one.
 
 Worth knowing:
 
 - Anthropic doesn't document opening its app with a data folder of its own. If a Claude update stops it working, use a browser profile per account (below) until Relay catches up.
 - Each copy runs the whole Claude app, so Relay keeps only the account in use open. In the Dock and ⌘-Tab it's called Claude and looks like yours, with an icon of its own beside yours.
-- Where the Claude app can't be cloned, as when your home folder is on another disk, each copy opens the Claude app you installed instead, as it did before.
+- On a disk where Relay can't make its copy, such as a home folder on another disk, the account's Claude runs from your Claude app, and the Dock can bring it forward instead of yours, as before.
 
 ## On your iPhone or Android phone
 

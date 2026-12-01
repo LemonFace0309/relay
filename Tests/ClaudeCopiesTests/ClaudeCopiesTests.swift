@@ -291,6 +291,34 @@ private func snapshot(_ folder: URL, dates: Bool = false) throws -> [String: Str
     #expect(try snapshot(copy, dates: true) == partway)
 }
 
+@Test func aCopyLeftHalfMadeIsTakenAwayOnceTheCopyIsReadyUnlessItMayStillBeMaking() throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let root = folder.appending(path: "Claude apps", directoryHint: .isDirectory)
+    let installed = try fakeClaude(at: folder.appending(path: "Applications/Claude.app", directoryHint: .isDirectory))
+    var making: URL?
+    let copy = try #require(ClaudeApp.appToOpen(in: root, installed: installed) { source, destination in
+        making = destination
+        try FileManager.default.copyItem(at: source, to: destination)
+    })
+    // As if Relay had stopped between a clone and its rename: the copy it was making is still there.
+    let leftover = try fakeClaude(at: try #require(making))
+    try Data().write(to: copy.deletingLastPathComponent().appending(path: ".DS_Store"))
+    let before = try snapshot(copy, dates: true)
+    // Within 10 minutes it may be Relay's other app making the copy now, so it stays.
+    #expect(ClaudeApp.appToOpen(in: root, installed: installed, now: .now.addingTimeInterval(5 * 60)) { _, _ in
+        Issue.record("Cloned again")
+    } == copy)
+    #expect(FileManager.default.fileExists(atPath: leftover.path))
+    // After that, it's taken away, and nothing else is.
+    #expect(ClaudeApp.appToOpen(in: root, installed: installed, now: .now.addingTimeInterval(11 * 60)) { _, _ in
+        Issue.record("Cloned again")
+    } == copy)
+    #expect(!FileManager.default.fileExists(atPath: leftover.path))
+    #expect(try items(beside: copy).sorted() == [".DS_Store", ClaudeApp.copyName])
+    #expect(try snapshot(copy, dates: true) == before)
+}
+
 @Test func aCopyMadeMeanwhileByAnotherOfRelaysAppsIsKept() throws {
     let folder = try temporaryFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
