@@ -36,6 +36,7 @@ from Host.tmux import HostTmux
 
 log = logging.getLogger("relay.host")
 
+LABEL_LIMIT = 40  # the most characters of an account's name a rename takes
 COOLDOWN_SECONDS = 120.0  # a plan a transfer just failed to reach is skipped this long
 # What each plan's .claude.json says, so that nothing Claude Code asks stands between Relay and a chat: onboarding is
 # done, and a resumed conversation isn't met by "Resume this conversation?" or the offers Claude Code 2.1.330 shows
@@ -165,6 +166,24 @@ class Plans:
                 self.db.set_setting("current_plan", plan_id)
             self.emit(plan_id)
         return path
+
+    def rename(self, plan_id: str, label) -> dict:
+        """Give a plan another name, and every screen the plan as it is now. Nothing else of the plan changes.
+        HostError: 404 for an unknown plan, 400 for a name of no characters or over LABEL_LIMIT, 409 for one another
+        plan has (compared trimmed, ignoring case; a plan's own name in another case is its own to change)."""
+        with self.db.transaction():
+            self.require(plan_id)
+            name = label.strip() if isinstance(label, str) else ""
+            if not name:
+                raise HostError("Give the account a name.", 400)
+            if len(name) > LABEL_LIMIT:
+                raise HostError(f"A name can be up to {LABEL_LIMIT} characters.", 400)
+            if any(row["id"] != plan_id and (row.get("label") or "").strip().casefold() == name.casefold()
+                   for row in self.rows()):
+                raise HostError(f"Another account is already called {name}.", 409)
+            self.db.update("plans", {"id": plan_id, "label": name})
+            self.emit(plan_id)
+        return self.plan_object(self.require(plan_id))
 
     def create(self, label: str) -> str:
         """A new plan named label, under the first of a, b, c… that's free. Returns the ID it got."""

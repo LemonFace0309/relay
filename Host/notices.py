@@ -4,6 +4,7 @@ chat's row and what happened to it, which Host.sessions stores (HostDB.notice)."
 from __future__ import annotations
 
 from Host import access
+from Host.titles import readable_title
 
 import os
 from typing import Optional
@@ -15,7 +16,7 @@ _DID = {"move": "moved", "restart": "restarted", "stop": "stopped"}
 def chat_name(row: dict) -> str:
     """How a notice names a session: its folder and title ("gleam: Fix the login screen"), or whichever it has, else
     its id. Every caller passes at least {"id": …}, a session's row that's gone among them."""
-    folder, title = os.path.basename(row.get("cwd") or ""), row.get("title")
+    folder, title = os.path.basename(row.get("cwd") or ""), readable_title(row.get("title") or "") or None
     return f"{folder}: {title}" if folder and title else title or folder or row["id"]
 
 

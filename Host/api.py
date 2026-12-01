@@ -156,6 +156,10 @@ def plan_code(h, app, plan_id, query, body):
     return 200, {"plan": status["plan"]}
 
 
+def rename_plan(h, app, plan_id, query, body):
+    return 200, {"plan": app.plans.rename(plan_id, body.get("label"))}
+
+
 def remove_plan(h, app, plan_id, query, body):
     if app.transfer.under_way() is not None:
         raise HostError("A move is under way. Remove the account once it's done.", 409)
@@ -270,6 +274,7 @@ ROUTES = [(method, re.compile(pattern), handler) for method, pattern, handler in
     ("POST", r"/v1/transfer", post_transfer),
     ("POST", r"/v1/plans", add_plan),
     ("POST", rf"/v1/plans/{ID}/code", plan_code),
+    ("PATCH", rf"/v1/plans/{ID}", rename_plan),
     ("DELETE", rf"/v1/plans/{ID}", remove_plan),
     ("POST", r"/v1/folders", add_folder),
     ("DELETE", rf"/v1/folders/{NAME}", remove_folder),
@@ -304,6 +309,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         self._handle("PUT")
+
+    def do_PATCH(self):
+        self._handle("PATCH")
 
     def do_DELETE(self):
         self._handle("DELETE")
@@ -381,7 +389,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(405 if matches else 404, {"error": "There's no such route." if not matches else
                                                      f"{url.path} doesn't take {method}."})
                 return
-            body = self._body() if method == "POST" else {}
+            body = self._body() if method in ("POST", "PATCH") else {}
             handler, groups = chosen
             result = handler(self, app, *map(unquote, groups), query=parse_qs(url.query), body=body)
             if result is not None:

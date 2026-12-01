@@ -13,6 +13,8 @@ import threading
 import time
 from typing import Any, Iterator, Optional
 
+from Host.titles import readable_title
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, t REAL NOT NULL, session TEXT,
                                   type TEXT NOT NULL, data TEXT NOT NULL);
@@ -318,6 +320,7 @@ def folder_name(cwd: Optional[str]) -> Optional[str]:
 def session_object(row: dict) -> dict:
     cwd = row.get("cwd") or ""
     return {"id": row["id"], "plan": row.get("plan"), "cwd": cwd or None, "project": folder_name(cwd),
-            "title": row.get("title"), "state": row.get("state"), "created": row.get("created"),
+            "title": readable_title(row["title"]) or None if row.get("title") else None,
+            "state": row.get("state"), "created": row.get("created"),
             "updated": row.get("updated"), "model": row.get("model"), "permissionMode": row.get("permission_mode"),
             "archived": bool(row.get("archived"))}

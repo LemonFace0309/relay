@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import sys
 import tempfile
 import time
@@ -12,7 +13,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from Contracts.c1_prompt_delivery import PROMPTS  # noqa: E402
-from Host import HostError, config, db as hostdb, ingest, usage_probe  # noqa: E402
+from Host import HostError, config, db as hostdb, ingest, notices, sessions, titles, transcripts, usage_probe  # noqa: E402
 from Host.plans import Plans  # noqa: E402
 from Host.transfer import Transfer, clock  # noqa: E402
 
@@ -510,6 +511,138 @@ class IngestTests(unittest.TestCase):
             {"t": t, "event": "SessionStart", "relay": None, "config": None, "data": data}])
         self.ingest.poll()
         self.assertIsNone(self.db.get("sessions", "chat-2"))
+
+UPLOAD = "/Users/charlesliu/Library/Application Support/Claude Relay/profiles/b/uploads/b92990ec-adb2-5b81-9261-77289573a0dd"
+
+
+class TitleTests(unittest.TestCase):
+    """A chat's title is its first prompt, without the @-mentions of files Claude's apps put at its start."""
+
+    def test_a_quoted_upload_mention_with_spaces_is_dropped_and_the_text_after_it_titles_the_chat(self):
+        prompt = f'@"{UPLOAD}/4c888deb-Pathlete_Bryce_Call_Priorities.docx" I sent this message to Tyler. Help me plan.'
+        self.assertEqual(ingest.cut_title(prompt), "I sent this message to Tyler. Help me plan.")
+
+    def test_an_unquoted_mention_is_dropped_too(self):
+        self.assertEqual(ingest.cut_title("@/tmp/notes.txt summarize this\nplease"), "summarize this")
+
+    def test_a_prompt_of_only_a_mention_is_titled_by_the_files_name_without_the_uploads_prefix(self):
+        self.assertEqual(ingest.cut_title(f'@"{UPLOAD}/4c888deb-Pathlete_Bryce_Call_Priorities.docx"\n'),
+                         "Pathlete_Bryce_Call_Priorities.docx")
+        # Not an upload: the whole base name stays, 8 hex characters and all.
+        self.assertEqual(ingest.cut_title("@/Users/c/Desktop/4c888deb-report.pdf"), "4c888deb-report.pdf")
+        self.assertEqual(ingest.cut_title('@"/Users/c/My Files/deadbeef-x.txt"'), "deadbeef-x.txt")
+
+    def test_several_leading_mentions_are_all_dropped_and_the_first_names_a_prompt_of_only_mentions(self):
+        self.assertEqual(ingest.cut_title(f'@"{UPLOAD}/4c888deb-a b.docx" @/tmp/two.txt\n@three.md compare them'),
+                         "compare them")
+        self.assertEqual(ingest.cut_title(f'@"{UPLOAD}/4c888deb-a b.docx" @/tmp/two.txt'), "a b.docx")
+
+    def test_an_at_sign_that_does_not_start_the_prompt_stays(self):
+        self.assertEqual(ingest.cut_title("mail me at a@b.com"), "mail me at a@b.com")
+        self.assertEqual(ingest.cut_title("read this @/tmp/x.txt"), "read this @/tmp/x.txt")
+        self.assertEqual(ingest.cut_title("@ alone"), "@ alone")
+
+    def test_a_long_prompt_after_a_mention_is_cut_as_before(self):
+        title = ingest.cut_title("@/tmp/x.txt " + "word " * 40)
+        self.assertEqual((len(title), title[-1]), (60, "\u2026"))
+
+    def test_a_mention_cut_off_before_its_closing_quote_leaves_nothing_to_title_by(self):
+        self.assertEqual(ingest.cut_title('@"/Users/charlesliu/Library/Application Support/Claude Rela'), "")
+
+    def test_a_titles_first_prompt_comes_from_the_hook_without_the_mention(self):
+        self.assertEqual(ingest.readable_title(f'@"{UPLOAD}/4c888deb-x.docx" Plan it\nmore'), "Plan it\nmore")
+
+
+FRAGMENT = '@"/Users/charlesliu/Library/Application Support/Claude Rela\u2026'  # chat b92990ec's stored title
+ASKED = f'@"{UPLOAD}/4c888deb-Pathlete_Bryce_Call_Priorities.docx" I sent this message to Tyler. Help me plan and then we\'ll build out the stuff for this.'
+
+
+def write_transcript(path, prompt):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [{"type": "summary", "summary": "x"},
+             {"type": "user", "isMeta": True, "message": {"role": "user", "content": "<local-command-caveat>"}},
+             {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": prompt}]}},
+             {"type": "user", "message": {"role": "user", "content": "a later prompt"}}]
+    path.write_text("\n".join(json.dumps(line) for line in lines) + "\n")
+
+
+class RepairTests(unittest.TestCase):
+    """A title stored before titles were read without file mentions is made again from the transcript at startup."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.cfg = config.HostConfig(self.tmp).ensure()
+        self.db = hostdb.HostDB(self.cfg.db_path)
+
+    def chat(self, sid, title, prompt=None):
+        transcript = self.tmp / "t" / f"{sid}.jsonl"
+        if prompt is not None:
+            write_transcript(transcript, prompt)
+        self.db.upsert("sessions", {"id": sid, "plan": "a", "cwd": "/Users/charles/Developer/gleam", "title": title,
+                                    "state": "parked", "created": 1.0, "updated": 1.0, "transcript": str(transcript)})
+
+    def title(self, sid):
+        return self.db.get("sessions", sid)["title"]
+
+    def test_first_prompt_reads_the_first_user_message_of_the_transcript(self):
+        write_transcript(self.tmp / "p.jsonl", ASKED)
+        self.assertEqual(transcripts.first_prompt(str(self.tmp / "p.jsonl")), ASKED)
+        self.assertEqual(transcripts.first_prompt(str(self.tmp / "missing.jsonl")), "")
+        self.assertEqual(transcripts.first_prompt(None), "")
+
+    def test_a_title_cut_inside_a_mention_is_made_again_from_the_transcript_and_every_screen_is_told(self):
+        self.chat("b92990ec", FRAGMENT, ASKED)
+        self.chat("plain", "Fix the login", "Fix the login page")
+        self.assertEqual(transcripts.repair_titles(self.db), ["b92990ec"])
+        self.assertEqual(self.title("b92990ec"), "I sent this message to Tyler. Help me plan and then we'll b\u2026")
+        (event,) = [e for e in self.db.events_after(0, 100) if e["type"] == "session.updated"]
+        self.assertEqual((event["session"], event["data"]["session"]["title"]), ("b92990ec", self.title("b92990ec")))
+        self.assertEqual(self.title("plain"), "Fix the login")
+        self.assertEqual(transcripts.repair_titles(self.db), [])  # once
+
+    def test_a_title_with_no_transcript_to_read_keeps_what_it_says_past_its_mentions_or_goes(self):
+        self.chat("gone", FRAGMENT)
+        self.chat("past", f'@"{UPLOAD}/4c888deb-x.docx" Help me plan\u2026')
+        self.chat("only", f'@"{UPLOAD}/4c888deb-Pathlete.docx"')
+        transcripts.repair_titles(self.db)
+        self.assertEqual((self.title("gone"), self.title("past"), self.title("only")),
+                         (None, "Help me plan\u2026", "Pathlete.docx"))
+
+    def test_a_row_that_cannot_be_repaired_leaves_the_others_repaired_and_startup_going(self):
+        for sid in ("one", "two", "three"):
+            self.chat(sid, FRAGMENT, ASKED)
+        real = hostdb.update_session
+
+        def update(db, sid, **fields):
+            if sid == "two":
+                raise sqlite3.OperationalError("disk I/O error: " + FRAGMENT)
+            return real(db, sid, **fields)
+
+        with mock.patch.object(transcripts, "update_session", side_effect=update):
+            with self.assertLogs("relay.host", "WARNING") as logged:
+                self.assertEqual(transcripts.repair_titles(self.db), ["one", "three"])
+        self.assertEqual([self.title(sid) is not None and self.title(sid)[0] != "@" for sid in ("one", "two", "three")],
+                         [True, False, True])
+        (line,) = logged.output
+        self.assertIn("two", line)
+        self.assertIn("OperationalError", line)
+        self.assertNotIn("Application Support", line)  # never the title's text
+
+    def test_the_real_fragment_reads_as_nothing_through_every_title(self):
+        self.chat("b92990ec", FRAGMENT, ASKED)
+        row = self.db.get("sessions", "b92990ec")
+        self.assertIsNone(hostdb.session_object(row)["title"])
+        self.assertEqual(notices.chat_name(row), "gleam")
+        # A chat brought back is named by the transcript's first prompt, not left unnamed.
+        self.assertEqual(sessions.chat_name(row), "I sent this message to Tyler. Help me plan and then we'll\u2026")
+        self.assertIsNone(sessions.chat_name(dict(row, transcript=None)))
+
+    def test_an_unquoted_mention_cut_by_the_limit_is_not_a_file_name(self):
+        self.assertEqual(titles.readable_title("@/Users/charlesliu/Library/Application_Support/Claude_Relay/prof\u2026"),
+                         "")
+        self.assertEqual(titles.readable_title("@/tmp/short.txt"), "short.txt")
+
 
 if __name__ == "__main__":
     unittest.main()

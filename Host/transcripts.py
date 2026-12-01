@@ -7,15 +7,21 @@ must never read as Claude Code writing nothing)."""
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import threading
 import time
 from typing import Iterator, Optional
 
-from Host.ingest import normalize, parse_iso, strip_wrapper
+from Host.db import HostDB, update_session
+from Host.ingest import cut_title, normalize, parse_iso, strip_wrapper
+from Host.titles import readable_title
+
+log = logging.getLogger("relay.host")
 
 TRANSCRIPT_TAIL = 4 * 1024 * 1024
+TRANSCRIPT_HEAD = 256 * 1024  # how much of its start first_prompt reads
 CACHE_SECONDS = 2.0  # how long a read of a transcript is kept while the file stays as it was (_tail)
 CACHE_FILES = 2      # and how many at once: a decision reads one chat's transcript over and over, then the next's
 STOPPED_MARK = "[Request interrupted by user"  # how Claude Code 2.1.330 marks a turn stopped by hand, in its transcript
@@ -102,6 +108,43 @@ def _tail(path: Optional[str], strict: bool = False) -> list:
         while len(_cache) > CACHE_FILES:
             del _cache[next(iter(_cache))]  # the read longest ago
     return records
+
+
+def first_prompt(path: Optional[str]) -> str:
+    """What the chat was first asked, as its transcript's first user message says it (a long paste's wrapper
+    removed), or "" for a transcript that can't be read or holds none in its first TRANSCRIPT_HEAD bytes."""
+    if not path:
+        return ""
+    try:
+        with open(path, "rb") as stream:
+            head = stream.read(TRANSCRIPT_HEAD).decode("utf-8", "replace")
+    except OSError:
+        return ""
+    for line in map(record, head.split("\n")[:-1] if len(head) >= TRANSCRIPT_HEAD else head.split("\n")):
+        message = line.get("message") if line else None
+        if line and line.get("type") == "user" and not line.get("isMeta") and isinstance(message, dict):
+            text = normalize(strip_wrapper(_text_of(message.get("content"))))
+            if text:
+                return text
+    return ""
+
+
+def repair_titles(db: HostDB) -> list:
+    """Retitle each chat whose stored title starts with a file's @-mention, as Relay titled chats started in Claude's
+    apps with an attachment before it read them: from the transcript's first prompt, else from what the stored title
+    holds past its mentions; with nothing readable, no title at all (a notice names the chat by its folder, and Relay
+    names it itself when it brings it back). Each change is a session.updated event. The IDs retitled."""
+    fixed = []
+    for row in db.rows("sessions"):
+        if not str(row.get("title") or "").lstrip().startswith("@"):
+            continue
+        try:
+            title = cut_title(first_prompt(row.get("transcript"))) or cut_title(row["title"])
+            if update_session(db, row["id"], title=title or None):
+                fixed.append(row["id"])
+        except Exception as error:  # startup goes on: this chat keeps its title, which readers show without the path
+            log.warning("a title couldn't be repaired for session %s: %s", row.get("id"), type(error).__name__)
+    return fixed
 
 
 def record(raw) -> Optional[dict]:

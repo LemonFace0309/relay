@@ -17,6 +17,13 @@ class HostDBTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.db = hostdb.HostDB(self.tmp / "host" / "host.db")
 
+    def test_a_session_shows_its_title_without_a_files_mention(self):
+        row = {"id": "s1", "cwd": "/Users/c/gleam", "state": "idle"}
+        shown = lambda title: hostdb.session_object(dict(row, title=title))["title"]  # noqa: E731
+        self.assertEqual(shown('@"/Users/c/My Files/up.docx" Plan it'), "Plan it")
+        self.assertEqual(shown('@"/Users/charlesliu/Library/Application Support/Claude Rela\u2026'), None)
+        self.assertEqual((shown("Fix it"), shown(""), shown(None)), ("Fix it", None, None))
+
     def test_events_are_numbered_and_read_back_after_a_seq(self):
         first = self.db.add_event("s1", "session.state", {"state": "idle", "error": None})
         second = self.db.add_event(None, "notice", {"text": "Moved to Plan B", "level": "info"})

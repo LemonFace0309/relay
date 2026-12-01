@@ -26,7 +26,7 @@ from Host.locks import exclusive  # noqa: E402
 from Host.plans import Plans  # noqa: E402
 from Host.sessions import (CONTINUE, DIALOG_HOLD, ENDED_WAIT, FIRST_THINK, HELD, RC_WAIT,  # noqa: E402
                            REVIVE_AGAIN_SECONDS, UNCHECKED, UNLISTED, WAITING_SECONDS, Sessions, continue_id,
-                           turn_stopped)
+                           turn_stopped, chat_name)
 from Host.tmux import HostTmux  # noqa: E402
 from Host.transcripts import (_records, api_error, asked_since, background_work, ended_in_apps,  # noqa: E402
                               reply_began, transcript_has, turn_finished, waits_for_charles)
@@ -1753,6 +1753,19 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(argv[3], name)
         argv = self.titled_launch("t-unbroken", title="x" * 100)
         self.assertEqual(argv[3], "x" * 59 + "\u2026")
+
+    def test_a_stored_title_that_starts_with_a_file_mention_comes_back_without_it(self):
+        up = "/Users/charlesliu/Library/Application Support/Claude Relay/profiles/b/uploads/b92990ec-adb2"
+        argv = self.titled_launch("t-mention", title=f'@"{up}/4c888deb-Pathlete_Bryce.docx" I sent this to Tyler. Help me plan')
+        self.assertEqual(argv[2:6], ["--remote-control", "I sent this to Tyler. Help me plan", "--name",
+                                     "I sent this to Tyler. Help me plan"])
+        argv = self.titled_launch("t-only", title=f'@"{up}/4c888deb-Pathlete_Bryce.docx"')
+        self.assertEqual(argv[3], "Pathlete_Bryce.docx")
+        # A title stored before this change, cut off inside the quotes, has no name; Claude names the chat itself.
+        argv = self.titled_launch("t-cut", title='@"/Users/charlesliu/Library/Application Support/Claude Rela\u2026')
+        self.assertEqual(argv[:3], ["--resume", "t-cut", "--remote-control"])
+        self.assertEqual(argv[3], "--permission-mode")
+        self.assertEqual(chat_name({"title": "mail a@b.com"}), "mail a@b.com")
 
     def test_a_chat_with_no_title_at_all_comes_back_unnamed(self):
         argv = self.titled_launch("t-none")

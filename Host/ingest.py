@@ -23,6 +23,7 @@ from Contracts.c1_prompt_delivery import WRAPPER
 from Host.config import HostConfig
 from Host.db import HostDB, LIVE_STATES, rest_state, session_object, set_state, update_session
 from Host.folders import Folders
+from Host.titles import readable_title
 from Host.tmux import HostTmux
 
 log = logging.getLogger("relay.host")
@@ -62,8 +63,9 @@ def normalize(text: str) -> str:
 
 
 def cut_title(text: str) -> str:
-    """A title from what was asked: its first line, cut short with an ellipsis that shows it was cut."""
-    line = " ".join(next((line for line in text.splitlines() if line.strip()), "").split())
+    """A title from what was asked: its first line, without leading file mentions, cut short with an ellipsis that
+    shows it was cut."""
+    line = " ".join(next((line for line in readable_title(text).splitlines() if line.strip()), "").split())
     return line if len(line) <= TITLE_CHARS else line[:TITLE_CHARS - 1].rstrip() + "…"
 
 

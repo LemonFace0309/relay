@@ -45,6 +45,7 @@ from Host.releases import version_of
 from Host.servers import Servers
 from Host.sessions import REVIVE_GRACE, REVIVE_UNSERVED, Sessions
 from Host.tmux import HostTmux
+from Host.transcripts import repair_titles
 from Host.transfer import Transfer
 from Host.updater import Updater
 from Host.usage_probe import UsageProbe
@@ -118,6 +119,7 @@ class HostApp:
         self.updater.adopt()      # the pinned Claude Code, in Relay's own folder, before anything is launched
         write_hook(self.cfg)      # and the hook every chat runs: this Relay's, though rc-settings.json may not change
         self.ingest.poll()        # what the hooks spooled while the host was down
+        repair_titles(self.db)    # a chat titled by an attachment's path, before titles were read without it
         self.sessions.fail_leftovers()  # a prompt the removed chat window queued is never pasted
         self.keep_settings()      # before a server starts on rc-settings.json
         self.serve_folders()      # after finishing a transfer a dead host left half done

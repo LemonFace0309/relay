@@ -24,6 +24,13 @@ def tearDownModule():
     _NAMED.stop()
 
 class NoticesTests(unittest.TestCase):
+    def test_a_title_that_starts_with_a_files_mention_never_names_a_chat(self):
+        cwd = "/Users/charles/Developer/gleam"
+        cut = '@"/Users/charlesliu/Library/Application Support/Claude Rela\u2026'
+        self.assertEqual(notices.chat_name({"id": "s1", "cwd": cwd, "title": cut}), "gleam")
+        self.assertEqual(notices.chat_name({"id": "s1", "cwd": cwd, "title": '@"/a b/up.docx" Fix it'}), "gleam: Fix it")
+        self.assertEqual(notices.chat_name({"id": "s1", "title": cut}), "s1")
+
     def test_a_chat_is_named_by_its_folder_and_title_or_whichever_it_has(self):
         self.assertEqual(notices.chat_name(CHAT), NAME)
         self.assertEqual(notices.chat_name({"id": "s1", "cwd": "/Users/charles/Developer/gleam"}), "gleam")
