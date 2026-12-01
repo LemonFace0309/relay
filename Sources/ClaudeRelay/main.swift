@@ -14,7 +14,8 @@ Task {
     let root = ClaudeInUse.root(ProcessInfo.processInfo.environment)
     if let inUse = ClaudeInUse.read(in: root) {
         do {
-            try await ClaudeApp.open(ClaudeCopy(folder: URL(fileURLWithPath: inUse.folder, isDirectory: true)))
+            let copy = ClaudeCopy(folder: URL(fileURLWithPath: inUse.folder, isDirectory: true))
+            try await ClaudeApp.open(copy, in: root)
         } catch {
             tell("Claude didn't open as \(inUse.account).", error.localizedDescription)
         }

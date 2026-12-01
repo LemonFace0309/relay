@@ -1,15 +1,57 @@
+import AppKit
 import Foundation
 import Testing
 @testable import ClaudeCopies
 
 // A copy of the Claude app for each account: which folder each is, telling its process from any other Claude's, the
-// account its folder was made ready for, and in-use.json for Claude · Relay.
+// account its folder was made ready for, and in-use.json for Claude · Relay. And Relay's own copy of the Claude app,
+// which every account's Claude opens from.
 
 private func temporaryFolder() throws -> URL {
     let folder = FileManager.default.temporaryDirectory.appending(path: "claude-copies-\(UUID().uuidString)",
                                                                   directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     return folder
+}
+
+/// A small app on disk, laid out as Claude's is: an Info.plist naming Claude's ID, an executable, a framework whose
+/// Current is a symbolic link, and a resource. Nothing in it can run.
+@discardableResult
+private func fakeClaude(at app: URL) throws -> URL {
+    let files = FileManager.default
+    let contents = app.appending(path: "Contents", directoryHint: .isDirectory)
+    let versions = contents.appending(path: "Frameworks/Claude Framework.framework/Versions",
+                                      directoryHint: .isDirectory)
+    for folder in ["MacOS", "Resources"].map({ contents.appending(path: $0) }) + [versions.appending(path: "A")] {
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+    try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": ClaudeApp.bundleIdentifier],
+                                       format: .xml, options: 0).write(to: contents.appending(path: "Info.plist"))
+    let executable = contents.appending(path: "MacOS/Claude")
+    try Data("not a program".utf8).write(to: executable)
+    try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+    try Data("framework".utf8).write(to: versions.appending(path: "A/Claude Framework"))
+    try files.createSymbolicLink(atPath: versions.appending(path: "Current").path, withDestinationPath: "A")
+    try Data(repeating: 7, count: 256 * 1024).write(to: contents.appending(path: "Resources/app.asar"))
+    return app
+}
+
+/// Everything in a folder, by its path there: what it is, its permissions, and its contents or where it links, with
+/// when it last changed if `dates`.
+private func snapshot(_ folder: URL, dates: Bool = false) throws -> [String: String] {
+    let files = FileManager.default
+    var items: [String: String] = [:]
+    for path in try files.subpathsOfDirectory(atPath: folder.path) {
+        let item = folder.appending(path: path).path
+        let attributes = try files.attributesOfItem(atPath: item)
+        let type = attributes[.type] as? FileAttributeType
+        var description = "\(type?.rawValue ?? "?") \((attributes[.posixPermissions] as? NSNumber)?.intValue ?? -1)"
+        if type == .typeSymbolicLink { description += " -> " + (try files.destinationOfSymbolicLink(atPath: item)) }
+        if type == .typeRegular { description += " " + (files.contents(atPath: item)?.base64EncodedString() ?? "") }
+        if dates { description += " \((attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)" }
+        items[path] = description
+    }
+    return items
 }
 
 // MARK: Folders
@@ -117,4 +159,209 @@ private func temporaryFolder() throws -> URL {
     #expect(ClaudeInUse.root(["RELAY_CLAUDE_APPS": ""]) == ClaudeInUse.defaultRoot)
     #expect(ClaudeInUse.root(["RELAY_CLAUDE_APPS": "/tmp/trial/claude-apps"]).path == "/tmp/trial/claude-apps")
     #expect(ClaudeInUse.defaultRoot.path.hasSuffix("Library/Application Support/Claude Relay/Claude apps"))
+}
+
+// MARK: Relay's copy of the Claude app
+
+@Test func relaysCopyOfClaudeIsOneForEveryAccountInTheCopiesFolder() {
+    let root = URL(fileURLWithPath: "/tmp/apps", isDirectory: true)
+    #expect(ClaudeApp.relayCopy(in: root).path == "/tmp/apps/Claude (Relay).app")
+    #expect(ClaudeApp.relayCopy(in: ClaudeInUse.defaultRoot).path
+        .hasSuffix("Library/Application Support/Claude Relay/Claude apps/Claude (Relay).app"))
+    // Beside the Macs' folders, and never one of them, whatever a host is called.
+    #expect(ClaudeCopy(root: root, mac: ClaudeApp.copyName, plan: "b").folder.path == "/tmp/apps/Claude -Relay-.app/b")
+}
+
+@Test func theClaudeAppInstalledIsTheUsersOwnAndNeverRelays() {
+    let root = URL(fileURLWithPath: "/tmp/apps", isDirectory: true)
+    let own = URL(fileURLWithPath: "/Applications/Claude.app", isDirectory: true)
+    let another = URL(fileURLWithPath: "/Users/someone/Applications/Claude.app", isDirectory: true)
+    let relays = ClaudeApp.relayCopy(in: root)
+    let inCopies = URL(fileURLWithPath: "/tmp/apps/mini/b/Claude.app", isDirectory: true)
+    let trials = ClaudeApp.relayCopy(in: URL(fileURLWithPath: "/tmp/trial/claude-apps", isDirectory: true))
+    // The one macOS opens for Claude's ID, while it's the user's own.
+    #expect(ClaudeApp.installed(preferred: own, all: [relays, another, own], root: root) == own)
+    // Relay's, as while its copy is a version ahead: the first other one macOS knows.
+    let all = [relays, inCopies, trials, another, own]
+    #expect(ClaudeApp.installed(preferred: relays, all: all, root: root) == another)
+    #expect(ClaudeApp.installed(preferred: inCopies, all: [inCopies, own], root: root) == own)
+    #expect(ClaudeApp.installed(preferred: nil, all: [own], root: root) == own)
+    // Only Relay's, or none.
+    #expect(ClaudeApp.installed(preferred: relays, all: [relays, inCopies, trials], root: root) == nil)
+    #expect(ClaudeApp.installed(preferred: nil, all: [], root: root) == nil)
+    // A folder whose name only starts as the copies' folder's isn't in it.
+    let beside = URL(fileURLWithPath: "/tmp/apps 2/Claude.app", isDirectory: true)
+    #expect(ClaudeApp.installed(preferred: beside, all: [beside], root: root) == beside)
+}
+
+@Test func anAppInTheCopiesFolderIsRelaysHoweverItsPathIsSpelled() throws {
+    // macOS names an app by its real path, /private/var for the temporary folder, while Relay builds the copies'
+    // folder from the home folder, or a trial's from /tmp.
+    let root = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let app = root.appending(path: "mini/b/Claude.app", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+    let spelled = URL(fileURLWithPath: app.path.hasPrefix("/private/") ? String(app.path.dropFirst(8))
+                                           : "/private" + app.path, isDirectory: true)
+    #expect(ClaudeApp.installed(preferred: spelled, all: [], root: root) == nil)
+    #expect(ClaudeApp.installed(preferred: nil, all: [spelled], root: root) == nil)
+}
+
+@Test func relaysCopyIsMadeWhenMissingByACloneUnderATemporaryNameThenRenamed() throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let root = folder.appending(path: "Claude apps", directoryHint: .isDirectory)
+    let installed = try fakeClaude(at: folder.appending(path: "Applications/Claude.app", directoryHint: .isDirectory))
+    let copy = ClaudeApp.relayCopy(in: root)
+    var clones: [(source: URL, destination: URL)] = []
+    let app = ClaudeApp.appToOpen(in: root, installed: installed) { source, destination in
+        clones.append((source, destination))
+        // Never straight to the copy's own name, where a copy half made could be opened.
+        #expect(!FileManager.default.fileExists(atPath: copy.path))
+        try FileManager.default.copyItem(at: source, to: destination)
+    }
+    #expect(app == copy)
+    #expect(clones.count == 1)
+    let clone = try #require(clones.first)
+    #expect(clone.source == installed)
+    // Beside it, under a name macOS never takes for an app, and renamed.
+    #expect(clone.destination.deletingLastPathComponent().path == root.path)
+    #expect(clone.destination.lastPathComponent != ClaudeApp.copyName)
+    #expect(clone.destination.pathExtension != "app")
+    #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == [ClaudeApp.copyName])
+    #expect(try snapshot(copy) == snapshot(installed))
+    // Made once: the next time, it's opened as it is.
+    #expect(ClaudeApp.appToOpen(in: root, installed: installed) { _, _ in Issue.record("Cloned again") } == copy)
+}
+
+@Test func aCloneThatFailsOpensTheClaudeAppInstalledAndLeavesNothingHalfMade() throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let root = folder.appending(path: "Claude apps", directoryHint: .isDirectory)
+    let installed = try fakeClaude(at: folder.appending(path: "Applications/Claude.app", directoryHint: .isDirectory))
+    let app = ClaudeApp.appToOpen(in: root, installed: installed) { _, destination in
+        // Partway, then refused, as across volumes or on one without clones.
+        try FileManager.default.createDirectory(at: destination.appending(path: "Contents"),
+                                                withIntermediateDirectories: true)
+        throw POSIXError(.EXDEV)
+    }
+    #expect(app == installed)
+    #expect(!FileManager.default.fileExists(atPath: ClaudeApp.relayCopy(in: root).path))
+    #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
+    // Tried again the next time.
+    var tried = false
+    #expect(ClaudeApp.appToOpen(in: root, installed: installed) { _, _ in
+        tried = true
+        throw POSIXError(.ENOTSUP)
+    } == installed)
+    #expect(tried)
+    // With neither the copy nor the Claude app, nothing to open.
+    #expect(ClaudeApp.appToOpen(in: root, installed: nil) { _, _ in Issue.record("Cloned nothing") } == nil)
+}
+
+@Test func relaysCopyOnceMadeIsNeverTouchedAgain() throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let root = folder.appending(path: "Claude apps", directoryHint: .isDirectory)
+    let installed = try fakeClaude(at: folder.appending(path: "Applications/Claude.app", directoryHint: .isDirectory))
+    let copy = try fakeClaude(at: ClaudeApp.relayCopy(in: root))
+    // As Claude's own updater left it, a version ahead of the Claude app installed.
+    try Data("updated".utf8).write(to: copy.appending(path: "Contents/Resources/app.asar"))
+    let before = try snapshot(copy, dates: true)
+    #expect(ClaudeApp.appToOpen(in: root, installed: installed) { _, _ in Issue.record("Cloned over it") } == copy)
+    #expect(try snapshot(copy, dates: true) == before)
+    // One that isn't Claude's app just now, as partway through an update, is left as it is too, and the Claude app
+    // installed opens instead.
+    try FileManager.default.removeItem(at: copy.appending(path: "Contents/Info.plist"))
+    let partway = try snapshot(copy, dates: true)
+    #expect(ClaudeApp.appToOpen(in: root, installed: installed) { _, _ in Issue.record("Cloned over it") } == installed)
+    #expect(try snapshot(copy, dates: true) == partway)
+}
+
+@Test func aCopyMadeMeanwhileByAnotherOfRelaysAppsIsKept() throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let root = folder.appending(path: "Claude apps", directoryHint: .isDirectory)
+    let installed = try fakeClaude(at: folder.appending(path: "Applications/Claude.app", directoryHint: .isDirectory))
+    let copy = ClaudeApp.relayCopy(in: root)
+    let theirs = copy.appending(path: "Contents/Resources/made by")
+    let app = ClaudeApp.appToOpen(in: root, installed: installed) { source, destination in
+        try FileManager.default.copyItem(at: source, to: destination)
+        // Claude · Relay made it first.
+        try fakeClaude(at: copy)
+        try Data("Claude · Relay".utf8).write(to: theirs)
+    }
+    #expect(app == copy)
+    #expect(FileManager.default.contents(atPath: theirs.path) == Data("Claude · Relay".utf8))
+    #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == [ClaudeApp.copyName])
+}
+
+@Test func aRealCloneOfAnAppIsWholeWithItsLinksAndModes() throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let root = folder.appending(path: "Claude apps", directoryHint: .isDirectory)
+    let installed = try fakeClaude(at: folder.appending(path: "Applications/Claude.app", directoryHint: .isDirectory))
+    let copy = ClaudeApp.relayCopy(in: root)
+    #expect(ClaudeApp.appToOpen(in: root, installed: installed, clone: ClaudeApp.clone) == copy)
+    #expect(try snapshot(copy) == snapshot(installed))
+    let current = copy.appending(path: "Contents/Frameworks/Claude Framework.framework/Versions/Current")
+    #expect(try FileManager.default.destinationOfSymbolicLink(atPath: current.path) == "A")
+    #expect(FileManager.default.isExecutableFile(atPath: copy.appending(path: "Contents/MacOS/Claude").path))
+    #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == [ClaudeApp.copyName])
+    // A clone never lands on anything already there.
+    #expect(throws: POSIXError(.EEXIST)) { try ClaudeApp.clone(installed, to: copy) }
+}
+
+@Test func anAccountsClaudeIsKnownWhicheverAppItOpenedFrom() {
+    let root = URL(fileURLWithPath: "/tmp/apps", isDirectory: true)
+    let account = ClaudeCopy(root: root, mac: "mini", plan: "b")
+    let fromCopy = ClaudeApp.relayCopy(in: root).appending(path: "Contents/MacOS/Claude").path
+    // Opened from the Claude app installed, before Relay had its copy, or from the copy since: found, and brought
+    // forward or quit, either way.
+    #expect(account.isOpened(by: ["/Applications/Claude.app/Contents/MacOS/Claude", account.argument]))
+    #expect(account.isOpened(by: [fromCopy, account.argument]))
+    // Claude opened from the copy with no folder of an account's isn't one.
+    #expect(!account.isOpened(by: [fromCopy]))
+}
+
+@MainActor @Test func anAccountsClaudeOpensFromRelaysCopyAsItDidFromTheClaudeApp() async throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let root = folder.appending(path: "Claude apps", directoryHint: .isDirectory)
+    let installed = try fakeClaude(at: folder.appending(path: "Applications/Claude.app", directoryHint: .isDirectory))
+    let account = ClaudeCopy(root: root, mac: "mini", plan: "b")
+    var opened: [(app: URL, configuration: NSWorkspace.OpenConfiguration)] = []
+    // The first time, made and opened.
+    try await ClaudeApp.open(account, in: root, installed: installed,
+                             clone: { try FileManager.default.copyItem(at: $0, to: $1) }) { opened.append(($0, $1)) }
+    // Ready, so opened as it is.
+    try await ClaudeApp.open(account, in: root, installed: installed,
+                             clone: { _, _ in Issue.record("Cloned again") }) { opened.append(($0, $1)) }
+    #expect(opened.map(\.app) == [ClaudeApp.relayCopy(in: root), ClaudeApp.relayCopy(in: root)])
+    // With the account's own folders, as a new instance each time, as before.
+    for configuration in opened.map(\.configuration) {
+        #expect(configuration.arguments == [account.argument])
+        #expect(configuration.environment == ["CLAUDE_CONFIG_DIR": account.code.path])
+        #expect(configuration.createsNewApplicationInstance)
+        #expect(configuration.activates)
+        #expect(!configuration.addsToRecentItems)
+    }
+    #expect(FileManager.default.fileExists(atPath: account.profile.path))
+    #expect(FileManager.default.fileExists(atPath: account.code.path))
+}
+
+@MainActor @Test func withoutRelaysCopyAnAccountsClaudeOpensFromTheClaudeAppOrNotAtAll() async throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let root = folder.appending(path: "Claude apps", directoryHint: .isDirectory)
+    let installed = try fakeClaude(at: folder.appending(path: "Applications/Claude.app", directoryHint: .isDirectory))
+    let account = ClaudeCopy(root: root, mac: "mini", plan: "b")
+    var opened: [URL] = []
+    try await ClaudeApp.open(account, in: root, installed: installed,
+                             clone: { _, _ in throw POSIXError(.EXDEV) }) { app, _ in opened.append(app) }
+    #expect(opened == [installed])
+    await #expect(throws: ClaudeAppError.notInstalled) {
+        try await ClaudeApp.open(account, in: root, installed: nil,
+                                 clone: { _, _ in Issue.record("Cloned nothing") }) { _, _ in Issue.record("Opened") }
+    }
 }

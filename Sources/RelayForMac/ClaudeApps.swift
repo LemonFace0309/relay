@@ -9,12 +9,14 @@ import RelayHostKit
 ///
 /// While Open Claude when you switch is on, a switch on that Mac, made here or anywhere else, opens the copy for the
 /// account everything moves to and then quits the one for the account it left. in-use.json says which copy is in use,
-/// for Claude · Relay, which is in Applications. The Claude app as it usually opens is never touched.
+/// for Claude · Relay, which is in Applications. Every copy opens from Relay's own copy of the Claude app, beside them
+/// in `root` (ClaudeApp.relayCopy), so the Claude app as it usually opens stays an app of its own, and is never
+/// touched.
 @Observable
 final class ClaudeApps {
     /// Open Claude when you switch.
     private(set) var isOn: Bool
-    /// The Claude app as installed, or nil.
+    /// The user's own Claude app, as installed, or nil: never Relay's copy of it.
     private(set) var claude: URL?
     /// Copies opened since Relay started, by folder, so Settings shows them opened at once.
     private(set) var opened: Set<URL> = []
@@ -44,7 +46,7 @@ final class ClaudeApps {
         // RELAY_FOR_MAC_CLAUDE_APPS=1 turns it on for a trial.
         isOn = ProcessInfo.processInfo.environment["RELAY_FOR_MAC_CLAUDE_APPS"] == "1"
             || environment.defaults.bool(forKey: Self.settingKey)
-        claude = ClaudeApp.installed
+        claude = ClaudeApp.installed(outside: root)
     }
 
     /// Follows the Mac the panel follows from now on, and puts Claude · Relay in Applications while it's on.
@@ -61,7 +63,7 @@ final class ClaudeApps {
         defaults.set(on, forKey: Self.settingKey)
         problem = nil
         if on {
-            claude = ClaudeApp.installed
+            claude = ClaudeApp.installed(outside: root)
             placeLauncher()
         } else {
             removeLauncher()
@@ -71,7 +73,7 @@ final class ClaudeApps {
 
     /// Looks for the Claude app again, as it may have been installed since.
     func lookForClaude() {
-        claude = ClaudeApp.installed
+        claude = ClaudeApp.installed(outside: root)
         if isOn { placeLauncher() }
     }
 
@@ -112,7 +114,8 @@ final class ClaudeApps {
         }
         guard let inUse = ClaudeInUse.read(in: root) else { return false }
         do {
-            try await ClaudeApp.open(ClaudeCopy(folder: URL(fileURLWithPath: inUse.folder, isDirectory: true)))
+            let copy = ClaudeCopy(folder: URL(fileURLWithPath: inUse.folder, isDirectory: true))
+            try await ClaudeApp.open(copy, in: root)
             problem = nil
             return true
         } catch {
@@ -126,7 +129,7 @@ final class ClaudeApps {
     private func open(_ copy: ClaudeCopy, as plan: Plan) async -> Bool {
         do {
             try await ready(copy, for: plan)
-            try await ClaudeApp.open(copy)
+            try await ClaudeApp.open(copy, in: root)
             opened.insert(copy.folder)
             problem = nil
             return true
