@@ -2,60 +2,331 @@ import AppKit
 import RelayHostKit
 import SwiftUI
 
-/// Relay's settings: General, the Macs it knows, where each one's own settings live, and Claude as each account.
+/* ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ * SETTINGS
+ *
+ * The places Claude runs, and Relay's own few settings: one window, one sidebar, no tabs.
+ *
+ *   ┌──────────────┬──────────────────────────────────────────┐  720 × 540, no title bar
+ *   │ ● ● ●        │                                          │
+ *   │ General      │  [drawn Mac]  Mac mini                   │  a Mac's page: setup's drawing of it, its light
+ *   │ Claude app   │               Runs your chats in gleam…  │  on while it's connected, and what runs there
+ *   │ Macs         │                                          │
+ *   │ ▭ This Mac   │  Accounts                                │  each group on one quiet card, its rows apart by
+ *   │ ▭ Mac mini ▤ │  ● Personal  ch•••@gmail.com · In use    │  space alone: no rules between them
+ *   │ + Add a Mac… │  …                                       │
+ *   └──────────────┴──────────────────────────────────────────┘
+ *
+ * ▤ marks the Mac the menu bar shows. A Mac it doesn't show offers to show it, as its settings come from there.
+ * ───────────────────────────────────────────────────────────────────────────────────────────────────────────────── */
+
+enum SettingsMetrics {
+    static let width: CGFloat = 720
+    static let height: CGFloat = ProcessInfo.processInfo.environment["RELAY_FOR_MAC_SETTINGS_HEIGHT"]
+        .flatMap { Double($0) }.map { CGFloat($0) } ?? 540
+    static let sidebar: CGFloat = 196
+    static let gutter: CGFloat = 28
+    static let title = Font.system(size: 20, weight: .semibold)
+}
+
+/// What the window shows: Relay's own settings, Claude as each account, or one Mac.
+enum SettingsPane: Hashable {
+    case general, claude
+    case mac(String)
+}
+
+/// Relay's settings: General, Claude as each account, and the Macs where Claude runs, each with its own.
 struct SettingsWindow: View {
     let model: AppModel
-    @State private var tab = ProcessInfo.processInfo.environment["RELAY_FOR_MAC_SETTINGS_TAB"] ?? "general"
+    @State private var pane: SettingsPane?
 
     var body: some View {
-        TabView(selection: $tab) {
-            GeneralSettings(model: model)
-                .tabItem { Label("General", systemImage: "gearshape") }
-                .tag("general")
-            MacsSettings(model: model)
-                .tabItem { Label("Macs", systemImage: "macmini") }
-                .tag("macs")
-            ClaudeSettings(model: model)
-                .tabItem { Label("Claude", systemImage: "macwindow.on.rectangle") }
-                .tag("claude")
+        HStack(spacing: 0) {
+            SettingsSidebar(model: model, pane: $pane)
+                .frame(width: SettingsMetrics.sidebar)
+            Group {
+                switch pane ?? .general {
+                case .general: GeneralPane(model: model)
+                case .claude: ClaudeSettings(model: model)
+                case .mac(let id):
+                    if let host = model.hosts.host(id) {
+                        MacPane(model: model, host: host).id(host.id)
+                    } else {
+                        GeneralPane(model: model)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .frame(width: 680)
+        .frame(width: SettingsMetrics.width, height: SettingsMetrics.height)
+        .background(Color(nsColor: .windowBackgroundColor).ignoresSafeArea())
         .onAppear {
             RelayEnvironment.applyAppearance()
-            if let asked = SetupTour.state.settingsTab { tab = asked }
+            if pane == nil { pane = asked(SetupTour.state.settingsTab) ?? first }
         }
-        .onChange(of: SetupTour.state.settingsTab) { _, asked in if let asked { tab = asked } }
+        .onChange(of: SetupTour.state.settingsTab) { _, tab in if let tab = asked(tab) { pane = tab } }
+        .onChange(of: model.hosts.hosts) { _, _ in
+            if case .mac(let id) = pane, model.hosts.host(id) == nil { pane = first }
+        }
+    }
+
+    /// The Mac the menu bar shows, where most settings are; else General.
+    private var first: SettingsPane {
+        let environment = ProcessInfo.processInfo.environment["RELAY_FOR_MAC_SETTINGS_TAB"]
+        return asked(environment) ?? model.activeHost.map { .mac($0.id) } ?? .general
+    }
+
+    /// A pane a development capture or tour asks for: general, claude, or macs for the Mac the menu bar shows.
+    private func asked(_ tab: String?) -> SettingsPane? {
+        switch tab {
+        case "general": .general
+        case "claude": .claude
+        case "macs": model.activeHost.map { .mac($0.id) }
+        case "local": model.hosts.local.map { .mac($0.id) }
+        default: nil
+        }
+    }
+}
+
+// MARK: The sidebar
+
+private struct SettingsSidebar: View {
+    let model: AppModel
+    @Binding var pane: SettingsPane?
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            SidebarRow(title: "General", selected: pane == .general) {
+                Image(systemName: "gearshape")
+            } choose: { pane = .general }
+            .tourTarget("settings.general")
+            SidebarRow(title: "Claude app", selected: pane == .claude) {
+                if let claude = model.claudeApps.claude {
+                    Image(nsImage: NSWorkspace.shared.icon(forFile: claude.path)).resizable().frame(width: 17, height: 17)
+                } else {
+                    Image(systemName: "macwindow")
+                }
+            } choose: { pane = .claude }
+            .tourTarget("settings.claude")
+            Text("Macs")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Theme.muted)
+                .padding(.leading, 8)
+                .padding(.top, 16)
+                .padding(.bottom, 4)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(model.hosts.hosts) { host in
+                // Which Mac the menu bar shows matters only once there's a choice.
+                SidebarRow(title: host.name, selected: pane == .mac(host.id),
+                           shown: model.hosts.hosts.count > 1 && model.activeHost?.id == host.id) {
+                    Image(systemName: MacKind(host.model).symbol)
+                } choose: { pane = .mac(host.id) }
+                .tourTarget("settings.mac.\(host.isLocal ? "local" : host.name)")
+            }
+            Button {
+                model.setupStart = .place
+                openWindow(id: PanelWindow.setup)
+                NSApp.activate()
+            } label: {
+                Label("Add a Mac…", systemImage: "plus")
+                    .labelStyle(SidebarLabelStyle())
+                    .padding(.horizontal, 8)
+                    .frame(height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(QuietButtonStyle(font: .system(size: 13), rest: Theme.secondary))
+            .help("Set Relay up on this Mac, or pair with another with a link")
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .padding(.top, 20)
+        .frame(maxHeight: .infinity, alignment: .top)
+        // Up under the window's buttons, as a sidebar runs.
+        .background(Theme.primary.opacity(0.035).ignoresSafeArea())
+    }
+}
+
+/// A sidebar row: its symbol in one column, its name on one edge, and, for the Mac the menu bar shows, its mark.
+private struct SidebarRow<Icon: View>: View {
+    let title: String
+    let selected: Bool
+    var shown = false
+    @ViewBuilder let icon: Icon
+    let choose: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: choose) {
+            HStack(spacing: 8) {
+                icon
+                    .font(.system(size: 13))
+                    .foregroundStyle(selected ? Color.accentColor : Theme.secondary)
+                    .frame(width: 20)
+                Text(title).font(.system(size: 13)).foregroundStyle(Theme.primary).lineLimit(1)
+                Spacer(minLength: 4)
+                if shown {
+                    Image(systemName: "menubar.rectangle")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.muted)
+                        .help("The menu bar shows this Mac")
+                        .accessibilityLabel("In the menu bar")
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 28)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(selected ? Color.accentColor.opacity(0.14) : Theme.primary.opacity(hovering ? 0.05 : 0)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.15), value: hovering)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+}
+
+private struct SidebarLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 8) {
+            configuration.icon.font(.system(size: 11, weight: .medium)).frame(width: 20)
+            configuration.title
+        }
+    }
+}
+
+// MARK: What every pane shares
+
+/// A pane: its header, then its groups, in one column that scrolls when it must.
+struct PaneLayout<Header: View, Content: View>: View {
+    @ViewBuilder let header: Header
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                header
+                content
+            }
+            .padding(.horizontal, SettingsMetrics.gutter)
+            .padding(.top, 14)
+            .padding(.bottom, 28)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+    }
+}
+
+/// A pane's title, and what it's for when it needs saying.
+struct PaneTitle: View {
+    let title: String
+    var subtitle: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(SettingsMetrics.title).tracking(-0.2).foregroundStyle(Theme.primary)
+                .accessibilityAddTraits(.isHeader)
+            if let subtitle {
+                Text(subtitle).font(.system(size: 12.5)).foregroundStyle(Theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+/// A group of rows on one quiet card, under a quiet label: its rows apart by space, not by rules.
+struct SettingsGroup<Content: View>: View {
+    var title: String?
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if let title {
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.muted)
+                    .padding(.leading, 14)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            VStack(alignment: .leading, spacing: 0) { content }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.primary.opacity(0.035)))
+        }
+    }
+}
+
+/// One setting: its name, a line about it when that helps, and its control on the right.
+struct SettingRow<Control: View>: View {
+    let title: String
+    var detail: String?
+    var warns = false
+    @ViewBuilder let control: Control
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 13)).foregroundStyle(Theme.primary)
+                if let detail {
+                    Text(detail).font(.system(size: 11.5)).foregroundStyle(warns ? Theme.signal : Theme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+            }
+            Spacer(minLength: 12)
+            control
+        }
+        .padding(.vertical, 8)
+        .frame(minHeight: 38)
+    }
+}
+
+/// A switch for a row, in the size the rows use.
+struct RowSwitch: View {
+    let label: String
+    let isOn: Binding<Bool>
+
+    var body: some View {
+        Toggle(label, isOn: isOn).labelsHidden().toggleStyle(.switch).controlSize(.small)
+    }
+}
+
+/// Text that acts, inside a row: the accent at rest, as a link reads.
+struct RowButtonStyle: ButtonStyle {
+    var tone = Color.accentColor
+
+    func makeBody(configuration: Configuration) -> some View {
+        // Clicks land 6 points above and below the words too, a hit area 28 tall, as the panel's rows have.
+        QuietButtonStyle.Quiet(label: configuration.label.padding(.vertical, 6), font: .system(size: 12.5), rest: tone,
+                               pressed: configuration.isPressed)
+            .padding(.vertical, -6)
     }
 }
 
 // MARK: General
 
-private struct GeneralSettings: View {
+private struct GeneralPane: View {
     let model: AppModel
 
     var body: some View {
-        Form {
-            Section {
-                Toggle("Open Relay at login", isOn: Binding(get: { model.openAtLogin.isOn },
-                                                            set: { model.openAtLogin.set($0) }))
-                    .disabled(model.environment.isSandbox && !SetupTour.requested)
-            } footer: {
-                Text("Relay lives in the menu bar. Your chats keep running on their Mac whether or not it's open.")
-                    .font(.system(size: 11.5)).foregroundStyle(.secondary)
-            }
-            Section("About") {
-                LabeledContent("Relay", value: Self.version)
-                if let claude = model.store?.claude?.version {
-                    LabeledContent("Claude Code on \(model.activeHost?.isLocal == true ? "this Mac" : model.activeName)",
-                                   value: claude)
+        PaneLayout {
+            PaneTitle(title: "General")
+        } content: {
+            SettingsGroup {
+                SettingRow(title: "Open Relay at login") {
+                    RowSwitch(label: "Open Relay at login",
+                              isOn: Binding(get: { model.openAtLogin.isOn }, set: { model.openAtLogin.set($0) }))
+                        .disabled(model.environment.isSandbox && !SetupTour.requested)
+                }
+                SettingRow(title: "Version") {
+                    Text(Self.version).font(.system(size: 12.5)).monospacedDigit().foregroundStyle(Theme.muted)
                 }
                 if let sandbox = model.environment.sandbox, !SetupTour.requested {
-                    LabeledContent("Trial run in", value: tilde(sandbox.path))
+                    SettingRow(title: "Trial run in", detail: tilde(sandbox.path)) { EmptyView() }
                 }
             }
         }
-        .formStyle(.grouped)
-        .frame(height: 300)
     }
 
     static var version: String {
@@ -66,129 +337,10 @@ private struct GeneralSettings: View {
     }
 }
 
-// MARK: Macs
+// MARK: A Mac
 
-private struct MacsSettings: View {
-    let model: AppModel
-    @Environment(\.openWindow) private var openWindow
-    @State private var selection: String?
-
-    var body: some View {
-        HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                ScrollView {
-                    VStack(spacing: 2) {
-                        ForEach(model.hosts.hosts) { host in
-                            Button { selection = host.id } label: {
-                                MacListRow(host: host, active: model.activeHost?.id == host.id,
-                                           selected: selection == host.id)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(8)
-                }
-                HStack(spacing: 0) {
-                    Button {
-                        model.setupStart = .place
-                        openWindow(id: PanelWindow.setup)
-                        NSApp.activate()
-                    } label: {
-                        Image(systemName: "plus").frame(width: 24, height: 22)
-                    }
-                    .help("Add a Mac: this one, or another with a pairing link")
-                    Divider().frame(height: 14)
-                    Button {
-                        if let selection { confirmForget(selection) }
-                    } label: {
-                        Image(systemName: "minus").frame(width: 24, height: 22)
-                    }
-                    .disabled(selection == nil || localStillInstalled)
-                    .help(localStillInstalled ? "Relay Host runs on this Mac. Turn it off first, below."
-                          : "Forget the Mac chosen. Relay keeps running on it.")
-                    Spacer()
-                }
-                .buttonStyle(.borderless)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-            }
-            .frame(width: 210)
-            .background(Color.primary.opacity(0.025))
-            Divider()
-            Group {
-                if let host = model.hosts.host(selection) {
-                    MacDetail(model: model, host: host)
-                        .id(host.id)
-                } else {
-                    ContentUnavailableView("No Mac yet", systemImage: "macmini",
-                                           description: Text("Add this Mac, or another one with a pairing link."))
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .frame(height: ProcessInfo.processInfo.environment["RELAY_FOR_MAC_SETTINGS_HEIGHT"].flatMap { Double($0) } ?? 540)
-        .onAppear { selection = selection ?? model.activeHost?.id ?? model.hosts.hosts.first?.id }
-        .onChange(of: model.hosts.hosts) { _, hosts in
-            if model.hosts.host(selection) == nil { selection = model.activeHost?.id ?? hosts.first?.id }
-        }
-    }
-
-    /// This Mac is chosen and its Relay Host is installed: it would join the list again at once.
-    private var localStillInstalled: Bool {
-        model.hosts.host(selection)?.isLocal == true && LocalHost.existing(model.environment) != .none
-    }
-
-    private func confirmForget(_ id: String) {
-        guard let host = model.hosts.host(id) else { return }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        if host.isLocal {
-            alert.messageText = "Remove This Mac from Relay's list?"
-            alert.informativeText = "Relay Host is turned off here. Set it up again any time with Add a Mac."
-        } else {
-            alert.messageText = "Forget \(host.name)?"
-            alert.informativeText = "This Mac stops following it, and its token is removed from the Keychain. Relay keeps running there, with its accounts and chats."
-        }
-        alert.addButton(withTitle: host.isLocal ? "Remove" : "Forget")
-        alert.addButton(withTitle: "Cancel")
-        if alert.runModal() == .alertFirstButtonReturn { model.forget(id) }
-    }
-}
-
-private struct MacListRow: View {
-    let host: SavedHost
-    let active: Bool
-    let selected: Bool
-    @State private var hovering = false
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: MacKind(host.model).symbol)
-                .font(.system(size: 15, weight: .light))
-                .foregroundStyle(selected ? Color.white : Theme.primary)
-                .frame(width: 26)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(host.name).font(.system(size: 13)).lineLimit(1)
-                    .foregroundStyle(selected ? Color.white : Theme.primary)
-                Text(active ? "In the menu bar" : host.isLocal ? "Relay Host on this Mac" : HostStore.shortName(of: host.url))
-                    .font(.system(size: 11)).lineLimit(1)
-                    .foregroundStyle(selected ? Color.white.opacity(0.8) : Theme.secondary)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 8)
-        .frame(height: 40)
-        .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
-            .fill(selected ? Color.accentColor : Theme.primary.opacity(hovering ? 0.05 : 0)))
-        .contentShape(Rectangle())
-        .onHover { hovering = $0 }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
-    }
-}
-
-/// One Mac: what it is, following it in the menu bar, and, for the one the menu bar follows, its own settings.
-private struct MacDetail: View {
+/// One Mac: setup's drawing of it, what runs there, and, for the one the menu bar shows, its own settings.
+private struct MacPane: View {
     let model: AppModel
     let host: SavedHost
     @State private var access: Access?
@@ -201,56 +353,26 @@ private struct MacDetail: View {
 
     private var active: Bool { model.activeHost?.id == host.id }
     private var store: HostStore? { active ? model.store : nil }
+    private var live: Bool { store?.connection == .live }
+    /// "this Mac", or the Mac's name.
+    private var place: String { host.isLocal ? "this Mac" : host.name }
 
     var body: some View {
-        Form {
-            Section {
-                HStack(spacing: 14) {
-                    Image(systemName: MacKind(host.model).symbol)
-                        .font(.system(size: 34, weight: .ultraLight))
-                        .frame(width: 52)
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text(host.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
-                            if !host.isLocal {
-                                Button(action: rename) {
-                                    Image(systemName: "pencil").font(.system(size: 11, weight: .medium))
-                                }
-                                .buttonStyle(.borderless)
-                                .help("Rename it here. Its own name stays on that Mac.")
-                                .accessibilityLabel("Rename \(host.name)")
-                            }
-                        }
-                        Text(host.isLocal ? ThisMac.current.name : host.url.absoluteString)
-                            .font(.system(size: 11.5)).foregroundStyle(.secondary).textSelection(.enabled)
-                    }
-                    Spacer()
-                    if active {
-                        Label(connectionWords, systemImage: "circle.fill")
-                            .labelStyle(StatusLabelStyle(color: connectionColor))
-                            .font(.system(size: 11.5))
-                    } else {
-                        Button("Show in Menu Bar") { model.activate(host.id) }
-                    }
-                }
-                .padding(.vertical, 4)
-            }
+        PaneLayout {
+            header
+        } content: {
+            if let problem { ProblemText(text: problem) }
             if !active {
-                Section {
-                    Text("Relay shows one Mac at a time. Show \(host.name) in the menu bar to see its accounts and change its settings. Each Mac keeps running whichever one shows.")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
-                }
+                Button("Show in Menu Bar") { model.activate(host.id) }
+                    .buttonStyle(PillButtonStyle(prominent: true))
+                    .tourTarget("settings.show")
             } else if let store, store.isLoaded {
                 accounts(store)
                 running(store)
                 reach(store)
             }
-            if let problem {
-                Section { Text(problem).font(.system(size: 12)).foregroundStyle(Theme.problem).textSelection(.enabled) }
-            }
             ending
         }
-        .formStyle(.grouped)
         .task(id: active && model.store?.isLoaded == true) { await loadReach() }
         .sheet(isPresented: $pairing) {
             if let store { PairSheet(store: store, hostName: host.isLocal ? ThisMac.current.name : host.name) }
@@ -258,187 +380,191 @@ private struct MacDetail: View {
         .onChange(of: SetupTour.state.pairSheet) { _, open in pairing = open }
     }
 
-    // MARK: Sections
+    // MARK: Its header
+
+    /// The drawing, lit while Relay there is connected, its name, and the one line that says what runs there.
+    private var header: some View {
+        HStack(alignment: .center, spacing: 18) {
+            DeviceArt(kind: DeviceArt.Kind(host.model ?? (host.isLocal ? ThisMac.current.model : nil)), width: 82,
+                      lit: 0, tone: Theme.primary, shadow: true, light: live)
+                .frame(width: 92, height: 64)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(host.name).font(SettingsMetrics.title).tracking(-0.2).foregroundStyle(Theme.primary)
+                        .lineLimit(1)
+                        .accessibilityAddTraits(.isHeader)
+                    if !host.isLocal {
+                        Button(action: rename) {
+                            Image(systemName: "pencil").font(.system(size: 11, weight: .medium))
+                                .frame(width: 22, height: 22).contentShape(Rectangle())
+                        }
+                        .buttonStyle(QuietButtonStyle(rest: Theme.muted))
+                        .help("Rename it here. Its own name stays on that Mac.")
+                        .accessibilityLabel("Rename \(host.name)")
+                    }
+                }
+                Text(what.text).font(.system(size: 12.5)).foregroundStyle(what.warns ? Theme.signal : Theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// Where chats run: on this Mac, in its folders. Or why its settings can't show.
+    private var what: (text: String, warns: Bool) {
+        guard active else {
+            return ("The menu bar shows \(model.activeHost?.name ?? "another Mac"). Show this one there to change its settings.",
+                    false)
+        }
+        guard let store, store.isLoaded else {
+            switch model.store?.connection {
+            case .unauthorized?: return ("It refused this Mac's token. Pair again.", true)
+            case .offline?, nil: return (host.isLocal ? "Relay Host isn't running here." : "Not connected.", true)
+            default: return ("Connecting…", false)
+            }
+        }
+        let names = store.folders.map(\.name).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        if names.isEmpty { return ("Runs your chats. No folders yet: add them from the menu bar.", false) }
+        let shown = names.count > 3 ? Array(names.prefix(3)) + ["\(names.count - 3) more"] : names
+        return ("Runs your chats in " + ListFormatter.localizedString(byJoining: shown), false)
+    }
+
+    // MARK: Its groups
 
     private func accounts(_ store: HostStore) -> some View {
-        Section {
+        SettingsGroup(title: "Accounts") {
             ForEach(store.plans) { plan in
-                HStack(spacing: 10) {
-                    Circle().fill(plan.current ? Color.primary : .clear)
-                        .overlay(Circle().strokeBorder(Color.secondary, lineWidth: plan.current ? 0 : 1))
-                        .frame(width: 7, height: 7)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(plan.displayName).font(.system(size: 13, weight: plan.current ? .medium : .regular))
-                        Text(accountLine(plan)).font(.system(size: 11))
-                            .foregroundStyle(plan.note(at: .now)?.warns == true ? Theme.signal : .secondary)
-                    }
-                    Spacer()
-                    // As the panel has it: a signed-out account, or one about to be, offers its sign-in at once.
-                    if plan.note(at: .now)?.warns == true {
-                        Button("Sign In…") {
-                            openWindow(id: PanelWindow.signIn, value: plan.id)
-                            NSApp.activate()
-                        }
-                    }
-                    Menu {
-                        Button("Sign In Again…") {
-                            openWindow(id: PanelWindow.signIn, value: plan.id)
-                            NSApp.activate()
-                        }
-                        Button("Remove…", role: .destructive) { confirmRemove(plan, store: store) }
-                            .disabled(plan.current)
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .help(plan.current ? "Everything runs on \(plan.displayName). Switch to another account to remove it."
-                          : "Sign \(plan.displayName) in again, or remove it")
-                }
+                AccountSettingRow(plan: plan, signIn: { signIn(plan) }, remove: { confirmRemove(plan, store: store) })
             }
-            Button("Add Account…") {
+            Button {
                 openWindow(id: PanelWindow.addAccount)
                 NSApp.activate()
+            } label: {
+                Label("Add account…", systemImage: "plus").labelStyle(AddLabelStyle())
             }
-        } header: {
-            Text("Claude accounts")
-        } footer: {
-            Text("Every chat runs on one account at a time. Switch moves them all, from the menu bar.")
-                .font(.system(size: 11.5)).foregroundStyle(.secondary)
+            .buttonStyle(QuietButtonStyle(font: .system(size: 12.5), rest: Theme.secondary))
+            .padding(.vertical, 9)
+            .help("Sign another Claude account in, to switch to when one runs out")
         }
     }
 
     private func running(_ store: HostStore) -> some View {
-        Section("While Relay runs") {
-            Picker(selection: Binding(get: { store.settings?.approvals ?? .bypass },
-                                      set: { confirmApprovals($0, store: store) })) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Run without asking")
-                    Text("Claude works while you're away. Its questions and plans still come to you.")
-                        .font(.system(size: 11)).foregroundStyle(.secondary)
-                }
-                .tag(HostSettings.Approvals.bypass)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Ask in Claude's apps")
-                    Text("Claude asks before it runs commands or edits files.")
-                        .font(.system(size: 11)).foregroundStyle(.secondary)
-                }
-                .tag(HostSettings.Approvals.ask)
-            } label: {
-                Text("When Claude wants to use a tool")
+        SettingsGroup(title: "Chats on \(place)") {
+            SettingRow(title: "Ask before running commands", detail: "Claude asks in its apps first") {
+                RowSwitch(label: "Ask before running commands",
+                          isOn: Binding(get: { store.settings?.approvals == .ask },
+                                        set: { confirmApprovals($0 ? .ask : .bypass, store: store) }))
+                    .disabled(store.settings == nil || store.waitReason != nil)
+                    .help(store.waitReason ?? "For every chat on \(place)")
             }
-            .pickerStyle(.radioGroup)
-            .disabled(store.settings == nil || store.waitReason != nil)
-            .help(store.waitReason ?? "For every chat on \(host.isLocal ? "this Mac" : host.name)")
-            Toggle(isOn: Binding(get: { store.settings?.keepAwake ?? false }, set: { on in
-                Task {
-                    do { try await store.setKeepAwake(on) } catch { problem = error.localizedDescription }
-                }
-            })) {
-                Text("Keep \(host.isLocal ? "this Mac" : host.name) awake while it's plugged in")
-                Text("Chats stop while a Mac sleeps. The display can still turn off.")
+            SettingRow(title: "Keep awake while plugged in", detail: "Chats stop while it sleeps") {
+                RowSwitch(label: "Keep awake while plugged in", isOn: Binding(get: { store.settings?.keepAwake ?? false },
+                                                                               set: { on in setKeepAwake(on, store) }))
+                    .disabled(store.settings == nil)
             }
-            .disabled(store.settings == nil)
             if let claude = store.claude?.version {
-                LabeledContent("Claude Code", value: claude)
+                SettingRow(title: "Claude Code") {
+                    Text(claude).font(.system(size: 12.5)).monospacedDigit().foregroundStyle(Theme.muted)
+                }
             }
         }
     }
 
     private func reach(_ store: HostStore) -> some View {
-        Section {
+        SettingsGroup(title: "Other Macs") {
             if let access {
-                LabeledContent("Remote access") {
+                SettingRow(title: "Remote access", detail: reachDetail(access), warns: access.state == .unavailable) {
                     switch access.state {
                     case .on:
-                        Text("On").foregroundStyle(.secondary)
+                        Text("On").font(.system(size: 12.5)).foregroundStyle(Theme.muted)
                     case .ready:
-                        Button(enabling ? "Turning On…" : "Turn On") { enable(store) }.disabled(enabling)
+                        Button(enabling ? "Turning On…" : "Turn On") { enable(store) }
+                            .buttonStyle(PillButtonStyle(compact: true))
+                            .disabled(enabling)
                     default:
-                        Text("Unavailable").foregroundStyle(.secondary)
+                        EmptyView()
                     }
                 }
-                if let detail = access.detail ?? access.address.map({ "Other Macs reach it at \($0), over Tailscale: your tailnet only, nothing on the internet." }) {
-                    Text(detail).font(.system(size: 11.5)).foregroundStyle(.secondary).textSelection(.enabled)
+                if access.state == .on {
+                    Button("Pair a Mac…") { pairing = true }
+                        .buttonStyle(RowButtonStyle())
+                        .padding(.bottom, 9)
+                        .help("Make a one-time link that pairs another Mac with this one")
+                        .tourTarget("settings.pair")
                 }
-                Button("Pair a Mac…") { pairing = true }
-                    .disabled(access.state != .on)
-                    .help(access.state == .on ? "Make a one-time link that pairs another Mac with this one"
-                          : "Turn on remote access first")
-                    .tourTarget("settings.pair")
             } else {
-                LabeledContent("Remote access") { ProgressView().controlSize(.small) }
+                SettingRow(title: "Remote access") { Spinner(size: 10) }
             }
-            if let devices, devices.devices.contains(where: { !$0.local }) {
+            if let devices {
                 ForEach(devices.devices.filter { !$0.local }) { device in
-                    HStack {
-                        Image(systemName: "link").foregroundStyle(.secondary).frame(width: 20)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(device.name + (device.id == devices.you ? " (this Mac)" : ""))
-                            Text(seen(device)).font(.system(size: 11)).foregroundStyle(.secondary)
-                        }
-                        Spacer()
+                    SettingRow(title: device.name, detail: device.id == devices.you ? "This Mac" : seen(device)) {
                         if device.id != devices.you {
                             Button("Remove") { forget(device, store: store) }
+                                .buttonStyle(RowButtonStyle(tone: Theme.secondary))
                                 .help("\(device.name) can no longer reach Relay here")
                         }
                     }
                 }
             }
-        } header: {
-            Text("Other Macs")
         }
     }
 
+    /// The way out: turning Relay Host off here, pairing again, or forgetting the Mac.
     @ViewBuilder private var ending: some View {
-        Section {
-            if host.isLocal {
-                Button(turningOff ? "Turning Off…" : "Turn Off Relay Host…", role: .destructive) { confirmTurnOff() }
-                    .disabled(turningOff || model.localHost.existing != .ours)
-                    .help(model.localHost.existing == .ours ? "Stops its folders and chats, and keeps it from starting at login. Its accounts stay."
-                          : "Relay Host here was installed outside Relay, so it's turned off where it was installed.")
-            } else if !active || model.store == nil || model.store?.connection == .unauthorized {
-                // Only when this Mac's token for it is gone or refused: otherwise there's nothing to pair again.
-                Button("Pair Again…") {
-                    model.setupStart = .pair(nil)
-                    openWindow(id: PanelWindow.setup)
-                    NSApp.activate()
+        HStack(spacing: 20) {
+            if host.isLocal, model.localHost.existing == .ours {
+                Button(turningOff ? "Turning Off…" : "Turn Off Relay Host…") { confirmTurnOff() }
+                    .buttonStyle(RowButtonStyle(tone: Theme.problem))
+                    .disabled(turningOff)
+                    .help("Stops its folders and chats, and keeps it from starting at login. Its accounts stay.")
+            } else if host.isLocal, model.localHost.existing == .none {
+                Button("Remove from List…") { confirmForget() }
+                    .buttonStyle(RowButtonStyle(tone: Theme.problem))
+            }
+            if !host.isLocal {
+                if !active || model.store == nil || model.store?.connection == .unauthorized {
+                    // Only when this Mac's token for it is gone or refused: otherwise there's nothing to pair again.
+                    Button("Pair Again…") {
+                        model.setupStart = .pair(nil)
+                        openWindow(id: PanelWindow.setup)
+                        NSApp.activate()
+                    }
+                    .buttonStyle(RowButtonStyle())
                 }
+                Button("Forget \(host.name)…") { confirmForget() }
+                    .buttonStyle(RowButtonStyle(tone: Theme.problem))
+                    .help("This Mac stops following it. Relay keeps running there.")
             }
         }
+        .padding(.leading, 14)
     }
 
     // MARK: Words
 
-    private var connectionWords: String {
-        switch model.store?.connection {
-        case .live: "Connected"
-        case .connecting, .reconnecting: "Connecting…"
-        case .unauthorized: "Token refused"
-        default: host.isLocal ? "Not running" : "Not connected"
+    private func reachDetail(_ access: Access) -> String? {
+        if access.state == .on, let address = access.address {
+            return "On your tailnet at \(URL(string: address)?.host() ?? address)"
         }
-    }
-
-    private var connectionColor: Color {
-        switch model.store?.connection {
-        case .live: .green
-        case .connecting, .reconnecting: .secondary
-        default: Theme.signal
-        }
-    }
-
-    private func accountLine(_ plan: Plan) -> String {
-        if let note = plan.note(at: .now), note.replacesUsage { return note.text }
-        return [plan.account, plan.current ? "In use" : nil].compactMap { $0 }.joined(separator: " · ")
+        return access.detail
     }
 
     private func seen(_ device: Device) -> String {
         guard let last = device.lastSeen else { return "Paired, not seen yet" }
-        return "Last seen " + Date(timeIntervalSince1970: last).formatted(.relative(presentation: .named))
+        return "Seen " + Date(timeIntervalSince1970: last).formatted(.relative(presentation: .named))
     }
 
     // MARK: Acting
+
+    private func signIn(_ plan: Plan) {
+        openWindow(id: PanelWindow.signIn, value: plan.id)
+        NSApp.activate()
+    }
+
+    private func setKeepAwake(_ on: Bool, _ store: HostStore) {
+        Task {
+            do { try await store.setKeepAwake(on) } catch { problem = error.localizedDescription }
+        }
+    }
 
     private func rename() {
         let alert = NSAlert()
@@ -486,8 +612,8 @@ private struct MacDetail: View {
     private func confirmApprovals(_ approvals: HostSettings.Approvals, store: HostStore) {
         guard approvals != (store.settings?.approvals ?? .bypass) else { return }
         let alert = NSAlert()
-        alert.messageText = approvals == .ask ? "Ask before Claude uses a tool?" : "Let Claude use tools without asking?"
-        alert.informativeText = "Relay starts every folder and chat on \(host.isLocal ? "this Mac" : host.name) again with it. Chats from the last day carry on, replies under way included."
+        alert.messageText = approvals == .ask ? "Ask before Claude runs commands?" : "Let Claude run commands without asking?"
+        alert.informativeText = "Relay starts every folder and chat on \(place) again with it. Chats from the last day carry on, replies under way included."
         alert.addButton(withTitle: "Start Again")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
@@ -500,13 +626,28 @@ private struct MacDetail: View {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Remove \(plan.displayName)?"
-        alert.informativeText = "Relay signs it out on \(host.isLocal ? "this Mac" : host.name) and stops showing it. Its Claude account and chats aren't touched."
+        alert.informativeText = "Relay signs it out on \(place) and stops showing it. Its Claude account and chats aren't touched."
         alert.addButton(withTitle: "Remove")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         Task {
             do { try await store.removePlan(plan.id) } catch { problem = error.localizedDescription }
         }
+    }
+
+    private func confirmForget() {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        if host.isLocal {
+            alert.messageText = "Remove This Mac from Relay's list?"
+            alert.informativeText = "Relay Host is turned off here. Set it up again any time with Add a Mac."
+        } else {
+            alert.messageText = "Forget \(host.name)?"
+            alert.informativeText = "This Mac stops following it, and its token is removed from the Keychain. Relay keeps running there, with its accounts and chats."
+        }
+        alert.addButton(withTitle: host.isLocal ? "Remove" : "Forget")
+        alert.addButton(withTitle: "Cancel")
+        if alert.runModal() == .alertFirstButtonReturn { model.forget(host.id) }
     }
 
     private func confirmTurnOff() {
@@ -525,12 +666,70 @@ private struct MacDetail: View {
     }
 }
 
-private struct StatusLabelStyle: LabelStyle {
-    let color: Color
+/// An account as the panel shows it, its dot filled for the one in use, with what can be done to it.
+private struct AccountSettingRow: View {
+    let plan: Plan
+    let signIn: () -> Void
+    let remove: () -> Void
+
+    var body: some View {
+        let note = plan.note(at: .now)
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            ZStack {
+                Circle().strokeBorder(Theme.muted, lineWidth: 1).opacity(plan.current ? 0 : 1)
+                if plan.current { Circle().fill(Theme.primary) }
+            }
+            .frame(width: 7, height: 7)
+            .centeredOnCapHeight(of: 13)
+            .frame(width: 20, alignment: .leading)
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(plan.displayName).font(.system(size: 13, weight: plan.current ? .medium : .regular))
+                    .foregroundStyle(Theme.primary)
+                Text(line(note)).font(.system(size: 11.5))
+                    .foregroundStyle(note?.warns == true ? Theme.signal : Theme.secondary)
+            }
+            Spacer(minLength: 12)
+            if note?.warns == true {
+                Button("Sign In…", action: signIn)
+                    .buttonStyle(RowButtonStyle())
+                    .padding(.trailing, 14)
+            }
+            Menu {
+                Button("Sign In Again…", action: signIn)
+                Button("Remove…", role: .destructive, action: remove)
+                    .disabled(plan.current)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Theme.muted)
+                    .frame(width: 24, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help(plan.current ? "Everything runs on \(plan.displayName). Switch to another account to remove it."
+                  : "Sign \(plan.displayName) in again, or remove it")
+            .accessibilityLabel("\(plan.displayName) options")
+        }
+        .padding(.vertical, 8)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func line(_ note: AccountNote?) -> String {
+        if let note, note.replacesUsage { return note.text }
+        return [plan.account, plan.current ? "In use" : nil].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+/// "+ Add account…", its plus where the account dots sit.
+private struct AddLabelStyle: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 5) {
-            configuration.icon.font(.system(size: 6)).foregroundStyle(color)
-            configuration.title.foregroundStyle(.secondary)
+        HStack(spacing: 0) {
+            configuration.icon.font(.system(size: 10, weight: .medium)).frame(width: 20, alignment: .leading)
+            configuration.title
         }
     }
 }
@@ -550,25 +749,27 @@ private struct PairSheet: View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Pair a Mac with \(hostName)").font(Theme.title).foregroundStyle(Theme.primary)
-                Text("Copy this link, then paste it into Relay on the other Mac, at Add a Mac. With Universal Clipboard, copying here is enough.")
+                Text("Paste this link into Relay on your other Mac. Copying it here is enough with Universal Clipboard.")
                     .font(Theme.control).foregroundStyle(Theme.secondary).lineSpacing(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let link = pairing?.link {
-                Text(link)
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(Theme.primary)
-                    .lineLimit(3)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: Theme.radiusRow, style: .continuous)
-                        .fill(Theme.primary.opacity(0.06)))
-                if let expires = pairing?.expiresAt {
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
-                        Text(left(until: expires, now: context.date))
-                            .font(.system(size: 11.5)).monospacedDigit().foregroundStyle(Theme.muted)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(link)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(Theme.primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 12)
+                        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: Theme.radiusRow, style: .continuous)
+                            .fill(Theme.primary.opacity(0.06)))
+                    if let expires = pairing?.expiresAt {
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            Text(left(until: expires, now: context.date))
+                                .font(.system(size: 11.5)).monospacedDigit().foregroundStyle(Theme.muted)
+                        }
                     }
                 }
             } else if let problem {
@@ -586,7 +787,7 @@ private struct PairSheet: View {
             }
         }
         .padding(24)
-        .frame(width: 460)
+        .frame(width: 440)
         .task {
             do {
                 let made = try await store.createPairing()

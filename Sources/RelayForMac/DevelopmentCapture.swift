@@ -76,8 +76,13 @@ enum DevelopmentCapture {
                 : NSColor(white: 0.925, alpha: 1)
         }
         window.isReleasedWhenClosed = false
-        window.setFrameTopLeftPoint(NSPoint(x: 80, y: (NSScreen.main?.visibleFrame.maxY ?? 900) - 20))
+        // Away from the Mac's own pointer, wherever it rests, so nothing in it shows a hover or a tooltip unasked.
+        let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let left = NSEvent.mouseLocation.x > screen.midX
+        window.setFrameTopLeftPoint(NSPoint(x: left ? screen.minX + 40 : screen.maxX - 400, y: screen.maxY - 20))
         window.orderFrontRegardless()
+        // As the menu bar's panel opens: no control has focus until Tab gives it one (PanelOpenings).
+        DispatchQueue.main.async { window.makeFirstResponder(nil) }
         return window
     }
 }

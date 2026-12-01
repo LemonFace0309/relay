@@ -69,6 +69,7 @@ From 1 December 2026, on the mini, the pass before launch (branch `polish`), in 
 - Every page and state of setup, captured at 2× in light and dark, with its foot measured: the bar with the steps and the buttons stays at one height on every page. Before, three pages pushed it down, by up to 17 points while This Mac installed. New states captured: a failed install, and a Mac with none of the Command Line Tools, tmux or Claude Code, which now fits its page whole.
 - This Mac, for real, from the built app with approvals merged: the tools found, Relay Host installed, connected and on to "Should Claude ask first?" in about 3 seconds, its progress on the page's status line, then turned off with nothing left on 7790 and the live Relay Host untouched.
 - The whole flow as a person goes through it (`RELAY_FOR_MAC_SETUP_TOUR=video`), at about 26 captures a second: This Mac, two accounts, three folders, the end, the panel's switch to the second account, and Settings with its pairing sheet; and Another Mac by a real pairing link to the mock. Each made into a video by `scripts/tour-video.py`.
+- Later that day, after Charles's critique: Settings as one window with a sidebar (General, Claude app, each Mac) in place of tabs, the panel headed by the Mac it shows, and setup's words cut. Captured in light and dark, and the video tour run again with a second Mac, a Mac Studio, added by its link from the panel: the panel's heading, the end's Runs on and Settings' sidebar each named the Mac whose chats they were.
 
 ## Seen on the MacBook
 

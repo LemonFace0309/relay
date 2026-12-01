@@ -30,7 +30,6 @@ enum SetupMetrics {
 struct SetupWindow: View {
     let model: AppModel
     @State private var flow: SetupFlow?
-    @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -55,7 +54,7 @@ struct SetupWindow: View {
             guard DevelopmentCapture.active else { return }
             while !Task.isCancelled {
                 switch DevelopmentCapture.take() {
-                case .settings?: openSettings()
+                case .settings?: openWindow(id: PanelWindow.settings)
                 case .window(let id)?: openWindow(id: id)
                 case nil: break
                 }
@@ -186,7 +185,7 @@ private struct SetupBar: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            StepDots(current: flow.step.dot)
+            if let dot = flow.step.dot { StepDots(current: dot) }
             Spacer()
             if let back = flow.back {
                 Button("Back") { flow.go(back) }
@@ -421,29 +420,13 @@ private struct ChoiceRow: View {
 
 private struct WelcomeStep: View {
     var body: some View {
-        SetupPage(title: "Keep Claude Code running",
-                  subtitle: "Relay runs your Claude Code chats on a Mac that stays on. Use them from Claude on your phone, laptop or the web, and when an account runs out, move every chat to another.") {
-            // What it takes, before it starts.
-            HStack(spacing: 22) {
-                Need(symbol: "desktopcomputer", text: "A Mac that stays on")
-                Need(symbol: "person.crop.circle", text: "A Claude subscription")
-                Need(symbol: "clock", text: "About five minutes")
-            }
-            .padding(.top, 14)
+        // What Relay is for, in its two halves: Claude on your Macs from anywhere, and every account you have.
+        SetupPage(title: "Claude Code, from anywhere",
+                  subtitle: "Prompt Claude on your Macs from any device.\nUse all your accounts, and switch when one runs out.") {
+            EmptyView()
         }
-    }
-}
-
-private struct Need: View {
-    let symbol: String
-    let text: String
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: symbol).font(.system(size: 11.5)).foregroundStyle(Theme.muted)
-            Text(text).font(.system(size: 12)).foregroundStyle(Theme.secondary)
-        }
-        .fixedSize()
+        // Words alone: lower, between the picture and the button, rather than under the picture and over a blank.
+        .padding(.top, 36)
     }
 }
 
@@ -454,13 +437,13 @@ private struct PlaceStep: View {
 
     var body: some View {
         let thisMac = ThisMac.current
-        SetupPage(title: "Where should Claude run?", subtitle: "Pick a Mac that stays on. You can add more later.") {
+        SetupPage(title: "Where should Claude run?", subtitle: "Your chats run on the Mac you choose. Add more any time.") {
             VStack(spacing: 10) {
                 ChoiceRow(symbol: thisMac.symbol, title: "This Mac", detail: thisMacDetail,
                           selected: flow.place == .thisMac) { flow.place = .thisMac }
                     .tourTarget("setup.place.thisMac")
                 ChoiceRow(symbol: thisMac.isLaptop ? "macmini" : "link", title: "Another Mac",
-                          detail: "Connect to a Mac already running Relay",
+                          detail: "Chats run on a Mac already running Relay",
                           selected: flow.place == .anotherMac) { flow.place = .anotherMac }
                     .tourTarget("setup.place.anotherMac")
                 if flow.place == .thisMac, thisMac.isLaptop {
@@ -478,7 +461,7 @@ private struct PlaceStep: View {
 
     private var thisMacDetail: String {
         if flow.model.localHost.existing != .none { return "Relay is already set up here" }
-        return "Set up Relay on this \(ThisMac.current.model ?? "Mac")"
+        return "Chats run on this \(ThisMac.current.model ?? "Mac")"
     }
 }
 
@@ -495,18 +478,18 @@ private struct ThisMacStep: View {
                 if case .elsewhere(let folder) = local.existing {
                     Note(symbol: "checkmark.circle", text: "Relay Host already runs here, from \(tilde(folder)). Relay connects to it and leaves it as it is.")
                 } else {
+                    // A checklist: its rows apart by space, no rules between them.
                     VStack(spacing: 0) {
                         RequirementRow(title: "Command Line Tools", detail: "Apple's developer tools",
                                        found: local.found[.commandLineTools] ?? .checking,
                                        install: { Task { _ = await Shell.run("/usr/bin/xcode-select", ["--install"]) } })
-                        Divider().opacity(0.5)
-                        RequirementRow(title: "tmux", detail: "Keeps your chats running in the background",
+                        RequirementRow(title: "tmux", detail: "Keeps chats running in the background",
                                        found: local.found[.tmux] ?? .checking, install: nil)
-                        Divider().opacity(0.5)
                         RequirementRow(title: "Claude Code", detail: "Runs your chats",
                                        found: local.found[.claude] ?? .checking, install: nil)
                     }
                     .padding(.horizontal, 14)
+                    .padding(.vertical, 4)
                     .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.primary.opacity(0.035)))
                 }
                 // A choice for once it can be set up: while something's missing, the page is about installing it.
@@ -532,8 +515,8 @@ private struct ThisMacStep: View {
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Keep this Mac awake while it's plugged in").font(.system(size: 13)).foregroundStyle(Theme.primary)
-                Text(ThisMac.current.isLaptop ? "A MacBook still sleeps when its lid closes."
-                     : "Chats stop while a Mac sleeps. The display can still turn off.")
+                Text(ThisMac.current.isLaptop ? "It still sleeps when its lid closes."
+                     : "Chats stop while it sleeps. The screen can still turn off.")
                     .font(.system(size: 11.5)).foregroundStyle(Theme.muted)
             }
             Spacer(minLength: 8)
@@ -680,7 +663,7 @@ private struct PairStep: View {
         @Bindable var flow = flow
         // A setting's name never breaks across lines.
         SetupPage(title: "Pair with your other Mac",
-                  subtitle: "In Relay on your other Mac, open Settings\u{00A0}›\u{00A0}Macs and choose Pair\u{00A0}a\u{00A0}Mac. Paste its link here.") {
+                  subtitle: "Paste the link from Pair\u{00A0}a\u{00A0}Mac, in Relay's Settings on that Mac.") {
             VStack(alignment: .leading, spacing: 10) {
                 if flow.usesToken {
                     Field(label: "Address", prompt: "https://mac-mini.your-tailnet.ts.net", text: $flow.address)
@@ -770,11 +753,11 @@ private struct ApprovalsStep: View {
                   tone: flow.setUpProblem == nil ? .plain : .problem) {
             VStack(spacing: 10) {
                 ChoiceRow(symbol: "bolt", title: "Run without asking",
-                          detail: "Claude works while you're away. Its questions and plans still come to you.",
+                          detail: "Works while you're away. Its questions still reach you.",
                           selected: flow.approvals == .bypass) { flow.approvals = .bypass }
                     .tourTarget("setup.approvals.bypass")
                 ChoiceRow(symbol: "hand.raised", title: "Ask in Claude's apps",
-                          detail: "Claude asks before it runs commands or edits files.",
+                          detail: "Asks before running commands or editing files.",
                           selected: flow.approvals == .ask) { flow.approvals = .ask }
                     .tourTarget("setup.approvals.ask")
             }
@@ -800,7 +783,6 @@ private struct AccountStep: View {
                     VStack(spacing: 0) {
                         ForEach(flow.signedIn) { plan in
                             AccountLine(plan: plan)
-                            if plan.id != flow.signedIn.last?.id { Divider().opacity(0.5).padding(.leading, 30) }
                         }
                     }
                     .padding(.horizontal, 14)
@@ -841,10 +823,10 @@ private struct AccountStep: View {
 
     private func subtitle(mac: String) -> String {
         if flow.signIn?.started != nil { return "Sign in on the page that opened, then paste the code it shows here." }
-        if flow.naming { return "Name it, then sign in with its Claude account. Switch moves every chat to it when another runs out." }
-        if !flow.signedIn.isEmpty { return "Relay runs every chat on one account at a time. Add another to switch to when one runs out." }
+        if flow.naming { return "Name it, then sign in. Switch to it when another runs out." }
+        if !flow.signedIn.isEmpty { return "Chats run on one account at a time. Add another to switch to." }
         let place = flow.model.activeHost?.isLocal == false ? mac : "this Mac"
-        return "Sign in with the Claude account to run your chats on. It stays signed in on \(place)."
+        return "Sign in once. Your chats on \(place) run on it."
     }
 }
 
@@ -886,7 +868,8 @@ private struct FoldersStep: View {
     let flow: SetupFlow
 
     var body: some View {
-        SetupPage(title: "Choose folders to work in",
+        // Named for the Mac they're on, which is where their chats run.
+        SetupPage(title: flow.model.activeHost?.isLocal == false ? "Folders on \(flow.model.activeName)" : "Folders on this Mac",
                   subtitle: "Each becomes a place to start chats in Claude. Add more any time.") {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
@@ -1017,20 +1000,19 @@ private struct ReadyStep: View {
         let folders = store?.folders.map(\.name) ?? []
         let host = flow.model.activeHost
         SetupPage(title: "Relay is running",
-                  subtitle: "Start a chat from Claude on any device, in one of your folders. Relay lives in the menu bar.") {
+                  subtitle: "Start a chat in Claude on any device. Relay lives in the menu bar.") {
+            // Where it runs first: the question a second Mac makes worth asking.
             VStack(spacing: 0) {
-                SummaryLine(symbol: MacKind(host?.model).symbol, title: "Mac",
-                            value: host?.isLocal == true ? ThisMac.current.name : flow.model.activeName)
-                Divider().opacity(0.5).padding(.leading, 40)
+                SummaryLine(symbol: MacKind(host?.model ?? (host?.isLocal == true ? ThisMac.current.model : nil)).symbol,
+                            title: "Runs on", value: host?.isLocal == true ? ThisMac.current.name : flow.model.activeName)
                 SummaryLine(symbol: "person.crop.circle", title: "Account",
                             value: current.map { [$0.displayName, $0.account].compactMap { $0 }.joined(separator: " · ") } ?? "None yet")
-                Divider().opacity(0.5).padding(.leading, 40)
                 SummaryLine(symbol: "folder", title: "Folders",
                             value: folders.isEmpty ? "None yet" : ListFormatter.localizedString(byJoining: folders))
-                Divider().opacity(0.5).padding(.leading, 40)
-                SummaryLine(symbol: "iphone", title: "On your phone", value: "Claude app, then Code")
+                SummaryLine(symbol: "iphone", title: "On your phone", value: "Claude app › Code")
             }
             .padding(.horizontal, 14)
+            .padding(.vertical, 4)
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.primary.opacity(0.035)))
         }
     }

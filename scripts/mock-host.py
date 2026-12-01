@@ -27,8 +27,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 DEVELOPER = "/Users/charles/Developer"
-# What the mock calls its Mac (--name).
+# What the mock calls its Mac, and what kind of Mac it is (--name, --model).
 NAME = "Mock Mac mini"
+MODEL = "Mac mini"
 PROJECTS = ["Daygram", "OpenCut", "Tracker", "gleam", "pathlete", "relay", "videos"]
 # Who each sign-in turns out to be, in turn: the masked email, the plan, and the first usage reading (5 hours, week).
 SIGNINS = [("ch•••@gmail.com", "max", 18.0, 41.0), ("ch•••@relay.dev", "max", 0.0, 7.0),
@@ -110,7 +111,7 @@ class Host:
             return {"plans": self.plans, "folders": self.folders, "claude": self.claude, "notices": [],
                     "lastSeq": len(self.events), "settings": self.settings,
                     "host": {"version": "1", "claudeVersion": self.claude["version"], "name": NAME,
-                             "model": "Mac mini"}}
+                             "model": MODEL}}
 
     # Folders
 
@@ -346,7 +347,7 @@ class Handler(BaseHTTPRequestHandler):
         self.host.devices.append(device)
         self.host.you = device["id"]
         self.reply(201, {"token": self.server.token, "device": {"id": device["id"], "name": device["name"]},
-                         "host": {"name": NAME, "model": "Mac mini"}})
+                         "host": {"name": NAME, "model": MODEL}})
 
     def post_pairings(self, query, body):
         address = "https://mock-mini.tailnet.ts.net"
@@ -438,15 +439,16 @@ ROUTES = {
 
 
 def main():
-    global NAME
+    global NAME, MODEL
     parser = argparse.ArgumentParser(description="A mock Relay Host API for Relay for Mac's panel.")
     parser.add_argument("--port", type=int, default=7799)
     parser.add_argument("--token", default="mock-token")
     parser.add_argument("--ping", type=float, default=15.0, help="seconds between : ping comments")
     parser.add_argument("--fresh", action="store_true", help="start with no plans and no folders, as a new Mac")
     parser.add_argument("--name", default=NAME, help="what the mock calls its Mac")
+    parser.add_argument("--model", default=MODEL, help="what kind of Mac it is, such as Mac Studio")
     args = parser.parse_args()
-    NAME = args.name
+    NAME, MODEL = args.name, args.model
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     server.daemon_threads = True
     server.relay = Host(args.ping, fresh=args.fresh)

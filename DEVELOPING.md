@@ -55,21 +55,23 @@ The app captures its own windows, so a shell with no screen recording can check 
 | `RELAY_FOR_MAC_SETUP_TOUR=1` | the setup window walks itself through every page and state, naming each capture; point the app at `mock-host.py --fresh` |
 | `RELAY_FOR_MAC_SETUP_TOUR=install` | in a trial, sets Relay Host up for real as This Mac does, holds `RELAY_FOR_MAC_TOUR_HOLD` seconds, then turns it off |
 | `RELAY_FOR_MAC_SETUP_TOUR=video`, `video-pair` | as a person would, for a video (below) |
-| `RELAY_FOR_MAC_CAPTURE` | `settings` opens Settings (`RELAY_FOR_MAC_SETTINGS_TAB=macs`), `panel` shows the panel in a window of its own, `window:add-account` or `window:checks` one of the panel's windows; `RELAY_FOR_MAC_TOUR_LINK` pairs with a link first |
+| `RELAY_FOR_MAC_CAPTURE` | `settings` opens Settings (`RELAY_FOR_MAC_SETTINGS_TAB` = `general`, `claude`, or `macs` for the Mac the menu bar shows), `panel` shows the panel in a window of its own, `window:add-account` or `window:checks` one of the panel's windows; `RELAY_FOR_MAC_TOUR_LINK` pairs with a link first |
 
 A contact sheet reads a motion in one look: `ffmpeg -framerate 1 -i %03d.png -vf "crop=600:300:0:0,tile=6x4" sheet.png` over every second or third frame.
 
 ### A video of the whole flow
 
-`RELAY_FOR_MAC_SETUP_TOUR=video` goes through setup as a person would, on This Mac: the welcome, setting up, asking first, two accounts, three folders, the end; then the panel, a switch, and Settings with its pairing sheet. `video-pair` pairs with Another Mac by `RELAY_FOR_MAC_TOUR_LINK` instead. Each logs its pointer's moves and clicks to `tour.jsonl`, and `RELAY_FOR_MAC_SNAPSHOT_VIDEO=1` lists every capture in `frames.jsonl` with the moment it was taken. `scripts/tour-video.py` (Pillow, ffmpeg and swift) puts them on a desktop with a menu bar, draws the pointer, and encodes an MP4 at 2560 × 1600.
+`RELAY_FOR_MAC_SETUP_TOUR=video` goes through setup as a person would, on This Mac: the welcome, setting up, asking first, two accounts, three folders, the end; then the panel and a switch; then, with `RELAY_FOR_MAC_TOUR_LINK`, a second Mac added by its link from the panel's Mac menu; then Settings, both Macs in its sidebar, and its pairing sheet. `video-pair` pairs with Another Mac by the link instead. Each logs its pointer's moves and clicks to `tour.jsonl`, and `RELAY_FOR_MAC_SNAPSHOT_VIDEO=1` lists every capture in `frames.jsonl` with the moment it was taken. `scripts/tour-video.py` (Pillow, ffmpeg and swift) puts them on a desktop with a menu bar, draws the pointer, and encodes an MP4 at 2560 × 1600.
 
 For This Mac, the trial's Relay Host is the mock: `RELAY_FOR_MAC_TOUR_FAKE_INSTALL=1` walks through installing at its real pace, installs nothing, and connects to whatever answers on the trial's port with the token in the trial's `host-root/host/local-token`.
 
 ```sh
 mkdir -p /tmp/relay-video/trial/host-root/host && printf mock-token > /tmp/relay-video/trial/host-root/host/local-token
 python3 scripts/mock-host.py --port 7790 --fresh --name "Mac mini" &
+python3 scripts/mock-host.py --port 7799 --name "Mac Studio" --model "Mac Studio" &   # the second Mac
 RELAY_FOR_MAC_SANDBOX=/tmp/relay-video/trial RELAY_FOR_MAC_SANDBOX_RESET=1 RELAY_FOR_MAC_TOUR_FAKE_INSTALL=1 \
   RELAY_FOR_MAC_SETUP_TOUR=video RELAY_FOR_MAC_SNAPSHOTS=/tmp/relay-video/frames RELAY_FOR_MAC_SNAPSHOT_VIDEO=1 \
+  RELAY_FOR_MAC_TOUR_LINK='relay://pair?host=http%3A%2F%2F127.0.0.1%3A7799&code=mock-code&name=Mac%20Studio' \
   RELAY_FOR_MAC_SNAPSHOT_SCALE=2 RELAY_FOR_MAC_SNAPSHOT_SECONDS=0.033 \
   ".build/Relay for Mac.app/Contents/MacOS/RelayForMac"        # quit it once tour.jsonl says "end"
 python3 scripts/tour-video.py /tmp/relay-video/frames relay-setup.mp4 --appearance light

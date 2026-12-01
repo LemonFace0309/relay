@@ -39,9 +39,12 @@ struct RelayForMacApp: App {
         }
         .utilityWindow()
 
-        Settings {
+        // A window of its own rather than SwiftUI's Settings scene, so it has a sidebar, no tabs and no title bar, as
+        // setup has. The panel's gear menu opens it, with ⌘, there.
+        Window("Settings", id: PanelWindow.settings) {
             SettingsWindow(model: model)
         }
+        .utilityWindow()
     }
 }
 

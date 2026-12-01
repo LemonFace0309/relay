@@ -205,8 +205,8 @@ class Video:
     def kind(window):
         if window.get("sheet"):
             return "sheet"
-        return {"Set Up Relay": "setup", "Panel": "panel", "Macs": "settings", "General": "settings"}.get(
-            window["title"], "other")
+        return {"Set Up Relay": "setup", "Panel": "panel", "Settings": "settings", "Macs": "settings",
+                "General": "settings"}.get(window["title"], "other")
 
     def place(self, window, frame):
         """A window's top left on the desktop, in points."""
@@ -298,7 +298,9 @@ class Video:
         panel_open = any(self.kind(w) == "panel" for w in frame["windows"])
         bar = self.menubar(panel_open)
         canvas.paste(bar, (0, 0), bar)
-        order = sorted(frame["windows"], key=lambda w: (self.kind(w) == "sheet", self.kind(w) == "panel"))
+        # A window with no title that isn't a sheet is a tooltip or the like, which the app didn't mean to show.
+        shown = [w for w in frame["windows"] if w["title"] or w.get("sheet")]
+        order = sorted(shown, key=lambda w: (self.kind(w) == "sheet", self.kind(w) == "panel"))
         for window in order:
             kind = self.kind(window)
             x, y = self.place(window, frame)

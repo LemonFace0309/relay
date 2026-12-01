@@ -41,9 +41,10 @@ enum DevelopmentSnapshots {
         frame += 1
         let moment = Date.now.timeIntervalSince1970
         var listed: [[String: Any]] = []
-        // The menu bar item's own window is the icon alone; a window a tour faded out is closed, to the eye.
+        // The menu bar item's own window is the icon alone; a window a tour faded out is closed, to the eye; and a
+        // tooltip is the Mac's own pointer resting somewhere, not anything the app shows.
         for window in NSApp.windows where window.isVisible && window.alphaValue > 0.01
-            && !window.className.contains("StatusBar") {
+            && !window.className.contains("StatusBar") && !window.className.contains("ToolTip") {
             // The frame view draws the title bar and toolbar too.
             guard let view = window.contentView?.superview ?? window.contentView,
                   let bitmap = bitmap(for: view) else { continue }

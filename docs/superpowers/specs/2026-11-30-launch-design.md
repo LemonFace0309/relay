@@ -68,6 +68,14 @@ Every page and state again, at 2× in light and dark, with approvals merged, and
 - **Small things.** The checklist lost its icons, which said nothing the names didn't, and Keep this Mac awake lines up with it; the account chips' ends were cut (SwiftUI's continuous capsule strokes them flat at that size); "Pair a Mac" no longer breaks across lines; the welcome's Mac reads as a Mac at 11 points; widows in the approvals choices; "Account name" for "Name"; "In use" for "Everything runs on it"; "Claude Code on this Mac".
 - **Add account… and Sign in again…** now work as setup's account step does: Sign In… opens Claude's page by itself, the code goes in, and Start Over makes a new link, where the window had a separate button to open the page.
 
+### A third pass, after Charles's critique (1 December)
+
+"One thing that's confusing is just knowing where the Claude sessions actually run, because we can add multiple Macs." And: less text, no stepper where nothing is a step, fewer dividers, and the Settings tabs side by side were ugly.
+
+- **Where chats run, said where it's asked.** The panel is headed by the Mac it shows, and its name is the menu that shows another or adds one (from the gear menu, where nobody looked). Setup's choices say "Chats run on this Mac mini" and "Chats run on a Mac already running Relay"; its folders page is "Folders on this Mac"; its end leads with "Runs on". In Settings each Mac's page says "Runs your chats in gleam, pathlete and relay".
+- **Settings is the list of those places.** One window with a sidebar, General, Claude app, then each Mac, instead of three tab tiles with a second sidebar inside one of them. Each Mac's page opens with setup's drawing of it, its light on while it's connected, then its groups on quiet cards with no rules between rows; the footers under every section went, and each row keeps at most one short line. Text buttons and pills from the rest of the app replace the system's bordered buttons; Forget and Turn Off are at the foot of a Mac's page.
+- **Fewer words.** The welcome is "Claude Code, from anywhere" and the two halves of Relay, a line each; the stepper shows only on the four steps that do something. Every subtitle fits a line, the checklist and the end lost their rules, and the account and approvals lines were halved.
+
 ## Seeing chats after a switch
 
 A Remote Control chat shows only in the Claude apps of the account it runs on, so a switch moves where it shows. On phones, the Claude app now holds several accounts at once ([Anthropic, 29 October 2026](https://x.com/claudeai/status/2115859380143030507)). In a browser, a profile per account does the same. [docs/switching-accounts.md](../../switching-accounts.md) says how. What Relay can add, in order:

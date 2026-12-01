@@ -210,6 +210,41 @@ enum SetupTour {
             state.hoverPlan = nil
             await pause(1.0)
         }
+        // A second Mac, from the Mac's name at the top of the panel, paired by a link made on it.
+        let link = ProcessInfo.processInfo.environment["RELAY_FOR_MAC_TOUR_LINK"]
+        if let link {
+            await click("panel.mac", log: log) {}
+            await pause(0.35)
+            log.write(["kind": "caption", "text": "Add a Mac…"])
+            await pause(0.8)
+            log.write(["kind": "caption", "text": ""])
+            panel.orderOut(nil)
+            log.write(["kind": "menubar", "open": false])
+            flow.linkText = ""
+            flow.go(.place)
+            openSetup()
+            await pause(1.6)
+            await click("setup.place.anotherMac", log: log) { flow.place = .anotherMac }
+            await pause(1.0)
+            await click("setup.primary", log: log) { flow.go(.pair) }
+            await pause(1.7)
+            log.write(["kind": "caption", "text": "The link was copied on the Mac Studio, from Pair a Mac in its Settings"])
+            await click("setup.paste", log: log) { flow.linkText = link }
+            await pause(2.4)
+            log.write(["kind": "caption", "text": ""])
+            await click("setup.primary", log: log) { flow.pair() }
+            await until { flow.step == .ready }
+            await pause(3.6)
+            await click("setup.done", log: log) { closeSetup() }
+            await pause(0.9)
+            // The panel names the Mac it shows now: the chats in these folders run there.
+            log.write(["kind": "menubar", "open": true])
+            panel.orderFrontRegardless()
+            log.write(["kind": "pointer", "window": "panel", "x": 160, "y": -12])
+            await pause(1.2)
+            await move("panel.mac", log: log, travel: 0.5)
+            await pause(2.6)
+        }
         // Settings, from the gear's menu.
         await click("panel.gear", log: log) {}
         await pause(0.35)
@@ -222,15 +257,27 @@ enum SetupTour {
         DevelopmentCapture.ask(.settings)
         await pause(0.4)
         activate("settings")
-        await pause(2.8)
+        await pause(3.2)
+        if link != nil {
+            // This Mac is a page of its own; the menu bar shows the Mac Studio until it's asked to show this one.
+            await click("settings.mac.local", log: log) { state.settingsTab = "local" }
+            await pause(2.4)
+            await click("settings.show", log: log) {
+                model.activate(SavedHost.localID)
+                state.settingsTab = "local"
+            }
+            await pause(2.6)
+        }
         await scrollSettings(by: 420)
         await pause(1.6)
         await click("settings.pair", log: log) { state.pairSheet = true }
         await pause(3.6)
         await click("sheet.done", log: log) { state.pairSheet = false }
         await pause(1.4)
-        await click(at: CGPoint(x: 312, y: 50), in: "settings", log: log) { state.settingsTab = "general" }
-        await pause(2.8)
+        await click("settings.claude", log: log) { state.settingsTab = "claude" }
+        await pause(2.6)
+        await click("settings.general", log: log) { state.settingsTab = "general" }
+        await pause(2.4)
         log.write(["kind": "end"])
     }
 
@@ -294,7 +341,7 @@ enum SetupTour {
         switch name {
         case "setup": NSApp.windows.first { $0.title == "Set Up Relay" }
         case "panel": NSApp.windows.first { $0.title == "Panel" }
-        case "settings": NSApp.windows.first { !$0.isSheet && ($0.title == "Macs" || $0.title == "General") }
+        case "settings": NSApp.windows.first { !$0.isSheet && $0.title == "Settings" }
         case "sheet": NSApp.windows.first { $0.isSheet && $0.isVisible }
         default: nil
         }
@@ -334,6 +381,17 @@ enum SetupTour {
             NSRunningApplication.current.activate(from: NSWorkspace.shared.frontmostApplication ?? .current)
         }
         window(name)?.makeKeyAndOrderFront(nil)
+    }
+
+    /// The setup window again, as Add a Mac… opens it.
+    private static func openSetup() {
+        guard let window = window("setup") else { return }
+        window.ignoresMouseEvents = false
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.2
+            window.animator().alphaValue = 1
+        }
+        activate("setup")
     }
 
     /// The setup window goes as Done closes it, while its view stays, to take the tour's requests.
