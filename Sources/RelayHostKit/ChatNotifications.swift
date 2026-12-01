@@ -101,14 +101,17 @@ public enum NotificationPost: Hashable, Sendable {
 public enum NotificationAsk: Hashable, Sendable {
     /// macOS hasn't asked. Allow… asks, from a click, while Relay is in front.
     case allow
+    /// macOS is asking, after Allow…: in a notification banner, which a Focus can hide, so System Settings is the
+    /// other way to allow them.
+    case asking
     /// Off in System Settings, which Open Settings… opens.
     case turnedOff
 
     /// Nil while they show, aren't wanted, or can't be: there's nothing to say then.
-    public init?(wanted: Bool, permission: NotificationPermission) {
+    public init?(wanted: Bool, permission: NotificationPermission, asking: Bool = false) {
         guard wanted else { return nil }
         switch permission {
-        case .undecided: self = .allow
+        case .undecided: self = asking ? .asking : .allow
         case .denied: self = .turnedOff
         case .allowed, .unavailable: return nil
         }
@@ -117,6 +120,7 @@ public enum NotificationAsk: Hashable, Sendable {
     public var text: String {
         switch self {
         case .allow: "Get a notification when a chat finishes"
+        case .asking: "macOS asks at the top right. Focus can hide its banner."
         case .turnedOff: "Notifications for Relay are off in System Settings"
         }
     }
@@ -125,7 +129,7 @@ public enum NotificationAsk: Hashable, Sendable {
     public var action: String {
         switch self {
         case .allow: "Allow…"
-        case .turnedOff: "Open Settings…"
+        case .asking, .turnedOff: "Open Settings…"
         }
     }
 }

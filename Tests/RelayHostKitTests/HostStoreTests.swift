@@ -161,6 +161,76 @@ private let madeC = #"{"id": "c", "label": "work", "priority": 2, "current": fal
     #expect(store.plan("b")?.label == "Plan B")
 }
 
+// A name changed in place, in Settings' field.
+
+private let work = Plan(id: "b", label: "work", priority: 1, current: false, signedIn: true)
+
+@Test func aNameLeftAsTheFieldStartedSendsNothingWhateverTheAccountIsCalledNow() {
+    var rename = AccountRename(work)
+    #expect(rename.start == "work")
+    #expect(rename.text == "work")
+    #expect(rename.save == .close)
+    rename.type("  work ")
+    #expect(rename.save == .close)
+    // Renamed Studio on another Mac meanwhile, as a plan.status brings it: the field still started from work, so
+    // leaving it as it was sends nothing, and Studio stands.
+    rename.type("Work")
+    #expect(rename.save == .send("Work"))
+    rename.type(" Studio ")
+    #expect(rename.save == .send("Studio"))
+}
+
+@Test func aRefusedNameIsNotSentAgainUntilSomethingIsTyped() {
+    var rename = AccountRename(work)
+    rename.type("Studio")
+    rename.send()
+    rename.refuse("Another account is already called Studio.")
+    #expect(rename.problem == "Another account is already called Studio.")
+    #expect(rename.save == .stay)  // Return, or a click anywhere, sends nothing
+    rename.type("Studio 2")
+    #expect(rename.problem == nil)
+    #expect(rename.save == .send("Studio 2"))
+    rename.type("Studio")  // typed back: it has changed since the refusal
+    #expect(rename.save == .send("Studio"))
+}
+
+@Test func whileTheHostAnswersTheFieldTakesNoTypingAndNoEsc() {
+    var rename = AccountRename(work)
+    rename.type("Studio")
+    #expect(rename.cancels)
+    rename.send()
+    #expect(rename.saving)
+    #expect(!rename.cancels)
+    rename.type("Studio and more")
+    #expect(rename.text == "Studio")
+    #expect(rename.save == .stay)
+    rename.refuse("Another account is already called Studio.")
+    #expect(!rename.saving)
+    #expect(rename.cancels)
+}
+
+// MARK: The account Claude opens as
+
+private func transfer(_ seq: Int, to target: String, _ phase: String, reason: String = "button",
+                      relaunch: Bool = false) -> Event {
+    event(seq, "transfer", "{\"id\": \"t\(seq)\", \"target\": \"\(target)\", \"phase\": \"\(phase)\", \"reason\": \"\(reason)\", \"relaunch\": \(relaunch)}")
+}
+
+@Test @MainActor func claudeOpensAsTheAccountInUseOrTheOneAMoveGoesTo() {
+    let (store, _) = offlineStore()
+    store.load(state())
+    #expect(store.accountInUse?.id == "a")
+    store.apply(transfer(43, to: "b", "started"))
+    #expect(store.accountInUse?.id == "b")  // from when the host takes the move on
+    store.apply(transfer(44, to: "b", "failed"))
+    #expect(store.accountInUse?.id == "a")
+    // Everything starting again in place isn't a move, whatever it names, and nor is one to a plan this Mac lacks.
+    store.apply(transfer(45, to: "b", "started", reason: "update", relaunch: true))
+    #expect(store.accountInUse?.id == "a")
+    store.apply(transfer(46, to: "z", "started"))
+    #expect(store.accountInUse?.id == "a")
+}
+
 // MARK: Events
 
 @Test @MainActor func storeAppliesEventsInOrder() {

@@ -8,8 +8,8 @@ import UserNotifications
 /// is clicked. A click on one opens Claude. A build run bare, from swift run, has no app around it for macOS to notify
 /// from, so there it does nothing.
 ///
-/// RELAY_FOR_MAC_NOTIFY_PERMISSION (`undecided`, `allowed` or `denied`) shows the panel and Settings as with that
-/// permission, for capturing them. It posts and asks nothing then.
+/// RELAY_FOR_MAC_NOTIFY_PERMISSION (`undecided`, `asking`, `allowed` or `denied`) shows the panel and Settings as with
+/// that permission, `asking` as while macOS asks, for capturing them. It posts and asks nothing then.
 @MainActor
 @Observable
 final class ChatNotifier: NSObject, UNUserNotificationCenterDelegate {
@@ -18,22 +18,28 @@ final class ChatNotifier: NSObject, UNUserNotificationCenterDelegate {
     static let settingsURL = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!
 
     private(set) var permission: NotificationPermission = .undecided
+    /// macOS is asking, after Allow…, in a notification banner: Allow… waits, so a second click never asks again.
+    private(set) var asking = false
     /// Opens Claude as the account in use, as Claude · Relay does, and says whether it did: false while Open Claude
     /// when you switch is off.
     @ObservationIgnored var openClaude: (@MainActor () async -> Bool)?
     @ObservationIgnored private let forced: NotificationPermission?
     @ObservationIgnored private let center: UNUserNotificationCenter?
-    /// The permission, the decision and its reason for each chat that finishes, never the chat's words.
+    /// The permission, the decision and its reason for each chat that finishes, never the chat's words. At notice,
+    /// so macOS keeps them for a later `log show`.
     nonisolated private static let log = Logger(subsystem: "com.charles.relayformac", category: "notifications")
 
     override init() {
-        forced = ProcessInfo.processInfo.environment["RELAY_FOR_MAC_NOTIFY_PERMISSION"].flatMap {
-            ["undecided": NotificationPermission.undecided, "allowed": .allowed, "denied": .denied][$0]
+        let forcing = ProcessInfo.processInfo.environment["RELAY_FOR_MAC_NOTIFY_PERMISSION"]
+        forced = forcing.flatMap {
+            ["undecided": NotificationPermission.undecided, "asking": .undecided, "allowed": .allowed,
+             "denied": .denied][$0]
         }
         center = Bundle.main.bundleURL.pathExtension == "app" ? UNUserNotificationCenter.current() : nil
         super.init()
         center?.delegate = self
         permission = forced ?? (center == nil ? .unavailable : .undecided)
+        asking = forcing == "asking"
         Task { await refresh() }
     }
 
@@ -54,14 +60,14 @@ final class ChatNotifier: NSObject, UNUserNotificationCenterDelegate {
     func post(_ notification: ChatNotification) async {
         let chat = notification.chat
         guard forced == nil else {
-            return Self.log.info("Skipped chat \(chat, privacy: .public): RELAY_FOR_MAC_NOTIFY_PERMISSION is set")
+            return Self.log.notice("Skipped chat \(chat, privacy: .public): RELAY_FOR_MAC_NOTIFY_PERMISSION is set")
         }
         await refresh()
         let seen = permission
         let decision = NotificationPost(permission: seen)
         guard decision == .post, let center else {
             if case .skip(let why) = decision {
-                Self.log.info("Permission \(String(describing: seen), privacy: .public). Skipped chat \(chat, privacy: .public): \(why, privacy: .public)")
+                Self.log.notice("Permission \(String(describing: seen), privacy: .public). Skipped chat \(chat, privacy: .public): \(why, privacy: .public)")
             }
             return
         }
@@ -72,20 +78,24 @@ final class ChatNotifier: NSObject, UNUserNotificationCenterDelegate {
         content.threadIdentifier = chat
         do {
             try await center.add(UNNotificationRequest(identifier: chat, content: content, trigger: nil))
-            Self.log.info("Permission allowed. Posted chat \(chat, privacy: .public)")
+            Self.log.notice("Permission allowed. Posted chat \(chat, privacy: .public)")
         } catch {
             Self.log.error("Permission allowed. macOS didn't take chat \(chat, privacy: .public): \(error.localizedDescription, privacy: .public)")
         }
     }
 
-    /// Asks macOS for notifications, from Allow…: with Relay in front, its question shows at once.
+    /// Asks macOS for notifications, from Allow…: with Relay in front, its question shows at once, as a notification
+    /// banner. Once, until it's answered.
     func requestPermission() async {
         guard forced == nil, let center else { return }
+        guard !asking else { return Self.log.notice("Allow… again while macOS is asking: not asked twice") }
+        asking = true
+        defer { asking = false }
         NSApp.activate()
-        Self.log.info("Asking macOS for notifications")
+        Self.log.notice("Asking macOS for notifications")
         do {
             let granted = try await center.requestAuthorization(options: [.alert])
-            Self.log.info("macOS answered: \(granted ? "allowed" : "not allowed", privacy: .public)")
+            Self.log.notice("macOS answered: \(granted ? "allowed" : "not allowed", privacy: .public)")
         } catch {
             Self.log.error("macOS didn't ask: \(error.localizedDescription, privacy: .public)")
         }
@@ -100,10 +110,10 @@ final class ChatNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// otherwise Claude's chats on the web.
     private func openClicked() async {
         if let openClaude, await openClaude() {
-            return Self.log.info("Clicked: opened Claude as the account in use")
+            return Self.log.notice("Clicked: opened Claude as the account in use")
         }
         NSWorkspace.shared.open(Self.destination)
-        Self.log.info("Clicked: opened \(Self.destination.absoluteString, privacy: .public)")
+        Self.log.notice("Clicked: opened \(Self.destination.absoluteString, privacy: .public)")
     }
 
     // MARK: UNUserNotificationCenterDelegate

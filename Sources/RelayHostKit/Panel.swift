@@ -84,6 +84,12 @@ extension HostStore {
         transfer.flatMap { $0.isRelaunch ? nil : $0 }
     }
 
+    /// The account Claude opens as: the one a move goes to, from when the host takes the move on, else the one
+    /// everything runs on. A switch opens it, and so does a click on a chat's notification.
+    public var accountInUse: Plan? {
+        move.flatMap { plan($0.target) } ?? currentPlan
+    }
+
     /// Whether Switch can move everything to `plan` now, and why not.
     public func switchOffer(for plan: Plan, at date: Date) -> SwitchOffer {
         if plan.current { return .current }

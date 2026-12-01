@@ -116,6 +116,16 @@ private func decide(from previous: SessionState? = .running, to state: SessionSt
     }
 }
 
+@Test func whileMacOSIsAskingThePanelSaysWhereItAsksAndOffersSystemSettings() {
+    #expect(NotificationAsk(wanted: true, permission: .undecided, asking: true) == .asking)
+    #expect(NotificationAsk.asking.text == "macOS asks at the top right. Focus can hide its banner.")
+    #expect(NotificationAsk.asking.action == "Open Settings…")
+    // Once macOS has answered, the answer decides.
+    #expect(NotificationAsk(wanted: true, permission: .allowed, asking: true) == nil)
+    #expect(NotificationAsk(wanted: true, permission: .denied, asking: true) == .turnedOff)
+    #expect(NotificationAsk(wanted: false, permission: .undecided, asking: true) == nil)
+}
+
 // MARK: Wired into the store
 
 private let base = URL(string: "http://127.0.0.1:7788")!

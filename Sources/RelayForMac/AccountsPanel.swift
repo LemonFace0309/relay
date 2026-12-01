@@ -66,7 +66,8 @@ struct AccountsPanel: View {
                 Unpaired { setUp(.welcome) }
             }
             if model.store?.isLoaded == true,
-               let ask = NotificationAsk(wanted: model.chatNotifySetting.isOn, permission: model.chatNotifier.permission) {
+               let ask = NotificationAsk(wanted: model.chatNotifySetting.isOn, permission: model.chatNotifier.permission,
+                                         asking: model.chatNotifier.asking) {
                 NotificationRow(notifier: model.chatNotifier, ask: ask)
                     .padding(.trailing, overflows ? Scrollers.shared.width : 0)
             }
@@ -681,7 +682,8 @@ private struct Connecting: View {
 // MARK: Notifications
 
 /// One quiet row above the foot, while a notification when a chat finishes is wanted and macOS won't show one: Allow…
-/// while macOS hasn't asked, so its question comes from a click, with Relay in front; Open Settings… once they're off.
+/// while macOS hasn't asked, so its question comes from a click, with Relay in front; where it asks while it does,
+/// as a Focus can hide its banner, with Open Settings… instead of Allow…; Open Settings… once they're off.
 private struct NotificationRow: View {
     let notifier: ChatNotifier
     let ask: NotificationAsk
@@ -690,15 +692,14 @@ private struct NotificationRow: View {
         HStack(spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 SpineMark {
-                    Image(systemName: ask == .allow ? "bell" : "bell.slash")
+                    Image(systemName: ask == .turnedOff ? "bell.slash" : "bell")
                         .font(.system(size: 9.5, weight: .medium))
                         .foregroundStyle(Theme.muted)
                         .fixedSize()
                         .accessibilityHidden(true)
                 }
                 .centeredOnCapHeight(of: 11)
-                // "a" never ends a line: it goes with "chat".
-                Text(ask.text.replacingOccurrences(of: " a ", with: " a\u{00A0}"))
+                Text(words)
                     .font(Theme.small)
                     .foregroundStyle(Theme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -707,18 +708,32 @@ private struct NotificationRow: View {
             Button(ask.action) {
                 switch ask {
                 case .allow: Task { await notifier.requestPermission() }
-                case .turnedOff: notifier.openSystemSettings()
+                case .asking, .turnedOff: notifier.openSystemSettings()
                 }
             }
             .buttonStyle(PillButtonStyle(compact: true))
             .fixedSize()
-            .help(ask == .allow ? "macOS asks once whether Relay may show notifications"
-                  : "Turn them on for Relay for Mac in System Settings › Notifications, or turn off Notify me when a "
-                      + "chat finishes in Relay's settings")
+            .help(help)
         }
         .padding(.horizontal, PanelGrid.edge)
         .padding(.top, 7)
         .frame(minHeight: PanelGrid.row)
+    }
+
+    /// Its words for a narrow row: each sentence on a line of its own, "a" never at a line's end, and never one word
+    /// alone on the last line.
+    private var words: String {
+        ask.text.replacingOccurrences(of: ". ", with: ".\n").replacingOccurrences(of: " a ", with: " a\u{00A0}")
+            .joiningItsLastTwoWords()
+    }
+
+    private var help: String {
+        switch ask {
+        case .allow: "macOS asks once whether Relay may show notifications"
+        case .asking: "If the banner doesn't show, allow Relay for Mac in System Settings › Notifications"
+        case .turnedOff: "Turn them on for Relay for Mac in System Settings › Notifications, or turn off Notify me when "
+            + "a chat finishes in Relay's settings"
+        }
     }
 }
 
