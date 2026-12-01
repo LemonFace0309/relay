@@ -293,3 +293,26 @@ private func onTheHour(_ hour: Int, daysAway days: Int) -> Double {
     bare.subscription = nil
     #expect(bare.usageHelp(at: now) == "")
 }
+
+// MARK: Claude as each account, on Settings › Claude app
+
+private func claudeAccount(_ email: String?, current: Bool = false) -> Plan {
+    Plan(id: "b", label: "work", priority: 1, current: current, signedIn: true, emailMasked: email)
+}
+
+@Test func anAccountsClaudeSaysWhetherItIsSignedInAfterItsEmail() {
+    #expect(claudeAccount("c5•••@gmail.com").claudeAppRow(opened: true)
+            == ClaudeAppRow(detail: "c5•••@gmail.com · Signed in", action: "Open"))
+    #expect(claudeAccount("ch•••@superhappy.so").claudeAppRow(opened: false)
+            == ClaudeAppRow(detail: "ch•••@superhappy.so · Needs signing in", action: "Sign In…"))
+    #expect(claudeAccount("ch•••@formstudios.so", current: true).claudeAppRow(opened: true)
+            == ClaudeAppRow(detail: "ch•••@formstudios.so · Signed in · In use", action: "Open"))
+}
+
+@Test func anAccountsClaudeWithNoEmailKnownSaysItsStateAlone() {
+    #expect(claudeAccount(nil).claudeAppRow(opened: true).detail == "Signed in")
+    #expect(claudeAccount(nil).claudeAppRow(opened: false).detail == "Needs signing in")
+    #expect(claudeAccount("").claudeAppRow(opened: false).detail == "Needs signing in")
+    #expect(claudeAccount(nil, current: true).claudeAppRow(opened: false)
+            == ClaudeAppRow(detail: "Needs signing in · In use", action: "Sign In…"))
+}

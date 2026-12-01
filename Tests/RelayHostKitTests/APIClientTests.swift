@@ -53,6 +53,56 @@ private let planJSON = #"{"id": "b", "label": "work", "priority": 1, "current": 
     #expect(post.timeoutInterval >= 90)
 }
 
+@Test func renamingAnAccountSendsItsNewNameToItsPlan() async throws {
+    let transport = MockTransport()
+    let renamed = planJSON.replacingOccurrences(of: #""label": "work""#, with: #""label": "Studio""#)
+    await transport.on("PATCH /v1/plans/b") { _, _ in (200, "{\"plan\": \(renamed)}") }
+    let client = APIClient(baseURL: base, token: "device-token", transport: transport)
+
+    let plan = try await client.renamePlan("b", to: "Studio")
+
+    #expect(plan.id == "b")
+    #expect(plan.label == "Studio")
+    let patch = try #require(await transport.requests(to: "PATCH /v1/plans/b").first)
+    #expect(patch.httpMethod == "PATCH")
+    #expect(patch.url?.path() == "/v1/plans/b")
+    #expect(body(of: patch) == ["label": .string("Studio")])
+    #expect(patch.value(forHTTPHeaderField: "Content-Type") == "application/json")
+    #expect(patch.value(forHTTPHeaderField: "Authorization") == "Bearer device-token")
+}
+
+@Test func aNameTheHostRefusesComesBackInItsWords() async throws {
+    let transport = MockTransport()
+    // As Host/plans.py rename answers.
+    await transport.on("PATCH /v1/plans/b") { request, _ in
+        switch body(of: request)["label"]?.stringValue {
+        case "": (400, #"{"error": "Give the account a name."}"#)
+        case "personal": (409, #"{"error": "Another account is already called personal."}"#)
+        default: (400, #"{"error": "A name can be up to 40 characters."}"#)
+        }
+    }
+    await transport.on("PATCH /v1/plans/z") { _, _ in (404, #"{"error": "There's no plan z."}"#) }
+    let client = APIClient(baseURL: base, token: "device-token", transport: transport)
+
+    await #expect(throws: APIError.http(status: 400, message: "Give the account a name.")) {
+        try await client.renamePlan("b", to: "")
+    }
+    await #expect(throws: APIError.http(status: 400, message: "A name can be up to 40 characters.")) {
+        try await client.renamePlan("b", to: String(repeating: "n", count: 41))
+    }
+    await #expect(throws: APIError.conflict("Another account is already called personal.")) {
+        try await client.renamePlan("b", to: "personal")
+    }
+    await #expect(throws: APIError.http(status: 404, message: "There's no plan z.")) {
+        try await client.renamePlan("z", to: "Studio")
+    }
+    // The row shows these words as they are.
+    #expect(APIError.conflict("Another account is already called personal.").localizedDescription
+            == "Another account is already called personal.")
+    #expect(APIError.http(status: 400, message: "Give the account a name.").localizedDescription
+            == "Give the account a name.")
+}
+
 @Test func errorsComeBackTyped() async throws {
     let transport = MockTransport()
     await transport.on("GET /v1/state") { _, _ in (401, #"{"error": "unauthorized"}"#) }

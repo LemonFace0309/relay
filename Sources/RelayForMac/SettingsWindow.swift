@@ -319,15 +319,19 @@ private struct GeneralPane: View {
                               isOn: Binding(get: { model.openAtLogin.isOn }, set: { model.openAtLogin.set($0) }))
                         .disabled(model.environment.isSandbox && !SetupTour.requested)
                 }
-                SettingRow(title: "Notify me when a chat finishes",
-                           detail: model.chatNotifier.permission == .denied
-                               ? "Notifications for Relay are off in System Settings."
-                               : "When a chat finishes, needs you or stops, so one that moves to Idle isn't missed.",
+                SettingRow(title: "Notify me when a chat finishes", detail: notifyDetail,
                            warns: model.chatNotifier.permission == .denied) {
                     HStack(spacing: 10) {
                         if model.chatNotifier.permission == .denied {
                             Button("Open Settings…") { model.chatNotifier.openSystemSettings() }
                                 .buttonStyle(RowButtonStyle())
+                        } else if NotificationAsk(wanted: model.chatNotifySetting.isOn,
+                                                  permission: model.chatNotifier.permission) == .allow {
+                            // As the panel's: macOS asks from this click, with Relay in front, once.
+                            Button(NotificationAsk.allow.action) { Task { await model.chatNotifier.requestPermission() } }
+                                .buttonStyle(RowButtonStyle())
+                                .disabled(model.chatNotifier.asking)
+                                .help("macOS asks once whether Relay may show notifications")
                         }
                         RowSwitch(label: "Notify me when a chat finishes",
                                   isOn: Binding(get: { model.chatNotifySetting.isOn },
@@ -346,6 +350,13 @@ private struct GeneralPane: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await model.chatNotifier.refresh() }
         }
+    }
+
+    /// What a notification is for; where macOS asks while it does; or that they're off.
+    private var notifyDetail: String {
+        if model.chatNotifier.permission == .denied { return "Notifications for Relay are off in System Settings." }
+        if model.chatNotifier.asking, model.chatNotifier.permission == .undecided { return NotificationAsk.asking.text }
+        return "When a chat finishes, needs you or stops, so one that moves to Idle isn't missed."
     }
 
     static var version: String {
@@ -368,6 +379,10 @@ private struct MacPane: View {
     @State private var pairing = false
     @State private var turningOff = false
     @State private var enabling = false
+    /// The account whose name is a field, one at a time.
+    @State private var renaming: AccountRename?
+    /// Which account's name field has focus, by its plan.
+    @FocusState private var naming: String?
     @Environment(\.openWindow) private var openWindow
 
     private var active: Bool { model.activeHost?.id == host.id }
@@ -453,7 +468,8 @@ private struct MacPane: View {
     private func accounts(_ store: HostStore) -> some View {
         SettingsGroup(title: "Accounts") {
             ForEach(store.plans) { plan in
-                AccountSettingRow(plan: plan, signIn: { signIn(plan) }, remove: { confirmRemove(plan, store: store) })
+                AccountSettingRow(plan: plan, rename: $renaming, naming: $naming, save: { saveRename(store) },
+                                  signIn: { signIn(plan) }, remove: { confirmRemove(plan, store: store) })
             }
             Button {
                 openWindow(id: PanelWindow.addAccount)
@@ -579,6 +595,37 @@ private struct MacPane: View {
         NSApp.activate()
     }
 
+    /// Return, or a click away: the name typed goes to the host, once (AccountRename.save). The field stays, dimmed,
+    /// until the host answers: taken, the row shows the name, and every other screen through its plan.status; refused,
+    /// the field stays, with the host's words under it. Left as it opened, it closes and sends nothing.
+    private func saveRename(_ store: HostStore) {
+        guard var sent = renaming else { return }
+        switch sent.save {
+        case .stay:
+            return
+        case .close:
+            renaming = nil
+        case .send(let name):
+            sent.send()
+            renaming = sent
+            Task {
+                do {
+                    try await store.renamePlan(sent.plan, to: name)
+                    if renaming?.plan == sent.plan { renaming = nil }
+                } catch {
+                    guard renaming?.plan == sent.plan else {
+                        // Another account's name is a field by now: this one's refusal goes at the top.
+                        problem = "\(store.plan(sent.plan)?.displayName ?? "That account") kept its name. "
+                            + error.localizedDescription
+                        return
+                    }
+                    renaming?.refuse(error.localizedDescription)
+                    naming = sent.plan
+                }
+            }
+        }
+    }
+
     private func setKeepAwake(_ on: Bool, _ store: HostStore) {
         Task {
             do { try await store.setKeepAwake(on) } catch { problem = error.localizedDescription }
@@ -685,14 +732,22 @@ private struct MacPane: View {
     }
 }
 
-/// An account as the panel shows it, its dot filled for the one in use, with what can be done to it.
+/// An account as the panel shows it, its dot filled for the one in use, with what can be done to it. Rename… or a
+/// double-click makes its name a field.
 private struct AccountSettingRow: View {
     let plan: Plan
+    @Binding var rename: AccountRename?
+    var naming: FocusState<String?>.Binding
+    let save: () -> Void
     let signIn: () -> Void
     let remove: () -> Void
 
+    /// This row's rename, while its name is a field.
+    private var editing: AccountRename? { rename?.plan == plan.id ? rename : nil }
+
     var body: some View {
         let note = plan.note(at: .now)
+        let warns = editing?.problem != nil || note?.warns == true
         HStack(alignment: .firstTextBaseline, spacing: 0) {
             ZStack {
                 Circle().strokeBorder(Theme.muted, lineWidth: 1).opacity(plan.current ? 0 : 1)
@@ -703,10 +758,21 @@ private struct AccountSettingRow: View {
             .frame(width: 20, alignment: .leading)
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(plan.displayName).font(.system(size: 13, weight: plan.current ? .medium : .regular))
-                    .foregroundStyle(Theme.primary)
-                Text(line(note)).font(.system(size: 11.5))
-                    .foregroundStyle(note?.warns == true ? Theme.signal : Theme.secondary)
+                if let editing {
+                    AccountNameField(plan: plan.id,
+                                     text: Binding(get: { rename?.text ?? editing.text }, set: { rename?.type($0) }),
+                                     weight: weight, saving: editing.saving, focus: naming, save: save,
+                                     cancel: { if rename?.cancels == true { rename = nil } })
+                } else {
+                    Text(plan.displayName).font(.system(size: 13, weight: weight))
+                        .foregroundStyle(Theme.primary)
+                        .onTapGesture(count: 2, perform: startRenaming)
+                        .background(RenameStarter())
+                }
+                // Who it is stays in view under the field, unless the host refused the name: then why.
+                Text(editing?.problem ?? line(note)).font(.system(size: 11.5))
+                    .foregroundStyle(warns ? Theme.signal : Theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 12)
             if note?.warns == true {
@@ -715,6 +781,7 @@ private struct AccountSettingRow: View {
                     .padding(.trailing, 14)
             }
             Menu {
+                Button("Rename…", action: startRenaming)
                 Button("Sign In Again…", action: signIn)
                 Button("Remove…", role: .destructive, action: remove)
                     .disabled(plan.current)
@@ -729,17 +796,138 @@ private struct AccountSettingRow: View {
             .buttonStyle(.plain)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help(plan.current ? "Everything runs on \(plan.displayName). Switch to another account to remove it."
-                  : "Sign \(plan.displayName) in again, or remove it")
+            .background(RenameStarter())
+            .help(plan.current ? "Rename \(plan.displayName) or sign it in again. Everything runs on it, so switch to "
+                    + "another account to remove it."
+                  : "Rename \(plan.displayName), sign it in again, or remove it")
             .accessibilityLabel("\(plan.displayName) options")
         }
         .padding(.vertical, 8)
         .accessibilityElement(children: .contain)
     }
 
+    private var weight: Font.Weight { plan.current ? .medium : .regular }
+
+    /// Its name becomes the field, in place of another's, which gets its name back. Already the field, it keeps
+    /// what's typed and takes focus again.
+    private func startRenaming() {
+        if rename?.plan != plan.id { rename = AccountRename(plan) }
+        naming.wrappedValue = plan.id
+    }
+
     private func line(_ note: AccountNote?) -> String {
         if let note, note.replacesUsage { return note.text }
         return [plan.account, plan.current ? "In use" : nil].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+/// An account's name as a field, where its name was: the same size and weight, all of it selected, to type over.
+/// Return, or a click anywhere else, saves it; Esc gives the old name back. While the host answers it stays, dimmed,
+/// and takes neither typing nor Esc.
+private struct AccountNameField: View {
+    let plan: String
+    @Binding var text: String
+    let weight: Font.Weight
+    let saving: Bool
+    var focus: FocusState<String?>.Binding
+    let save: () -> Void
+    let cancel: () -> Void
+
+    var body: some View {
+        TextField("Account name", text: $text)
+            .textFieldStyle(.plain)
+            .font(.system(size: 13, weight: weight))
+            .foregroundStyle(Theme.primary)
+            .disabled(saving)
+            .focused(focus, equals: plan)
+            .onSubmit(save)
+            .onExitCommand(perform: cancel)
+            .frame(maxWidth: 260, alignment: .leading)
+            // The field reaches a little past the words, so they stay where the name was.
+            .background {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(Color(nsColor: .textBackgroundColor))
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(Color.accentColor.opacity(0.75), lineWidth: 1)
+                    ClickOutside(action: save)
+                }
+                .padding(.horizontal, -5)
+                .padding(.vertical, -2)
+            }
+            .opacity(saving ? 0.8 : 1)
+            .animation(.easeOut(duration: 0.15), value: saving)
+            // As the field comes in, whether from a double-click or from the menu as it closes.
+            .task { focus.wrappedValue = plan }
+    }
+}
+
+/// Calls `action` when a click lands in this view's window anywhere outside it, as clicking away from a field does,
+/// except on what starts another account's rename (RenameStarter): that one takes the field's place instead.
+private struct ClickOutside: NSViewRepresentable {
+    let action: () -> Void
+
+    func makeNSView(context: Context) -> Watcher { Watcher(action: action) }
+
+    func updateNSView(_ watcher: Watcher, context: Context) { watcher.action = action }
+
+    final class Watcher: NSView {
+        var action: () -> Void
+        private var monitor: Any?
+
+        init(action: @escaping () -> Void) {
+            self.action = action
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { nil }
+
+        /// Clicks go through to whatever is under it.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+                if let self, let window = self.window, event.window === window,
+                   !self.bounds.contains(self.convert(event.locationInWindow, from: nil)),
+                   !RenameStarter.contains(event) {
+                    self.action()
+                }
+                return event
+            }
+        }
+    }
+}
+
+/// Marks where a click starts an account's rename, its name and its … button, so that click isn't one away from the
+/// name being changed: the new rename takes its place, and it gets its name back, unsent.
+private struct RenameStarter: NSViewRepresentable {
+    func makeNSView(context: Context) -> Marker { Marker() }
+
+    func updateNSView(_ marker: Marker, context: Context) {}
+
+    /// Whether `event` lands on one, in its window.
+    static func contains(_ event: NSEvent) -> Bool {
+        Marker.shown.allObjects.contains { marker in
+            marker.window === event.window && marker.bounds.contains(marker.convert(event.locationInWindow, from: nil))
+        }
+    }
+
+    final class Marker: NSView {
+        /// Every marker in a window now.
+        static let shown = NSHashTable<Marker>.weakObjects()
+
+        /// Clicks go through to whatever is under it.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window == nil { Self.shown.remove(self) } else { Self.shown.add(self) }
+        }
     }
 }
 

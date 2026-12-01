@@ -10,7 +10,10 @@ struct ClaudeSettings: View {
 
     var body: some View {
         PaneLayout {
-            PaneTitle(title: "Claude app", subtitle: "A copy of Claude for each account, so switching never signs you out.")
+            // "sign-in" never breaks at its hyphen.
+            PaneTitle(title: "Claude app",
+                      subtitle: "Opens a separate Claude app for the account you switch to, with its own sign-\u{2060}in, "
+                          + "so your usual Claude stays signed in as you.")
         } content: {
             SettingsGroup {
                 SettingRow(title: "Open Claude when you switch",
@@ -66,13 +69,15 @@ struct ClaudeSettings: View {
     }
 }
 
-/// An account, and its Claude: its dot, its name, whether its copy is signed in, and Open.
+/// An account, and its Claude: its dot, its name, who it signs in as and whether it has, and Open, or Sign In… for a
+/// Claude never opened. Both open that account's Claude, where it signs in.
 private struct ClaudeAccountRow: View {
     let plan: Plan
     let opened: Bool
     let open: () -> Void
 
     var body: some View {
+        let row = plan.claudeAppRow(opened: opened)
         HStack(alignment: .firstTextBaseline, spacing: 0) {
             ZStack {
                 Circle().strokeBorder(Theme.muted, lineWidth: 1).opacity(plan.current ? 0 : 1)
@@ -85,21 +90,16 @@ private struct ClaudeAccountRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(plan.displayName).font(.system(size: 13, weight: plan.current ? .medium : .regular))
                     .foregroundStyle(Theme.primary)
-                Text(line).font(.system(size: 11.5)).foregroundStyle(Theme.secondary)
+                Text(row.detail).font(.system(size: 11.5)).foregroundStyle(Theme.secondary)
             }
             Spacer(minLength: 12)
-            Button("Open", action: open)
+            Button(row.action, action: open)
                 .buttonStyle(RowButtonStyle())
                 .help(opened ? "Open Claude as \(plan.displayName)"
-                      : "Open Claude as \(plan.displayName), then sign in as \(plan.emailMasked ?? "that account")")
-                .accessibilityLabel("Open Claude as \(plan.displayName)")
+                      : "Open Claude as \(plan.displayName), to sign in there as \(plan.emailMasked ?? "that account")")
+                .accessibilityLabel(opened ? "Open Claude as \(plan.displayName)"
+                                    : "Sign in to Claude as \(plan.displayName)")
         }
         .padding(.vertical, 8)
-    }
-
-    /// Who to sign in as, until its copy has been opened once.
-    private var line: String {
-        guard opened else { return plan.emailMasked.map { "Open once, and sign in as \($0)" } ?? "Open once, and sign in" }
-        return [plan.emailMasked, plan.current ? "In use" : nil].compactMap { $0 }.joined(separator: " · ")
     }
 }

@@ -79,6 +79,53 @@ private func decide(from previous: SessionState? = .running, to state: SessionSt
     #expect(change.session == SessionCreated.Session(id: "c1", title: "Fix it", project: "gleam", state: .running))
 }
 
+// MARK: What macOS allows
+
+@Test func aNotificationIsPostedOnlyOnceMacOSAllowsIt() {
+    #expect(NotificationPost(permission: .allowed) == .post)
+    for permission: NotificationPermission in [.undecided, .denied, .unavailable] {
+        #expect(NotificationPost(permission: permission) != .post)
+    }
+}
+
+@Test func whileMacOSHasNotAskedANotificationIsSkippedRatherThanAskedFor() {
+    // Asked from a chat's event, macOS's question would come up with no one there to answer it, and the post would
+    // wait on it. The panel's Allow… asks instead.
+    guard case .skip(let why) = NotificationPost(permission: .undecided) else {
+        Issue.record("Posted while macOS hasn't decided")
+        return
+    }
+    #expect(why.contains("Allow…"))
+    #expect(NotificationPost(permission: .denied) == .skip("off in System Settings"))
+}
+
+@Test func thePanelOffersAllowWhileMacOSHasNotAskedAndSystemSettingsOnceTheyAreOff() {
+    #expect(NotificationAsk(wanted: true, permission: .undecided) == .allow)
+    #expect(NotificationAsk.allow.text == "Get a notification when a chat finishes")
+    #expect(NotificationAsk.allow.action == "Allow…")
+    #expect(NotificationAsk(wanted: true, permission: .denied) == .turnedOff)
+    #expect(NotificationAsk.turnedOff.text == "Notifications for Relay are off in System Settings")
+    #expect(NotificationAsk.turnedOff.action == "Open Settings…")
+}
+
+@Test func thePanelSaysNothingOfNotificationsShownUnwantedOrImpossible() {
+    #expect(NotificationAsk(wanted: true, permission: .allowed) == nil)
+    #expect(NotificationAsk(wanted: true, permission: .unavailable) == nil)
+    for permission: NotificationPermission in [.undecided, .denied, .allowed, .unavailable] {
+        #expect(NotificationAsk(wanted: false, permission: permission) == nil)
+    }
+}
+
+@Test func whileMacOSIsAskingThePanelSaysWhereItAsksAndOffersSystemSettings() {
+    #expect(NotificationAsk(wanted: true, permission: .undecided, asking: true) == .asking)
+    #expect(NotificationAsk.asking.text == "macOS asks at the top right. Focus can hide its banner.")
+    #expect(NotificationAsk.asking.action == "Open Settings…")
+    // Once macOS has answered, the answer decides.
+    #expect(NotificationAsk(wanted: true, permission: .allowed, asking: true) == nil)
+    #expect(NotificationAsk(wanted: true, permission: .denied, asking: true) == .turnedOff)
+    #expect(NotificationAsk(wanted: false, permission: .undecided, asking: true) == nil)
+}
+
 // MARK: Wired into the store
 
 private let base = URL(string: "http://127.0.0.1:7788")!

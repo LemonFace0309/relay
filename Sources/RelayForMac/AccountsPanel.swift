@@ -34,7 +34,8 @@ private let screenMargin: CGFloat = 40
 private let messageShare: CGFloat = 0.4
 
 /// Relay for Mac's menu bar panel: what needs you, the accounts and their usage, the folders the Mac it follows
-/// serves, and a line for that Mac and the Claude Code it runs, with the menu that switches between Macs.
+/// serves, and a line for that Mac and the Claude Code it runs, with the menu that switches between Macs. Above that
+/// line, while macOS won't show Relay's notifications, the way to allow them.
 struct AccountsPanel: View {
     let model: AppModel
     @Environment(\.openWindow) private var openWindow
@@ -64,6 +65,12 @@ struct AccountsPanel: View {
             } else {
                 Unpaired { setUp(.welcome) }
             }
+            if model.store?.isLoaded == true,
+               let ask = NotificationAsk(wanted: model.chatNotifySetting.isOn, permission: model.chatNotifier.permission,
+                                         asking: model.chatNotifier.asking) {
+                NotificationRow(notifier: model.chatNotifier, ask: ask)
+                    .padding(.trailing, overflows ? Scrollers.shared.width : 0)
+            }
             Foot(model: model, open: open, setUp: setUp)
                 .padding(.trailing, overflows && model.store?.isLoaded == true ? Scrollers.shared.width : 0)
         }
@@ -78,8 +85,9 @@ struct AccountsPanel: View {
         .background(PanelOpenings { screen in
             openings += 1
             if let screen { screenHeight = screen.visibleFrame.height }
-            // System Settings can turn it on or off meanwhile.
+            // System Settings can turn it, or Relay's notifications, on or off meanwhile.
             model.openAtLogin.refresh()
+            Task { await model.chatNotifier.refresh() }
             // Relay Host on this Mac may have started since, or come back with a new token.
             if model.store == nil || model.store?.connection == .unauthorized { model.connectActive() }
         })
@@ -668,6 +676,64 @@ private struct Connecting: View {
         let words = [store.connection == .unauthorized ? nil : store.connectionDetail, store.connectionAdvice]
         let detail = words.compactMap { $0 }.joined(separator: " ")
         return detail.isEmpty ? nil : detail
+    }
+}
+
+// MARK: Notifications
+
+/// One quiet row above the foot, while a notification when a chat finishes is wanted and macOS won't show one: Allow…
+/// while macOS hasn't asked, so its question comes from a click, with Relay in front; where it asks while it does,
+/// as a Focus can hide its banner, with Open Settings… instead of Allow…; Open Settings… once they're off.
+private struct NotificationRow: View {
+    let notifier: ChatNotifier
+    let ask: NotificationAsk
+
+    var body: some View {
+        HStack(spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 0) {
+                SpineMark {
+                    Image(systemName: ask == .turnedOff ? "bell.slash" : "bell")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(Theme.muted)
+                        .fixedSize()
+                        .accessibilityHidden(true)
+                }
+                .centeredOnCapHeight(of: 11)
+                Text(words)
+                    .font(Theme.small)
+                    .foregroundStyle(Theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            Button(ask.action) {
+                switch ask {
+                case .allow: Task { await notifier.requestPermission() }
+                case .asking, .turnedOff: notifier.openSystemSettings()
+                }
+            }
+            .buttonStyle(PillButtonStyle(compact: true))
+            .fixedSize()
+            .help(help)
+        }
+        .padding(.horizontal, PanelGrid.edge)
+        .padding(.top, 7)
+        .frame(minHeight: PanelGrid.row)
+    }
+
+    /// Its words for a narrow row: each sentence on a line of its own, "a" never at a line's end, and never one word
+    /// alone on the last line.
+    private var words: String {
+        ask.text.replacingOccurrences(of: ". ", with: ".\n").replacingOccurrences(of: " a ", with: " a\u{00A0}")
+            .joiningItsLastTwoWords()
+    }
+
+    private var help: String {
+        switch ask {
+        case .allow: "macOS asks once whether Relay may show notifications"
+        case .asking: "If the banner doesn't show, allow Relay for Mac in System Settings › Notifications"
+        case .turnedOff: "Turn them on for Relay for Mac in System Settings › Notifications, or turn off Notify me when "
+            + "a chat finishes in Relay's settings"
+        }
     }
 }
 

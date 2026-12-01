@@ -100,14 +100,39 @@ final class ClaudeApps {
         await open(copy, as: plan)
     }
 
-    private func open(_ copy: ClaudeCopy, as plan: Plan) async {
+    /// Opens Claude as the account in use, for a click on a chat's notification: once the Mac's state is in, the account
+    /// a switch opens, made ready as Settings' Open makes it; before then, the copy in-use.json names, as Claude · Relay
+    /// opens it. False while Open Claude when you switch is off, while neither knows an account, and when it didn't
+    /// open, which `problem` says.
+    func openInUse() async -> Bool {
+        guard isOn else { return false }
+        if let store = model?.store, store.isLoaded {
+            guard let plan = store.accountInUse, let copy = copy(of: plan.id) else { return false }
+            return await open(copy, as: plan)
+        }
+        guard let inUse = ClaudeInUse.read(in: root) else { return false }
+        do {
+            try await ClaudeApp.open(ClaudeCopy(folder: URL(fileURLWithPath: inUse.folder, isDirectory: true)))
+            problem = nil
+            return true
+        } catch {
+            problem = "Claude didn't open as \(inUse.account). \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    /// True when it opened.
+    @discardableResult
+    private func open(_ copy: ClaudeCopy, as plan: Plan) async -> Bool {
         do {
             try await ready(copy, for: plan)
             try await ClaudeApp.open(copy)
             opened.insert(copy.folder)
             problem = nil
+            return true
         } catch {
             problem = "Claude didn't open as \(plan.displayName). \(error.localizedDescription)"
+            return false
         }
     }
 
@@ -138,11 +163,11 @@ final class ClaudeApps {
     }
 
     /// Looks at the account in use on the Mac the panel follows: the one a move goes to, from when the host takes the
-    /// move on, else the current one. Opening Claude then, while Switch was just clicked, brings it in front.
+    /// move on, else the current one (HostStore.accountInUse). Opening Claude then, while Switch was just clicked,
+    /// brings it in front.
     private func check() {
         guard let model, let store = model.store, store.isLoaded else { return }
-        let moving = store.transfer.flatMap { $0.relaunch == true ? nil : store.plan($0.target) }
-        let inUse = moving ?? store.currentPlan
+        let inUse = store.accountInUse
         let id = ObjectIdentifier(store)
         let before = seen?.store == id ? seen?.plan : nil
         seen = (id, inUse?.id)
