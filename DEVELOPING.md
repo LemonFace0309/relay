@@ -40,7 +40,7 @@ Turn a trial's Relay Host off from its Settings, or with `RELAY_HOST_ROOT=<folde
 `scripts/mock-host.py` stands in for Relay Host, with every route the app calls. `--fresh` starts it with no accounts and no folders, as a Mac just set up, and `--name` names its Mac. Each sign-in comes back as another account with a first usage reading. It takes the pairing code `mock-code`:
 
 ```
-relay://pair?host=http%3A%2F%2F127.0.0.1%3A7799&code=mock-code&name=Mock%20Mac%20mini
+relay://pair?host=http%3A%2F%2F127.0.0.1%3A7799&code=mock-code&name=Studio%20Mac%20mini
 ```
 
 ## Seeing each screen without clicking

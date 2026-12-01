@@ -8,7 +8,7 @@ another plan, adding and renaming a plan, adding and removing a folder, the proj
     python3 scripts/mock-host.py [--port 7799] [--token mock-token] [--fresh]
 
 --fresh starts with no plans and no folders, as a Mac just set up, for walking through Relay's setup. Pair with it
-from setup's Another Mac with: relay://pair?host=http%3A%2F%2F127.0.0.1%3A7799&code=mock-code&name=Mock%20mini
+from setup's Another Mac with: relay://pair?host=http%3A%2F%2F127.0.0.1%3A7799&code=mock-code&name=Studio%20Mac%20mini
 
 Then pair Relay for Mac with http://127.0.0.1:7799 and the token, or launch it with RELAY_FOR_MAC_HOST and
 RELAY_FOR_MAC_TOKEN set to them. Routes for testing, same token:
@@ -26,14 +26,16 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-DEVELOPER = "/Users/charles/Developer"
+DEVELOPER = "/Users/you/Developer"
 # What the mock calls its Mac, and what kind of Mac it is (--name, --model).
-NAME = "Mock Mac mini"
+NAME = "Studio Mac mini"
 MODEL = "Mac mini"
-PROJECTS = ["Daygram", "OpenCut", "Tracker", "gleam", "pathlete", "relay", "videos"]
+# Where remote access publishes it on the tailnet, as Tailscale names the Mac.
+ADDRESS = "https://studio-mac-mini.your-tailnet.ts.net"
+PROJECTS = ["api", "design-system", "docs", "ios-app", "marketing-site", "web-app"]
 # Who each sign-in turns out to be, in turn: the masked email, the plan, and the first usage reading (5 hours, week).
-SIGNINS = [("ch•••@gmail.com", "max", 18.0, 41.0), ("ch•••@relay.dev", "max", 0.0, 7.0),
-           ("st•••@gmail.com", "pro", 4.0, 12.0)]
+SIGNINS = [("pe•••@example.com", "max", 58.0, 92.0), ("wo•••@example.com", "team", 4.0, 21.0),
+           ("cl•••@example.com", "pro", 9.0, 37.0)]
 
 
 def log(message):
@@ -61,7 +63,7 @@ class Host:
         self.signins = 0
         self.devices = [{"id": "local", "name": "This Mac", "created": time.time() - 86400, "lastSeen": time.time(),
                          "local": True},
-                        {"id": "mock", "name": "Charles's MacBook Pro", "created": time.time() - 3600,
+                        {"id": "mock", "name": "MacBook Pro", "created": time.time() - 3600,
                          "lastSeen": time.time() - 120, "local": False}]
         self.lock = threading.Condition()
         self.events = []
@@ -69,24 +71,26 @@ class Host:
         self.offline_until = 0.0
         now = time.time()
         self.plans = [
-            {"id": "a", "label": "charles.liu0309", "priority": 0, "current": True, "signedIn": True,
-             "emailMasked": "ch•••@gmail.com", "subscription": "max", "status": "ok", "loginExpiresAt": now + 30 * 86400,
+            {"id": "a", "label": "Personal", "priority": 0, "current": True, "signedIn": True,
+             "emailMasked": "pe•••@example.com", "subscription": "max", "status": "ok",
+             "loginExpiresAt": now + 30 * 86400,
              "usage": {"fiveHour": {"usedPercentage": 12.0, "resetsAt": now + 2 * 3600 + 40 * 60},
                        "sevenDay": {"usedPercentage": 78.0, "resetsAt": now + 3 * 86400 + 5 * 3600},
                        "observedAt": now - 60}},
-            {"id": "b", "label": "work", "priority": 1, "current": False, "signedIn": True,
-             "emailMasked": "ch•••@relay.dev", "subscription": "max", "status": "ok", "loginExpiresAt": now + 20 * 86400,
+            {"id": "b", "label": "Work", "priority": 1, "current": False, "signedIn": True,
+             "emailMasked": "wo•••@example.com", "subscription": "team", "status": "ok",
+             "loginExpiresAt": now + 20 * 86400,
              "usage": {"fiveHour": {"usedPercentage": 22.0, "resetsAt": now + 4 * 3600},
                        "sevenDay": {"usedPercentage": 40.0, "resetsAt": now + 5 * 86400},
                        "observedAt": now - 20 * 60}},
-            {"id": "c", "label": "studio", "priority": 2, "current": False, "signedIn": False,
+            {"id": "c", "label": "Client", "priority": 2, "current": False, "signedIn": False,
              "emailMasked": None, "subscription": None, "status": "signed_out", "loginExpiresAt": None, "usage": None},
         ]
         self.folders = [
-            folder("relay"),
-            folder("gleam"),
-            folder("pathlete", "blocked", "The Claude app on the mini serves pathlete. Turn Remote Control off for it "
-                                          "there, and Relay serves it again within 5 minutes."),
+            folder("web-app"),
+            folder("api"),
+            folder("docs", "blocked", "The Claude app on the mini serves docs. Turn Remote Control off for it "
+                                      "there, and Relay serves it again within 5 minutes."),
         ]
         self.claude = {"version": "2.1.332", "candidate": None, "checkedAt": now - 2 * 3600, "result": "current",
                        "step": None, "detail": None}
@@ -353,8 +357,8 @@ class Handler(BaseHTTPRequestHandler):
                          "host": {"name": NAME, "model": MODEL}})
 
     def post_pairings(self, query, body):
-        address = "https://mock-mini.tailnet.ts.net"
-        link = "relay://pair?host=" + quote(address, safe="") + "&code=mock-code&name=Mock%20Mac%20mini"
+        address = ADDRESS
+        link = "relay://pair?host=" + quote(address, safe="") + "&code=mock-code&name=Studio%20Mac%20mini"
         self.reply(201, {"pairing": {"code": "mock-code", "expiresAt": time.time() + 900, "link": link,
                                      "address": address},
                          "access": {"state": "on", "reason": None, "address": address, "detail": None}})
@@ -367,7 +371,7 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, {})
 
     def get_access(self, query, body):
-        self.reply(200, {"access": {"state": "on", "reason": None, "address": "https://mock-mini.tailnet.ts.net",
+        self.reply(200, {"access": {"state": "on", "reason": None, "address": ADDRESS,
                                     "detail": None}})
 
     def post_settings(self, query, body):
@@ -409,8 +413,8 @@ class Handler(BaseHTTPRequestHandler):
     def get_doctor(self, query, body):
         self.reply(200, {"checks": [
             {"name": "Claude Code", "ok": True, "detail": "2.1.332 at ~/Library/Application Support/Claude Relay/host/claude/2.1.332/claude"},
-            {"name": "Plan a signed in", "ok": True, "detail": "ch•••@gmail.com, max"},
-            {"name": "Plan b signed in", "ok": True, "detail": "ch•••@relay.dev, max"},
+            {"name": "Plan a signed in", "ok": True, "detail": "pe•••@example.com, max"},
+            {"name": "Plan b signed in", "ok": True, "detail": "wo•••@example.com, team"},
             {"name": "Plan c signed in", "ok": False, "detail": "Signed out. To sign it in again, choose Sign in again… on the plan in Relay for Mac, or run on the mini: python3 -m Host plans login c"},
         ]})
 
