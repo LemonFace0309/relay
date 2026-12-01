@@ -128,7 +128,7 @@ private func chunk(_ text: String) -> String {
     let gone = await #expect(throws: URLError.self) { try await TailscaleTransport(interface: "utun999").send(request) }
     #expect(gone?.code == .cannotConnectToHost)
     // Wi-Fi or Ethernet, which can't reach 127.0.0.1, though loopback is right there.
-    if let network = await firstNetworkInterface() {
+    if let network = await physicalInterface() {
         let elsewhere = await #expect(throws: URLError.self, "bound to \(network)") {
             try await TailscaleTransport(interface: network).send(request)
         }
@@ -137,16 +137,17 @@ private func chunk(_ text: String) -> String {
     #expect(server.requests.count == 1)
 }
 
-/// The first interface this Mac's own traffic can take, such as en0; nil with none.
-private func firstNetworkInterface() async -> String? {
+/// This Mac's Wi-Fi or Ethernet interface, such as en0, and not a VPN's tunnel, which could carry anything anywhere;
+/// nil with neither up.
+private func physicalInterface() async -> String? {
     let monitor = NWPathMonitor()
-    let interfaces = await withCheckedContinuation { (continuation: CheckedContinuation<[String], Never>) in
-        let pending = OSAllocatedUnfairLock<CheckedContinuation<[String], Never>?>(initialState: continuation)
+    let interfaces = await withCheckedContinuation { (continuation: CheckedContinuation<[NWInterface], Never>) in
+        let pending = OSAllocatedUnfairLock<CheckedContinuation<[NWInterface], Never>?>(initialState: continuation)
         monitor.pathUpdateHandler = { path in
-            pending.withLock { $0.take() }?.resume(returning: path.availableInterfaces.map(\.name))
+            pending.withLock { $0.take() }?.resume(returning: path.availableInterfaces)
         }
-        monitor.start(queue: DispatchQueue(label: "firstNetworkInterface"))
+        monitor.start(queue: DispatchQueue(label: "physicalInterface"))
     }
     monitor.cancel()
-    return interfaces.first
+    return interfaces.first { $0.type == .wifi || $0.type == .wiredEthernet }?.name
 }
