@@ -46,6 +46,26 @@ public final class HostStore {
     private static let running: Set<SessionState> = [.starting, .idle, .running, .needsYou, .error]
 
     @ObservationIgnored private var finishedTransfers: Set<String> = []
+    /// Called with each notification for a chat that finishes a turn, as ChatFinish decides.
+    @ObservationIgnored public var onChatNotification: (@MainActor (ChatNotification) -> Void)?
+    /// Whether Charles wants them: read at each change.
+    @ObservationIgnored public var wantsChatNotifications: @MainActor () -> Bool = { true }
+    /// The time, which a test sets.
+    @ObservationIgnored var clock: @MainActor () -> Date = { Date() }
+    /// What this Mac knows of each chat from its events: its title, folder and last state. Chats are told apart by
+    /// ID, and the state a chat had before an event is what decides whether the event is the end of a turn.
+    @ObservationIgnored private var chats: [String: Chat] = [:]
+    /// When the stream last opened, as the clock then had it. An event stamped before that, less a little for the
+    /// two Macs' clocks, happened before this Mac was connected: the stream replays it, and it never notifies.
+    @ObservationIgnored private var connectedAt: Date?
+    /// How far a Mac's clock may differ from the host's before a live event passes for a replayed one.
+    static let clockSkew: TimeInterval = 3
+
+    private struct Chat {
+        var title: String?
+        var project: String?
+        var state: SessionState?
+    }
     @ObservationIgnored private var runTask: Task<Void, Never>?
 
     private let client: APIClient
@@ -128,6 +148,7 @@ public final class HostStore {
         case .connecting:
             break
         case .open:
+            connectedAt = clock()
             connection = .live
             connectionDetail = nil
         case .event(let event):
@@ -168,6 +189,8 @@ public final class HostStore {
             notices = []
         }
         lastSeq = state.lastSeq
+        // Until the stream opens again, what arrives was already so when this Mac read the state.
+        connectedAt = nil
         // The warnings of the last day this Mac missed, the chats that wait for Charles among them, as if it had been
         // connected then.
         for event in state.notices where !notices.contains(where: { $0.id == event.seq }) {
@@ -192,9 +215,11 @@ public final class HostStore {
         switch event.data {
         case .sessionCreated(let change), .sessionUpdated(let change):
             if change.session.archived { notices.removeAll { $0.chat == change.session.id } }
+            remember(change.session)
         case .sessionState(let change):
             // A chat that runs again, whatever started it, no longer waits for Charles.
             if let id = event.session, Self.running.contains(change.state) { notices.removeAll { $0.chat == id } }
+            if let id = event.session { notify(of: change, chat: id, at: event.t) }
         case .planUsage(let change):
             if let index = plans.firstIndex(where: { $0.id == change.plan }) { plans[index].usage = change.usage }
         case .planStatus(let change):
@@ -233,6 +258,32 @@ public final class HostStore {
         case .unknown:
             break
         }
+    }
+
+    // MARK: Chats that finish
+
+    private func remember(_ session: SessionCreated.Session) {
+        var chat = chats[session.id] ?? Chat()
+        chat.title = session.title ?? chat.title
+        chat.project = session.project ?? chat.project
+        // A record's state seeds a chat this Mac has seen no state of. A running chat that finishes live then
+        // notifies. It never replaces a state an event gave, which is newer.
+        if chat.state == nil { chat.state = session.state }
+        chats[session.id] = chat
+    }
+
+    /// Notifies when `change` ends a turn of a chat, as ChatFinish decides, and keeps the chat's state for the next.
+    private func notify(of change: SessionStateChange, chat id: String, at time: Double) {
+        var chat = chats[id] ?? Chat()
+        let previous = chat.state
+        chat.state = change.state
+        chats[id] = chat
+        let live = connectedAt.map { time >= $0.timeIntervalSince1970 - Self.clockSkew } ?? false
+        guard let notification = ChatFinish.notification(chat: id, title: chat.title, project: chat.project,
+                                                         from: previous, to: change, live: live,
+                                                         transferring: transfer != nil),
+              wantsChatNotifications() else { return }
+        onChatNotification?(notification)
     }
 
     // MARK: Actions

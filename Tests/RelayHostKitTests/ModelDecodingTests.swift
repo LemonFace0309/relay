@@ -123,7 +123,8 @@ private func event(_ type: String, _ data: String, session: String? = nil) throw
           case .sessionCreated(let older) = try event("session.created", #"{"session": {"id": "s2", "state": "starting"}}"#).data else {
         Issue.record("session.updated didn't decode"); return
     }
-    #expect(archived.session == SessionCreated.Session(id: "7f3c9a1e-…", archived: true))
+    #expect(archived.session == SessionCreated.Session(id: "7f3c9a1e-…", archived: true, title: "Fix the lesson list",
+                                                        project: "gleam", state: .idle))
     #expect(!older.session.archived)  // a host from before archiving says nothing of it
 }
 
