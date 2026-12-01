@@ -490,7 +490,7 @@ private struct MacPane: View {
     }
 
     private func reach(_ store: HostStore) -> some View {
-        SettingsGroup(title: "Other Macs") {
+        SettingsGroup(title: "Access to \(place)") {
             if let access {
                 SettingRow(title: "Remote access", detail: reachDetail(access), warns: access.state == .unavailable) {
                     switch access.state {
@@ -505,11 +505,11 @@ private struct MacPane: View {
                     }
                 }
                 if access.state == .on {
-                    Button("Pair a Mac…") { pairing = true }
-                        .buttonStyle(RowButtonStyle())
-                        .padding(.bottom, 9)
-                        .help("Make a one-time link that pairs another Mac with this one")
-                        .tourTarget("settings.pair")
+                    SettingRow(title: "Give another Mac access", detail: "A one-time link to paste into Relay on that Mac") {
+                        Button("Make Link…") { pairing = true }
+                            .buttonStyle(RowButtonStyle())
+                            .tourTarget("settings.pair")
+                    }
                 }
             } else {
                 SettingRow(title: "Remote access") { Spinner(size: 10) }
@@ -767,7 +767,8 @@ private struct PairSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Pair a Mac with \(hostName)").font(Theme.title).foregroundStyle(Theme.primary)
+                Text("Give another Mac access to \(hostName)").font(Theme.title).foregroundStyle(Theme.primary)
+                    .fixedSize(horizontal: false, vertical: true)
                 Text("Paste this link into Relay on your other Mac. Copying it here is enough with Universal Clipboard.")
                     .font(Theme.control).foregroundStyle(Theme.secondary).lineSpacing(2)
                     .fixedSize(horizontal: false, vertical: true)

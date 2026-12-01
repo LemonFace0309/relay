@@ -31,7 +31,7 @@ Relay lives in the menu bar from then on: your accounts and their usage, Switch,
 ### A Mac mini you use from your laptop
 
 1. Set Relay up on the mini first, as This Mac (in person or over Screen Sharing).
-2. On the mini, open Relay's **Settings**, choose **This Mac**, turn on **Remote access** (Relay asks Tailscale to publish it to your tailnet, and nowhere else), and choose **Pair a Mac…**. Copy the link.
+2. On the mini, open Relay's **Settings**, choose **This Mac**, turn on **Remote access** (Relay asks Tailscale to publish it to your tailnet, and nowhere else), and under **Access to this Mac** choose **Make Link…**. Copy the link.
 3. On your laptop, open Relay for Mac, choose **Another Mac**, and paste the link. With Universal Clipboard, copying on the mini is enough. A link works once, for 15 minutes.
 
 The laptop now shows the mini's accounts and folders, and can switch accounts, add accounts and serve folders there. Pair as many Macs as you like. The mini's page in Settings lists each one, and removes one.

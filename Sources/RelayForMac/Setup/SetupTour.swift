@@ -228,7 +228,7 @@ enum SetupTour {
             await pause(1.0)
             await click("setup.primary", log: log) { flow.go(.pair) }
             await pause(1.7)
-            log.write(["kind": "caption", "text": "The link was copied on the Mac Studio, from Pair a Mac in its Settings"])
+            log.write(["kind": "caption", "text": "The link was made on the Mac Studio, in Settings › Access › Make Link…"])
             await click("setup.paste", log: log) { flow.linkText = link }
             await pause(2.4)
             log.write(["kind": "caption", "text": ""])
@@ -294,7 +294,7 @@ enum SetupTour {
         await pause(1.2)
         await click("setup.primary", log: log) { flow.go(.pair) }
         await pause(1.8)
-        log.write(["kind": "caption", "text": "The link was copied on the other Mac, in Settings › Macs › Pair a Mac…"])
+        log.write(["kind": "caption", "text": "The link was made on the other Mac, in Settings › Access › Make Link…"])
         await click("setup.paste", log: log) { flow.linkText = link }
         await pause(2.4)
         log.write(["kind": "caption", "text": ""])

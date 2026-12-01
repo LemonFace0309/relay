@@ -663,7 +663,7 @@ private struct PairStep: View {
         @Bindable var flow = flow
         // A setting's name never breaks across lines.
         SetupPage(title: "Pair with your other Mac",
-                  subtitle: "Paste the link from Pair\u{00A0}a\u{00A0}Mac, in Relay's Settings on that Mac.") {
+                  subtitle: "Paste the link from Make\u{00A0}Link…, in Relay's Settings on a Mac that already uses it.") {
             VStack(alignment: .leading, spacing: 10) {
                 if flow.usesToken {
                     Field(label: "Address", prompt: "https://mac-mini.your-tailnet.ts.net", text: $flow.address)
