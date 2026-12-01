@@ -15,7 +15,6 @@ import json
 import logging
 import os
 from pathlib import Path
-import re
 import threading
 import time
 from typing import Optional
@@ -24,6 +23,7 @@ from Contracts.c1_prompt_delivery import WRAPPER
 from Host.config import HostConfig
 from Host.db import HostDB, LIVE_STATES, rest_state, session_object, set_state, update_session
 from Host.folders import Folders
+from Host.titles import readable_title
 from Host.tmux import HostTmux
 
 log = logging.getLogger("relay.host")
@@ -60,32 +60,6 @@ def strip_wrapper(text: str) -> str:
 
 def normalize(text: str) -> str:
     return text.replace("\r\n", "\n").strip()
-
-
-MENTION = re.compile(r'@"([^"]*)"\s*|@(\S+)\s*')  # an @-mention of a file: quoted (spaces allowed) or one word
-UPLOAD_NAME = re.compile(r"[0-9a-f]{8}-(.+)", re.DOTALL)
-
-
-def readable_title(prompt: str) -> str:
-    """What a chat is titled by, from its first prompt: the prompt without the @-mentions of files at its start, which
-    Claude's apps put there for an attachment (`@"/…/uploads/<chat>/4c888deb-Plan.docx" Help me with this`). A prompt
-    of only mentions is titled by the first one's file name, without the upload's 8-hex prefix. A mention cut off
-    before its closing quote has no name to give. An @ anywhere else stays."""
-    rest, first = prompt.lstrip(), None
-    while rest.startswith("@"):
-        found = MENTION.match(rest) if not rest.startswith('@"') or rest.find('"', 2) > 0 else None
-        if found is None:
-            if rest.startswith('@"'):
-                return ""  # a stored title cut off inside the quotes
-            break
-        if first is None:
-            first = found.group(1) if found.group(1) is not None else found.group(2)
-        rest = rest[found.end():]
-    if rest.strip() or first is None:
-        return rest
-    path = Path(first)
-    upload = UPLOAD_NAME.fullmatch(path.name) if path.parent.parent.name == "uploads" else None
-    return upload.group(1) if upload else path.name
 
 
 def cut_title(text: str) -> str:

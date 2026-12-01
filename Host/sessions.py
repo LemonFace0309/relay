@@ -32,15 +32,16 @@ from Host import HostError, notices, processes
 from Host.config import HostConfig
 from Host.db import HostDB, LIVE_SQL, LIVE_STATES, MID_TURN, rest_state, set_state
 from Host.folders import Folders, folder_of
-from Host.ingest import CONTINUE, readable_title
+from Host.ingest import CONTINUE
+from Host.titles import readable_title
 from Host.locks import exclusive
 from Host.overlay import approvals, write_rc_settings
 from Host.plans import Plans, claude_command
 from Host.screen import ENABLE_ASK, REMOTE_ACTIVE, asking, prompt_up, turn_under_way
 from Host.servers import END_WAIT, STOP_GRACE
 from Host.tmux import HostTmux
-from Host.transcripts import (api_error, asked_since, background_work, ended_in_apps, remote_said, reply_began,
-                              transcript_has, turn_finished, turn_stopped, unanswered_since, waits_for_charles)
+from Host.transcripts import (api_error, asked_since, background_work, ended_in_apps, first_prompt, remote_said,
+                              reply_began, transcript_has, turn_finished, turn_stopped, unanswered_since, waits_for_charles)
 
 log = logging.getLogger("relay.host")
 
@@ -178,6 +179,8 @@ def chat_name(row: dict) -> Optional[str]:
         except (OSError, ValueError):
             pass
     title = " ".join(readable_title(str(row.get("title") or "")).split())
+    if not title:  # none stored, or one cut off inside a file's mention: the chat's first prompt, if its transcript has it
+        title = " ".join(readable_title(first_prompt(transcript)).split())
     if len(title) <= TITLE_LENGTH:
         return title or None
     room = title[:TITLE_LENGTH - 1]  # leaves room for the "…"
