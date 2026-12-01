@@ -100,6 +100,19 @@ final class ClaudeApps {
         await open(copy, as: plan)
     }
 
+    /// Opens Claude as the account in use, as Claude · Relay does: the copy in-use.json names. False while Open Claude
+    /// when you switch is off, before an account is in use, and when it didn't open, which `problem` says.
+    func openInUse() async -> Bool {
+        guard isOn, let inUse = ClaudeInUse.read(in: root) else { return false }
+        do {
+            try await ClaudeApp.open(ClaudeCopy(folder: URL(fileURLWithPath: inUse.folder, isDirectory: true)))
+            return true
+        } catch {
+            problem = "Claude didn't open as \(inUse.account). \(error.localizedDescription)"
+            return false
+        }
+    }
+
     private func open(_ copy: ClaudeCopy, as plan: Plan) async {
         do {
             try await ready(copy, for: plan)

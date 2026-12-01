@@ -65,3 +65,67 @@ public final class ChatNotifySetting {
         defaults.set(on, forKey: Self.key)
     }
 }
+
+// MARK: What macOS allows
+
+/// Whether macOS lets Relay for Mac show notifications, as its notification settings say.
+public enum NotificationPermission: Hashable, Sendable {
+    /// No app around the build (swift run), so no notifications.
+    case unavailable
+    /// macOS hasn't asked yet. It asks when Allow… is clicked, in the panel or Settings.
+    case undecided
+    case allowed
+    /// Off in System Settings, or Don't Allow when macOS asked.
+    case denied
+}
+
+/// What becomes of a chat's notification, and why, for the log.
+public enum NotificationPost: Hashable, Sendable {
+    case post
+    case skip(String)
+
+    /// Posted only once macOS allows it. While it hasn't decided, it isn't asked: a question asked as a chat finishes
+    /// would come up with no one there to answer it, and the notification would wait on it. Allow… asks instead.
+    public init(permission: NotificationPermission) {
+        switch permission {
+        case .allowed: self = .post
+        case .undecided: self = .skip("macOS hasn't asked yet, and isn't asked from here: the panel's Allow… asks")
+        case .denied: self = .skip("off in System Settings")
+        case .unavailable: self = .skip("no app around this build")
+        }
+    }
+}
+
+/// The quiet row at the foot of the panel, while a notification when a chat finishes is wanted and macOS won't show
+/// one: the way to allow them, or where they're off.
+public enum NotificationAsk: Hashable, Sendable {
+    /// macOS hasn't asked. Allow… asks, from a click, while Relay is in front.
+    case allow
+    /// Off in System Settings, which Open Settings… opens.
+    case turnedOff
+
+    /// Nil while they show, aren't wanted, or can't be: there's nothing to say then.
+    public init?(wanted: Bool, permission: NotificationPermission) {
+        guard wanted else { return nil }
+        switch permission {
+        case .undecided: self = .allow
+        case .denied: self = .turnedOff
+        case .allowed, .unavailable: return nil
+        }
+    }
+
+    public var text: String {
+        switch self {
+        case .allow: "Get a notification when a chat finishes"
+        case .turnedOff: "Notifications for Relay are off in System Settings"
+        }
+    }
+
+    /// Its button.
+    public var action: String {
+        switch self {
+        case .allow: "Allow…"
+        case .turnedOff: "Open Settings…"
+        }
+    }
+}

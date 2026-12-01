@@ -54,6 +54,8 @@ final class AppModel {
         openAtLogin = OpenAtLogin(service: loginItem, defaults: environment.defaults)
         localHost = LocalHost(environment: environment)
         claudeApps = ClaudeApps(environment: environment)
+        // A click on a chat's notification opens Claude as the account in use, while Relay opens Claude for each.
+        chatNotifier.openClaude = { [claudeApps] in await claudeApps.openInUse() }
         let variables = ProcessInfo.processInfo.environment
         override = PairingPolicy.link(environment: variables, paired: nil, localToken: nil)
         if variables["RELAY_FOR_MAC_HOST"] != nil, override == nil {

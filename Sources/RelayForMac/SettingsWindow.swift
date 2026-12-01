@@ -328,6 +328,12 @@ private struct GeneralPane: View {
                         if model.chatNotifier.permission == .denied {
                             Button("Open Settings…") { model.chatNotifier.openSystemSettings() }
                                 .buttonStyle(RowButtonStyle())
+                        } else if NotificationAsk(wanted: model.chatNotifySetting.isOn,
+                                                  permission: model.chatNotifier.permission) == .allow {
+                            // As the panel's: macOS asks from this click, with Relay in front.
+                            Button(NotificationAsk.allow.action) { Task { await model.chatNotifier.requestPermission() } }
+                                .buttonStyle(RowButtonStyle())
+                                .help("macOS asks once whether Relay may show notifications")
                         }
                         RowSwitch(label: "Notify me when a chat finishes",
                                   isOn: Binding(get: { model.chatNotifySetting.isOn },
