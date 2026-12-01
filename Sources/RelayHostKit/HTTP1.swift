@@ -98,10 +98,13 @@ enum HTTP1 {
         private var line: [UInt8] = []
         private var headLines: [String] = []
         private var headSize = 0
+        private let bodyLimit: Int?
+        private var bodySize = 0
 
-        /// `method` is the request's: the answer to HEAD has no body.
-        init(method: String = "GET") {
+        /// `method` is the request's: the answer to HEAD has no body. A body longer than `bodyLimit` is refused.
+        init(method: String = "GET", bodyLimit: Int? = nil) {
             isHEAD = method.uppercased() == "HEAD"
+            self.bodyLimit = bodyLimit
         }
 
         /// The parts these bytes complete.
@@ -112,6 +115,7 @@ enum HTTP1 {
                 switch state {
                 case .body(let remaining):
                     let taken = min(remaining, bytes.endIndex - index)
+                    try countBody(taken)
                     parts.append(.body(Data(bytes[index..<index + taken])))
                     index += taken
                     if taken == remaining {
@@ -122,10 +126,12 @@ enum HTTP1 {
                     }
                 case .chunk(let remaining):
                     let taken = min(remaining, bytes.endIndex - index)
+                    try countBody(taken)
                     parts.append(.body(Data(bytes[index..<index + taken])))
                     index += taken
                     state = taken == remaining ? .chunkEnd : .chunk(remaining: remaining - taken)
                 case .untilClose:
+                    try countBody(bytes.endIndex - index)
                     parts.append(.body(Data(bytes[index...])))
                     index = bytes.endIndex
                 case .done:
@@ -159,6 +165,11 @@ enum HTTP1 {
             default:
                 throw URLError.relay(.networkConnectionLost)
             }
+        }
+
+        private mutating func countBody(_ size: Int) throws {
+            bodySize += size
+            if let bodyLimit, bodySize > bodyLimit { throw URLError.relay(.dataLengthExceedsMaximum) }
         }
 
         private mutating func endLine(_ parts: inout [Part]) throws {
@@ -218,6 +229,7 @@ enum HTTP1 {
                 guard lengths.count == 1, let count = lengths.first.flatMap({ Int($0) }), count >= 0 else {
                     throw APIError.invalidResponse
                 }
+                if let bodyLimit, count > bodyLimit { throw URLError.relay(.dataLengthExceedsMaximum) }
                 state = count == 0 ? .done : .body(remaining: count)
             } else {
                 state = .untilClose
@@ -264,12 +276,17 @@ enum HTTP1 {
 
     // MARK: Exchanging
 
-    /// Writes `request` and reads its whole response, whatever its status, as URLSession does.
-    static func send(_ request: URLRequest, over channel: some ByteChannel) async throws -> (Data, HTTPURLResponse) {
+    /// The longest body `send` takes: Relay Host's answers are a few kilobytes.
+    static let bodyLimit = 4 * 1024 * 1024
+
+    /// Writes `request` and reads its whole response, whatever its status, as URLSession does. A body longer than
+    /// `bodyLimit` is refused.
+    static func send(_ request: URLRequest, over channel: some ByteChannel,
+                     bodyLimit: Int = HTTP1.bodyLimit) async throws -> (Data, HTTPURLResponse) {
         let timeout = request.timeoutInterval
         let bytes = try requestBytes(request)
         try await withTimeout(timeout) { try await channel.write(bytes) }
-        var parser = ResponseParser(method: request.httpMethod ?? "GET")
+        var parser = ResponseParser(method: request.httpMethod ?? "GET", bodyLimit: bodyLimit)
         var head: ResponseHead?
         var body = Data()
         while true {
@@ -401,6 +418,7 @@ extension URLError {
         case .cancelled: "cancelled"
         case .badURL: "bad URL"
         case .unsupportedURL: "unsupported URL"
+        case .dataLengthExceedsMaximum: "resource exceeds maximum size"
         default: "The operation couldn’t be completed. (NSURLErrorDomain error \(code.rawValue).)"
         }
         var userInfo: [String: Any] = [NSLocalizedDescriptionKey: words]

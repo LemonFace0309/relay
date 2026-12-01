@@ -139,6 +139,31 @@ private func chunk(_ text: String) -> String {
     #expect(server.requests.count == 1)
 }
 
+@MainActor
+@Test func aCancelBeforeOrDuringAConnectionsStartEndsItsWaitAtOnce() async throws {
+    // A connection that never says what became of it, as one cancelled before it started need not.
+    for cancelledFirst in [true, false] {
+        let when = cancelledFirst ? "before" : "during"
+        let outcome = OSAllocatedUnfairLock<URLError.Code?>(initialState: nil)
+        let attempt = Task.detached {
+            if cancelledFirst { withUnsafeCurrentTask { $0?.cancel() } }
+            do {
+                try await NWChannel.ready(start: { _ in }, cancel: {})
+                outcome.withLock { $0 = .unknown }
+            } catch {
+                outcome.withLock { $0 = (error as? URLError)?.code ?? .unknown }
+            }
+        }
+        if !cancelledFirst {
+            try await Task.sleep(for: .milliseconds(50))
+            attempt.cancel()
+        }
+
+        try await waitUntil("a cancel \(when) the start ends the wait") { outcome.withLock { $0 } != nil }
+        #expect(outcome.withLock { $0 } == .cancelled, "cancelled \(when) the start")
+    }
+}
+
 @Test func plainHTTPIsRefusedUnlessATestAsksForIt() async throws {
     let server = try await LoopbackServer.start { _ in .init(pieces: ["HTTP/1.1 204 No Content\r\n\r\n"]) }
     defer { server.stop() }

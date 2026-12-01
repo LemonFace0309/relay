@@ -303,6 +303,34 @@ private func chunks(of stream: AsyncThrowingStream<Data, any Error>) async throw
     #expect(ContinuousClock.now - started < .seconds(3))
 }
 
+@Test func anAnswerTooBigForTheAPIIsRefused() async throws {
+    let request = URLRequest(url: stateURL, timeoutInterval: 0.5)
+    let kilobyte = String(repeating: "a", count: 1_024)
+
+    // A length over the limit is refused before its body is read.
+    let announced = await #expect(throws: URLError.self) {
+        try await HTTP1.send(request, over: ScriptedChannel(["HTTP/1.1 200 OK\r\nContent-Length: 5000000\r\n\r\n"],
+                                                            holdsOpen: true))
+    }
+    #expect(announced?.code == .dataLengthExceedsMaximum)
+    #expect(HTTP1.bodyLimit == 4 * 1024 * 1024)
+
+    // A body that grows past it, in chunks or until the host closes.
+    for wire in ["HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n400\r\n\(kilobyte)\r\n1\r\na\r\n0\r\n\r\n",
+                 "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n\(kilobyte)a"] {
+        let grown = await #expect(throws: URLError.self) {
+            try await HTTP1.send(request, over: ScriptedChannel([wire]), bodyLimit: 1_024)
+        }
+        #expect(grown?.code == .dataLengthExceedsMaximum)
+    }
+
+    // Up to the limit is fine.
+    let (data, _) = try await HTTP1.send(request, over: ScriptedChannel(["HTTP/1.1 200 OK\r\n" +
+                                                                         "Content-Length: 1024\r\n\r\n\(kilobyte)"]),
+                                         bodyLimit: 1_024)
+    #expect(data.count == 1_024)
+}
+
 @Test func aStreamHandsOverEachLineAsItEndsUntilTheHostCloses() async throws {
     // Chunked, as tailscale serve passes Relay Host's stream on: lines split across chunks and reads, CRLF among them.
     let channel = ScriptedChannel([chunkedHead + "9\r\n: ready\n\n\r\n", "8\r\nid: 6\nev\r\n",

@@ -125,11 +125,29 @@ final class NWChannel: ByteChannel {
     }
 
     private func start() async throws {
-        let connection = connection
+        try await Self.ready(start: { [connection] report in
+            connection.stateUpdateHandler = report
+            connection.start(queue: Self.queue)
+        }, cancel: { [weak connection] in
+            connection?.cancel()
+        })
+    }
+
+    /// Starts a connection with `start`, which hands the connection's states to the closure it's given, and waits
+    /// until it's ready. `cancel` cancels the connection. A cancel before or during the wait ends it at once, whether
+    /// or not the connection goes on to say it was cancelled, and one before it never starts the connection.
+    static func ready(start: (@escaping @Sendable (NWConnection.State) -> Void) -> Void,
+                      cancel: @escaping @Sendable () -> Void) async throws {
+        let pending = OSAllocatedUnfairLock<CheckedContinuation<Void, any Error>?>(initialState: nil)
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                let pending = OSAllocatedUnfairLock<CheckedContinuation<Void, any Error>?>(initialState: continuation)
-                connection.stateUpdateHandler = { [weak connection] state in
+                pending.withLock { $0 = continuation }
+                // A cancel that came first had no wait to end.
+                if Task.isCancelled {
+                    pending.withLock { $0.take() }?.resume(throwing: URLError.relay(.cancelled))
+                    return
+                }
+                start { state in
                     let outcome: Result<Void, any Error>
                     switch state {
                     case .ready:
@@ -137,7 +155,7 @@ final class NWChannel: ByteChannel {
                     case .waiting(let error), .failed(let error):
                         // Waiting means there's no way to the host for now: URLSession, which doesn't wait for
                         // connectivity here, fails at once too.
-                        connection?.cancel()
+                        cancel()
                         outcome = .failure(Self.urlError(error, connecting: true))
                     case .cancelled:
                         outcome = .failure(URLError.relay(.cancelled))
@@ -146,10 +164,10 @@ final class NWChannel: ByteChannel {
                     }
                     pending.withLock { $0.take() }?.resume(with: outcome)
                 }
-                connection.start(queue: Self.queue)
             }
         } onCancel: {
-            connection.cancel()
+            cancel()
+            pending.withLock { $0.take() }?.resume(throwing: URLError.relay(.cancelled))
         }
     }
 
