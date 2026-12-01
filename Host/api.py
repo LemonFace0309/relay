@@ -21,6 +21,7 @@ import time
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from Host import VERSION, HostError, access, settings
+from Host.db import LIVE_SQL, session_object
 
 log = logging.getLogger("relay.host")
 
@@ -81,11 +82,15 @@ def state(h, app, query, body):
         notices = app.sessions.notices()  # what a screen that wasn't connected then still needs to hear
         transfer = app.transfer.under_way()
         chosen = settings.current(app.db)
+        # The chats whose program runs, for a screen to know their titles and states: a chat that finishes after it
+        # connects is told by session.state alone.
+        sessions = [session_object(row) for row in
+                    app.db.rows("sessions", f"archived = 0 AND {LIVE_SQL}", order="created")]
     this_mac = access.machine()
     return 200, {"plans": plans, "folders": folders, "lastSeq": last,
                  "host": {"version": VERSION, "claudeVersion": claude["version"], "name": this_mac["name"],
                           "model": this_mac["model"]},
-                 "claude": claude, "notices": notices, "transfer": transfer, "settings": chosen}
+                 "claude": claude, "notices": notices, "transfer": transfer, "settings": chosen, "sessions": sessions}
 
 
 def events(h, app, query, body):

@@ -39,6 +39,21 @@ private struct GeneralSettings: View {
                 Text("Relay lives in the menu bar. Your chats keep running on their Mac whether or not it's open.")
                     .font(.system(size: 11.5)).foregroundStyle(.secondary)
             }
+            Section {
+                Toggle("Notify me when a chat finishes", isOn: Binding(get: { model.chatNotifySetting.isOn },
+                                                                       set: { model.chatNotifySetting.set($0) }))
+                if model.chatNotifier.permission == .denied {
+                    HStack {
+                        Text("Notifications for Relay are turned off in System Settings.")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Open Notification Settings…") { model.chatNotifier.openSystemSettings() }
+                    }
+                }
+            } footer: {
+                Text("Relay says when a chat finishes, needs you or stops, so one that moves to Idle doesn't go unseen. Click it to open your chats in Claude.")
+                    .font(.system(size: 11.5)).foregroundStyle(.secondary)
+            }
             Section("About") {
                 LabeledContent("Relay", value: Self.version)
                 if let claude = model.store?.claude?.version {
@@ -50,7 +65,11 @@ private struct GeneralSettings: View {
             }
         }
         .formStyle(.grouped)
-        .frame(height: 300)
+        .frame(height: 440)
+        .task { await model.chatNotifier.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await model.chatNotifier.refresh() }
+        }
     }
 
     static var version: String {

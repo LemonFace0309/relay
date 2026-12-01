@@ -334,18 +334,30 @@ public struct SessionCreated: Codable, Hashable, Sendable {
     public struct Session: Codable, Hashable, Sendable, Identifiable {
         public var id: String
         public var archived: Bool
+        /// What a finished-chat notification calls the chat, and the folder it's in. Nil from a host that doesn't say.
+        public var title: String?
+        public var project: String?
+        /// The chat's state as the record has it, which only seeds what a chat is known to be doing.
+        public var state: SessionState?
 
-        public init(id: String, archived: Bool = false) {
+        public init(id: String, archived: Bool = false, title: String? = nil, project: String? = nil,
+                    state: SessionState? = nil) {
             self.id = id
             self.archived = archived
+            self.title = title
+            self.project = project
+            self.state = state
         }
 
-        private enum CodingKeys: String, CodingKey { case id, archived }
+        private enum CodingKeys: String, CodingKey { case id, archived, title, project, state }
 
         public init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             id = try container.decode(String.self, forKey: .id)
             archived = try container.decodeIfPresent(Bool.self, forKey: .archived) ?? false
+            title = try? container.decodeIfPresent(String.self, forKey: .title)
+            project = try? container.decodeIfPresent(String.self, forKey: .project)
+            state = try? container.decodeIfPresent(SessionState.self, forKey: .state)
         }
     }
 
@@ -485,10 +497,13 @@ public struct HostState: Codable, Hashable, Sendable {
     public var transfer: TransferProgress?
     /// Nil from a host from before it had settings a screen can change.
     public var settings: HostSettings?
+    /// The chats whose program runs, as `session.created` carries them. Nil from a host from before it sent them.
+    public var sessions: [SessionCreated.Session]?
 
     public init(plans: [Plan], lastSeq: Int, host: HostInfo? = nil, folders: [ServedFolder] = [],
                 claude: ClaudeStatus? = nil, notices: [Event] = [], transfer: TransferProgress? = nil,
-                settings: HostSettings? = nil) {
+                settings: HostSettings? = nil, sessions: [SessionCreated.Session]? = nil) {
+        self.sessions = sessions
         self.plans = plans
         self.lastSeq = lastSeq
         self.host = host
@@ -509,6 +524,7 @@ public struct HostState: Codable, Hashable, Sendable {
         notices = try container.decodeIfPresent([Event].self, forKey: .notices) ?? []
         transfer = try container.decodeIfPresent(TransferProgress.self, forKey: .transfer)
         settings = try container.decodeIfPresent(HostSettings.self, forKey: .settings)
+        sessions = try container.decodeIfPresent([SessionCreated.Session].self, forKey: .sessions)
     }
 }
 

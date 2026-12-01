@@ -18,6 +18,9 @@ final class AppModel {
     let localHost: LocalHost
     /// Claude as each account, opened as the one in use (Settings › Claude).
     let claudeApps: ClaudeApps
+    /// Whether a chat that finishes notifies, and the notifications themselves.
+    let chatNotifySetting: ChatNotifySetting
+    let chatNotifier = ChatNotifier()
     let thisMac = ThisMac.current
     /// A host from RELAY_FOR_MAC_HOST and RELAY_FOR_MAC_TOKEN, a development aid: followed for this run alone, in
     /// place of the list's.
@@ -35,9 +38,15 @@ final class AppModel {
         }
         hosts = HostList(defaults: environment.defaults, tokens: environment.tokens, localURL: environment.localURL,
                          localToken: localToken)
+        let notifySetting = ChatNotifySetting(defaults: environment.defaults)
+        chatNotifySetting = notifySetting
+        let notifier = chatNotifier
         connector = HostConnector(localToken: localToken) { link in
-            HostStore(client: APIClient(baseURL: link.url, token: link.token, transport: transport),
-                      defaults: environment.defaults)
+            let store = HostStore(client: APIClient(baseURL: link.url, token: link.token, transport: transport),
+                                  defaults: environment.defaults)
+            store.wantsChatNotifications = { notifySetting.isOn }
+            store.onChatNotification = { notification in Task { await notifier.post(notification) } }
+            return store
         }
         let loginItem: any LoginItemService = environment.isSandbox ? NoLoginItem() : MainAppLoginItem()
         openAtLogin = OpenAtLogin(service: loginItem, defaults: environment.defaults)
