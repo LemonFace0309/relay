@@ -346,7 +346,11 @@ enum HTTP1 {
                             case .head: break
                             }
                         }
-                        parts = if let bytes = try await channel.read() { try parser.feed(bytes) } else { try parser.finish() }
+                        parts = if let bytes = try await channel.read() {
+                            try parser.feed(bytes)
+                        } else {
+                            try parser.finish()
+                        }
                     }
                     if let rest = chunker.rest() { continuation.yield(rest) }
                     channel.close()

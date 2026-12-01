@@ -40,16 +40,19 @@ import Testing
             "Connection: close\r\n" +
             "\r\n")
 
-    // A name percent-encoded in the path, as APIClient removes a folder; 443 is https's own port, so Host leaves it out.
+    // A name percent-encoded in the path, as APIClient removes a folder. 443 is https's own port: Host leaves it
+    // out.
     var folder = URL(string: "https://mini.tailnet.ts.net:443")!
     for component in ["v1", "folders", "My App"] { folder.append(component: component) }
     var delete = URLRequest(url: folder)
     delete.httpMethod = "DELETE"
     #expect(String(decoding: try HTTP1.requestBytes(delete), as: UTF8.self) ==
-            "DELETE /v1/folders/My%20App HTTP/1.1\r\nHost: mini.tailnet.ts.net\r\nConnection: close\r\n\r\n")
+            "DELETE /v1/folders/My%20App HTTP/1.1\r\nHost: mini.tailnet.ts.net\r\n" +
+            "Connection: close\r\n\r\n")
 
     // A query, and an IPv6 address, in brackets in Host.
-    let projects = URLRequest(url: URL(string: "http://[fd7a:115c:a1e0::3]:7788/v1/projects?path=/Users/charles/My%20App")!)
+    let projects = URLRequest(url: URL(string:
+        "http://[fd7a:115c:a1e0::3]:7788/v1/projects?path=/Users/charles/My%20App")!)
     #expect(String(decoding: try HTTP1.requestBytes(projects), as: UTF8.self) ==
             "GET /v1/projects?path=/Users/charles/My%20App HTTP/1.1\r\nHost: [fd7a:115c:a1e0::3]:7788\r\n" +
             "Connection: close\r\n\r\n")
@@ -313,7 +316,8 @@ private func chunks(of stream: AsyncThrowingStream<Data, any Error>) async throw
 
 @Test func aStreamWithoutLineEndsIsCutEvery16KB() async throws {
     // Read until the host closes, as Relay Host sends its stream itself.
-    let channel = ScriptedChannel(["HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", String(repeating: "a", count: 40_000)])
+    let channel = ScriptedChannel(["HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+                                   String(repeating: "a", count: 40_000)])
 
     let stream = try await HTTP1.stream(URLRequest(url: eventsURL), over: channel)
 

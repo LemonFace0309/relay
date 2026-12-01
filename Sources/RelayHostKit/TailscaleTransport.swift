@@ -1,0 +1,199 @@
+import Foundation
+import Network
+import os
+
+/// Reaches a host on the tailnet past another VPN's routes. Every connection is bound to this Mac's interface on the
+/// tailnet, such as utun9, so the kernel takes Tailscale's own route, which is scoped to that interface, rather than
+/// a route another VPN adds for Tailscale's range, or that VPN's proxy. A minimal HTTP/1.1 client runs over it, a
+/// connection per request: TLS for an https address, with the host's name for SNI and its certificate checked as
+/// usual, and ALPN http/1.1 alone.
+///
+/// The binding is `NWParameters.requiredInterface`. `requiredLocalEndpoint`, Tailscale's address, isn't enough:
+/// Network.framework chooses a connection's path before it binds the address, and with Shadowrocket on it chose
+/// Shadowrocket's tunnel or its proxy, and the connection never reached the mini (measured on the MacBook,
+/// 2026-12-01).
+public struct TailscaleTransport: HTTPTransport {
+    /// The interface every connection is bound to.
+    public let interface: String
+
+    public init(interface: String) {
+        self.interface = interface
+    }
+
+    public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let channel = try await open(request)
+        defer { channel.close() }
+        return try await HTTP1.send(request, over: channel)
+    }
+
+    public func stream(_ request: URLRequest) async throws -> AsyncThrowingStream<Data, any Error> {
+        try await HTTP1.stream(request, over: open(request))
+    }
+
+    /// A connection to the request's host through the interface, once it's ready, within the request's timeout.
+    private func open(_ request: URLRequest) async throws -> NWChannel {
+        guard let url = request.url else { throw URLError.relay(.badURL) }
+        let name = interface
+        return try await withTimeout(request.timeoutInterval) {
+            // The interface as it is now: Tailscale may have gone since this transport was chosen.
+            guard let interface = await NWChannel.interface(named: name) else {
+                throw URLError.relay(.cannotConnectToHost)
+            }
+            return try await NWChannel.open(url, through: interface)
+        }
+    }
+}
+
+/// A Network.framework connection as a ByteChannel.
+final class NWChannel: ByteChannel {
+    private let connection: NWConnection
+    /// Whether the host has closed its side: a read after its last bytes says so without asking again.
+    private let ended = OSAllocatedUnfairLock(initialState: false)
+    private static let queue = DispatchQueue(label: "com.charles.relayformac.tailscale-transport")
+
+    private init(_ connection: NWConnection) {
+        self.connection = connection
+    }
+
+    // A connection opened just as its request timed out is dropped unread: it closes all the same.
+    deinit {
+        connection.cancel()
+    }
+
+    /// Connects to `url`'s host through `interface`, and returns once the connection is ready: TCP, and TLS for an
+    /// https address.
+    static func open(_ url: URL, through interface: NWInterface) async throws -> NWChannel {
+        let secure = url.scheme?.lowercased() == "https"
+        guard let host = url.host(), !host.isEmpty, let number = UInt16(exactly: url.port ?? (secure ? 443 : 80)),
+              let port = NWEndpoint.Port(rawValue: number) else {
+            throw URLError.relay(.badURL)
+        }
+        var tls: NWProtocolTLS.Options?
+        if secure {
+            let options = NWProtocolTLS.Options()
+            // The host's name for SNI and for checking its certificate, which tailscale serve has for *.ts.net.
+            if IPv4Address(host) == nil, IPv6Address(host) == nil {
+                sec_protocol_options_set_tls_server_name(options.securityProtocolOptions, host)
+            }
+            sec_protocol_options_add_tls_application_protocol(options.securityProtocolOptions, "http/1.1")
+            tls = options
+        }
+        let parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
+        parameters.requiredInterface = interface
+        // No proxy reaches the tailnet: another VPN's proxy took these connections whenever it could.
+        parameters.preferNoProxies = true
+        let channel = NWChannel(NWConnection(host: NWEndpoint.Host(host), port: port, using: parameters))
+        try await channel.start()
+        return channel
+    }
+
+    /// The interface named `name` as Network.framework knows it now, or nil when there's none by that name. Path
+    /// monitors list them, loopback only to one that asks for it.
+    static func interface(named name: String) async -> NWInterface? {
+        if let found = await interfaces(NWPathMonitor()).first(where: { $0.name == name }) { return found }
+        return await interfaces(NWPathMonitor(requiredInterfaceType: .loopback)).first { $0.name == name }
+    }
+
+    private static func interfaces(_ monitor: NWPathMonitor) async -> [NWInterface] {
+        let pending = OSAllocatedUnfairLock<CheckedContinuation<[NWInterface], Never>?>(initialState: nil)
+        let interfaces = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                pending.withLock { $0 = continuation }
+                monitor.pathUpdateHandler = { path in
+                    pending.withLock { $0.take() }?.resume(returning: path.availableInterfaces)
+                }
+                monitor.start(queue: queue)
+            }
+        } onCancel: {
+            pending.withLock { $0.take() }?.resume(returning: [])
+        }
+        monitor.cancel()
+        return interfaces
+    }
+
+    private func start() async throws {
+        let connection = connection
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                let pending = OSAllocatedUnfairLock<CheckedContinuation<Void, any Error>?>(initialState: continuation)
+                connection.stateUpdateHandler = { [weak connection] state in
+                    let outcome: Result<Void, any Error>
+                    switch state {
+                    case .ready:
+                        outcome = .success(())
+                    case .waiting(let error), .failed(let error):
+                        // Waiting means there's no way to the host for now: URLSession, which doesn't wait for
+                        // connectivity here, fails at once too.
+                        connection?.cancel()
+                        outcome = .failure(Self.urlError(error, connecting: true))
+                    case .cancelled:
+                        outcome = .failure(URLError.relay(.cancelled))
+                    default:
+                        return
+                    }
+                    pending.withLock { $0.take() }?.resume(with: outcome)
+                }
+                connection.start(queue: Self.queue)
+            }
+        } onCancel: {
+            connection.cancel()
+        }
+    }
+
+    func write(_ data: Data) async throws {
+        let connection = connection
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                // The default context leaves the connection open: .finalMessage would half-close it, which a server
+                // may take for the client leaving.
+                connection.send(content: data, completion: .contentProcessed { error in
+                    if let error {
+                        continuation.resume(throwing: Self.urlError(error, connecting: false))
+                    } else {
+                        continuation.resume()
+                    }
+                })
+            }
+        } onCancel: {
+            connection.cancel()
+        }
+    }
+
+    func read() async throws -> Data? {
+        guard !ended.withLock({ $0 }) else { return nil }
+        let connection = connection
+        let ended = ended
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data?, any Error>) in
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, isComplete, error in
+                    if isComplete { ended.withLock { $0 = true } }
+                    if let data, !data.isEmpty {
+                        continuation.resume(returning: data)
+                    } else if let error {
+                        continuation.resume(throwing: Self.urlError(error, connecting: false))
+                    } else {
+                        continuation.resume(returning: isComplete ? nil : Data())
+                    }
+                }
+            }
+        } onCancel: {
+            connection.cancel()
+        }
+    }
+
+    func close() {
+        connection.cancel()
+    }
+
+    /// URLSession's error for what Network.framework reports, while connecting or once connected.
+    static func urlError(_ error: NWError, connecting: Bool) -> URLError {
+        let code: URLError.Code = switch error {
+        case .dns: .cannotFindHost
+        case .tls: .secureConnectionFailed
+        case .posix(.ETIMEDOUT): .timedOut
+        case .posix(.ECANCELED): .cancelled
+        default: connecting ? .cannotConnectToHost : .networkConnectionLost
+        }
+        return .relay(code, underlying: error)
+    }
+}

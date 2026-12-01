@@ -62,8 +62,8 @@ private let base = URL(string: "http://127.0.0.1:7788")!
 private let quick = EventStream.Configuration(silenceTimeout: .seconds(30), initialBackoff: .zero, maximumBackoff: .zero)
 
 /// Reads updates until `stop` says so, or until a generous deadline passes.
-private func collect(_ stream: EventStream, after lastEventID: String?,
-                     until stop: @escaping @Sendable ([EventStream.Update]) -> Bool) async -> [EventStream.Update] {
+func collect(_ stream: EventStream, after lastEventID: String?,
+             until stop: @escaping @Sendable ([EventStream.Update]) -> Bool) async -> [EventStream.Update] {
     await withTaskGroup(of: [EventStream.Update]?.self) { group in
         group.addTask {
             var updates: [EventStream.Update] = []
@@ -83,7 +83,7 @@ private func collect(_ stream: EventStream, after lastEventID: String?,
     }
 }
 
-private func opens(_ updates: [EventStream.Update]) -> Int {
+func opens(_ updates: [EventStream.Update]) -> Int {
     updates.filter { if case .open = $0 { true } else { false } }.count
 }
 
