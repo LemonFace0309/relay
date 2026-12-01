@@ -24,14 +24,19 @@ private func decide(from previous: SessionState? = .running, to state: SessionSt
 }
 
 @Test func aChatThatStopsWithAnyOtherErrorSaysSo() {
-    #expect(decide(to: .error, error: "server_error")?.body == "Stopped: stopped with an error")
-    #expect(decide(to: .error, error: nil)?.body == "Stopped: stopped with an error")
+    #expect(decide(to: .error, error: "server_error")?.body == "Stopped with an error")
+    #expect(decide(to: .error, error: nil)?.body == "Stopped with an error")
 }
 
-@Test func onlyAChatThatWasRunningNotifies() {
-    for previous: SessionState? in [nil, .idle, .starting, .needsYou, .error, SessionState(rawValue: "stopped"), SessionState(rawValue: "parked")] {
+@Test func onlyAChatThatWasRunningOrNotKnownToBeAnythingElseNotifies() {
+    for previous: SessionState? in [.idle, .starting, .needsYou, .error, SessionState(rawValue: "stopped"), SessionState(rawValue: "parked")] {
         #expect(decide(from: previous, to: .idle) == nil)
     }
+    // A chat that was already running when this Mac connected has no earlier state here.
+    #expect(decide(from: nil, to: .idle)?.body == "Finished")
+    #expect(decide(from: nil, to: .needsYou)?.body == "Needs you")
+    #expect(decide(from: nil, to: .error, error: "rate_limit")?.body == "Stopped: hit a usage limit")
+    #expect(decide(from: nil, to: .running) == nil)
 }
 
 @Test func aChatRelayStoppedOrParkedNeverNotifies() {
@@ -46,9 +51,13 @@ private func decide(from previous: SessionState? = .running, to state: SessionSt
     #expect(decide(to: .idle, transferring: true) == nil)
 }
 
-@Test func aChatWithoutATitleOrFolderStillNotifies() {
-    #expect(decide(to: .idle, title: nil, project: nil) == ChatNotification(chat: "c1", title: "A chat", subtitle: nil, body: "Finished"))
-    #expect(decide(to: .idle, title: "  ", project: "")?.subtitle == nil)
+@Test func aChatWithoutATitleReadsWithItsFolderOrWithout() {
+    #expect(decide(to: .idle, title: nil, project: "pathlete") == ChatNotification(chat: "c1", title: "A chat in pathlete finished", subtitle: nil, body: ""))
+    #expect(decide(to: .needsYou, title: nil, project: "pathlete")?.title == "A chat in pathlete needs you")
+    #expect(decide(to: .error, error: "rate_limit", title: nil, project: "pathlete")?.title == "A chat in pathlete hit a usage limit")
+    #expect(decide(to: .error, title: nil, project: "pathlete")?.title == "A chat in pathlete stopped with an error")
+    #expect(decide(to: .idle, title: nil, project: nil)?.title == "A chat finished")
+    #expect(decide(to: .idle, title: "  ", project: "")?.title == "A chat finished")
 }
 
 @Test @MainActor func theSettingIsOnUntilTurnedOffAndKeptOnThisMac() {
@@ -106,6 +115,8 @@ private func connectedStore(lastSeq: Int = 10) -> (HostStore, Collected) {
     return (store, collected)
 }
 
+@MainActor private final class Wanted { var on = false }
+
 @MainActor private final class Collected { var items: [ChatNotification] = [] }
 
 @Test @MainActor func aLiveTurnThatFinishesNotifiesOnceWithTheChatsTitleAndFolder() {
@@ -119,8 +130,8 @@ private func connectedStore(lastSeq: Int = 10) -> (HostStore, Collected) {
 
 @Test @MainActor func eachTurnNotifiesOnce() {
     let (store, collected) = connectedStore()
-    store.apply([state(11, "running"), state(12, "idle"), state(13, "running"), state(14, "needs_you"),
-                 state(15, "running"), state(16, "error", error: "rate_limit")])
+    store.apply([known(11), state(12, "running"), state(13, "idle"), state(14, "running"), state(15, "needs_you"),
+                 state(16, "running"), state(17, "error", error: "rate_limit")])
     #expect(collected.items.map(\.body) == ["Finished", "Needs you", "Stopped: hit a usage limit"])
 }
 
@@ -132,6 +143,49 @@ private func connectedStore(lastSeq: Int = 10) -> (HostStore, Collected) {
     // A turn that starts in the replay and finishes live still notifies.
     store.apply([state(13, "running", at: t0 - 5), state(14, "idle", at: t0 + 1)])
     #expect(collected.items.count == 1)
+}
+
+@Test @MainActor func aChatThisMacNeverSawStartStillNotifiesOnceWhenItFinishesLive() {
+    let (store, collected) = connectedStore()
+    store.apply([state(11, "idle", chat: "late"), state(12, "idle", chat: "late")])
+    #expect(collected.items == [ChatNotification(chat: "late", title: "A chat finished", subtitle: nil, body: "")])
+    store.apply([state(13, "running", chat: "late"), state(14, "idle", chat: "late")])
+    #expect(collected.items.count == 2)
+}
+
+@Test @MainActor func aChatNeverSeenStartDoesNotNotifyDuringAMoveOrFromReplay() {
+    let (store, collected) = connectedStore()
+    store.apply(state(11, "idle", chat: "x", at: t0 - 60))
+    store.apply([transferEvent(12, "started"), state(13, "idle", chat: "y")])
+    #expect(collected.items.isEmpty)
+}
+
+@Test @MainActor func theHostsSessionsGiveEveryChatItsTitleFolderAndState() {
+    let (store, collected) = connectedStore()
+    let sessions = [SessionCreated.Session(id: "c1", title: "Fix the lesson list", project: "gleam", state: .running),
+                    SessionCreated.Session(id: "c2", title: "Idle one", project: "relay", state: .idle)]
+    store.load(HostState(plans: [], lastSeq: 10, sessions: sessions))
+    store.handle(.open)
+    store.apply([state(11, "idle", chat: "c1"), state(12, "idle", chat: "c2"), state(13, "running", chat: "c2"),
+                 state(14, "needs_you", chat: "c2")])
+    #expect(collected.items == [ChatNotification(chat: "c1", title: "Fix the lesson list", subtitle: "gleam", body: "Finished"),
+                                ChatNotification(chat: "c2", title: "Idle one", subtitle: "relay", body: "Needs you")])
+}
+
+@Test @MainActor func aChatTheHostsSessionsLeaveOutIsNotKnownToHaveAState() {
+    let (store, collected) = connectedStore()
+    store.apply(state(11, "running", chat: "gone"))
+    store.load(HostState(plans: [], lastSeq: 11, sessions: []))  // the chat's program no longer runs
+    store.handle(.open)
+    store.apply([state(12, "stopped", chat: "gone")])
+    #expect(collected.items.isEmpty)
+}
+
+@Test func theStateSaysNothingOfSessionsFromAHostThatDoesNot() throws {
+    let bare = try JSONDecoder().decode(HostState.self, from: Data(#"{"plans": [], "lastSeq": 3}"#.utf8))
+    #expect(bare.sessions == nil)
+    let sent = try JSONDecoder().decode(HostState.self, from: Data(#"{"plans": [], "lastSeq": 3, "sessions": [{"id": "c1", "title": "T", "project": "p", "state": "idle"}]}"#.utf8))
+    #expect(sent.sessions == [SessionCreated.Session(id: "c1", title: "T", project: "p", state: .idle)])
 }
 
 @Test @MainActor func nothingNotifiesBeforeTheStreamIsOpen() {
@@ -176,11 +230,11 @@ private func connectedStore(lastSeq: Int = 10) -> (HostStore, Collected) {
 
 @Test @MainActor func withTheSettingOffNothingNotifiesAndTurningItBackOnDoesNotReplayThem() {
     let (store, collected) = connectedStore()
-    var wanted = false
-    store.wantsChatNotifications = { wanted }
+    let wanted = Wanted()
+    store.wantsChatNotifications = { wanted.on }
     store.apply([state(11, "running"), state(12, "idle")])
     #expect(collected.items.isEmpty)
-    wanted = true
+    wanted.on = true
     store.apply([state(13, "idle"), state(14, "running"), state(15, "idle")])
     #expect(collected.items.count == 1)
 }

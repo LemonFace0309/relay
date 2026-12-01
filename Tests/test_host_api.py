@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "Tests"))
 import host_fakes  # noqa: E402
 from Host import api, usage_probe  # noqa: E402
 from Host.api import APIServer  # noqa: E402
+from Host.db import session_object  # noqa: E402
 from Host.daemon import HostApp  # noqa: E402
 from Host.db import set_state  # noqa: E402
 from Host.release_check import CheckResult  # noqa: E402
@@ -212,6 +213,22 @@ class APITests(unittest.TestCase):
             thread.join()
         self.assertNotIn(window, self.app.tmux.windows())
 
+    def test_state_lists_the_chats_whose_program_runs(self):
+        for sid, state in (("s-starting", "starting"), ("s-idle", "idle"), ("s-running", "running"),
+                           ("s-needs", "needs_you"), ("s-error", "error"), ("s-parked", "parked"),
+                           ("s-stopped", "stopped")):
+            self.add_session(sid, state)
+        self.db.upsert("sessions", {"id": "s-idle", "title": "Fix the lesson list"})
+        self.db.upsert("sessions", {"id": "s-archived", "plan": "a", "cwd": str(self.project), "state": "idle",
+                                    "created": 1.0, "updated": 1.0, "archived": 1})
+        status, state = self.request("GET", "/v1/state")
+        self.assertEqual(status, 200)
+        by_id = {s["id"]: s for s in state["sessions"]}
+        self.assertEqual(set(by_id), {"s-starting", "s-idle", "s-running", "s-needs", "s-error"})
+        self.assertEqual(by_id["s-idle"], session_object(self.db.get("sessions", "s-idle")))
+        self.assertEqual((by_id["s-idle"]["title"], by_id["s-idle"]["project"], by_id["s-idle"]["state"]),
+                         ("Fix the lesson list", "gleam", "idle"))
+
     def test_state_needs_a_token(self):
         self.assertEqual(self.server.server_address[0], "127.0.0.1")
         for token in (None, "wrong", ""):
@@ -222,9 +239,10 @@ class APITests(unittest.TestCase):
         self.add_session()
         status, state = self.request("GET", "/v1/state")
         self.assertEqual(status, 200)
-        # What the panel draws: no list of chats, which Claude's own apps keep now.
+        # What the panel draws: Claude's own apps keep the list of chats, so only those that run are here, for their
+        # titles and states (a chat that finishes notifies).
         self.assertEqual(set(state), {"plans", "folders", "lastSeq", "host", "claude", "notices", "transfer",
-                                      "settings"})
+                                      "settings", "sessions"})
         self.assertEqual((state["folders"], state["notices"], state["transfer"]), ([], [], None))
         # Nothing pinned or looked for yet: the host hasn't started.
         self.assertEqual(state["claude"], {"version": None, "candidate": None, "checkedAt": None, "result": None,

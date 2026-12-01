@@ -497,10 +497,13 @@ public struct HostState: Codable, Hashable, Sendable {
     public var transfer: TransferProgress?
     /// Nil from a host from before it had settings a screen can change.
     public var settings: HostSettings?
+    /// The chats whose program runs, as `session.created` carries them. Nil from a host from before it sent them.
+    public var sessions: [SessionCreated.Session]?
 
     public init(plans: [Plan], lastSeq: Int, host: HostInfo? = nil, folders: [ServedFolder] = [],
                 claude: ClaudeStatus? = nil, notices: [Event] = [], transfer: TransferProgress? = nil,
-                settings: HostSettings? = nil) {
+                settings: HostSettings? = nil, sessions: [SessionCreated.Session]? = nil) {
+        self.sessions = sessions
         self.plans = plans
         self.lastSeq = lastSeq
         self.host = host
@@ -521,6 +524,7 @@ public struct HostState: Codable, Hashable, Sendable {
         notices = try container.decodeIfPresent([Event].self, forKey: .notices) ?? []
         transfer = try container.decodeIfPresent(TransferProgress.self, forKey: .transfer)
         settings = try container.decodeIfPresent(HostSettings.self, forKey: .settings)
+        sessions = try container.decodeIfPresent([SessionCreated.Session].self, forKey: .sessions)
     }
 }
 

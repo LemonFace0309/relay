@@ -191,6 +191,18 @@ public final class HostStore {
         lastSeq = state.lastSeq
         // Until the stream opens again, what arrives was already so when this Mac read the state.
         connectedAt = nil
+        // The chats whose program runs, as of that state: each one's title, folder and state. Any other chat is
+        // known to be doing nothing this Mac can tell.
+        if let sessions = state.sessions {
+            for id in chats.keys { chats[id]?.state = nil }
+            for session in sessions {
+                var chat = chats[session.id] ?? Chat()
+                chat.title = session.title ?? chat.title
+                chat.project = session.project ?? chat.project
+                chat.state = session.state
+                chats[session.id] = chat
+            }
+        }
         // The warnings of the last day this Mac missed, the chats that wait for Charles among them, as if it had been
         // connected then.
         for event in state.notices where !notices.contains(where: { $0.id == event.seq }) {

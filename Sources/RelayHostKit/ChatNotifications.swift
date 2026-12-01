@@ -19,32 +19,31 @@ public struct ChatNotification: Hashable, Sendable {
 
 /// Which change of a chat's state is worth a notification, and in what words.
 public enum ChatFinish {
-    /// What a chat is called when no `session.created` or `session.updated` has told this Mac its title yet.
-    public static let untitled = "A chat"
-
-    /// The notification for `change`, a chat's new state, or nil. Only a chat that was running notifies, once, as it
-    /// leaves running for idle, needs you or error, and only for a change that happens while this Mac is connected
-    /// (`live`), not for state it learns on connecting or reconnecting, and not (`transferring`) while a move or a
-    /// restart stops chats and brings them back.
+    /// The notification for `change`, a chat's new state, or nil. A turn ends at the first idle, needs you or error
+    /// after a state of running, or after none known (a chat already running when this Mac connected). Only a change
+    /// that happens while this Mac is connected (`live`) notifies, not state it learns on connecting or reconnecting,
+    /// and not (`transferring`) while a move or a restart stops chats and brings them back.
     public static func notification(chat: String, title: String?, project: String?, from previous: SessionState?,
                                     to change: SessionStateChange, live: Bool, transferring: Bool) -> ChatNotification? {
-        guard live, !transferring, previous == .running else { return nil }
+        guard live, !transferring, previous == nil || previous == .running else { return nil }
+        let phrase: String
         let body: String
         switch change.state {
-        case .idle: body = "Finished"
-        case .needsYou: body = "Needs you"
-        case .error: body = "Stopped: " + plainError(change.error)
+        case .idle: (phrase, body) = ("finished", "Finished")
+        case .needsYou: (phrase, body) = ("needs you", "Needs you")
+        case .error:
+            let words = change.error == "rate_limit" ? "hit a usage limit" : "stopped with an error"
+            (phrase, body) = (words, change.error == "rate_limit" ? "Stopped: hit a usage limit" : "Stopped with an error")
         default: return nil
         }
         let name = title?.trimmingCharacters(in: .whitespacesAndNewlines)
         let folder = project?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return ChatNotification(chat: chat, title: name?.isEmpty == false ? name! : untitled,
-                                subtitle: folder?.isEmpty == false ? folder : nil, body: body)
-    }
-
-    /// StopFailure's type in plain words.
-    static func plainError(_ type: String?) -> String {
-        type == "rate_limit" ? "hit a usage limit" : "stopped with an error"
+        let hasFolder = folder?.isEmpty == false
+        if let name, !name.isEmpty {
+            return ChatNotification(chat: chat, title: name, subtitle: hasFolder ? folder : nil, body: body)
+        }
+        // A chat whose title this Mac doesn't know reads as a sentence: "A chat in pathlete finished".
+        return ChatNotification(chat: chat, title: "A chat" + (hasFolder ? " in \(folder!)" : "") + " " + phrase, body: "")
     }
 }
 
