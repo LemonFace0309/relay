@@ -395,8 +395,12 @@ extension URLError {
         case .networkConnectionLost: "The network connection was lost."
         case .secureConnectionFailed:
             "An SSL error has occurred and a secure connection to the server cannot be made."
+        case .appTransportSecurityRequiresSecureConnection:
+            "The resource could not be loaded because the App Transport Security policy requires the use of a " +
+            "secure connection."
         case .cancelled: "cancelled"
         case .badURL: "bad URL"
+        case .unsupportedURL: "unsupported URL"
         default: "The operation couldn’t be completed. (NSURLErrorDomain error \(code.rawValue).)"
         }
         var userInfo: [String: Any] = [NSLocalizedDescriptionKey: words]

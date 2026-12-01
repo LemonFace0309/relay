@@ -74,7 +74,7 @@ private let mini = URL(string: "https://charless-mac-mini-m6.tailb7fddc.ts.net")
 
 @Test func aMacOnTheTailnetIsReachedOverTailscaleWhileThisMacIsOnIt() {
     for url in ["https://charless-mac-mini-m6.tailb7fddc.ts.net", "https://mini.tailnet.ts.net/v1/state",
-                "http://100.71.90.24:7788", "http://[fd7a:115c:a1e0::3]:7788"] {
+                "HTTPS://100.71.90.24", "https://[fd7a:115c:a1e0::3]"] {
         #expect(TransportChoice(for: URL(string: url)!, addresses: macBook) == .tailscale(interface: "utun9"), "\(url)")
     }
 }
@@ -85,6 +85,16 @@ private let mini = URL(string: "https://charless-mac-mini-m6.tailb7fddc.ts.net")
     }
     #expect(TransportChoice(for: mini, addresses: offTailnet) == .urlSession)
     #expect(TransportChoice(for: nil, addresses: macBook) == .urlSession)
+}
+
+@Test func plainHTTPToTheTailnetKeepsURLSessionAndItsTransportSecurity() {
+    // App Transport Security allows plain HTTP only to the local network, and only URLSession applies it.
+    for url in ["http://charless-mac-mini-m6.tailb7fddc.ts.net", "http://100.71.90.24:7788",
+                "http://[fd7a:115c:a1e0::3]:7788"] {
+        #expect(TransportChoice(for: URL(string: url)!, addresses: macBook) == .urlSession, "\(url)")
+    }
+    let transport = AutomaticTransport(addresses: { macBook })
+    #expect(transport.transport(for: URLRequest(url: URL(string: "http://mini.tailnet.ts.net")!)) is URLSessionTransport)
 }
 
 @Test func theAppsTransportChoosesAfreshForEveryRequest() {

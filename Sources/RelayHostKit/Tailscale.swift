@@ -81,12 +81,13 @@ public enum TransportChoice: Hashable, Sendable {
     /// TailscaleTransport, its connections bound to this Mac's interface on the tailnet, such as utun9.
     case tailscale(interface: String)
 
-    /// The way to `url`'s host. A Mac on the tailnet, by its MagicDNS name or an address in Tailscale's ranges, is
-    /// reached over Tailscale's own interface while this Mac has an address there, so another VPN's routes can't take
-    /// it; any other host, and any host while this Mac is off the tailnet, through URLSession. `addresses`, this
-    /// Mac's, are read only for a host on a tailnet.
+    /// The way to `url`'s host. A Mac on the tailnet, by its MagicDNS name or an address in Tailscale's ranges, at an
+    /// https address, is reached over Tailscale's own interface while this Mac has an address there, so another VPN's
+    /// routes can't take it. Any other host, an http address (whose plain HTTP only URLSession's App Transport
+    /// Security judges), and any host while this Mac is off the tailnet go through URLSession. `addresses`, this
+    /// Mac's, are read only for an https address on a tailnet.
     public init(for url: URL?, addresses: @autoclosure () -> [InterfaceAddress]) {
-        guard let host = url?.host(), Tailscale.isTailnetHost(host),
+        guard let url, url.scheme?.lowercased() == "https", let host = url.host(), Tailscale.isTailnetHost(host),
               let local = Tailscale.address(in: addresses()) else {
             self = .urlSession
             return

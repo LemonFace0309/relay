@@ -5,8 +5,9 @@ import os
 /// Reaches a host on the tailnet past another VPN's routes. Every connection is bound to this Mac's interface on the
 /// tailnet, such as utun9, so the kernel takes Tailscale's own route, which is scoped to that interface, rather than
 /// a route another VPN adds for Tailscale's range, or that VPN's proxy. A minimal HTTP/1.1 client runs over it, a
-/// connection per request: TLS for an https address, with the host's name for SNI and its certificate checked as
-/// usual, and ALPN http/1.1 alone.
+/// connection per request, over TLS with the host's name for SNI, its certificate checked as usual, and ALPN
+/// http/1.1 alone. An http address is refused, as App Transport Security refuses plain HTTP beyond the local
+/// network: Network.framework doesn't apply it, so this transport does.
 ///
 /// The binding is `NWParameters.requiredInterface`. `requiredLocalEndpoint`, Tailscale's address, isn't enough:
 /// Network.framework chooses a connection's path before it binds the address, and with Shadowrocket on it chose
@@ -15,9 +16,17 @@ import os
 public struct TailscaleTransport: HTTPTransport {
     /// The interface every connection is bound to.
     public let interface: String
+    /// Whether an http address goes over plain TCP. Only the loopback tests set it.
+    let allowsPlainHTTP: Bool
 
     public init(interface: String) {
+        self.init(interface: interface, allowsPlainHTTP: false)
+    }
+
+    /// `allowsPlainHTTP` for the loopback tests alone.
+    init(interface: String, allowsPlainHTTP: Bool) {
         self.interface = interface
+        self.allowsPlainHTTP = allowsPlainHTTP
     }
 
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
@@ -32,14 +41,19 @@ public struct TailscaleTransport: HTTPTransport {
 
     /// A connection to the request's host through the interface, once it's ready, within the request's timeout.
     private func open(_ request: URLRequest) async throws -> NWChannel {
-        guard let url = request.url else { throw URLError.relay(.badURL) }
+        guard let url = request.url, let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
+            throw URLError.relay(.unsupportedURL)
+        }
+        guard scheme == "https" || allowsPlainHTTP else {
+            throw URLError.relay(.appTransportSecurityRequiresSecureConnection)
+        }
         let name = interface
         return try await withTimeout(request.timeoutInterval) {
             // The interface as it is now: Tailscale may have gone since this transport was chosen.
             guard let interface = await NWChannel.interface(named: name) else {
                 throw URLError.relay(.cannotConnectToHost)
             }
-            return try await NWChannel.open(url, through: interface)
+            return try await NWChannel.open(url, through: interface, tls: scheme == "https")
         }
     }
 }
@@ -60,25 +74,24 @@ final class NWChannel: ByteChannel {
         connection.cancel()
     }
 
-    /// Connects to `url`'s host through `interface`, and returns once the connection is ready: TCP, and TLS for an
-    /// https address.
-    static func open(_ url: URL, through interface: NWInterface) async throws -> NWChannel {
-        let secure = url.scheme?.lowercased() == "https"
-        guard let host = url.host(), !host.isEmpty, let number = UInt16(exactly: url.port ?? (secure ? 443 : 80)),
+    /// Connects to `url`'s host through `interface`, over TLS unless `tls` is false, and returns once the connection
+    /// is ready.
+    static func open(_ url: URL, through interface: NWInterface, tls: Bool) async throws -> NWChannel {
+        guard let host = url.host(), !host.isEmpty, let number = UInt16(exactly: url.port ?? (tls ? 443 : 80)),
               let port = NWEndpoint.Port(rawValue: number) else {
             throw URLError.relay(.badURL)
         }
-        var tls: NWProtocolTLS.Options?
-        if secure {
-            let options = NWProtocolTLS.Options()
+        var options: NWProtocolTLS.Options?
+        if tls {
+            let secure = NWProtocolTLS.Options()
             // The host's name for SNI and for checking its certificate, which tailscale serve has for *.ts.net.
             if IPv4Address(host) == nil, IPv6Address(host) == nil {
-                sec_protocol_options_set_tls_server_name(options.securityProtocolOptions, host)
+                sec_protocol_options_set_tls_server_name(secure.securityProtocolOptions, host)
             }
-            sec_protocol_options_add_tls_application_protocol(options.securityProtocolOptions, "http/1.1")
-            tls = options
+            sec_protocol_options_add_tls_application_protocol(secure.securityProtocolOptions, "http/1.1")
+            options = secure
         }
-        let parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
+        let parameters = NWParameters(tls: options, tcp: NWProtocolTCP.Options())
         parameters.requiredInterface = interface
         // No proxy reaches the tailnet: another VPN's proxy took these connections whenever it could.
         parameters.preferNoProxies = true

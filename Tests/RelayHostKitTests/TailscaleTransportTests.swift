@@ -6,10 +6,10 @@ import Testing
 
 // TailscaleTransport for real, on Network.framework: a request and an event stream through a server on 127.0.0.1,
 // each connection bound to lo0, the interface that holds that address, as the app binds its connections to the one
-// that holds this Mac's Tailscale address. Plain TCP, as an http:// address asks; https:// adds TLS.
+// that holds this Mac's Tailscale address. Plain TCP, which only these tests turn on; the app's connections are TLS.
 
-/// Connections bound to loopback.
-private let loopback = TailscaleTransport(interface: "lo0")
+/// Connections bound to loopback, over plain TCP.
+private let loopback = TailscaleTransport(interface: "lo0", allowsPlainHTTP: true)
 private let stateJSON = #"{"plans": [], "folders": [], "claude": null, "lastSeq": 12, "host": null}"#
 private let transferJSON = #"{"transfer": {"id": "t1", "target": "b", "phase": "started"}}"#
 /// Reconnects after a moment, so a transport that fails at once can't flood the stream with retries.
@@ -125,16 +125,36 @@ private func chunk(_ text: String) -> String {
     #expect(try await loopback.send(request).1.statusCode == 204)
 
     // An interface that isn't there, as when Tailscale has just gone.
-    let gone = await #expect(throws: URLError.self) { try await TailscaleTransport(interface: "utun999").send(request) }
+    let gone = await #expect(throws: URLError.self) {
+        try await TailscaleTransport(interface: "utun999", allowsPlainHTTP: true).send(request)
+    }
     #expect(gone?.code == .cannotConnectToHost)
     // Wi-Fi or Ethernet, which can't reach 127.0.0.1, though loopback is right there.
     if let network = await physicalInterface() {
         let elsewhere = await #expect(throws: URLError.self, "bound to \(network)") {
-            try await TailscaleTransport(interface: network).send(request)
+            try await TailscaleTransport(interface: network, allowsPlainHTTP: true).send(request)
         }
         #expect(elsewhere?.code == .cannotConnectToHost, "bound to \(network)")
     }
     #expect(server.requests.count == 1)
+}
+
+@Test func plainHTTPIsRefusedUnlessATestAsksForIt() async throws {
+    let server = try await LoopbackServer.start { _ in .init(pieces: ["HTTP/1.1 204 No Content\r\n\r\n"]) }
+    defer { server.stop() }
+
+    // As App Transport Security refuses it: not to loopback, not to the tailnet, not a request nor a stream.
+    let refusing = TailscaleTransport(interface: "lo0")
+    for url in [server.url.appending(path: "v1/state"), URL(string: "http://100.71.90.24:7788/v1/state")!,
+                URL(string: "http://mini.tailnet.ts.net/v1/state")!] {
+        let sent = await #expect(throws: URLError.self, "\(url)") { try await refusing.send(URLRequest(url: url)) }
+        #expect(sent?.code == .appTransportSecurityRequiresSecureConnection, "\(url)")
+        let streamed = await #expect(throws: URLError.self, "\(url)") { try await refusing.stream(URLRequest(url: url)) }
+        #expect(streamed?.code == .appTransportSecurityRequiresSecureConnection, "\(url)")
+    }
+    #expect(server.requests.isEmpty)
+
+    #expect(try await loopback.send(URLRequest(url: server.url.appending(path: "v1/state"))).1.statusCode == 204)
 }
 
 /// This Mac's Wi-Fi or Ethernet interface, such as en0, and not a VPN's tunnel, which could carry anything anywhere;
