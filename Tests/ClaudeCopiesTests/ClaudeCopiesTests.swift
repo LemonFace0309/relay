@@ -36,6 +36,11 @@ private func fakeClaude(at app: URL) throws -> URL {
     return app
 }
 
+/// What's in the folder an app is in, the app among it.
+private func items(beside app: URL) throws -> [String] {
+    try FileManager.default.contentsOfDirectory(atPath: app.deletingLastPathComponent().path)
+}
+
 /// Everything in a folder, by its path there: what it is, its permissions, and its contents or where it links, with
 /// when it last changed if `dates`.
 private func snapshot(_ folder: URL, dates: Bool = false) throws -> [String: String] {
@@ -163,13 +168,21 @@ private func snapshot(_ folder: URL, dates: Bool = false) throws -> [String: Str
 
 // MARK: Relay's copy of the Claude app
 
-@Test func relaysCopyOfClaudeIsOneForEveryAccountInTheCopiesFolder() {
+@Test func relaysCopyOfClaudeIsOneForEveryAccountWhereSpotlightAndLaunchersDontLook() {
     let root = URL(fileURLWithPath: "/tmp/apps", isDirectory: true)
-    #expect(ClaudeApp.relayCopy(in: root).path == "/tmp/apps/Claude (Relay).app")
-    #expect(ClaudeApp.relayCopy(in: ClaudeInUse.defaultRoot).path
-        .hasSuffix("Library/Application Support/Claude Relay/Claude apps/Claude (Relay).app"))
-    // Beside the Macs' folders, and never one of them, whatever a host is called.
-    #expect(ClaudeCopy(root: root, mac: ClaudeApp.copyName, plan: "b").folder.path == "/tmp/apps/Claude -Relay-.app/b")
+    #expect(ClaudeApp.relayCopy(in: root).path == "/tmp/apps/App.noindex/Claude (Relay).app")
+    let copy = ClaudeApp.relayCopy(in: ClaudeInUse.defaultRoot)
+    #expect(copy.path.hasSuffix("Library/Application Support/Claude Relay/Claude apps/App.noindex/Claude (Relay).app"))
+    // Spotlight skips a folder whose name ends in .noindex, so it never lists the copy as a second Claude.
+    #expect(copy.deletingLastPathComponent().pathExtension == "noindex")
+    // Launchers that list the apps in the Applications folders never come across it.
+    let home = FileManager.default.homeDirectoryForCurrentUser
+    for applications in ["/Applications", "/System/Applications", home.appending(path: "Applications").path] {
+        #expect(!ClaudeApp.isInside(copy, URL(fileURLWithPath: applications, isDirectory: true)))
+    }
+    // An account's folder is never it, whatever a host or an account is called.
+    #expect(ClaudeCopy(root: root, mac: ClaudeApp.copyFolder, plan: ClaudeApp.copyName).folder.path
+        == "/tmp/apps/App.noindex/Claude -Relay-.app")
 }
 
 @Test func theClaudeAppInstalledIsTheUsersOwnAndNeverRelays() {
@@ -224,11 +237,11 @@ private func snapshot(_ folder: URL, dates: Bool = false) throws -> [String: Str
     #expect(clones.count == 1)
     let clone = try #require(clones.first)
     #expect(clone.source == installed)
-    // Beside it, under a name macOS never takes for an app, and renamed.
-    #expect(clone.destination.deletingLastPathComponent().path == root.path)
+    // Beside it, out of Spotlight too, under a name macOS never takes for an app, and renamed.
+    #expect(clone.destination.deletingLastPathComponent().path == copy.deletingLastPathComponent().path)
     #expect(clone.destination.lastPathComponent != ClaudeApp.copyName)
     #expect(clone.destination.pathExtension != "app")
-    #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == [ClaudeApp.copyName])
+    #expect(try items(beside: copy) == [ClaudeApp.copyName])
     #expect(try snapshot(copy) == snapshot(installed))
     // Made once: the next time, it's opened as it is.
     #expect(ClaudeApp.appToOpen(in: root, installed: installed) { _, _ in Issue.record("Cloned again") } == copy)
@@ -247,7 +260,7 @@ private func snapshot(_ folder: URL, dates: Bool = false) throws -> [String: Str
     }
     #expect(app == installed)
     #expect(!FileManager.default.fileExists(atPath: ClaudeApp.relayCopy(in: root).path))
-    #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
+    #expect(try items(beside: ClaudeApp.relayCopy(in: root)).isEmpty)
     // Tried again the next time.
     var tried = false
     #expect(ClaudeApp.appToOpen(in: root, installed: installed) { _, _ in
@@ -293,7 +306,7 @@ private func snapshot(_ folder: URL, dates: Bool = false) throws -> [String: Str
     }
     #expect(app == copy)
     #expect(FileManager.default.contents(atPath: theirs.path) == Data("Claude · Relay".utf8))
-    #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == [ClaudeApp.copyName])
+    #expect(try items(beside: copy) == [ClaudeApp.copyName])
 }
 
 @Test func aRealCloneOfAnAppIsWholeWithItsLinksAndModes() throws {
@@ -307,7 +320,7 @@ private func snapshot(_ folder: URL, dates: Bool = false) throws -> [String: Str
     let current = copy.appending(path: "Contents/Frameworks/Claude Framework.framework/Versions/Current")
     #expect(try FileManager.default.destinationOfSymbolicLink(atPath: current.path) == "A")
     #expect(FileManager.default.isExecutableFile(atPath: copy.appending(path: "Contents/MacOS/Claude").path))
-    #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == [ClaudeApp.copyName])
+    #expect(try items(beside: copy) == [ClaudeApp.copyName])
     // A clone never lands on anything already there.
     #expect(throws: POSIXError(.EEXIST)) { try ClaudeApp.clone(installed, to: copy) }
 }

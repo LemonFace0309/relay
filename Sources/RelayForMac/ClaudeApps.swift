@@ -9,8 +9,8 @@ import RelayHostKit
 ///
 /// While Open Claude when you switch is on, a switch on that Mac, made here or anywhere else, opens the copy for the
 /// account everything moves to and then quits the one for the account it left. in-use.json says which copy is in use,
-/// for Claude · Relay, which is in Applications. Every copy opens from Relay's own copy of the Claude app, beside them
-/// in `root` (ClaudeApp.relayCopy), so the Claude app as it usually opens stays an app of its own, and is never
+/// for Claude · Relay, which is in Applications. Every copy opens from Relay's own copy of the Claude app, in `root`'s
+/// App.noindex (ClaudeApp.relayCopy), so the Claude app as it usually opens stays an app of its own, and is never
 /// touched.
 @Observable
 final class ClaudeApps {

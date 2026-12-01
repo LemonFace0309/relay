@@ -186,9 +186,13 @@ public enum ClaudeAppError: LocalizedError, Equatable {
 public enum ClaudeApp {
     nonisolated public static let bundleIdentifier = "com.anthropic.claudefordesktop"
 
-    /// Relay's copy of the Claude app, in the copies' folder. Finder shows this name, and the Dock and ⌘-Tab show the
-    /// app's own, Claude: nothing inside the copy may change, or its signature breaks.
+    /// Relay's copy of the Claude app. Finder shows this name, and the Dock and ⌘-Tab show the app's own, Claude:
+    /// nothing inside the copy may change, or its signature breaks.
     nonisolated public static let copyName = "Claude (Relay).app"
+
+    /// The copy's folder, in the copies' folder. Spotlight skips a folder whose name ends in .noindex, so it never
+    /// lists the copy as a second Claude, which it could rank above the user's own once the copy has opened often.
+    nonisolated static let copyFolder = "App.noindex"
 
     /// Relay's copy made, or why it wasn't, for a later `log show`.
     nonisolated private static let log = Logger(subsystem: "com.charles.relayformac", category: "claude-app")
@@ -229,9 +233,11 @@ public enum ClaudeApp {
     }
 
     /// Relay's copy of the Claude app for the copies in `root`: one for every account and every Mac, each opening it
-    /// with its own folders, beside the Macs' folders and in-use.json.
+    /// with its own folders. It's in App.noindex, beside the Macs' folders and in-use.json, where neither Spotlight
+    /// nor a launcher that lists the Applications folders comes across it.
     nonisolated public static func relayCopy(in root: URL) -> URL {
-        root.appending(path: copyName, directoryHint: .isDirectory)
+        root.appending(path: copyFolder, directoryHint: .isDirectory)
+            .appending(path: copyName, directoryHint: .isDirectory)
     }
 
     /// The app an account's Claude opens from: Relay's copy, made from the Claude app installed when it's missing;

@@ -115,7 +115,7 @@ On a Mac, Relay can keep a separate Claude app for each account, each signed in 
 
 From then on, Switch opens Claude as the account you switched to and quits the one you left.
 
-Relay runs these from its own copy of the Claude app, so your usual Claude stays a separate app, untouched and signed in as you. Opening Claude from the Dock, Spotlight or a shortcut always opens yours, and the account's Claude has its own Dock icon. The copy is kept in Relay's folder and starts as a clone of yours, so it takes no extra disk space until Claude updates.
+Relay runs these from its own copy of the Claude app, so your usual Claude stays a separate app, untouched and signed in as you. Opening Claude from the Dock, Spotlight or a shortcut always opens yours, and the account's Claude has its own Dock icon. The copy is kept in Relay's folder, where Spotlight doesn't list it, and starts as a clone of yours, so it takes no extra disk space until Claude updates.
 
 <p align="center">
   <picture>
