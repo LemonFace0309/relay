@@ -440,6 +440,47 @@ class APITests(unittest.TestCase):
         self.assertEqual((status, body["plan"]["signedIn"]), (200, True))
         self.assertEqual([p["id"] for p in self.request("GET", "/v1/state")[1]["plans"]], ["a", "b", "c"])
 
+    def test_an_account_is_renamed_and_every_screen_hears_of_it(self):
+        before = self.db.last_seq()
+        signin = self.db.get("plans", "a")["auth"]
+        status, body = self.request("PATCH", "/v1/plans/a", {"label": "  Work  "})
+        self.assertEqual((status, set(body)), (200, {"plan"}))
+        self.assertEqual((body["plan"]["id"], body["plan"]["label"]), ("a", "Work"))
+        events = [e for e in self.db.events_after(before, 100) if e["type"] == "plan.status"]
+        self.assertEqual([e["data"] for e in events], [{"plan": body["plan"]}])
+        # Nothing else changes: the plan's place, the current plan, its folder and its sign-in.
+        state = self.request("GET", "/v1/state")[1]
+        self.assertEqual([(p["id"], p["label"], p["current"], p["signedIn"]) for p in state["plans"]],
+                         [("a", "Work", True, True), ("b", "Plan B", False, True)])
+        self.assertEqual(self.db.get("plans", "a")["config"], str(self.cfg.plan_dir("a")))
+        self.assertEqual(self.db.get("plans", "a")["auth"], signin)
+
+    def test_an_accounts_name_must_be_one_to_forty_characters(self):
+        before = self.db.last_seq()
+        for body in ({"label": ""}, {"label": "   "}, {"label": None}, {}):
+            self.assertEqual(self.request("PATCH", "/v1/plans/a", body), (400, {"error": "Give the account a name."}))
+        self.assertEqual(self.request("PATCH", "/v1/plans/a", {"label": 7}), (400, {"error": "Give the account a name."}))
+        self.assertEqual(self.request("PATCH", "/v1/plans/a", {"label": "x" * 41}),
+                         (400, {"error": "A name can be up to 40 characters."}))
+        self.assertEqual(self.request("PATCH", "/v1/plans/a", {"label": " " + "x" * 40 + " "})[0], 200)
+        self.assertEqual(self.db.get("plans", "a")["label"], "x" * 40)
+        self.assertEqual([e["type"] for e in self.db.events_after(before, 100)], ["plan.status"])  # only the good one
+
+    def test_an_account_cannot_take_another_accounts_name_but_can_change_the_case_of_its_own(self):
+        before = self.db.last_seq()
+        self.assertEqual(self.request("PATCH", "/v1/plans/a", {"label": " plan b "}),
+                         (409, {"error": "Another account is already called plan b."}))
+        self.assertEqual(self.db.get("plans", "a")["label"], "Plan A")
+        self.assertEqual(self.db.events_after(before, 100), [])
+        for label in ("PLAN A", "Plan A", "plan a "):
+            status, body = self.request("PATCH", "/v1/plans/a", {"label": label})
+            self.assertEqual((status, body["plan"]["label"]), (200, label.strip()))
+
+    def test_renaming_an_unknown_account_is_a_404(self):
+        status, body = self.request("PATCH", "/v1/plans/zz", {"label": "Work"})
+        self.assertEqual(status, 404)
+        self.assertEqual(self.request("PATCH", "/v1/plans/zz", {"label": ""})[0], 404)  # unknown before the name is read
+
     def test_a_screen_that_connects_mid_move_is_told_of_it(self):   # E9 (hunt 2B m2)
         started = self.app.transfer.begin("b")  # from the command line, say, which hasn't finished it yet
         self.assertEqual(self.request("GET", "/v1/state")[1]["transfer"],
