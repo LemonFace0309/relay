@@ -13,6 +13,8 @@ final class AppModel {
     let connector: HostConnector
     let openAtLogin: OpenAtLogin
     let localHost: LocalHost
+    /// Claude as each account, opened as the one in use (Settings › Claude).
+    let claudeApps: ClaudeApps
     let thisMac = ThisMac.current
     /// A host from RELAY_FOR_MAC_HOST and RELAY_FOR_MAC_TOKEN, a development aid: followed for this run alone, in
     /// place of the list's.
@@ -35,6 +37,7 @@ final class AppModel {
         let loginItem: any LoginItemService = environment.isSandbox ? NoLoginItem() : MainAppLoginItem()
         openAtLogin = OpenAtLogin(service: loginItem, defaults: environment.defaults)
         localHost = LocalHost(environment: environment)
+        claudeApps = ClaudeApps(environment: environment)
         let variables = ProcessInfo.processInfo.environment
         override = PairingPolicy.link(environment: variables, paired: nil, localToken: nil)
         if variables["RELAY_FOR_MAC_HOST"] != nil, override == nil {
@@ -43,6 +46,7 @@ final class AppModel {
         }
         setupStart = hosts.hosts.isEmpty ? .welcome : .place
         connectActive()
+        claudeApps.follow(self)
         openAtLogin.launched()
         Task { await localHost.updateIfNeeded() }
         DevelopmentCapture.runIfRequested(self)

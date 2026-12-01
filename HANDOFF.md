@@ -50,6 +50,7 @@ Relay was made for anyone to set up, as well as Charles: [docs/superpowers/specs
 - New host routes: `POST /v1/pair` (no token), `POST /v1/pairings`, `GET`/`DELETE /v1/devices`, `GET`/`POST /v1/access`, `POST /v1/settings`, `DELETE /v1/plans/{id}`, and `?path=` on `/v1/projects`. A new host no longer serves a fixed list of Charles's folders: setup asks.
 - Notices name the host's own Mac (`Host.access.where`) instead of "the mini". The tests pin it to "the mini".
 - Each Mac's `approvals` (bypass or ask) is chosen at setup and in Settings › Macs (since 30 November, later that day). Charles's Macs stay on bypass.
+- Claude as each account (1 December): Settings › Claude › Open Claude when you switch keeps a copy of the Claude app for each account (`Sources/ClaudeCopies`) in `Claude Relay/Claude apps/<Mac>/<letter>`, opens the new account's on a switch and quits the one it left (`Sources/RelayForMac/ClaudeApps.swift`), and puts Claude · Relay (`Sources/ClaudeRelay`, built into the app's `Contents/Helpers`) in `~/Applications`. Claude · Relay reads `in-use.json`, so it works while Relay isn't running. Claude doesn't keep one process to a data folder, so nothing may open a copy that runs.
 - Still to do before a public download: a Developer ID signature and notarization (`scripts/build-mac-client.sh` signs with Apple Development or ad hoc).
 
 ## Tests

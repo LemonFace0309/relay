@@ -2,7 +2,7 @@ import AppKit
 import RelayHostKit
 import SwiftUI
 
-/// Relay's settings: General, and the Macs it knows, where each one's own settings live.
+/// Relay's settings: General, the Macs it knows, where each one's own settings live, and Claude as each account.
 struct SettingsWindow: View {
     let model: AppModel
     @State private var tab = ProcessInfo.processInfo.environment["RELAY_FOR_MAC_SETTINGS_TAB"] ?? "general"
@@ -15,6 +15,9 @@ struct SettingsWindow: View {
             MacsSettings(model: model)
                 .tabItem { Label("Macs", systemImage: "macmini") }
                 .tag("macs")
+            ClaudeSettings(model: model)
+                .tabItem { Label("Claude", systemImage: "macwindow.on.rectangle") }
+                .tag("claude")
         }
         .frame(width: 680)
         .onAppear { RelayEnvironment.applyAppearance() }

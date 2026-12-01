@@ -30,6 +30,8 @@ RELAY_FOR_MAC_SANDBOX=/tmp/relay-trial RELAY_FOR_MAC_SANDBOX_RESET=1 \
 | `RELAY_FOR_MAC_MODEL` | "MacBook Pro", say: shows the app as on that kind of Mac |
 | `RELAY_FOR_MAC_APPEARANCE` | `light` or `dark` |
 | `RELAY_HOST_SOURCE` | the Relay Host a bare `swift run` build installs, when it can't find a checkout around itself |
+| `RELAY_FOR_MAC_CLAUDE_APPS=1` | turns Settings › Claude › Open Claude when you switch on for the run. A trial keeps its Claude copies in `<folder>/claude-apps` and Claude · Relay in `<folder>/Applications` |
+| `RELAY_CLAUDE_APPS` | for Claude · Relay: the copies' folder, a trial's `claude-apps`. Open it as Spotlight would with `open --env RELAY_CLAUDE_APPS=<folder>/claude-apps "<folder>/Applications/Claude · Relay.app"` |
 
 Turn a trial's Relay Host off from its Settings, or with `RELAY_HOST_ROOT=<folder>/host-root RELAY_HOST_PORT=7790 RELAY_HOST_LABEL=dev.relay.host.sandbox /usr/bin/python3 -m Host uninstall` from `<folder>/runtime`, then delete the folder: it holds a copy of Claude Code.
 

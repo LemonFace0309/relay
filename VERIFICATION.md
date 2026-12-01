@@ -10,7 +10,7 @@ swift test
 ```
 
 - **Python, 762 tests.** Relay Host's tests (`Tests/test_host_*.py`) run the whole host against a fake `claude` (`Tests/host_fakes.py`) that records its arguments and environment, prints a sign-in link, plays a chat through Relay's real hook command, and stays up until it's killed. Each test gets a temp folder and a tmux socket of its own, and the ingest tests read real Claude Code 2.1.330 hook records (`Tests/fixtures/host-hooks-2.1.330.jsonl`). The contract suite's own parts are tested in `Tests/test_contracts_*.py`, and `python3 -m Host watch` runs in a terminal of the tests' own against a real tmux server (`Tests/test_host_watch.py`).
-- **Swift, 158 tests.** `RelayHostKitTests` covers Relay for Mac's models and their decoding, the API client, the event stream, the store that follows it, pairing, the token for a screen on the mini, what the panel shows, and, since 30 November, pairing links, the list of Macs (its move from the one pairing before it), each Mac's name in the foot and the advice, account removals and the host's settings.
+- **Swift, 167 tests.** `ClaudeCopiesTests` (since 1 December) covers each account's copy of the Claude app: its folder, telling its process from any other Claude's however its folder's path is spelled, the account its folder was made ready for, and in-use.json. `RelayHostKitTests` covers Relay for Mac's models and their decoding, the API client, the event stream, the store that follows it, pairing, the token for a screen on the mini, what the panel shows, and, since 30 November, pairing links, the list of Macs (its move from the one pairing before it), each Mac's name in the foot and the advice, account removals and the host's settings.
 - `swift test` has 0 warnings.
 
 The fake can't show what Claude Code itself does, which is what the next two checks are for.
@@ -54,12 +54,23 @@ From 30 November 2026, on the mini, with the launch work (branch `launch`), each
 - Settings and the panel, captured with the app paired to the mock by a real pairing link (`POST /v1/pair`).
 - Approvals, on a trial Relay Host installed from the app: setup went on to "Should Claude ask first?"; `ask` through the API wrote `rc-settings.json` with no allow hook and no bypass default, and `bypass` wrote it back byte for byte. The live mini's file, read with this code, is byte for byte the one it runs on. The full Python suite passed on a quiet mini; under a load average near 60 (video renders), the release check's timing-bound tests failed on unchanged main as well.
 
+From 1 December 2026, Claude as each account (branch `claude-apps`), in a trial against the mock host, with the mini's own Claude app (6.28899.6) running throughout and never touched:
+
+- The app put Claude · Relay in the trial's Applications, with Claude's icon and Relay's mark drawn from the Claude app installed, and kept `in-use.json` on the account in use.
+- Three switches through the mock host's API, as from another Mac: each opened the new account's Claude in front within about half a second, with data and Claude Code folders of its own, and quit the one it left. `in-use.json` followed each one.
+- A copy kept `HOME` and `PATH` and got its own `CLAUDE_CONFIG_DIR`. SIGTERM quits one, helpers too, in about half a second.
+- Claude · Relay, opened as Spotlight opens it: it brought the open copy in front of Finder without opening a second, unhid it when it was hidden, and opened it again after it had quit, and quit itself each time.
+- Claude doesn't keep one process to a data folder by itself: opened twice with one folder, it ran twice. Relay never opens a copy that runs.
+- That trial found one copy known by two spellings of its folder (`/tmp` and `/private/tmp`: standardizing a path drops `/private` only once the folder exists), which kept the copy left from quitting. Copies are matched by their folder's real path now, with a test.
+- Settings › Claude, captured in light and dark.
+
 ## Seen on the MacBook
 
 On 29 November 2026, one `/usage` reading as the reader takes one, with Claude Code 2.1.330, the MacBook's own sign-in and a tmux server of its own: the prompt after 1.8 seconds, the panel 0.8 seconds after `/usage`, and 3.7 seconds from start to window closed. It saved no transcript of its session, and added one `/usage` line to the prompt history. `--no-session-persistence` refuses an interactive claude.
 
 ## Not seen yet
 
+- Since 1 December: Claude as each account on the MacBook, with real sign-ins; a copy whose window was closed, which Relay quits and opens again, as only its Dock icon could ask it for a window; a Claude update installed from a copy; Claude · Relay from a Spotlight or Raycast shortcut.
 - Since 30 November: pairing a second Mac over a real tailnet with a link; Remote access › Turn On with `tailscale serve` on a Mac that has never published it; the Keychain path of a pairing (the trials keep tokens in a file); the app updating a runtime it installed when a newer app opens; setup on macOS 14, which opens through `relay://setup`; a clean Mac without the Command Line Tools, tmux or Claude Code.
 
 - Each plan's `/usage` read by a claude of its own, the current plan's every 5 minutes and the others' every 15, and nothing of the readers' sessions left in the check folder's project, with the mini's 2.1.332.

@@ -2,6 +2,22 @@
 
 A chat Relay runs belongs to the Claude account it runs on: Claude's apps show it to that account and no other. When you switch, Relay moves every chat to the new account, so they show under that account in Claude's apps. You don't need to sign out of one account and into another each time. Set each place you use Claude up once.
 
+## On a Mac, in the Claude app
+
+Relay can keep a copy of the Claude app for each of your accounts, each signed in once:
+
+1. In Relay's Settings › Claude, turn on **Open Claude when you switch**.
+2. Open each account there once, and sign in to Claude as that account. Its row shows who to sign in as.
+
+From then on, Switch opens Claude as the account you switched to and quits the copy for the account you left, whether the switch was made on this Mac or another. **Claude · Relay**, which Relay puts in Applications, opens Claude as the account in use. Give it a shortcut in Spotlight or Raycast: its name never changes with the account's, so one shortcut always opens the right one.
+
+How it works: each copy is the Claude app you installed, opened with a data folder of its own (`--user-data-dir`) and a Claude Code folder of its own (`CLAUDE_CONFIG_DIR`), in `~/Library/Application Support/Claude Relay/Claude apps/<Mac>/<account letter>`. Your own Claude app is never touched, and Relay never reads what Claude keeps in a copy's folder. A copy belongs to its Mac's address and its account's letter, so renaming an account changes nothing. If a Mac gives a removed account's letter to a new account, the old copy goes to the Trash first, so the new account never opens signed in as the old one.
+
+Worth knowing:
+
+- Anthropic doesn't document opening its app with a data folder of its own. If a Claude update stops it working, use a browser profile per account (below) until Relay catches up.
+- Each copy is the whole Claude app, so Relay keeps only the account in use open. In the Dock and ⌘-Tab it looks like your own Claude app.
+
 ## On your iPhone or Android phone
 
 The Claude app stays signed in to more than one account and switches between them without signing out ([Anthropic, 29 October 2026](https://x.com/claudeai/status/2115859380143030507)). Add each of your Claude accounts to it once. After a switch, choose the new account in the app's account menu, then Code: your folders and chats are there.
@@ -16,7 +32,7 @@ claude.ai keeps one account signed in per browser profile, so give each account 
 
 After a switch, open the profile or web app for the account you switched to.
 
-## The Claude desktop app
+## The Claude desktop app, without Relay's copies
 
 The desktop app signs in to one account at a time. Use a browser profile for each account other than the one the desktop app signs in to.
 
@@ -28,7 +44,7 @@ When two of your subscriptions are a personal plan and a Team or Enterprise seat
 
 Relay knows which account runs your chats at every moment, so it could open the right place for you:
 
-1. **Open Claude as the account in use (planned).** Settings would remember, for each account, the browser profile or web app that's signed in to it. Open Claude in the menu bar, and the notice after a switch, would open that one: Chrome-family browsers take a profile by name on the command line, and a web app opens like any app.
+1. **Open Claude as the account in use.** Built for the Claude app on a Mac, above (1 December 2026). For browsers, Settings could remember the profile or web app signed in to each account and open that one after a switch: Chrome-family browsers take a profile by name on the command line, and a web app opens like any app.
 2. **A Claude window per account (explored).** A Relay window showing claude.ai, with one private store of website data per account, would show the account in use with no setup beyond one sign-in each. Google's sign-in refuses embedded web views, and Claude's own apps are better at being Claude, so it waits on how the first option is received.
 
 What Relay won't do: copy sign-in cookies or tokens between profiles, or sign you in on your behalf. Each sign-in stays where you made it.

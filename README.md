@@ -5,7 +5,7 @@ Relay keeps your Claude Code chats running on a Mac that stays on, under each of
 You use the chats from Claude's own apps: the desktop app, [claude.ai/code](https://claude.ai/code) and the Claude app on your iPhone. Relay serves your folders to them through Claude Code's Remote Control, from a Mac mini, an iMac, or the Mac you're on.
 
 - **Always on.** Each folder you choose shows up in Claude as a place to start chats, on any device. Chats keep running when your laptop sleeps, and come back by themselves after a restart or a crash.
-- **Every account.** Add each Claude subscription you have. The menu bar shows each one's 5-hour window and its week, and Switch moves every chat to another account in a few seconds. Replies that were cut off carry on there.
+- **Every account.** Add each Claude subscription you have. The menu bar shows each one's 5-hour window and its week, and Switch moves every chat to another account in a few seconds, and can open Claude as that account, already signed in. Replies that were cut off carry on there.
 - **Up to date, safely.** Relay tries each new Claude Code release on your Mac before it uses it, and stays on the one that works if a release breaks something Relay relies on.
 - **Your sign-ins stay put.** Each account signs in with Claude Code's own `claude auth login`, kept in that Mac's Keychain. Relay never reads, copies or moves a sign-in token.
 
@@ -44,7 +44,13 @@ Relay can run on several Macs at once: a mini at home, a Mac Studio at work, and
 
 Choose Switch on an account in the menu bar. Relay stops each chat, confirms it's gone, starts your folders again under that account, and brings back every chat from the last day, with replies that were cut off carried on. Claude's prompt cache doesn't carry across accounts, so each chat's next reply costs a little more than usual.
 
-A chat shows in the Claude apps of the account it runs on. After a switch, your chats are under the new account in Claude's apps: sign in to that account there to see them. A browser profile per account keeps each one signed in, so seeing them is a click rather than a sign-in: [docs/switching-accounts.md](docs/switching-accounts.md) says how, on a Mac and on an iPhone.
+A chat shows in the Claude apps of the account it runs on, so after a switch your chats are under the new account. You never need to sign out to see them:
+
+- **The Claude app on a Mac:** turn on Settings › Claude › Open Claude when you switch. Relay keeps a copy of the Claude app for each account, signed in once, and opens the new account's Claude when you switch. Claude · Relay, which it puts in Applications, opens the one in use from Spotlight or Raycast.
+- **Your phone:** the Claude app keeps every account signed in and switches between them.
+- **A browser:** a profile per account.
+
+[docs/switching-accounts.md](docs/switching-accounts.md) says how to set each one up.
 
 ## How safe is it
 
@@ -89,7 +95,7 @@ The app carries its own copy of Relay Host (`Contents/Resources/RelayHost`), ins
 ## Where things are
 
 - `Host/`: Relay Host, Python 3.9 standard library only. [Host/README.md](Host/README.md) covers it in detail.
-- `Sources/RelayForMac`: Relay for Mac, the menu bar app, setup and Settings. `Sources/RelayHostKit`: its model and API client.
+- `Sources/RelayForMac`: Relay for Mac, the menu bar app, setup and Settings. `Sources/RelayHostKit`: its model and API client. `Sources/ClaudeCopies`: a copy of the Claude app for each account, and `Sources/ClaudeRelay`: Claude · Relay, which opens the one in use.
 - `docs/superpowers/specs/2026-11-25-relay-host-api.md`: the API, which both parts follow exactly.
 - `Contracts/`: the contract suite, which runs the real `claude` against what Relay Host relies on.
-- `Tests/`: the Python tests and the Swift tests (`RelayHostKitTests`).
+- `Tests/`: the Python tests and the Swift tests (`RelayHostKitTests`, `ClaudeCopiesTests`).
