@@ -20,7 +20,11 @@ struct SettingsWindow: View {
                 .tag("claude")
         }
         .frame(width: 680)
-        .onAppear { RelayEnvironment.applyAppearance() }
+        .onAppear {
+            RelayEnvironment.applyAppearance()
+            if let asked = SetupTour.state.settingsTab { tab = asked }
+        }
+        .onChange(of: SetupTour.state.settingsTab) { _, asked in if let asked { tab = asked } }
     }
 }
 
@@ -34,7 +38,7 @@ private struct GeneralSettings: View {
             Section {
                 Toggle("Open Relay at login", isOn: Binding(get: { model.openAtLogin.isOn },
                                                             set: { model.openAtLogin.set($0) }))
-                    .disabled(model.environment.isSandbox)
+                    .disabled(model.environment.isSandbox && !SetupTour.requested)
             } footer: {
                 Text("Relay lives in the menu bar. Your chats keep running on their Mac whether or not it's open.")
                     .font(.system(size: 11.5)).foregroundStyle(.secondary)
@@ -42,9 +46,10 @@ private struct GeneralSettings: View {
             Section("About") {
                 LabeledContent("Relay", value: Self.version)
                 if let claude = model.store?.claude?.version {
-                    LabeledContent("Claude Code on \(model.activeName)", value: claude)
+                    LabeledContent("Claude Code on \(model.activeHost?.isLocal == true ? "this Mac" : model.activeName)",
+                                   value: claude)
                 }
-                if let sandbox = model.environment.sandbox {
+                if let sandbox = model.environment.sandbox, !SetupTour.requested {
                     LabeledContent("Trial run in", value: tilde(sandbox.path))
                 }
             }
@@ -250,6 +255,7 @@ private struct MacDetail: View {
         .sheet(isPresented: $pairing) {
             if let store { PairSheet(store: store, hostName: host.isLocal ? ThisMac.current.name : host.name) }
         }
+        .onChange(of: SetupTour.state.pairSheet) { _, open in pairing = open }
     }
 
     // MARK: Sections
@@ -315,7 +321,7 @@ private struct MacDetail: View {
                 .tag(HostSettings.Approvals.bypass)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Ask in Claude's apps")
-                    Text("Claude asks before it runs a command or changes a file.")
+                    Text("Claude asks before it runs commands or edits files.")
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 .tag(HostSettings.Approvals.ask)
@@ -360,6 +366,7 @@ private struct MacDetail: View {
                     .disabled(access.state != .on)
                     .help(access.state == .on ? "Make a one-time link that pairs another Mac with this one"
                           : "Turn on remote access first")
+                    .tourTarget("settings.pair")
             } else {
                 LabeledContent("Remote access") { ProgressView().controlSize(.small) }
             }
@@ -423,7 +430,7 @@ private struct MacDetail: View {
 
     private func accountLine(_ plan: Plan) -> String {
         if let note = plan.note(at: .now), note.replacesUsage { return note.text }
-        return [plan.account, plan.current ? "Everything runs on it" : nil].compactMap { $0 }.joined(separator: " · ")
+        return [plan.account, plan.current ? "In use" : nil].compactMap { $0 }.joined(separator: " · ")
     }
 
     private func seen(_ device: Device) -> String {
@@ -571,7 +578,7 @@ private struct PairSheet: View {
             }
             HStack {
                 Spacer()
-                Button("Done") { dismiss() }.buttonStyle(PillButtonStyle())
+                Button("Done") { dismiss() }.buttonStyle(PillButtonStyle()).tourTarget("sheet.done")
                 Button(copied ? "Copied" : "Copy Link") { copy() }
                     .buttonStyle(PillButtonStyle(prominent: true))
                     .keyboardShortcut(.defaultAction)

@@ -21,6 +21,11 @@ struct RelayEnvironment {
     let label: String
     let hostVariables: [String: String]
     let modelOverride: String?
+    /// A development tour's stand-in for installing Relay Host, in a trial only (RELAY_FOR_MAC_TOUR_FAKE_INSTALL=1):
+    /// setting This Mac up walks through its steps, installs nothing, and leaves this file to say it's set up. The
+    /// trial's port is then whatever answers there with the token in the trial's local-token file, as
+    /// scripts/mock-host.py does.
+    let fakeInstallMarker: URL?
 
     static let current = RelayEnvironment(ProcessInfo.processInfo.environment)
 
@@ -49,6 +54,11 @@ struct RelayEnvironment {
             runtime = folder.appending(path: "runtime", directoryHint: .isDirectory)
             label = "dev.relay.host.sandbox"
             hostVariables = ["RELAY_HOST_ROOT": root.path, "RELAY_HOST_PORT": String(port), "RELAY_HOST_LABEL": label]
+            fakeInstallMarker = environment["RELAY_FOR_MAC_TOUR_FAKE_INSTALL"] == "1"
+                ? folder.appending(path: "fake-install") : nil
+            if fakeInstallMarker != nil, environment["RELAY_FOR_MAC_SANDBOX_RESET"] == "1" {
+                try? FileManager.default.removeItem(at: folder.appending(path: "fake-install"))
+            }
         } else {
             sandbox = nil
             defaults = .standard
@@ -58,6 +68,7 @@ struct RelayEnvironment {
             runtime = Self.support.appending(path: "runtime", directoryHint: .isDirectory)
             label = "dev.relay.host"
             hostVariables = [:]
+            fakeInstallMarker = nil
         }
     }
 

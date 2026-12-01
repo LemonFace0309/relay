@@ -7,12 +7,26 @@ import SwiftUI
 ///     RELAY_FOR_MAC_TOUR_LINK=<a pairing link>   pairs with that Mac first, as Add a Mac does
 ///     RELAY_FOR_MAC_CAPTURE=settings             opens Settings (RELAY_FOR_MAC_SETTINGS_TAB=macs for the Macs tab)
 ///     RELAY_FOR_MAC_CAPTURE=panel                opens the menu bar panel
+///     RELAY_FOR_MAC_CAPTURE=window:<id>          opens one of the panel's windows: add-account, checks
 ///
 /// Without RELAY_FOR_MAC_CAPTURE it does nothing.
 @MainActor
 enum DevelopmentCapture {
-    /// Settings was asked for: the setup window, a SwiftUI view, opens it.
-    static var wantsSettings = false
+    /// A window to open. SwiftUI opens Settings and the panel's windows only from a view, so the setup window's view
+    /// takes these from here (SetupWindow).
+    enum Request {
+        case settings
+        case window(String)
+    }
+
+    private static var requests: [Request] = []
+
+    /// A capture or a tour is under way, so the setup window takes requests.
+    static var active: Bool { ProcessInfo.processInfo.environment["RELAY_FOR_MAC_CAPTURE"] != nil || SetupTour.requested }
+
+    static func ask(_ request: Request) { requests.append(request) }
+
+    static func take() -> Request? { requests.isEmpty ? nil : requests.removeFirst() }
 
     static func runIfRequested(_ model: AppModel) {
         let environment = ProcessInfo.processInfo.environment
@@ -29,20 +43,13 @@ enum DevelopmentCapture {
             try? await Task.sleep(for: .seconds(1))
             switch what {
             case "settings":
-                // SwiftUI opens Settings only through openSettings, from a view: the setup window asks for it.
                 NSApp.activate()
-                wantsSettings = true
+                ask(.settings)
             case "panel":
-                // The panel as the menu bar shows it, in a window of its own: a status item can't be clicked from
-                // code, and SwiftUI draws the menu bar's panel only on a click.
-                let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 320, height: 640),
-                                      styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
-                window.title = "Panel"
-                window.titlebarAppearsTransparent = true
-                window.isReleasedWhenClosed = false
-                window.contentView = NSHostingView(rootView: AccountsPanel(model: model).fixedSize())
-                window.setContentSize(window.contentView?.fittingSize ?? window.frame.size)
-                window.orderFrontRegardless()
+                showPanel(model)
+            case let window where window.hasPrefix("window:"):
+                NSApp.activate()
+                ask(.window(String(window.dropFirst("window:".count))))
             default:
                 break
             }
@@ -54,12 +61,23 @@ enum DevelopmentCapture {
         }
     }
 
-    private static func statusButton(in view: NSView?) -> NSStatusBarButton? {
-        guard let view else { return nil }
-        if let button = view as? NSStatusBarButton { return button }
-        for child in view.subviews {
-            if let found = statusButton(in: child) { return found }
+    /// The panel as the menu bar shows it, in a window of its own: a status item can't be clicked from code, and
+    /// SwiftUI draws the menu bar's panel only on a click. Borderless, on about the menu's own grey, and as tall as
+    /// what it shows.
+    @discardableResult
+    static func showPanel(_ model: AppModel) -> NSWindow {
+        let controller = NSHostingController(rootView: AccountsPanel(model: model).fixedSize())
+        controller.sizingOptions = [.preferredContentSize]
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.borderless]
+        window.title = "Panel"
+        window.backgroundColor = NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 0.2, alpha: 1)
+                : NSColor(white: 0.925, alpha: 1)
         }
-        return nil
+        window.isReleasedWhenClosed = false
+        window.setFrameTopLeftPoint(NSPoint(x: 80, y: (NSScreen.main?.visibleFrame.maxY ?? 900) - 20))
+        window.orderFrontRegardless()
+        return window
     }
 }

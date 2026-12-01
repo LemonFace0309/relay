@@ -68,11 +68,16 @@ private func freshDefaults() -> UserDefaults {
     #expect(hosts.active == nil)
 }
 
-@Test @MainActor func relayHostOnThisMacJoinsTheListOnceItsTokenIsThere() throws {
+/// The local-token file's contents, as a test changes them.
+@MainActor private final class TokenFile {
     var token: String?
-    let hosts = HostList(defaults: freshDefaults(), tokens: MemoryTokenStore(), localToken: { token })
+}
+
+@Test @MainActor func relayHostOnThisMacJoinsTheListOnceItsTokenIsThere() throws {
+    let file = TokenFile()
+    let hosts = HostList(defaults: freshDefaults(), tokens: MemoryTokenStore(), localToken: { file.token })
     #expect(hosts.hosts.isEmpty)
-    token = "local-token"
+    file.token = "local-token"
     #expect(hosts.noticeLocalHost())
     let local = try #require(hosts.active)
     #expect(local.isLocal)
@@ -80,9 +85,9 @@ private func freshDefaults() -> UserDefaults {
     #expect(local.url == PairingPolicy.localHost)
     #expect(hosts.link(for: local) == HostLink(url: PairingPolicy.localHost, token: "local-token", source: .local))
     // The file is the token's source: read afresh each time.
-    token = "replaced"
+    file.token = "replaced"
     #expect(hosts.link(for: local)?.token == "replaced")
-    token = nil
+    file.token = nil
     #expect(hosts.link(for: local) == nil)
     #expect(!hosts.noticeLocalHost())
 }

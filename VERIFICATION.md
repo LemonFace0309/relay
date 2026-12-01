@@ -64,6 +64,12 @@ From 1 December 2026, Claude as each account (branch `claude-apps`), in a trial 
 - That trial found one copy known by two spellings of its folder (`/tmp` and `/private/tmp`: standardizing a path drops `/private` only once the folder exists), which kept the copy left from quitting. Copies are matched by their folder's real path now, with a test.
 - Settings › Claude, captured in light and dark.
 
+From 1 December 2026, on the mini, the pass before launch (branch `polish`), in trials as above:
+
+- Every page and state of setup, captured at 2× in light and dark, with its foot measured: the bar with the steps and the buttons stays at one height on every page. Before, three pages pushed it down, by up to 17 points while This Mac installed. New states captured: a failed install, and a Mac with none of the Command Line Tools, tmux or Claude Code, which now fits its page whole.
+- This Mac, for real, from the built app with approvals merged: the tools found, Relay Host installed, connected and on to "Should Claude ask first?" in about 3 seconds, its progress on the page's status line, then turned off with nothing left on 7790 and the live Relay Host untouched.
+- The whole flow as a person goes through it (`RELAY_FOR_MAC_SETUP_TOUR=video`), at about 26 captures a second: This Mac, two accounts, three folders, the end, the panel's switch to the second account, and Settings with its pairing sheet; and Another Mac by a real pairing link to the mock. Each made into a video by `scripts/tour-video.py`.
+
 ## Seen on the MacBook
 
 On 29 November 2026, one `/usage` reading as the reader takes one, with Claude Code 2.1.330, the MacBook's own sign-in and a tmux server of its own: the prompt after 1.8 seconds, the panel 0.8 seconds after `/usage`, and 3.7 seconds from start to window closed. It saved no transcript of its session, and added one `/usage` line to the prompt history. `--no-session-persistence` refuses an interactive claude.

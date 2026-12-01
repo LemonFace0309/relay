@@ -736,6 +736,7 @@ private struct Foot: View {
             .offset(x: 8)
             .help("Your Macs, adding one, the host's checks, opening at login, settings and quitting")
             .accessibilityLabel("Relay menu")
+            .tourTarget("panel.gear")
         }
         .padding(.horizontal, PanelGrid.edge)
         .padding(.top, 7)

@@ -57,6 +57,17 @@ Also: the progress dots reach 3:1, the status light is steady (a light that brea
 
 Left, with the critic's suggestions: finding Relay Macs on the tailnet to pair with in one click instead of a link; dropping the real panel open from the icon at the end; naming an account after its sign-in, from its email.
 
+### A second pass, 1 December
+
+Every page and state again, at 2× in light and dark, with approvals merged, and the whole flow as a video (DEVELOPING.md). What it caught, and what changed:
+
+- **The bar moved.** This Mac, Folders and the end were taller than their room, so they pushed the steps and buttons down 2 to 5 points, and 17 while This Mac installed, where "Connecting…" took a line of its own. The page now has the room between the stage and the bar and no more: the bar never moves, and a page taller than its room scrolls, its foot fading while more waits below. The stage sits 10 points higher, which every page needed.
+- **One status line.** What's under way ("Copying Relay Host…") and what went wrong replace the page's subtitle, in place, instead of a line under its controls; a failed install offers Try Again. The line changes at once, never fading one sentence over another.
+- **A Mac with nothing installed.** Its page ran off the window. Each command to run now sits under what it's for, whole, the notes that only repeated the command went, and Keep this Mac awake waits until everything's there.
+- **Folders below the fold.** The list showed exactly five, so the sixth and after looked absent. It shows half a sixth, fading, while more wait below.
+- **Small things.** The checklist lost its icons, which said nothing the names didn't, and Keep this Mac awake lines up with it; the account chips' ends were cut (SwiftUI's continuous capsule strokes them flat at that size); "Pair a Mac" no longer breaks across lines; the welcome's Mac reads as a Mac at 11 points; widows in the approvals choices; "Account name" for "Name"; "In use" for "Everything runs on it"; "Claude Code on this Mac".
+- **Add account… and Sign in again…** now work as setup's account step does: Sign In… opens Claude's page by itself, the code goes in, and Start Over makes a new link, where the window had a separate button to open the page.
+
 ## Seeing chats after a switch
 
 A Remote Control chat shows only in the Claude apps of the account it runs on, so a switch moves where it shows. On phones, the Claude app now holds several accounts at once ([Anthropic, 29 October 2026](https://x.com/claudeai/status/2115859380143030507)). In a browser, a profile per account does the same. [docs/switching-accounts.md](../../switching-accounts.md) says how. What Relay can add, in order:

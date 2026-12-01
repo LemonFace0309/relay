@@ -126,10 +126,10 @@ struct ProblemText: View {
 
 // MARK: A new account, or an account's sign-in again
 
-/// Adds an account on the mini, as a plan, and signs it in: the mini picks its ID and runs claude auth login, and you
-/// open its page here. With `again`, a plan's ID, it signs that account in again instead, as when it's signed out or
-/// its sign-in runs out. Whatever goes wrong, every try after the first signs in the plan it made, or signs in again,
-/// with a new link: it never makes another.
+/// Adds an account on the mini, as a plan, and signs it in: the mini picks its ID and runs claude auth login, and its
+/// page opens here, as setup's does. With `again`, a plan's ID, it signs that account in again instead, as when it's
+/// signed out or its sign-in runs out. Whatever goes wrong, every try after the first signs in the plan it made, or
+/// signs in again, with a new link: it never makes another.
 struct AddPlanView: View {
     let store: HostStore
     let again: String?
@@ -150,19 +150,15 @@ struct AddPlanView: View {
 
     var body: some View {
         SheetLayout(title: title, subtitle: subtitle) {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 12) {
                 if let page = flow.started?.signin.url {
-                    Button {
-                        if let url = URL(string: page) { openURL(url) }
-                    } label: {
-                        Label("Open the Sign-In Page", systemImage: "arrow.up.right")
-                            .labelStyle(.titleAndIcon)
-                    }
-                    .buttonStyle(PillButtonStyle(prominent: true))
-                    .help(page)
                     Field(label: "Code", prompt: "Paste the code the page shows", text: $code, mono: true)
+                    Button("Open the sign-in page again") { open(page) }
+                        .buttonStyle(QuietButtonStyle(font: Theme.meta, rest: Color.accentColor))
+                        .help(page)
                 } else if again == nil {
-                    Field(label: "Name", prompt: "work", text: $label)
+                    Field(label: "Account name", prompt: store.plans.isEmpty ? "Personal" : "Work", text: $label,
+                          note: "Shown in the menu bar. You pick the Claude account when you sign in.")
                 }
                 if let error { ProblemText(text: error) }
             }
@@ -174,11 +170,12 @@ struct AddPlanView: View {
                 .keyboardShortcut(.cancelAction)
             if flow.started != nil {
                 // A link that ended, or a code typed wrong, needs a new link for the same plan.
-                Button("Sign In Again") { run { try await start() } }
+                Button("Start Over") { run { try await start() } }
                     .buttonStyle(PillButtonStyle())
                     .disabled(working)
+                    .help("Opens a new sign-in page for \(displayName)")
             }
-            Button(flow.started == nil ? "Start Sign-In" : "Finish") {
+            Button(flow.started == nil ? "Sign In…" : "Finish") {
                 run {
                     if let plan = flow.started?.plan.id {
                         try await store.submitSignInCode(code.trimmingCharacters(in: .whitespacesAndNewlines), plan: plan)
@@ -188,7 +185,7 @@ struct AddPlanView: View {
                     }
                 }
             }
-            .buttonStyle(PillButtonStyle(prominent: flow.started == nil))
+            .buttonStyle(PillButtonStyle(prominent: true))
             .keyboardShortcut(.defaultAction)
             .disabled(working || (flow.started == nil ? name.isEmpty : code.isEmpty))
         }
@@ -200,23 +197,33 @@ struct AddPlanView: View {
 
     private var title: String {
         if flow.started != nil { return "Sign in to \(displayName)" }
-        return again == nil ? "Add an account" : "Sign in to \(displayName) again"
+        if again != nil { return "Sign in to \(displayName) again" }
+        return store.plans.isEmpty ? "Add your Claude account" : "Add another account"
     }
 
     private var subtitle: String {
-        if flow.started != nil { return "Sign in with its Claude account, then paste the code the page shows." }
+        if flow.started != nil { return "Sign in on the page that opened, then paste the code it shows here." }
         if again != nil { return "Sign in with its Claude account again. It keeps its name and its place." }
-        return "Name it, then sign in with its Claude account."
+        return "Name it, then sign in with its Claude account. Switch moves every chat to it when another runs out."
     }
 
     private var name: String { label.trimmingCharacters(in: .whitespaces) }
 
     private var displayName: String { flow.plan?.displayName ?? name }
 
-    /// Starts the sign-in, or starts it again with a new link, for the plan this sheet signs in (PlanSignInFlow).
+    /// Starts the sign-in, or starts it again with a new link, for the plan this sheet signs in (PlanSignInFlow), and
+    /// opens its page.
     private func start() async throws {
         try await flow.start(label: name)
         code = ""
+        if let page = flow.started?.signin.url { open(page) }
+    }
+
+    private func open(_ page: String) {
+        // A tour's capture of this window opens no browser.
+        guard !SetupTour.requested, ProcessInfo.processInfo.environment["RELAY_FOR_MAC_CAPTURE"] == nil,
+              let url = URL(string: page) else { return }
+        openURL(url)
     }
 
     private func run(_ step: @escaping () async throws -> Void) {

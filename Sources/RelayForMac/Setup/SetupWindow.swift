@@ -7,19 +7,21 @@ import SwiftUI
  *
  *   ┌──────────────────────────────────────────────┐  600 × 560, no title bar
  *   │  ● ● ●                                         │
- *   │            the stage (Stage.swift)             │  188: one cast, re-posed for each step
+ *   │            the stage (Stage.swift)             │  196, or 236 for the welcome and the end
  *   │                                                │
- *   │              Title, 26 semibold                │  the page: slides 24 pt and fades, the way the step went
- *   │        what it's for, 13, two lines at most    │
+ *   │              Title, 26 semibold                │  the page: out, then in, the way the step went
+ *   │   what it's for, or what's under way, 13       │  its one status line: progress and problems go here too
  *   │            the step's own controls             │  440 wide
  *   │                                                │
- *   │  ● ━ ● ● ● ●                  [Back] [Continue] │  64: stays put; its buttons cross-fade
+ *   │  ● ━ ● ● ● ●                  [Back] [Continue] │  64: never moves; a page taller than its room scrolls
  *   └──────────────────────────────────────────────┘
  * ───────────────────────────────────────────────────────────────────────────────────────────────────────────────── */
 
 enum SetupMetrics {
     static let window = CGSize(width: 600, height: 560)
     static let column: CGFloat = 440
+    /// Above the stage, under the window's buttons.
+    static let top: CGFloat = 8
     static let page = Animation.spring(response: 0.45, dampingFraction: 0.9)
     static let shift: CGFloat = 24
     static let title = Font.system(size: 26, weight: .semibold)
@@ -29,6 +31,7 @@ struct SetupWindow: View {
     let model: AppModel
     @State private var flow: SetupFlow?
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Group {
@@ -45,14 +48,18 @@ struct SetupWindow: View {
         }
         .task {
             if SetupTour.requested, let flow { await SetupTour.run(flow) }
-            // A development capture of Settings (DevelopmentCapture).
-            while ProcessInfo.processInfo.environment["RELAY_FOR_MAC_CAPTURE"] == "settings", !Task.isCancelled {
-                if DevelopmentCapture.wantsSettings {
-                    DevelopmentCapture.wantsSettings = false
-                    openSettings()
-                    break
+        }
+        // Development captures and tours open Settings and the panel's windows through here: SwiftUI opens them only
+        // from a view (DevelopmentCapture).
+        .task {
+            guard DevelopmentCapture.active else { return }
+            while !Task.isCancelled {
+                switch DevelopmentCapture.take() {
+                case .settings?: openSettings()
+                case .window(let id)?: openWindow(id: id)
+                case nil: break
                 }
-                try? await Task.sleep(for: .milliseconds(200))
+                try? await Task.sleep(for: .milliseconds(100))
             }
         }
         // A pairing link opened while setup is open: its step, with the link in it.
@@ -86,15 +93,19 @@ private struct SetupContent: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Color.clear.frame(height: 18)
+            Color.clear.frame(height: SetupMetrics.top)
             Stage(pose: pose)
                 .frame(maxWidth: .infinity)
+            // The page has the room between the stage and the bar, and no more, so the bar never moves: a page
+            // taller than its room, as with every tool missing on a new Mac, scrolls.
             ZStack(alignment: .top) {
-                page
-                    .id(flow.step)
-                    .transition(pageTransition)
+                FadingScroll(space: "setup-page") {
+                    page.frame(maxWidth: .infinity)
+                }
+                .id(flow.step)
+                .transition(pageTransition)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .frame(maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
             .clipped()
             SetupBar(flow: flow, close: { dismiss() })
         }
@@ -182,6 +193,7 @@ private struct SetupBar: View {
                     .buttonStyle(PillButtonStyle())
                     .keyboardShortcut("[", modifiers: .command)
                     .disabled(busy)
+                    .tourTarget("setup.back")
             }
             actions
         }
@@ -203,7 +215,9 @@ private struct SetupBar: View {
             if case .elsewhere = flow.model.localHost.existing {
                 primary("Connect", busy: flow.settingUp) { flow.setUpHere() }
             } else if flow.model.localHost.ready {
-                primary("Set Up Relay", busy: flow.settingUp) { flow.setUpHere() }
+                primary(flow.setUpProblem == nil ? "Set Up Relay" : "Try Again", busy: flow.settingUp) {
+                    flow.setUpHere()
+                }
             } else {
                 primary("Check Again") { Task { await flow.model.localHost.check() } }
             }
@@ -229,7 +243,7 @@ private struct SetupBar: View {
         case .folders:
             primary(foldersTitle, busy: flow.serving) { flow.serveChosen() }
         case .ready:
-            Button("Done", action: close).buttonStyle(PillButtonStyle())
+            Button("Done", action: close).buttonStyle(PillButtonStyle()).tourTarget("setup.done")
             primary("Open Claude") {
                 NSWorkspace.shared.open(URL(string: "https://claude.ai/code")!)
                 close()
@@ -258,6 +272,7 @@ private struct SetupBar: View {
         // Working isn't unavailable: a busy button keeps its strength, and only stops taking clicks.
         .disabled(!enabled)
         .allowsHitTesting(!busy)
+        .tourTarget("setup.primary")
     }
 }
 
@@ -282,10 +297,48 @@ private struct StepDots: View {
 
 // MARK: What every page shares
 
-/// A page's title, what it's for, and its controls, in the window's one column.
+/// A scroll view whose foot fades while more waits below, as the cue that it scrolls: at the end, nothing fades.
+private struct FadingScroll<Content: View>: View {
+    /// The name of its coordinate space, one of its own.
+    let space: String
+    var fade: CGFloat = 26
+    @ViewBuilder let content: Content
+    @State private var contentEnd: CGFloat = 0
+    @State private var height: CGFloat = 0
+
+    var body: some View {
+        let space = space
+        ScrollView {
+            content
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(space)).maxY } action: { contentEnd = $0 }
+        }
+        .coordinateSpace(.named(space))
+        .scrollBounceBehavior(.basedOnSize)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        .mask {
+            VStack(spacing: 0) {
+                Color.black
+                LinearGradient(colors: [.black, .black.opacity(0)], startPoint: .top, endPoint: .bottom)
+                    .frame(height: moreBelow ? fade : 0)
+            }
+            .animation(.easeOut(duration: 0.2), value: moreBelow)
+        }
+    }
+
+    private var moreBelow: Bool { height > 0 && contentEnd > height + 2 }
+}
+
+/// How a page's status line reads: what the page is for, or, in its place, what went wrong.
+private enum StatusTone {
+    case plain, problem
+}
+
+/// A page's title, its one status line, and its controls, in the window's one column. The status line says what the
+/// page is for, and, in its place, what's under way or what went wrong, so neither moves what's below it.
 private struct SetupPage<Content: View>: View {
     let title: String
     let subtitle: String?
+    var tone: StatusTone = .plain
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -299,11 +352,15 @@ private struct SetupPage<Content: View>: View {
             if let subtitle {
                 Text(subtitle)
                     .font(.system(size: 13))
-                    .foregroundStyle(Theme.secondary)
+                    .foregroundStyle(tone == .problem ? Theme.problem : Theme.secondary)
                     .multilineTextAlignment(.center)
                     .lineSpacing(2.5)
+                    .lineLimit(tone == .problem ? 4 : nil)
                     .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
                     .padding(.top, 8)
+                    // A new line takes the old one's place at once: two sentences faded over each other read as neither.
+                    .transaction { $0.animation = nil }
             }
             content
                 .padding(.top, 22)
@@ -368,7 +425,7 @@ private struct WelcomeStep: View {
                   subtitle: "Relay runs your Claude Code chats on a Mac that stays on. Use them from Claude on your phone, laptop or the web, and when an account runs out, move every chat to another.") {
             // What it takes, before it starts.
             HStack(spacing: 22) {
-                Need(symbol: "macmini", text: "A Mac that stays on")
+                Need(symbol: "desktopcomputer", text: "A Mac that stays on")
                 Need(symbol: "person.crop.circle", text: "A Claude subscription")
                 Need(symbol: "clock", text: "About five minutes")
             }
@@ -401,9 +458,11 @@ private struct PlaceStep: View {
             VStack(spacing: 10) {
                 ChoiceRow(symbol: thisMac.symbol, title: "This Mac", detail: thisMacDetail,
                           selected: flow.place == .thisMac) { flow.place = .thisMac }
+                    .tourTarget("setup.place.thisMac")
                 ChoiceRow(symbol: thisMac.isLaptop ? "macmini" : "link", title: "Another Mac",
                           detail: "Connect to a Mac already running Relay",
                           selected: flow.place == .anotherMac) { flow.place = .anotherMac }
+                    .tourTarget("setup.place.anotherMac")
                 if flow.place == .thisMac, thisMac.isLaptop {
                     Label("Your chats pause while this MacBook sleeps.", systemImage: "moon.zzz")
                         .font(.system(size: 12))
@@ -430,37 +489,32 @@ private struct ThisMacStep: View {
 
     var body: some View {
         let local = flow.model.localHost
-        SetupPage(title: "Set up this Mac", subtitle: subtitle(local)) {
-            VStack(spacing: 0) {
+        let shown = status(local)
+        SetupPage(title: "Set up this Mac", subtitle: shown.text, tone: shown.tone) {
+            VStack(spacing: 14) {
                 if case .elsewhere(let folder) = local.existing {
                     Note(symbol: "checkmark.circle", text: "Relay Host already runs here, from \(tilde(folder)). Relay connects to it and leaves it as it is.")
                 } else {
                     VStack(spacing: 0) {
-                        RequirementRow(symbol: "hammer", title: "Command Line Tools",
-                                       detail: "Apple's developer tools",
+                        RequirementRow(title: "Command Line Tools", detail: "Apple's developer tools",
                                        found: local.found[.commandLineTools] ?? .checking,
                                        install: { Task { _ = await Shell.run("/usr/bin/xcode-select", ["--install"]) } })
-                        Divider().opacity(0.5).padding(.leading, 46)
-                        RequirementRow(symbol: "rectangle.split.3x1", title: "tmux",
-                                       detail: "Keeps your chats running in the background",
+                        Divider().opacity(0.5)
+                        RequirementRow(title: "tmux", detail: "Keeps your chats running in the background",
                                        found: local.found[.tmux] ?? .checking, install: nil)
-                        Divider().opacity(0.5).padding(.leading, 46)
-                        RequirementRow(symbol: "terminal", title: "Claude Code",
-                                       detail: "Runs your chats",
+                        Divider().opacity(0.5)
+                        RequirementRow(title: "Claude Code", detail: "Runs your chats",
                                        found: local.found[.claude] ?? .checking, install: nil)
                     }
                     .padding(.horizontal, 14)
                     .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.primary.opacity(0.035)))
                 }
-                keepAwake
-                    .padding(.top, 14)
-                if let problem = flow.setUpProblem {
-                    ProblemText(text: problem).padding(.top, 10).frame(maxWidth: .infinity, alignment: .leading)
-                } else if case .working(let what) = local.install, flow.settingUp {
-                    Text(what + "…").font(.system(size: 12)).foregroundStyle(Theme.secondary).padding(.top, 10)
-                        .contentTransition(.opacity)
+                // A choice for once it can be set up: while something's missing, the page is about installing it.
+                if local.ready || local.existing != .none {
+                    keepAwake.transition(.opacity)
                 }
             }
+            .animation(Theme.spring, value: local.ready)
         }
         .task {
             // Installs made in Terminal meanwhile show without a click: a look every few seconds while it waits.
@@ -472,31 +526,43 @@ private struct ThisMacStep: View {
         }
     }
 
+    /// Its words on the checklist's left edge, its switch on the checkmarks' right one.
     private var keepAwake: some View {
         @Bindable var flow = flow
-        return Toggle(isOn: $flow.keepAwake) {
+        return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Keep this Mac awake while it's plugged in").font(.system(size: 13)).foregroundStyle(Theme.primary)
                 Text(ThisMac.current.isLaptop ? "A MacBook still sleeps when its lid closes."
                      : "Chats stop while a Mac sleeps. The display can still turn off.")
                     .font(.system(size: 11.5)).foregroundStyle(Theme.muted)
             }
+            Spacer(minLength: 8)
+            Toggle("Keep this Mac awake while it's plugged in", isOn: $flow.keepAwake)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
         }
-        .toggleStyle(.switch)
-        .controlSize(.small)
         .padding(.horizontal, 14)
         .disabled(flow.settingUp)
     }
 
-    private func subtitle(_ local: LocalHost) -> String {
-        if case .elsewhere = local.existing { return "Relay is already installed on this Mac." }
-        return local.ready ? "Everything Relay needs is here." : "Relay needs these on this Mac. Install what's missing, and this page notices."
+    /// The page's status line: what's under way, or what went wrong, in place of what the page is for.
+    private func status(_ local: LocalHost) -> (text: String, tone: StatusTone) {
+        if let problem = flow.setUpProblem { return (problem, .problem) }
+        if flow.settingUp {
+            if case .working(let what) = local.install { return (what + "…", .plain) }
+            return ("Connecting…", .plain)
+        }
+        if case .elsewhere = local.existing { return ("Relay is already installed on this Mac.", .plain) }
+        if local.checking { return ("Looking for what Relay needs…", .plain) }
+        return local.ready ? ("Everything Relay needs is here.", .plain)
+            : ("Install what's missing. This page checks again by itself.", .plain)
     }
 }
 
-/// One thing Relay needs: there (a quiet check and its version), being looked for, or missing with what to run.
+/// One thing Relay needs: there (its version and a check), being looked for, or missing, with what installs it under
+/// what it's for.
 private struct RequirementRow: View {
-    let symbol: String
     let title: String
     let detail: String
     let found: LocalHost.Found
@@ -504,27 +570,33 @@ private struct RequirementRow: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            Image(systemName: symbol)
-                .font(.system(size: 13, weight: .regular))
-                .foregroundStyle(Theme.secondary)
-                .frame(width: 32, height: 32)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.primary.opacity(0.06)))
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.primary)
-                Text(missingNote ?? detail).font(.system(size: 11.5)).foregroundStyle(Theme.secondary)
+                Text(line).font(.system(size: 11.5)).foregroundStyle(Theme.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                // What to run in Terminal, under what it's for, with the row's width to read it whole.
+                if install == nil, let command = missing?.command {
+                    CopyCommand(command: command).padding(.top, 4)
+                }
             }
             Spacer(minLength: 8)
             status
         }
-        .padding(.vertical, 10)
+        .padding(.vertical, 8)
         .animation(Theme.quick, value: found)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
 
-    private var missingNote: String? {
-        if case .missing(_, let note) = found { return note }
+    private var missing: (command: String?, note: String)? {
+        if case .missing(let command, let note) = found { return (command, note) }
         return nil
+    }
+
+    /// What it's for, or why it won't do, as when it's too old: a note that's only the command to run leaves the
+    /// command to say it.
+    private var line: String {
+        guard let missing, !missing.note.isEmpty, missing.note != missing.command else { return detail }
+        return missing.note
     }
 
     @ViewBuilder private var status: some View {
@@ -537,13 +609,13 @@ private struct RequirementRow: View {
                 Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.secondary)
             }
             .transition(.opacity)
-        case .missing(let command, _):
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(version.map { "Installed, \($0)" } ?? "Installed")
+        case .missing:
             if let install {
                 Button("Install…", action: install).buttonStyle(PillButtonStyle(compact: true))
-            } else if let command {
-                CopyCommand(command: command)
             } else {
-                Dot(color: Theme.signal, size: 7)
+                Dot(color: Theme.signal, size: 7).accessibilityLabel("Missing")
             }
         }
     }
@@ -564,15 +636,15 @@ private struct CopyCommand: View {
                 withAnimation(Theme.quick) { copied = false }
             }
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: 7) {
                 Text(command).font(.system(size: 11, design: .monospaced)).lineLimit(1).truncationMode(.middle)
                 Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(Theme.secondary)
                     .contentTransition(.symbolEffect(.replace))
             }
             .foregroundStyle(Theme.primary)
             .padding(.horizontal, 9)
-            .frame(height: 24)
-            .frame(maxWidth: 210)
+            .frame(height: 22)
             .background(Capsule().fill(Theme.primary.opacity(0.07)))
         }
         .buttonStyle(PressStyle())
@@ -606,8 +678,9 @@ private struct PairStep: View {
 
     var body: some View {
         @Bindable var flow = flow
+        // A setting's name never breaks across lines.
         SetupPage(title: "Pair with your other Mac",
-                  subtitle: "In Relay on that Mac, open Settings, then Macs, and choose Pair a Mac. Paste its link here.") {
+                  subtitle: "In Relay on your other Mac, open Settings\u{00A0}›\u{00A0}Macs and choose Pair\u{00A0}a\u{00A0}Mac. Paste its link here.") {
             VStack(alignment: .leading, spacing: 10) {
                 if flow.usesToken {
                     Field(label: "Address", prompt: "https://mac-mini.your-tailnet.ts.net", text: $flow.address)
@@ -645,6 +718,7 @@ private struct PairStep: View {
                             .onSubmit { if flow.canPair { flow.pair() } }
                         Button("Paste") { flow.pasteLink() }
                             .buttonStyle(PillButtonStyle(compact: true))
+                            .tourTarget("setup.paste")
                     }
                     .padding(.leading, 12)
                     .padding(.trailing, 5)
@@ -692,17 +766,17 @@ private struct ApprovalsStep: View {
 
     var body: some View {
         SetupPage(title: "Should Claude ask first?",
-                  subtitle: "For every chat on this Mac, from any of your devices. Change it any time in Settings.") {
+                  subtitle: flow.setUpProblem ?? "For every chat on this Mac. Change it any time in Settings.",
+                  tone: flow.setUpProblem == nil ? .plain : .problem) {
             VStack(spacing: 10) {
                 ChoiceRow(symbol: "bolt", title: "Run without asking",
                           detail: "Claude works while you're away. Its questions and plans still come to you.",
                           selected: flow.approvals == .bypass) { flow.approvals = .bypass }
+                    .tourTarget("setup.approvals.bypass")
                 ChoiceRow(symbol: "hand.raised", title: "Ask in Claude's apps",
-                          detail: "Claude asks before it runs a command or changes a file.",
+                          detail: "Claude asks before it runs commands or edits files.",
                           selected: flow.approvals == .ask) { flow.approvals = .ask }
-                if let problem = flow.setUpProblem {
-                    ProblemText(text: problem).frame(maxWidth: .infinity, alignment: .leading)
-                }
+                    .tourTarget("setup.approvals.ask")
             }
             .animation(Theme.spring, value: flow.approvals)
         }
@@ -740,18 +814,20 @@ private struct AccountStep: View {
                     .buttonStyle(QuietButtonStyle(font: .system(size: 12.5), rest: Theme.secondary))
                     .disabled(flow.signingIn)
                     .help("Each account is a Claude subscription. Switch moves every chat to one when another runs out.")
+                    .tourTarget("setup.addAnother")
                 } else if flow.signIn?.started != nil {
                     Field(label: "Code", prompt: "Paste the code the page shows", text: $flow.code, mono: true)
                         .focused($focused)
                         .onSubmit { if !flow.code.isEmpty { flow.finishSignIn() } }
+                        .tourTarget("setup.field")
                     Button("Open the sign-in page again") { flow.reopenSignInPage() }
                         .buttonStyle(QuietButtonStyle(font: .system(size: 12), rest: Color.accentColor))
                 } else if let unfinished = flow.unfinished {
                     Note(symbol: "person.crop.circle.badge.clock",
                          text: "\(unfinished.displayName) is waiting to be signed in. Sign In opens Claude's page in your browser.")
                 } else {
-                    Field(label: "Name", prompt: flow.signedIn.isEmpty ? "Personal" : "Work", text: $flow.accountName,
-                          note: "What Relay calls it. Its Claude account comes with the sign-in.")
+                    Field(label: "Account name", prompt: flow.signedIn.isEmpty ? "Personal" : "Work", text: $flow.accountName,
+                          note: "Shown in the menu bar. You pick the Claude account when you sign in.")
                         .focused($focused)
                         .onSubmit { flow.startSignIn() }
                 }
@@ -811,7 +887,7 @@ private struct FoldersStep: View {
 
     var body: some View {
         SetupPage(title: "Choose folders to work in",
-                  subtitle: "Each one shows up in Claude as a place to start chats. Add more any time from the menu bar.") {
+                  subtitle: "Each becomes a place to start chats in Claude. Add more any time.") {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     Image(systemName: "folder").font(.system(size: 11)).foregroundStyle(Theme.muted)
@@ -860,11 +936,13 @@ private struct FoldersStep: View {
 
 private struct FolderList: View {
     let flow: SetupFlow
+    /// Five rows and half a sixth, which fades out at the foot while more wait below: the cue that it scrolls.
+    private static let height: CGFloat = 4 + 30 * 5.5
 
     var body: some View {
         let projects = flow.projects?.projects ?? []
         let extra = flow.chosen.filter { path in !projects.contains { $0.path == path } }
-        ScrollView {
+        FadingScroll(space: "folder-list") {
             VStack(spacing: 0) {
                 if projects.isEmpty && extra.isEmpty && flow.projects != nil {
                     Text("No folders here. Choose… finds one anywhere.")
@@ -879,13 +957,12 @@ private struct FolderList: View {
                 ForEach(projects) { project in
                     FolderLine(name: project.name, served: flow.isServed(project.path),
                                chosen: flow.chosen.contains(project.path)) { flow.toggle(project.path) }
+                        .tourTarget("setup.folder.\(project.name)")
                 }
             }
             .padding(.vertical, 4)
         }
-        .scrollBounceBehavior(.basedOnSize)
-        // Five whole rows, and the sixth out of sight until it scrolls: never half a row.
-        .frame(height: 158)
+        .frame(height: Self.height)
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.primary.opacity(0.035)))
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
@@ -938,10 +1015,12 @@ private struct ReadyStep: View {
         let store = flow.store
         let current = store?.currentPlan
         let folders = store?.folders.map(\.name) ?? []
+        let host = flow.model.activeHost
         SetupPage(title: "Relay is running",
                   subtitle: "Start a chat from Claude on any device, in one of your folders. Relay lives in the menu bar.") {
             VStack(spacing: 0) {
-                SummaryLine(symbol: MacKind(flow.model.activeHost?.model).symbol, title: "Mac", value: flow.model.activeName)
+                SummaryLine(symbol: MacKind(host?.model).symbol, title: "Mac",
+                            value: host?.isLocal == true ? ThisMac.current.name : flow.model.activeName)
                 Divider().opacity(0.5).padding(.leading, 40)
                 SummaryLine(symbol: "person.crop.circle", title: "Account",
                             value: current.map { [$0.displayName, $0.account].compactMap { $0 }.joined(separator: " · ") } ?? "None yet")
@@ -970,7 +1049,7 @@ private struct SummaryLine: View {
             Text(value).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.primary).lineLimit(1)
                 .truncationMode(.tail)
         }
-        .frame(height: 36)
+        .frame(height: 34)
         .accessibilityElement(children: .combine)
     }
 }

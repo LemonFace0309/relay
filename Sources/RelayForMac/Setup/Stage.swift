@@ -223,7 +223,7 @@ struct DeviceArt: View {
                 // The front: two ports on the left, the light on the right.
                 HStack(spacing: 4) {
                     ForEach(0..<2, id: \.self) { _ in
-                        Capsule().strokeBorder(tone.opacity(0.45), lineWidth: 1)
+                        Capsule(style: .circular).strokeBorder(tone.opacity(0.45), lineWidth: 1)
                             .frame(width: max(3, width * 0.022), height: max(6, height * 0.2))
                     }
                 }
@@ -341,9 +341,13 @@ private struct AccountChips: View {
         }
         .padding(.horizontal, 13)
         .frame(width: Self.width, height: 30)
-        .background(Capsule(style: .continuous).fill(Color(nsColor: .windowBackgroundColor)))
-        .overlay(Capsule(style: .continuous).strokeBorder(Theme.primary.opacity(name == nil ? 0.3 : 0.16),
-                                                          style: StrokeStyle(lineWidth: 1, dash: name == nil ? [3, 3] : [])))
+        // Round ends, fill and line alike: a continuous capsule, SwiftUI's default, draws its line with flat ends at this
+        // size, a sliver standing off each end.
+        .background(Capsule(style: .circular).fill(Color(nsColor: .windowBackgroundColor)))
+        .overlay {
+            Capsule(style: .circular).strokeBorder(Theme.primary.opacity(name == nil ? 0.3 : 0.16),
+                                                   style: StrokeStyle(lineWidth: 1, dash: name == nil ? [3, 3] : []))
+        }
     }
 }
 
