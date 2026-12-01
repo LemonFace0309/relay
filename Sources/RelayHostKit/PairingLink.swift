@@ -1,7 +1,7 @@
 import Foundation
 
 /// A link that pairs this Mac with Relay on another Mac: `relay://pair?host=<its address>&code=<a one-time
-/// code>&name=<its name>`. Relay on that Mac makes it (Settings › Access › Make Link…), and it works once, for 15
+/// code>&name=<its name>`. Relay on that Mac makes it (Make Link…, under "Access to …" on the Mac's page in Relay's Settings), and it works once, for 15
 /// minutes. The address is the host as Tailscale publishes it on the tailnet.
 public struct PairingLink: Hashable, Sendable {
     public static let scheme = "relay"
