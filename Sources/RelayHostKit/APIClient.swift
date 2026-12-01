@@ -104,6 +104,13 @@ public struct APIClient: Sendable {
         try await send("GET", ["v1", "projects"], query: path.map { ["path": $0] } ?? [:])
     }
 
+    /// Gives an account another name, and returns it as it is now. The host trims the name, and refuses one that's
+    /// empty or over 40 characters (400) or another account's (409), in its own words.
+    public func renamePlan(_ id: String, to label: String) async throws -> Plan {
+        let response: PlanResponse = try await send("PATCH", ["v1", "plans", id], body: .object(["label": .string(label)]))
+        return response.plan
+    }
+
     /// Takes an account off the host: never the one everything runs on.
     public func removePlan(_ plan: String) async throws {
         let _: JSONValue = try await send("DELETE", ["v1", "plans", plan], timeout: 45)

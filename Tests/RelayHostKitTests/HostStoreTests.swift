@@ -114,6 +114,53 @@ private let madeC = #"{"id": "c", "label": "work", "priority": 2, "current": fal
             Array(repeating: ["id": .string("b"), "label": .string("Plan B")], count: 2))
 }
 
+// MARK: Renaming
+
+@Test @MainActor func aRenamedAccountSendsItsNameTrimmedAndShowsWhatTheHostAnswers() async throws {
+    let (store, transport) = offlineStore()
+    store.load(state())
+    await transport.on("PATCH /v1/plans/b") { _, _ in
+        (200, "{\"plan\": \(planObject("b", "Studio", priority: 1, current: false))}")
+    }
+
+    try await store.renamePlan("b", to: "  Studio \n")
+
+    #expect(await transport.requests(to: "PATCH /v1/plans/b").map(body(of:)) == [["label": .string("Studio")]])
+    #expect(store.plan("b")?.displayName == "Studio")
+    #expect(store.plans.map(\.id) == ["a", "b"])
+    #expect(store.currentPlan?.id == "a")
+}
+
+@Test @MainActor func aNameLeftAsItWasOrWithOnlySpacesAroundItSendsNothing() async throws {
+    let (store, transport) = offlineStore()
+    store.load(HostState(plans: plans() + [Plan(id: "c", label: " ", priority: 2, current: false, signedIn: false)],
+                         lastSeq: 42))
+
+    try await store.renamePlan("b", to: "Plan B")
+    try await store.renamePlan("b", to: " Plan B  ")
+    try await store.renamePlan("c", to: "Plan C")  // a plan without a name shows as Plan C
+
+    #expect(await transport.requests.isEmpty)
+}
+
+@Test @MainActor func aRefusedNameLeavesTheAccountAsItWasAndSaysWhy() async throws {
+    let (store, transport) = offlineStore()
+    store.load(state())
+    await transport.on("PATCH /v1/plans/b") { request, _ in
+        body(of: request)["label"]?.stringValue == "" ? (400, #"{"error": "Give the account a name."}"#)
+            : (409, #"{"error": "Another account is already called plan a."}"#)
+    }
+
+    await #expect(throws: APIError.conflict("Another account is already called plan a.")) {
+        try await store.renamePlan("b", to: "plan a")
+    }
+    // An empty name is the host's to refuse, in its words.
+    await #expect(throws: APIError.http(status: 400, message: "Give the account a name.")) {
+        try await store.renamePlan("b", to: "   ")
+    }
+    #expect(store.plan("b")?.label == "Plan B")
+}
+
 // MARK: Events
 
 @Test @MainActor func storeAppliesEventsInOrder() {

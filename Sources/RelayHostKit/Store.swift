@@ -315,6 +315,15 @@ public final class HostStore {
         try await client.projects(path: path)
     }
 
+    /// Gives an account the name typed, trimmed, and shows it as soon as the host takes it: every other screen gets it
+    /// from its plan.status. A name that's the one it has, as it was or with only spaces around it, sends nothing. A
+    /// refusal leaves the name as it was and throws the host's words.
+    public func renamePlan(_ id: String, to typed: String) async throws {
+        let name = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let plan = plan(id), name == plan.displayName.trimmingCharacters(in: .whitespacesAndNewlines) { return }
+        upsert(try await client.renamePlan(id, to: name))
+    }
+
     /// Takes an account off the host, and off the list at once; it comes back if the host refuses.
     public func removePlan(_ id: String) async throws {
         guard let index = plans.firstIndex(where: { $0.id == id }) else { return }

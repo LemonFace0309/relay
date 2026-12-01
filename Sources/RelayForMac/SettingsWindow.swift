@@ -368,6 +368,9 @@ private struct MacPane: View {
     @State private var pairing = false
     @State private var turningOff = false
     @State private var enabling = false
+    /// The account whose name is a field, one at a time.
+    @State private var renaming: AccountRename?
+    @FocusState private var naming: Bool
     @Environment(\.openWindow) private var openWindow
 
     private var active: Bool { model.activeHost?.id == host.id }
@@ -453,7 +456,8 @@ private struct MacPane: View {
     private func accounts(_ store: HostStore) -> some View {
         SettingsGroup(title: "Accounts") {
             ForEach(store.plans) { plan in
-                AccountSettingRow(plan: plan, signIn: { signIn(plan) }, remove: { confirmRemove(plan, store: store) })
+                AccountSettingRow(plan: plan, rename: $renaming, naming: $naming, save: { saveRename(store) },
+                                  signIn: { signIn(plan) }, remove: { confirmRemove(plan, store: store) })
             }
             Button {
                 openWindow(id: PanelWindow.addAccount)
@@ -579,6 +583,31 @@ private struct MacPane: View {
         NSApp.activate()
     }
 
+    /// Sends the name typed, once. The field stays, dimmed, until the host answers: taken, the row shows the name, and
+    /// every other screen through its plan.status; refused, the field stays, with the host's words under it.
+    private func saveRename(_ store: HostStore) {
+        guard var sent = renaming, !sent.saving else { return }
+        sent.saving = true
+        sent.problem = nil
+        renaming = sent
+        Task {
+            do {
+                try await store.renamePlan(sent.plan, to: sent.text)
+                if renaming?.plan == sent.plan { renaming = nil }
+            } catch {
+                guard renaming?.plan == sent.plan else {
+                    // Another account's name is a field by now: this one's refusal goes at the top.
+                    problem = "\(store.plan(sent.plan)?.displayName ?? "That account") kept its name. "
+                        + error.localizedDescription
+                    return
+                }
+                renaming?.saving = false
+                renaming?.problem = error.localizedDescription
+                naming = true
+            }
+        }
+    }
+
     private func setKeepAwake(_ on: Bool, _ store: HostStore) {
         Task {
             do { try await store.setKeepAwake(on) } catch { problem = error.localizedDescription }
@@ -685,14 +714,30 @@ private struct MacPane: View {
     }
 }
 
-/// An account as the panel shows it, its dot filled for the one in use, with what can be done to it.
+/// An account's new name, typed in place of its name: what's typed, whether the host is answering, and why it refused.
+private struct AccountRename: Equatable {
+    let plan: String
+    var text: String
+    var saving = false
+    var problem: String?
+}
+
+/// An account as the panel shows it, its dot filled for the one in use, with what can be done to it. Rename… or a
+/// double-click makes its name a field.
 private struct AccountSettingRow: View {
     let plan: Plan
+    @Binding var rename: AccountRename?
+    var naming: FocusState<Bool>.Binding
+    let save: () -> Void
     let signIn: () -> Void
     let remove: () -> Void
 
+    /// This row's rename, while its name is a field.
+    private var editing: AccountRename? { rename?.plan == plan.id ? rename : nil }
+
     var body: some View {
         let note = plan.note(at: .now)
+        let warns = editing?.problem != nil || note?.warns == true
         HStack(alignment: .firstTextBaseline, spacing: 0) {
             ZStack {
                 Circle().strokeBorder(Theme.muted, lineWidth: 1).opacity(plan.current ? 0 : 1)
@@ -703,10 +748,19 @@ private struct AccountSettingRow: View {
             .frame(width: 20, alignment: .leading)
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(plan.displayName).font(.system(size: 13, weight: plan.current ? .medium : .regular))
-                    .foregroundStyle(Theme.primary)
-                Text(line(note)).font(.system(size: 11.5))
-                    .foregroundStyle(note?.warns == true ? Theme.signal : Theme.secondary)
+                if let editing {
+                    AccountNameField(text: Binding(get: { rename?.text ?? editing.text }, set: { rename?.text = $0 }),
+                                     weight: weight, saving: editing.saving, focus: naming, save: save,
+                                     cancel: { rename = nil })
+                } else {
+                    Text(plan.displayName).font(.system(size: 13, weight: weight))
+                        .foregroundStyle(Theme.primary)
+                        .onTapGesture(count: 2, perform: startRenaming)
+                }
+                // Who it is stays in view under the field, unless the host refused the name: then why.
+                Text(editing?.problem ?? line(note)).font(.system(size: 11.5))
+                    .foregroundStyle(warns ? Theme.signal : Theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 12)
             if note?.warns == true {
@@ -715,6 +769,7 @@ private struct AccountSettingRow: View {
                     .padding(.trailing, 14)
             }
             Menu {
+                Button("Rename…", action: startRenaming)
                 Button("Sign In Again…", action: signIn)
                 Button("Remove…", role: .destructive, action: remove)
                     .disabled(plan.current)
@@ -729,17 +784,105 @@ private struct AccountSettingRow: View {
             .buttonStyle(.plain)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help(plan.current ? "Everything runs on \(plan.displayName). Switch to another account to remove it."
-                  : "Sign \(plan.displayName) in again, or remove it")
+            .help(plan.current ? "Rename \(plan.displayName) or sign it in again. Everything runs on it, so switch to "
+                    + "another account to remove it."
+                  : "Rename \(plan.displayName), sign it in again, or remove it")
             .accessibilityLabel("\(plan.displayName) options")
         }
         .padding(.vertical, 8)
         .accessibilityElement(children: .contain)
+        // Typing again after a refusal brings back who it is.
+        .onChange(of: editing?.text) { _, _ in
+            if editing?.saving == false, editing?.problem != nil { rename?.problem = nil }
+        }
+    }
+
+    private var weight: Font.Weight { plan.current ? .medium : .regular }
+
+    private func startRenaming() {
+        rename = AccountRename(plan: plan.id, text: plan.displayName)
     }
 
     private func line(_ note: AccountNote?) -> String {
         if let note, note.replacesUsage { return note.text }
         return [plan.account, plan.current ? "In use" : nil].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+/// An account's name as a field, where its name was: the same size and weight, all of it selected, to type over.
+/// Return, or a click anywhere else, saves it; Esc gives the old name back. While the host answers it stays, dimmed.
+private struct AccountNameField: View {
+    @Binding var text: String
+    let weight: Font.Weight
+    let saving: Bool
+    var focus: FocusState<Bool>.Binding
+    let save: () -> Void
+    let cancel: () -> Void
+
+    var body: some View {
+        TextField("Account name", text: $text)
+            .textFieldStyle(.plain)
+            .font(.system(size: 13, weight: weight))
+            .foregroundStyle(Theme.primary)
+            .focused(focus)
+            .onSubmit(save)
+            .onExitCommand(perform: cancel)
+            .frame(maxWidth: 260, alignment: .leading)
+            // The field reaches a little past the words, so they stay where the name was.
+            .background {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(Color(nsColor: .textBackgroundColor))
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(Color.accentColor.opacity(0.75), lineWidth: 1)
+                    ClickOutside(action: save)
+                }
+                .padding(.horizontal, -5)
+                .padding(.vertical, -2)
+            }
+            .opacity(saving ? 0.55 : 1)
+            .animation(.easeOut(duration: 0.15), value: saving)
+            // As the field comes in, whether from a double-click or from the menu as it closes.
+            .task { focus.wrappedValue = true }
+    }
+}
+
+/// Calls `action` when a click lands in this view's window anywhere outside it, as clicking away from a field does.
+private struct ClickOutside: NSViewRepresentable {
+    let action: () -> Void
+
+    func makeNSView(context: Context) -> Watcher { Watcher(action: action) }
+
+    func updateNSView(_ watcher: Watcher, context: Context) { watcher.action = action }
+
+    final class Watcher: NSView {
+        var action: () -> Void
+        private var monitor: Any?
+
+        init(action: @escaping () -> Void) {
+            self.action = action
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { nil }
+
+        /// Clicks go through to whatever is under it.
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+                if let self, let window = self.window, event.window === window,
+                   !self.bounds.contains(self.convert(event.locationInWindow, from: nil)) {
+                    self.action()
+                }
+                return event
+            }
+        }
     }
 }
 

@@ -3,7 +3,7 @@
 
 It follows docs/superpowers/specs/2026-11-25-relay-host-api.md for what the panel uses: three plans, three served
 folders (one blocked by the mini's Claude app), the Claude Code in use, one live event stream, moving everything to
-another plan, adding a plan, adding and removing a folder, the project list and the host checks.
+another plan, adding and renaming a plan, adding and removing a folder, the project list and the host checks.
 
     python3 scripts/mock-host.py [--port 7799] [--token mock-token] [--fresh]
 
@@ -187,6 +187,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         self.route("DELETE")
+
+    def do_PATCH(self):
+        self.route("PATCH")
 
     def route(self, method):
         url = urlparse(self.path)
@@ -375,6 +378,23 @@ class Handler(BaseHTTPRequestHandler):
         self.host.emit("settings", {"settings": self.host.settings})
         self.reply(200, {"settings": self.host.settings})
 
+    def patch_plan(self, query, body, pid):
+        # As Host/plans.py rename: trimmed, 1 to 40 characters, and no other plan's name in any case.
+        plan = self.host.plan(pid)
+        if plan is None:
+            return self.reply(404, {"error": "There's no plan %s." % pid})
+        label = body.get("label")
+        name = label.strip() if isinstance(label, str) else ""
+        if not name:
+            return self.reply(400, {"error": "Give the account a name."})
+        if len(name) > 40:
+            return self.reply(400, {"error": "A name can be up to 40 characters."})
+        if any(p["id"] != pid and (p["label"] or "").strip().casefold() == name.casefold() for p in self.host.plans):
+            return self.reply(409, {"error": "Another account is already called %s." % name})
+        plan["label"] = name
+        self.host.emit("plan.status", {"plan": plan})
+        self.reply(200, {"plan": plan}, note=" %s" % name)
+
     def delete_plan(self, query, body, pid):
         plan = self.host.plan(pid)
         if plan is None:
@@ -429,6 +449,9 @@ ROUTES = {
         (r"/v1/pairings", Handler.post_pairings),
         (r"/v1/settings", Handler.post_settings),
         (r"/v1/access", Handler.get_access),
+    ],
+    "PATCH": [
+        (r"/v1/plans/([^/]+)", Handler.patch_plan),
     ],
     "DELETE": [
         (r"/v1/folders/([^/]+)", Handler.delete_folder),
