@@ -34,7 +34,7 @@ from Host.db import HostDB, LIVE_SQL, LIVE_STATES, MID_TURN, rest_state, set_sta
 from Host.folders import Folders, folder_of
 from Host.ingest import CONTINUE
 from Host.locks import exclusive
-from Host.overlay import write_rc_settings
+from Host.overlay import approvals, write_rc_settings
 from Host.plans import Plans, claude_command
 from Host.screen import ENABLE_ASK, REMOTE_ACTIVE, asking, prompt_up, turn_under_way
 from Host.servers import END_WAIT, STOP_GRACE
@@ -44,7 +44,18 @@ from Host.transcripts import (api_error, asked_since, background_work, ended_in_
 
 log = logging.getLogger("relay.host")
 
-REMOTE_PERMISSION = "bypassPermissions"  # every Remote Control chat, as Charles chose
+REMOTE_PERMISSION = "bypassPermissions"  # every Remote Control chat, as Charles chose, unless its Mac asks
+# The modes a chat brought back on a Mac that asks keeps, as Claude's apps started it. Claude Code's hooks call Manual
+# "default", which --permission-mode doesn't take, so that one, bypass and any other come back in Manual.
+ASKING_MODES = ("acceptEdits", "auto", "manual", "plan", "dontAsk")
+
+
+def resume_mode(approvals: str, recorded: Optional[str]) -> str:
+    """The mode a chat Relay brings back runs in: bypass, unless its Mac asks (Host.settings); then the mode it last
+    ran in, as Claude's apps chose it, or Manual."""
+    if approvals == "bypass":
+        return REMOTE_PERMISSION
+    return recorded if recorded in ASKING_MODES else "manual"
 SETTLE_SECONDS = 1.0     # a session that just went idle gets this long before a paste (contract C1)
 CONFIRM_SECONDS = 20.0   # how long a pasted prompt waits for UserPromptSubmit before the transcript is checked
 IDLE_CLOSE_SECONDS = 3 * 86400  # a chat window with no prompt or reply for this long is closed
@@ -372,7 +383,7 @@ class Sessions:
         self.tmux.ensure_server()  # refused for a command over SSH while Relay Host hasn't started it, before anything
         self.plans.trust(plan_dir, row["cwd"])
         args = chat_args(self.claude_id(row), self.cfg.rc_settings, effort=row.get("effort"),
-                         name=chat_name(row))
+                         name=chat_name(row), mode=resume_mode(approvals(self.cfg), row.get("permission_mode")))
         if not self.cfg.rc_settings.exists():
             write_rc_settings(self.cfg)
         argv = claude_command(self.cfg, plan_dir, args, extra_env={"RELAY_SESSION": sid})

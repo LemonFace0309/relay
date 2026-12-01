@@ -111,8 +111,16 @@ public struct APIClient: Sendable {
 
     /// Changes how the host runs, and returns every setting as it is now.
     public func setKeepAwake(_ on: Bool) async throws -> HostSettings {
-        let response: SettingsResponse = try await send("POST", ["v1", "settings"],
-                                                        body: .object(["keepAwake": .bool(on)]))
+        try await setSettings(["keepAwake": .bool(on)])
+    }
+
+    /// Bypass or ask: the host starts every folder and chat again on it, their chats carried.
+    public func setApprovals(_ approvals: HostSettings.Approvals) async throws -> HostSettings {
+        try await setSettings(["approvals": .string(approvals.rawValue)])
+    }
+
+    private func setSettings(_ body: [String: JSONValue]) async throws -> HostSettings {
+        let response: SettingsResponse = try await send("POST", ["v1", "settings"], body: .object(body))
         return response.settings
     }
 

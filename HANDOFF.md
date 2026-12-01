@@ -11,7 +11,7 @@ Relay is Relay Host, on Charles's Mac mini (charless-mac-mini-m6), and Relay for
 ## What always holds
 
 - One conversation never runs in two programs. Relay starts a chat again only once its old program is confirmed gone, by pid and start time.
-- Relay never holds a prompt, question or approval. `host/rc-settings.json` has hooks for SessionStart, UserPromptSubmit, Stop, StopFailure and SessionEnd, which only report, and one PreToolUse hook that answers "allow" at once and leaves out AskUserQuestion and ExitPlanMode, so Claude's questions and plans still reach Charles.
+- Relay never holds a prompt, question or approval. `host/rc-settings.json` has hooks for SessionStart, UserPromptSubmit, Stop, StopFailure and SessionEnd, which only report, and, on a Mac whose `approvals` is `bypass` (Charles's, and the default), one PreToolUse hook that answers "allow" at once and leaves out AskUserQuestion and ExitPlanMode, so Claude's questions and plans still reach Charles. In bypass the file stays byte for byte what it always was, so no deploy restarts anything for it.
 - Relay never makes Claude do work Charles didn't ask for. The only prompt it pastes is its continue message, into a turn that a move, a restart or a crash cut off.
 - Moves are by hand only: Switch in the panel, or `python3 -m Host transfer`.
 - Every Claude Code launch goes through `Host.plans.claude_command`, with the binary Relay pinned (`cfg.claude()`). Nothing touches `~/.local/bin/claude`.
@@ -49,7 +49,8 @@ Relay was made for anyone to set up, as well as Charles: [docs/superpowers/specs
 - `relay://pair?…` and `relay://setup` are the app's URL scheme (`CFBundleURLTypes`, written by `scripts/build-mac-client.sh`).
 - New host routes: `POST /v1/pair` (no token), `POST /v1/pairings`, `GET`/`DELETE /v1/devices`, `GET`/`POST /v1/access`, `POST /v1/settings`, `DELETE /v1/plans/{id}`, and `?path=` on `/v1/projects`. A new host no longer serves a fixed list of Charles's folders: setup asks.
 - Notices name the host's own Mac (`Host.access.where`) instead of "the mini". The tests pin it to "the mini".
-- Still to do before a public download: a Developer ID signature and notarization (`scripts/build-mac-client.sh` signs with Apple Development or ad hoc), and a choice for people who don't want every chat in bypass (today every chat is, as Charles chose; the README says so plainly).
+- Each Mac's `approvals` (bypass or ask) is chosen at setup and in Settings › Macs (since 30 November, later that day). Charles's Macs stay on bypass.
+- Still to do before a public download: a Developer ID signature and notarization (`scripts/build-mac-client.sh` signs with Apple Development or ad hoc).
 
 ## Tests
 

@@ -9,7 +9,7 @@ Charles, 30 November 2026: "I'd like to launch Relay as a project on X later… 
 - **Pairing is one link.** `relay://pair?host=…&code=…&name=…` carries a one-time code (15 minutes, stored hashed), never a token. It's made on the host's Mac, and pasted, or opened, on the other Mac. Universal Clipboard makes copy-on-the-mini, paste-on-the-laptop one motion. Address and token pairing stays, behind "Use an address and token instead".
 - **Remote access through Tailscale, turned on from Settings.** The host runs `tailscale serve` itself, and says first what's missing: Tailscale, its sign-in, HTTPS certificates, or an address already in use. The API stays on 127.0.0.1, and nothing reaches the public internet.
 - **Common concerns, minimal answers.** Keep the Mac awake (a `caffeinate` bound to the host's pid). Remove an account. Revoke a paired Mac. Turn Relay Host off. Browse for folders anywhere, not only `~/Developer`. A new host serves no folders until setup asks.
-- **Bypass stays, said plainly.** Every chat still runs in bypass, as Charles chose. A choice for others is the first thing after launch, and the README says so in its safety section rather than in small print.
+- **Ask first, or run without asking: each Mac's choice.** Charles's Macs stay on bypass, byte for byte. Setup asks "Should Claude ask first?" after This Mac is set up, and Settings › Macs can change it, which starts that Mac's folders and chats again on the settings that go with it. In ask, chats keep the mode Claude's apps gave them, across switches and restarts too.
 
 ## Setup's design
 
@@ -68,6 +68,5 @@ A Remote Control chat shows only in the Claude apps of the account it runs on, s
 ## Open
 
 - A Developer ID signature, notarization, and a disk image for the download.
-- A choice besides bypass for each Mac's chats (Settings › Macs › While Relay runs), with the release test's Manual-mode step following it.
 - Open Claude as the account in use (above).
 - The bundle ID is still `com.charles.relayformac`. Changing it means migrating the defaults and the login item.

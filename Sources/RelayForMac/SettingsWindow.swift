@@ -302,6 +302,26 @@ private struct MacDetail: View {
 
     private func running(_ store: HostStore) -> some View {
         Section("While Relay runs") {
+            Picker(selection: Binding(get: { store.settings?.approvals ?? .bypass },
+                                      set: { confirmApprovals($0, store: store) })) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Run without asking")
+                    Text("Claude works while you're away. Its questions and plans still come to you.")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                .tag(HostSettings.Approvals.bypass)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Ask in Claude's apps")
+                    Text("Claude asks before it runs a command or changes a file.")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                .tag(HostSettings.Approvals.ask)
+            } label: {
+                Text("When Claude wants to use a tool")
+            }
+            .pickerStyle(.radioGroup)
+            .disabled(store.settings == nil || store.waitReason != nil)
+            .help(store.waitReason ?? "For every chat on \(host.isLocal ? "this Mac" : host.name)")
             Toggle(isOn: Binding(get: { store.settings?.keepAwake ?? false }, set: { on in
                 Task {
                     do { try await store.setKeepAwake(on) } catch { problem = error.localizedDescription }
@@ -449,6 +469,20 @@ private struct MacDetail: View {
             } catch {
                 problem = error.localizedDescription
             }
+        }
+    }
+
+    /// A change starts every folder and chat on the Mac again, so it's asked first.
+    private func confirmApprovals(_ approvals: HostSettings.Approvals, store: HostStore) {
+        guard approvals != (store.settings?.approvals ?? .bypass) else { return }
+        let alert = NSAlert()
+        alert.messageText = approvals == .ask ? "Ask before Claude uses a tool?" : "Let Claude use tools without asking?"
+        alert.informativeText = "Relay starts every folder and chat on \(host.isLocal ? "this Mac" : host.name) again with it. Chats from the last day carry on, replies under way included."
+        alert.addButton(withTitle: "Start Again")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        Task {
+            do { try await store.setApprovals(approvals) } catch { problem = error.localizedDescription }
         }
     }
 

@@ -16,7 +16,7 @@ final class SetupFlow {
     }
 
     enum Step: Int, Comparable {
-        case welcome, place, thisMac, pair, account, folders, ready
+        case welcome, place, thisMac, pair, approvals, account, folders, ready
 
         static func < (a: Step, b: Step) -> Bool { a.rawValue < b.rawValue }
 
@@ -25,7 +25,7 @@ final class SetupFlow {
             switch self {
             case .welcome: 0
             case .place: 1
-            case .thisMac, .pair: 2
+            case .thisMac, .pair, .approvals: 2
             case .account: 3
             case .folders: 4
             case .ready: 5
@@ -51,6 +51,9 @@ final class SetupFlow {
 
     // This Mac
     var keepAwake: Bool
+    /// Whether this Mac's chats run their tools without asking, or ask in Claude's apps: chosen as it's set up.
+    var approvals: HostSettings.Approvals = .bypass
+    private(set) var savingApprovals = false
     var settingUp = false
     var setUpProblem: String?
 
@@ -118,6 +121,7 @@ final class SetupFlow {
         case .place: model.hosts.hosts.isEmpty ? .welcome : nil
         case .thisMac: .place
         case .pair: cameWithLink ? nil : .place
+        case .approvals: nil
         case .account: nil
         case .folders: .account
         case .ready: nil
@@ -146,11 +150,28 @@ final class SetupFlow {
         Task {
             do {
                 try await model.setUpHere(keepAwake: keepAwake)
-                await afterConnecting()
+                approvals = store?.settings?.approvals ?? .bypass
+                go(.approvals)
             } catch {
                 setUpProblem = error.localizedDescription
             }
             settingUp = false
+        }
+    }
+
+    /// Keeps the choice, when it's a change, then on to the account.
+    func saveApprovals() {
+        guard let store, !savingApprovals else { return }
+        savingApprovals = true
+        setUpProblem = nil
+        Task {
+            do {
+                if (store.settings?.approvals ?? .bypass) != approvals { try await store.setApprovals(approvals) }
+                await afterConnecting()
+            } catch {
+                setUpProblem = error.localizedDescription
+            }
+            savingApprovals = false
         }
     }
 

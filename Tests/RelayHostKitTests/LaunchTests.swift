@@ -278,3 +278,27 @@ private func event(_ seq: Int, _ type: String, _ data: String) throws -> Event {
     #expect(store.connectionAdvice == "Check that Studio is awake and on your tailnet. Relay for Mac keeps trying.")
     #expect(store.waitReason == "Not connected to Studio.")
 }
+
+// MARK: Asking first
+
+@Test func approvalsAreBypassUnlessTheHostSaysAsk() throws {
+    let ask = try JSONDecoder().decode(HostSettings.self, from: Data(#"{"keepAwake": true, "approvals": "ask"}"#.utf8))
+    #expect(ask == HostSettings(keepAwake: true, approvals: .ask))
+    // A host from before approvals ran every chat in bypass.
+    let older = try JSONDecoder().decode(HostSettings.self, from: Data(#"{"keepAwake": false}"#.utf8))
+    #expect(older.approvals == .bypass)
+}
+
+@Test @MainActor func changingApprovalsShowsAtOnceAndSendsTheMode() async throws {
+    let transport = MockTransport()
+    await transport.on("POST /v1/settings") { request, _ in
+        body(of: request)["approvals"] == .string("ask") ? (200, #"{"settings": {"keepAwake": true, "approvals": "ask"}}"#)
+            : (400, #"{"error": "approvals is one of: bypass, ask."}"#)
+    }
+    let store = HostStore(client: APIClient(baseURL: mini, token: "t", transport: transport))
+    store.load(HostState(plans: [], lastSeq: 1, settings: HostSettings(keepAwake: true)))
+    try await store.setApprovals(.ask)
+    #expect(store.settings == HostSettings(keepAwake: true, approvals: .ask))
+    await #expect(throws: APIError.self) { try await store.setApprovals(HostSettings.Approvals(rawValue: "auto")) }
+    #expect(store.settings?.approvals == .ask)
+}

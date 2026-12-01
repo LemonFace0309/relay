@@ -1,10 +1,13 @@
 """The settings every Remote Control server and chat window Relay runs gets with --settings, rc-settings.json: Relay's
 hook on the events it reads, which only report and never hold a prompt, question or approval, and Relay's status line.
-Both run Relay's own copy of hook.py, in the host's folder (write_hook), and fail open whatever happens to it. Besides
-them, one hook that holds nothing either: every chat runs as in bypass, whatever mode Claude's apps started it in
-(Auto, Manual, Accept edits or Plan, none of them bypass), as its PreToolUse answers each tool call allowed at once,
-with a shell printf, but Claude's questions and plans to approve, which reach Charles; and the default mode is bypass
-(Ruling 37). The usage limit is left to Claude Code's default, as Charles chose on 27 November: a chat a limit stopped
+Both run Relay's own copy of hook.py, in the host's folder (write_hook), and fail open whatever happens to it.
+
+What else it holds follows the Mac's approvals setting (Host.settings). With `bypass`, as Charles chose and as every
+Mac has it unless asked otherwise, one more hook that holds nothing either: every chat runs as in bypass, whatever
+mode Claude's apps started it in (Auto, Manual, Accept edits or Plan, none of them bypass), as its PreToolUse answers
+each tool call allowed at once, with a shell printf, but Claude's questions and plans to approve, which reach Charles;
+and the default mode is bypass (Ruling 37). With `ask`, neither: each chat keeps the mode Claude's apps started it in,
+and asks there before a tool runs, as Claude Code does on its own. The usage limit is left to Claude Code's default, as Charles chose on 27 November: a chat a limit stopped
 waits, and carries on after the reset. Charles's own ~/.claude/settings.json is never touched."""
 from __future__ import annotations
 
@@ -14,9 +17,11 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 from typing import Optional
+from urllib.parse import quote
 
 from Host.config import HostConfig
 
@@ -34,6 +39,23 @@ ALLOW = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecisi
 # the command ends `; exit 0`, as status 2 from a PreToolUse hook would block the call.
 ALLOW_COMMAND = "printf '%s' " + shlex.quote(json.dumps(ALLOW, separators=(",", ":"))) + "; exit 0"
 DOCTOR_LINE = "Relay doctor"  # what doctor's run of the status line names its model, to see it come back
+APPROVAL_MODES = ("bypass", "ask")
+
+
+def approvals(cfg: HostConfig) -> str:
+    """The Mac's approvals setting, read from the host's store (Host.settings): `bypass` unless it's set to `ask`,
+    and when the store can't be read."""
+    try:
+        # Read-only, and never made: a URI, its path percent-encoded, as a folder's name may hold "?" or "#".
+        conn = sqlite3.connect(f"file:{quote(str(cfg.db_path))}?mode=ro", uri=True, timeout=5)
+        try:
+            row = conn.execute("SELECT value FROM settings WHERE key = 'approvals'").fetchone()
+        finally:
+            conn.close()
+        value = json.loads(row[0]) if row and row[0] else None
+    except (sqlite3.Error, ValueError):
+        return "bypass"
+    return value if value in APPROVAL_MODES else "bypass"
 
 
 def hook_command(cfg: HostConfig, mode: str, root: Optional[Path] = None) -> str:
@@ -44,23 +66,29 @@ def hook_command(cfg: HostConfig, mode: str, root: Optional[Path] = None) -> str
     return shlex.join([cfg.python, "-I", str(cfg.hook_script), mode, "--root", str(root or cfg.host)]) + "; exit 0"
 
 
-def rc_settings(cfg: HostConfig, root: Optional[Path] = None) -> dict:
+def rc_settings(cfg: HostConfig, root: Optional[Path] = None, mode: Optional[str] = None) -> dict:
     """The settings every Remote Control chat gets: hooks that only report, never hold a prompt or approval, and the
-    status line, both spooling under the host's root, or `root` (the release check's own folder); and the hook and
-    default mode that run every chat as in bypass, but for a question or a plan to approve (ALLOW_MATCHER), and the
-    shared home's real path as Claude Code's memory base. Every plan's profile reaches the shared home's `projects`
+    status line, both spooling under the host's root, or `root` (the release check's own folder); with the approvals
+    `mode` (the Mac's setting unless given) `bypass`, the hook and default mode that run every chat as in bypass, but
+    for a question or a plan to approve (ALLOW_MATCHER); and the shared home's real path as Claude Code's memory base.
+    In bypass, the file is the one Relay always wrote, byte for byte, so a host updated to this runs on. Every plan's profile reaches the shared home's `projects`
     through a symlink, and Claude Code 2.1.332 asks before any write whose path resolves through one, in Manual and in
     Auto, past the allow hook. With CLAUDE_CODE_REMOTE_MEMORY_DIR, memory is <shared home>/projects/<project>/memory:
     the same files, reached with no symlink, and as Claude Code's own memory folder, with no prompt. A subagent's
     "local" memory moves with it, to <shared home>/projects/<project>/agent-memory-local/<name>."""
+    bypass = (mode or approvals(cfg)) == "bypass"
     command = hook_command(cfg, "hook", root)
     hooks = {event: [{"hooks": [{"type": "command", "command": command, "timeout": QUICK_TIMEOUT}]}]
              for event in RC_HOOK_EVENTS}
-    hooks["PreToolUse"] = [{"matcher": ALLOW_MATCHER,
-                            "hooks": [{"type": "command", "command": ALLOW_COMMAND, "timeout": QUICK_TIMEOUT}]}]
-    return {"hooks": hooks, "statusLine": {"type": "command", "command": hook_command(cfg, "statusline", root)},
-            "skipDangerousModePermissionPrompt": True, "permissions": {"defaultMode": "bypassPermissions"},
-            "env": {"CLAUDE_CODE_REMOTE_MEMORY_DIR": str(cfg.shared_home.resolve())}}
+    if bypass:
+        hooks["PreToolUse"] = [{"matcher": ALLOW_MATCHER,
+                                "hooks": [{"type": "command", "command": ALLOW_COMMAND, "timeout": QUICK_TIMEOUT}]}]
+    settings = {"hooks": hooks, "statusLine": {"type": "command", "command": hook_command(cfg, "statusline", root)}}
+    if bypass:  # in the order Relay has always written them
+        settings["skipDangerousModePermissionPrompt"] = True
+        settings["permissions"] = {"defaultMode": "bypassPermissions"}
+    settings["env"] = {"CLAUDE_CODE_REMOTE_MEMORY_DIR": str(cfg.shared_home.resolve())}
+    return settings
 
 
 def _rc_bytes(cfg: HostConfig) -> bytes:

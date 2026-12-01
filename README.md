@@ -21,7 +21,7 @@ You use the chats from Claude's own apps: the desktop app, [claude.ai/code](http
 Open Relay for Mac. Setup takes about five minutes:
 
 1. **Where should Claude run?** Choose This Mac to run Relay here, or Another Mac to pair with Relay on a Mac you've already set up.
-2. **This Mac:** Relay checks for what it needs, installs Relay Host, and offers to keep the Mac awake while it's plugged in.
+2. **This Mac:** Relay checks for what it needs, installs Relay Host, offers to keep the Mac awake while it's plugged in, and asks whether Claude should ask first before it uses a tool.
 3. **Your Claude account:** sign in on the page that opens, and paste back the code it shows. Add more accounts now or later.
 4. **Folders:** choose the folders to work in. Each one becomes an environment in Claude's apps.
 5. Open Claude, pick one of your folders, and start a chat. On your iPhone, it's in the Claude app under Code.
@@ -48,7 +48,12 @@ A chat shows in the Claude apps of the account it runs on. After a switch, your 
 
 ## How safe is it
 
-Relay is built for chats that run while you're away, so **every chat runs in bypass mode: Claude's tools run without asking for permission**, whatever mode Claude's apps started the chat in. Claude's questions and plans to approve still reach you. Serve only folders you'd let Claude work in unattended, on a Mac you'd let it work on.
+Each Mac that runs Relay makes one choice for its chats, at setup and in Settings › Macs:
+
+- **Run without asking.** Claude's tools run without asking for permission, whatever mode Claude's apps started the chat in, so work carries on while you're away. Claude's questions and plans to approve still reach you. Serve only folders you'd let Claude work in unattended, on a Mac you'd let it work on.
+- **Ask in Claude's apps.** Each chat keeps the mode you chose in Claude's apps (Manual, Auto, Accept edits or Plan), and Claude asks there before it runs a command or changes a file. A switch or a restart brings each chat back in its own mode.
+
+Changing it starts that Mac's folders and chats again, their chats carried.
 
 - Relay Host listens on 127.0.0.1 only. Another Mac reaches it through Tailscale, on your tailnet, never the public internet.
 - Every request needs a device token. Relay Host stores only each token's SHA-256, and a pairing link carries a one-time code, not a token.

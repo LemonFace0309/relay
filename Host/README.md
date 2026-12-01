@@ -86,6 +86,10 @@ A link carries the host's tailnet address, its name and a one-time code: Relay f
 
 A screen on the mini itself needs no pairing. Each time the host starts, it makes sure of a device for it, "This Mac", whose token it keeps in `host/local-token`: the token and nothing else, readable by your user only, and written whole. A client on the mini reads the file and sends its contents as the Bearer token to `http://127.0.0.1:7788`. The token stays the same when the host restarts, so an app running there stays connected. Delete the file to replace the token: the next start makes a new one, and the old one stops working.
 
+## Ask first, or run without asking
+
+Each Mac's `approvals` setting (Settings › Macs › While Relay runs, setup's "Should Claude ask first?", or `POST /v1/settings {"approvals": "ask"}`) decides what `rc-settings.json` holds. `bypass`, the default and how Relay always ran, adds the PreToolUse hook that answers each tool call allowed and makes bypass the default mode. `ask` leaves both out: servers start chats in Manual when Claude's apps don't say, Claude's apps' own mode holds, and a chat Relay brings back keeps the mode its hooks last reported (Manual for `default`, which `--permission-mode` doesn't take, or for `bypassPermissions`). A change rewrites the file, and with servers running, `keep_settings` starts every server and chat window again on it, chats carried. The release test always checks bypass, whatever the setting: a release that breaks it fails for every Mac. In `ask`, a turn waiting at a permission prompt isn't known to Relay as waiting: a switch carries it on, and Claude asks again in the new account's apps.
+
 ## Keep the Mac awake
 
 With `keepAwake` on (Settings › Macs, or `POST /v1/settings {"keepAwake": true}`), Relay Host runs `caffeinate -s -w <its pid>`: the Mac stays awake while it's on power, the display can still sleep, and the assertion ends with the host however it ends. Relay for Mac turns it on as it sets up a Mac that isn't a laptop. A command never holds the Mac awake.

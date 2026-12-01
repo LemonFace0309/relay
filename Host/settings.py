@@ -3,6 +3,11 @@
 `keepAwake`: hold the Mac awake while it's on power, for as long as Relay Host runs (Host.power). Off unless asked:
 Relay for Mac offers it as it sets up a Mac that stays on, such as a Mac mini.
 
+`approvals`: `bypass`, every chat's tools run without asking, as Relay always ran them (Claude's questions and plans
+still wait for an answer); or `ask`, each chat keeps the mode Claude's apps started it in and asks there before a tool
+runs. Bypass unless set. A change starts every server and chat window again on the settings file that goes with it
+(HostApp.keep_settings), their chats carried.
+
 The automatic move at a usage limit, which an earlier `settings` held, was removed on request on 26 November 2026 and
 stays gone: moving is always by hand.
 """
@@ -10,14 +15,18 @@ from __future__ import annotations
 
 from Host import HostError
 from Host.db import HostDB
+from Host.overlay import APPROVAL_MODES
 from Host.power import SETTING as KEEP_AWAKE
 
-# The API's name for each setting, the key it's stored under, and its type.
-FIELDS = {"keepAwake": (KEEP_AWAKE, bool)}
+APPROVALS = "approvals"
+# The API's name for each setting, the key it's stored under, its type, and the values it takes when they're few.
+FIELDS = {"keepAwake": (KEEP_AWAKE, bool, None), "approvals": (APPROVALS, str, APPROVAL_MODES)}
 
 
 def current(db: HostDB) -> dict:
-    return {name: db.setting(key, False) is True for name, (key, kind) in FIELDS.items()}
+    mode = db.setting(APPROVALS, "bypass")
+    return {"keepAwake": db.setting(KEEP_AWAKE, False) is True,
+            "approvals": mode if mode in APPROVAL_MODES else "bypass"}
 
 
 def change(db: HostDB, body: dict) -> dict:
@@ -28,8 +37,10 @@ def change(db: HostDB, body: dict) -> dict:
     for name, value in body.items():
         if name not in FIELDS:
             raise HostError(f"Relay has no setting {name}.", 400)
-        if not isinstance(value, FIELDS[name][1]):
-            raise HostError(f"{name} is true or false.", 400)
+        key, kind, values = FIELDS[name]
+        if not isinstance(value, kind) or (values and value not in values):
+            raise HostError(f"{name} is true or false." if kind is bool else f"{name} is one of: {', '.join(values)}.",
+                            400)
     before = current(db)
     with db.transaction():
         for name, value in body.items():

@@ -146,18 +146,32 @@ public struct HostInfo: Codable, Hashable, Sendable {
 }
 
 /// What a screen can change of how Relay Host runs (`POST /v1/settings`), as the state and the `settings` event carry
-/// it. Each is off on a host from before it.
+/// it. Each is as Relay always ran on a host from before it.
 public struct HostSettings: Codable, Hashable, Sendable {
+    /// Whether a chat's tools run without asking, or ask in Claude's apps first.
+    public struct Approvals: RawRepresentable, Codable, Hashable, Sendable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+        /// Every chat's tools run without asking, whatever mode Claude's apps started it in. Claude's questions and
+        /// plans to approve still wait for an answer.
+        public static let bypass = Approvals(rawValue: "bypass")
+        /// Each chat keeps the mode Claude's apps started it in, and asks there before a tool runs.
+        public static let ask = Approvals(rawValue: "ask")
+    }
+
     /// The host holds its Mac awake while it's on power, for as long as Relay Host runs.
     public var keepAwake: Bool
+    public var approvals: Approvals
 
-    public init(keepAwake: Bool = false) {
+    public init(keepAwake: Bool = false, approvals: Approvals = .bypass) {
         self.keepAwake = keepAwake
+        self.approvals = approvals
     }
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         keepAwake = try container.decodeIfPresent(Bool.self, forKey: .keepAwake) ?? false
+        approvals = try container.decodeIfPresent(Approvals.self, forKey: .approvals) ?? .bypass
     }
 }
 
