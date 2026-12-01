@@ -511,5 +511,46 @@ class IngestTests(unittest.TestCase):
         self.ingest.poll()
         self.assertIsNone(self.db.get("sessions", "chat-2"))
 
+UPLOAD = "/Users/charlesliu/Library/Application Support/Claude Relay/profiles/b/uploads/b92990ec-adb2-5b81-9261-77289573a0dd"
+
+
+class TitleTests(unittest.TestCase):
+    """A chat's title is its first prompt, without the @-mentions of files Claude's apps put at its start."""
+
+    def test_a_quoted_upload_mention_with_spaces_is_dropped_and_the_text_after_it_titles_the_chat(self):
+        prompt = f'@"{UPLOAD}/4c888deb-Pathlete_Bryce_Call_Priorities.docx" I sent this message to Tyler. Help me plan.'
+        self.assertEqual(ingest.cut_title(prompt), "I sent this message to Tyler. Help me plan.")
+
+    def test_an_unquoted_mention_is_dropped_too(self):
+        self.assertEqual(ingest.cut_title("@/tmp/notes.txt summarize this\nplease"), "summarize this")
+
+    def test_a_prompt_of_only_a_mention_is_titled_by_the_files_name_without_the_uploads_prefix(self):
+        self.assertEqual(ingest.cut_title(f'@"{UPLOAD}/4c888deb-Pathlete_Bryce_Call_Priorities.docx"\n'),
+                         "Pathlete_Bryce_Call_Priorities.docx")
+        # Not an upload: the whole base name stays, 8 hex characters and all.
+        self.assertEqual(ingest.cut_title("@/Users/c/Desktop/4c888deb-report.pdf"), "4c888deb-report.pdf")
+        self.assertEqual(ingest.cut_title('@"/Users/c/My Files/deadbeef-x.txt"'), "deadbeef-x.txt")
+
+    def test_several_leading_mentions_are_all_dropped_and_the_first_names_a_prompt_of_only_mentions(self):
+        self.assertEqual(ingest.cut_title(f'@"{UPLOAD}/4c888deb-a b.docx" @/tmp/two.txt\n@three.md compare them'),
+                         "compare them")
+        self.assertEqual(ingest.cut_title(f'@"{UPLOAD}/4c888deb-a b.docx" @/tmp/two.txt'), "a b.docx")
+
+    def test_an_at_sign_that_does_not_start_the_prompt_stays(self):
+        self.assertEqual(ingest.cut_title("mail me at a@b.com"), "mail me at a@b.com")
+        self.assertEqual(ingest.cut_title("read this @/tmp/x.txt"), "read this @/tmp/x.txt")
+        self.assertEqual(ingest.cut_title("@ alone"), "@ alone")
+
+    def test_a_long_prompt_after_a_mention_is_cut_as_before(self):
+        title = ingest.cut_title("@/tmp/x.txt " + "word " * 40)
+        self.assertEqual((len(title), title[-1]), (60, "\u2026"))
+
+    def test_a_mention_cut_off_before_its_closing_quote_leaves_nothing_to_title_by(self):
+        self.assertEqual(ingest.cut_title('@"/Users/charlesliu/Library/Application Support/Claude Rela'), "")
+
+    def test_a_titles_first_prompt_comes_from_the_hook_without_the_mention(self):
+        self.assertEqual(ingest.readable_title(f'@"{UPLOAD}/4c888deb-x.docx" Plan it\nmore'), "Plan it\nmore")
+
+
 if __name__ == "__main__":
     unittest.main()
