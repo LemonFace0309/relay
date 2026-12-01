@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import sys
 import tempfile
 import time
@@ -607,6 +608,26 @@ class RepairTests(unittest.TestCase):
         transcripts.repair_titles(self.db)
         self.assertEqual((self.title("gone"), self.title("past"), self.title("only")),
                          (None, "Help me plan\u2026", "Pathlete.docx"))
+
+    def test_a_row_that_cannot_be_repaired_leaves_the_others_repaired_and_startup_going(self):
+        for sid in ("one", "two", "three"):
+            self.chat(sid, FRAGMENT, ASKED)
+        real = hostdb.update_session
+
+        def update(db, sid, **fields):
+            if sid == "two":
+                raise sqlite3.OperationalError("disk I/O error: " + FRAGMENT)
+            return real(db, sid, **fields)
+
+        with mock.patch.object(transcripts, "update_session", side_effect=update):
+            with self.assertLogs("relay.host", "WARNING") as logged:
+                self.assertEqual(transcripts.repair_titles(self.db), ["one", "three"])
+        self.assertEqual([self.title(sid) is not None and self.title(sid)[0] != "@" for sid in ("one", "two", "three")],
+                         [True, False, True])
+        (line,) = logged.output
+        self.assertIn("two", line)
+        self.assertIn("OperationalError", line)
+        self.assertNotIn("Application Support", line)  # never the title's text
 
     def test_the_real_fragment_reads_as_nothing_through_every_title(self):
         self.chat("b92990ec", FRAGMENT, ASKED)

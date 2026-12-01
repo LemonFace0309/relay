@@ -7,6 +7,7 @@ must never read as Claude Code writing nothing)."""
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import threading
@@ -16,6 +17,8 @@ from typing import Iterator, Optional
 from Host.db import HostDB, update_session
 from Host.ingest import cut_title, normalize, parse_iso, strip_wrapper
 from Host.titles import readable_title
+
+log = logging.getLogger("relay.host")
 
 TRANSCRIPT_TAIL = 4 * 1024 * 1024
 TRANSCRIPT_HEAD = 256 * 1024  # how much of its start first_prompt reads
@@ -135,9 +138,12 @@ def repair_titles(db: HostDB) -> list:
     for row in db.rows("sessions"):
         if not str(row.get("title") or "").lstrip().startswith("@"):
             continue
-        title = cut_title(first_prompt(row.get("transcript"))) or cut_title(row["title"])
-        if update_session(db, row["id"], title=title or None):
-            fixed.append(row["id"])
+        try:
+            title = cut_title(first_prompt(row.get("transcript"))) or cut_title(row["title"])
+            if update_session(db, row["id"], title=title or None):
+                fixed.append(row["id"])
+        except Exception as error:  # startup goes on: this chat keeps its title, which readers show without the path
+            log.warning("a title couldn't be repaired for session %s: %s", row.get("id"), type(error).__name__)
     return fixed
 
 
