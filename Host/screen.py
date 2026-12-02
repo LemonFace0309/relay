@@ -106,6 +106,12 @@ def closing_notice(screen: str) -> bool:
         re.search(r"\bEsc to close(?: \u00b7 Closes in \d+s)?$", shown[-1]))
 
 
+def chrome_question(screen: str) -> bool:
+    """Whether a starting claude is asking whether to use Claude in Chrome (chrome_asking) in place of its prompt box:
+    one that a reply quotes above a live box isn't."""
+    return chrome_asking(screen) and not prompt_up(screen, footer=None)
+
+
 def _shows(lines: list, title: str, options: tuple, reach: int) -> bool:
     """Whether a line holds the question's title, with each of its options on one of the `reach` lines below it."""
     return any(title in line and all(any(_option(text, label) for text in lines[i + 1:i + 1 + reach])

@@ -147,6 +147,13 @@ NOTICE = ("  Autocompact now defaults to 400k tokens\n\n  Auto will now compact 
           "should stay the same for most tasks at lower usage and cost.\n\n  \u276f Apply (all models)\n    "
           "Apply (Haiku 5.5 only)\n    Keep 1M\n\n  Enter to confirm \u00b7 Esc to close\n")
 
+# The question a claude asks as it starts with the Claude in Chrome extension installed (2.1.332), in the box's place.
+CHROME_TEXT = ("  Claude in Chrome extension detected\n\n  Claude will use your Chrome browser by default \u2014 navigating "
+               "sites, filling forms, and capturing screenshots in your existing session.\n\n  This session is in Auto "
+               "mode, which checks routine browser actions \u2014 you are only prompted when it is unsure. Turn browser "
+               "tools off for future sessions with /chrome.\n\n  \u276f No, keep browser tools off\n    Yes, use my "
+               "browser\n\n  Enter to confirm \u00b7 Esc to keep browser tools off\n")
+
 if args[:1] == ["--version"]:
     print("2.1.330 (Claude Code)")
     sys.exit(0)
@@ -349,11 +356,7 @@ if "--resume" not in args and ("--session-id" not in args or "--strict-mcp-confi
     if asking:
         draw("Choose the text style that looks best with your terminal\n\n \u276f 1. Dark mode\n   2. Light mode\n")
     elif chrome:
-        draw("  Claude in Chrome extension detected\n\n  Claude will use your Chrome browser by default \u2014 "
-             "navigating sites, filling forms, and capturing screenshots in your existing session.\n\n  This "
-             "session is in Auto mode, which checks routine browser actions \u2014 you are only prompted when it is "
-             "unsure. Turn browser tools off for future sessions with /chrome.\n\n  \u276f No, keep browser tools "
-             "off\n    Yes, use my browser\n\n  Enter to confirm \u00b7 Esc to keep browser tools off\n")
+        draw(CHROME_TEXT)
     elif not mode().get("no_prompt"):
         idle()
     noticed = mode().get("closing_notice")
@@ -523,13 +526,17 @@ def box(typed="", under_way=False):
             + (UNDER_WAY if under_way and not started.get("quiet_footer") else "") + "\r\n")
 
 
-noticed = started.get("closing_notice")  # a notice in the box's place, until Escape closes it
+# A notice (2.1.334's) or the Claude in Chrome question in the box's place, until Escape closes it: {"closing_notice":
+# true|"stays"} or {"chrome_dialog": true|"stays"}, which logs notice-escape or chrome-escape as Escape comes.
+noticed = started.get("closing_notice") or started.get("chrome_dialog")
+SHOWN = NOTICE if started.get("closing_notice") else CHROME_TEXT
+ESCAPED = "notice-escape" if started.get("closing_notice") else "chrome-escape"
 
 
 def show(text):
     """Text above Claude's prompt box, which stays at the bottom of the screen while no dialog is up."""
     if noticed:  # in the box's place, on a screen of its own, so its last line is the bottom one
-        os.write(1, ("\x1b[2J\x1b[H" + text.replace("\n", "\r\n") + NOTICE.replace("\n", "\r\n")).encode())
+        os.write(1, ("\x1b[2J\x1b[H" + text.replace("\n", "\r\n") + SHOWN.replace("\n", "\r\n")).encode())
         return
     os.write(1, (text + ("" if dialog or started.get("no_prompt_box") else box())).encode())
 
@@ -770,7 +777,7 @@ while True:
                 buf = b""
             elif buf.startswith(b"\x1b"):
                 buf = b""
-                log("notice-escape")
+                log(ESCAPED)
                 if noticed != "stays":
                     noticed = None
                 os.write(1, b"\x1b[2J\x1b[H")

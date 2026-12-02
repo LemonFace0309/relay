@@ -20,7 +20,7 @@ from Contracts.claude import ENV_KEEP  # noqa: E402
 from Contracts.tmux_session import TmuxError  # noqa: E402
 from Host import HostError, processes, transcripts  # noqa: E402
 from Host.db import HostDB, set_state  # noqa: E402
-from Host.screen import closing_notice, prompt_up  # noqa: E402
+from Host.screen import chrome_asking, closing_notice, prompt_up  # noqa: E402
 from Host.folders import Folders  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
 from Host.locks import exclusive  # noqa: E402
@@ -1544,6 +1544,23 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(len(host_fakes.calls(self.cfg, "notice-escape")), 1)
         self.sessions._notice_pass = float("-inf")
         self.assertEqual(self.sessions.close_notices(), [])  # a box up: nothing pressed
+        self.assertEqual(host_fakes.calls(self.cfg, "notice-enter"), [])
+
+    def test_the_claude_in_chrome_question_over_a_chat_window_is_answered_escape_once(self):
+        host_fakes.set_mode(self.cfg, chrome_dialog=True)
+        self.remote_chat("browsing", state="parked")
+        self.sessions.resume("browsing")
+        self.wait_state("browsing", "idle")
+        self.wait(lambda: (self.sessions.watch_remote(), self.db.get("sessions", "browsing")["rc_pending"])[1] is None,
+                  "Remote Control never came on")
+        self.assertTrue(chrome_asking(self.tmux.capture("browsing", lines=0)))
+        with self.assertLogs("relay.host", "INFO") as logged:
+            self.assertEqual(self.sessions.close_notices(), ["browsing"])
+        self.wait(lambda: prompt_up(self.tmux.capture("browsing", lines=0)), "its box never came back")
+        self.assertEqual(len(host_fakes.calls(self.cfg, "chrome-escape")), 1)
+        self.assertTrue(any("Claude in Chrome" in line for line in logged.output))
+        self.sessions._notice_pass = float("-inf")
+        self.assertEqual(self.sessions.close_notices(), [])
         self.assertEqual(host_fakes.calls(self.cfg, "notice-enter"), [])
 
     def test_a_turn_under_way_is_never_sent_the_notices_escape(self):

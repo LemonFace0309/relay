@@ -433,6 +433,17 @@ class ReleaseCheckTests(unittest.TestCase):
         self.assertTrue(said, logged.output)
         self.assertNotIn("Autocompact", "".join(logged.output))  # the notice's words aren't logged
 
+    def test_the_claude_in_chrome_question_is_answered_escape_in_every_window_and_the_check_passes(self):
+        # A new account is asked as each claude starts, the chat started in Manual included.
+        self.second_plan()
+        self.mode(chrome_dialog=True)
+        with self.assertLogs("relay.host", "INFO") as logged:
+            self.assertTrue(self.run_check().passed)
+        windows = [line for line in logged.output if "Claude in Chrome" in line]
+        self.assertTrue(any("check-manual" in line for line in windows), logged.output)
+        self.assertGreaterEqual(len(host_fakes.calls(self.cfg, "chrome-escape")), 3)  # the chats' and the idle claude's
+        self.assertEqual(host_fakes.calls(self.cfg, "notice-enter"), [])
+
     def test_a_notice_that_stays_is_closed_no_faster_than_every_few_seconds_and_fails_the_step(self):
         self.mode(closing_notice="stays")
         started = time.monotonic()
