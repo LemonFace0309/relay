@@ -4,7 +4,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from Host.screen import asking, chrome_asking, prompt_up, turn_under_way  # noqa: E402
+from Host.screen import asking, chrome_asking, closing_notice, prompt_up, turn_under_way  # noqa: E402
 
 RULE = "\u2500" * 60
 BYPASS = "  \u23f5\u23f5 bypass permissions on (shift+tab to cycle)"
@@ -148,6 +148,26 @@ class ScreenTests(unittest.TestCase):
         for shown in (quoted, screen(title, *body), theme, ""):
             with self.subTest(shown=shown):
                 self.assertFalse(chrome_asking(shown))
+
+    def test_a_notice_claude_code_closes_itself_is_known_by_the_line_at_the_bottom(self):
+        # Claude Code 2.1.334 starts with this in place of its prompt box, captured on the mini on 2 December. From
+        # about 40 s on its last line also counts down.
+        body = ("  Autocompact now defaults to 400k tokens", "  Auto will now compact near 400k tokens instead of 1M.",
+                "  \u276f Apply (all models)", "    Apply (Haiku 5.5 only)", "    Keep 1M")
+        for last in ("  Enter to confirm \u00b7 Esc to close", "  Enter to confirm \u00b7 Esc to close \u00b7 Closes in 19s"):
+            with self.subTest(last=last):
+                shown = screen(RULE, *body, "", last)
+                self.assertTrue(closing_notice(shown))
+                self.assertFalse(prompt_up(shown, footer=None))
+                self.assertIsNone(asking(shown))
+        # Other dialogs: Esc to exit or cancel, a reply quoting it above a live box, a quote that isn't the last line.
+        for shown in (screen(*body, "  Enter to confirm \u00b7 Esc to exit"),
+                      screen(*body, "  Enter to confirm \u00b7 Esc to cancel"),
+                      screen("Press Esc to close it, it said.", RULE, "\u276f ", RULE, BYPASS),
+                      screen("  Enter to confirm \u00b7 Esc to close", "  Something else is drawn below it"),
+                      screen("Press Esc to close it, it said.", RULE, "\u276f ", RULE, BYPASS, "  Esc to close"), ""):
+            with self.subTest(shown=shown):
+                self.assertFalse(closing_notice(shown))
 
 
 if __name__ == "__main__":

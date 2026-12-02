@@ -357,6 +357,30 @@ class ProbeTests(unittest.TestCase):
         host_fakes.set_mode(self.cfg)
         self.assertEqual(self.probe.tick(later + usage_probe.RETRY_SECONDS + 1), ["a", "b"])
 
+    def test_a_notice_claude_code_closes_itself_is_closed_with_escape_and_read(self):
+        # Claude Code 2.1.334 starts with one in place of its prompt box, for about 60 seconds.
+        host_fakes.set_mode(self.cfg, closing_notice=True)
+        with self.assertLogs("relay.host", "INFO") as logged:
+            self.assertEqual(self.probe.tick(self.now), ["a", "b"])
+        self.assertEqual(self.db.get("plans", "a")["usage"]["sevenDay"]["usedPercentage"], 42.0)
+        started = [call["pid"] for call in host_fakes.calls(self.cfg, "idle")]
+        self.assertEqual([call["pid"] for call in host_fakes.calls(self.cfg, "notice-escape")], started)  # once each
+        self.assertEqual(host_fakes.calls(self.cfg, "notice-enter"), [])
+        self.assertEqual([call["draft"] for call in host_fakes.calls(self.cfg, "enter")], ["/usage", "/usage"])
+        said = [line for line in logged.output if "closes itself" in line]
+        self.assertEqual(len(said), 2, logged.output)
+        self.assertIn("usage-a", said[0])
+        self.assertNotIn("Autocompact", "".join(logged.output))
+
+    def test_a_notice_that_stays_is_closed_every_few_seconds_at_most_and_is_no_reading(self):
+        host_fakes.set_mode(self.cfg, closing_notice="stays")
+        self.probe.start_wait = 0.8
+        with mock.patch.object(usage_probe, "NOTICE_EVERY", 0.3):
+            self.assertEqual(self.probe.tick(self.now), [])
+        escapes = len(host_fakes.calls(self.cfg, "notice-escape"))
+        self.assertTrue(4 <= escapes <= 8, escapes)  # two plans, each pressed about every 0.3 s for 0.8 s
+        self.assertEqual((host_fakes.calls(self.cfg, "notice-enter"), host_fakes.calls(self.cfg, "enter")), ([], []))
+
     def test_a_reading_is_the_panel_drawn_for_this_usage_not_the_numbers_it_last_knew(self):
         # Claude Code 2.1.330 draws the numbers it last knew at once, under "Refreshing usage…", then the ones it
         # fetched.

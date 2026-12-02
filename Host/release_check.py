@@ -67,7 +67,8 @@ from Host.ingest import normalize, number, strip_wrapper, usage_from
 from Host.locks import file_lock
 from Host.overlay import rc_settings, write_hook
 from Host.plans import Plans, claude_command
-from Host.screen import BYPASS_FOOTER, ENABLE_ASK, PERMISSION_ASK, REMOTE_ACTIVE, asking, prompt_up, turn_under_way
+from Host.screen import (BYPASS_FOOTER, ENABLE_ASK, NOTICE_EVERY, PERMISSION_ASK, REMOTE_ACTIVE, asking, closing_notice,
+                         prompt_up, turn_under_way)
 from Host.servers import DEAD, STOP_GRACE, family_of, server_args, serving, wait_out
 from Host.sessions import REMOTE_PERMISSION, chat_args
 from Host.store import atomic_json
@@ -482,12 +483,14 @@ class ReleaseCheck:
         an account asks before its first Remote Control is answered once, as Relay's servers answer it: only while
         it waits on the bottom line with no box up, so y is never typed into a prompt."""
         answered = False
+        closer = self._closer(window)
 
         def up() -> bool:
             nonlocal answered
             screen = self.tmux.capture(window, lines=0)
             if prompt_up(screen, footer):
                 return True
+            closer(screen)
             if enable and not answered and asking(screen) == ENABLE_ASK:
                 answered = True
                 self.tmux.answer_yes(window)
@@ -500,6 +503,22 @@ class ReleaseCheck:
             return f"{who} stopped before it showed Claude's prompt box." + self._said(window)
         return f"{who} didn't show Claude's prompt box within {self._limit()}." + self._said(window)
 
+    def _closer(self, window: str):
+        """A function of the window's screen that presses Escape on a notice Claude Code closes itself (Host.screen
+        closing_notice), which Claude Code 2.1.334 starts with in the prompt box's place for about a minute: at most
+        once every NOTICE_EVERY seconds. Escape closes it as its timeout does and changes no setting; Enter would pick
+        an option, so only Escape is ever sent, and only while no box is up."""
+        last = [None]
+
+        def close(screen: str) -> None:
+            now = time.monotonic()
+            if not closing_notice(screen) or (last[0] is not None and now - last[0] < NOTICE_EVERY):
+                return
+            last[0] = now
+            log.info("release check: %s shows a notice Claude Code closes itself, and Escape closed it", window)
+            self.tmux.send_keys(window, "Escape")
+        return close
+
     def _settle(self, deadline: float) -> None:
         """A moment for Claude's input to be ready (SETTLE), within the step's limit."""
         time.sleep(min(self.settle, max(0.0, deadline - time.monotonic())))
@@ -507,7 +526,15 @@ class ReleaseCheck:
     def _type(self, window: str, text: str, deadline: float, footer: Optional[tuple] = BYPASS_FOOTER) -> bool:
         """Paste the prompt and press Enter, as Relay delivers one, once Claude's prompt box is up, in bypass unless
         `footer` says otherwise."""
-        if not self._until(lambda: prompt_up(self.tmux.capture(window, lines=0), footer), deadline):
+        closer = self._closer(window)
+
+        def up() -> bool:
+            screen = self.tmux.capture(window, lines=0)
+            if prompt_up(screen, footer):
+                return True
+            closer(screen)
+            return False
+        if not self._until(up, deadline):
             return False
         self.tmux.paste(window, text)
         self.tmux.enter(window)

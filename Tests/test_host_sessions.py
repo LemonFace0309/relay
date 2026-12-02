@@ -1483,6 +1483,49 @@ class SessionsTests(unittest.TestCase):
                                  'this conversation?" in its window. See it with: python3 -m Host attach asked')
         self.assertEqual((host_fakes.calls(self.cfg, "dialog-answered"), self.prompts_to("asked")), ([], []))
 
+    def test_a_notice_claude_code_closes_itself_is_closed_and_the_continue_message_goes(self):
+        # 2.1.334 starts with one in the box's place for about 60 seconds: the continue message waits for the box.
+        host_fakes.set_mode(self.cfg, closing_notice=True)
+        self.remote_chat("noticed", state="parked")
+        self.sessions.resume("noticed")
+        self.sessions.queue_continue("noticed", "p-noticed")
+        self.wait_state("noticed", "idle")
+        with self.assertLogs("relay.host", "INFO") as logged:
+            self.wait(lambda: self.prompts_to("noticed"), "the continue message never went")
+        self.assertEqual(self.prompts_to("noticed"), [CONTINUE])
+        self.assertEqual(len(host_fakes.calls(self.cfg, "notice-escape")), 1)
+        self.assertEqual((host_fakes.calls(self.cfg, "notice-enter"), host_fakes.calls(self.cfg, "notice-input")),
+                         ([], []))
+        said = [line for line in logged.output if "closes itself" in line]
+        self.assertEqual(len(said), 1, logged.output)
+        self.assertIn("noticed", said[0])
+        self.assertNotIn("Autocompact", "".join(logged.output))
+
+    def test_a_notice_that_stays_is_closed_every_few_seconds_at_most_never_while_a_box_is_up(self):
+        host_fakes.set_mode(self.cfg, closing_notice="stays")
+        self.remote_chat("stuck", state="parked")
+        self.sessions.resume("stuck")
+        self.sessions.queue_continue("stuck", "p-stuck")
+        self.wait_state("stuck", "idle")
+        with mock.patch("Host.sessions.NOTICE_EVERY", 0.4):
+            end = time.monotonic() + 1.3
+            while time.monotonic() < end:
+                self.pump()
+                self.sessions.watch_remote()
+                time.sleep(0.05)
+        escapes = len(host_fakes.calls(self.cfg, "notice-escape"))
+        self.assertTrue(2 <= escapes <= 4, escapes)  # about every 0.4 s, not every poll
+        self.assertEqual((self.prompts_to("stuck"), host_fakes.calls(self.cfg, "notice-enter")), ([], []))
+        # A window with its box up gets no Escape.
+        host_fakes.set_mode(self.cfg)
+        self.remote_chat("clear", state="parked")
+        self.sessions.resume("clear")
+        self.wait_state("clear", "idle")
+        for _ in range(10):
+            self.pump()
+            self.sessions.watch_remote()
+        self.assertEqual([c for c in host_fakes.calls(self.cfg, "escape") if c["env"]["RELAY_SESSION"] == "clear"], [])
+
     def test_a_window_not_at_claudes_prompt_holds_a_continue_message_only_so_long(self):
         self.assertEqual(self.held_continue("lost", no_prompt_box=True), ["queued", "failed"])
         (notice,) = self.host_notices()

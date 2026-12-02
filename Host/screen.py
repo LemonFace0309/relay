@@ -28,6 +28,12 @@ PERMISSION_ASK = "Do you want to proceed?"  # what Claude Code asks in the box's
 # What the footer adds while a turn runs ("⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt · ← for
 # agents"), and drops once it's over.
 UNDER_WAY = "esc to interrupt"
+# Claude Code 2.1.334 starts with an announcement in place of its prompt box for about 60 seconds, which closes itself
+# (and on Escape, which changes no setting: Enter would pick its first option). Its last line is "Enter to confirm ·
+# Esc to close", with " · Closes in 19s" after it from about 40 s on. Relay presses Escape on it, never faster than
+# every NOTICE_EVERY seconds.
+CLOSES = "Esc to close"
+NOTICE_EVERY = 3.0
 REMOTE_ACTIVE = "/remote-control is active"  # what 2.1.330 says once a chat's Remote Control is on, as it records it
 
 
@@ -90,6 +96,14 @@ def chrome_asking(screen: str) -> bool:
     """Whether a starting claude is asking whether to use Claude in Chrome (CHROME_ASK), known as asking() knows its
     questions: by its title, with its own options on lines below it."""
     return _shows([line.strip() for line in screen.splitlines()], CHROME_ASK, CHROME_OPTIONS, reach=12)
+
+
+def closing_notice(screen: str) -> bool:
+    """Whether a notice Claude Code closes itself is on the screen in place of its prompt box (CLOSES): no box is up,
+    and the bottom line, the only one read, says Esc closes it, with or without its countdown after."""
+    shown = [line.strip() for line in screen.splitlines() if line.strip()]
+    return bool(shown) and not prompt_up(screen, footer=None) and bool(
+        re.search(r"\bEsc to close(?: \u00b7 Closes in \d+s)?$", shown[-1]))
 
 
 def _shows(lines: list, title: str, options: tuple, reach: int) -> bool:

@@ -37,7 +37,8 @@ from Host.titles import readable_title
 from Host.locks import exclusive
 from Host.overlay import approvals, write_rc_settings
 from Host.plans import Plans, claude_command
-from Host.screen import ENABLE_ASK, REMOTE_ACTIVE, asking, prompt_up, turn_under_way
+from Host.screen import (ENABLE_ASK, NOTICE_EVERY, REMOTE_ACTIVE, asking, closing_notice, prompt_up,
+                         turn_under_way)
 from Host.servers import END_WAIT, STOP_GRACE
 from Host.tmux import HostTmux
 from Host.transcripts import (api_error, asked_since, background_work, ended_in_apps, first_prompt, remote_said,
@@ -218,6 +219,8 @@ class Sessions:
         self._unyielded: set = set()
         # The start of each chat window whose "Enable Remote Control?" Relay answered (_enable): once for each start.
         self._enabled: dict = {}
+        # When Escape last closed a notice Claude Code closes itself in each chat window (_close_notice).
+        self._noticed: dict = {}
         # A pass over many chats on this thread, and the mini's programs as it listed them (one_listing).
         self._pass = threading.local()
         # Each chat window's transcript, as Relay last read it with no word of its chat ended in Claude's apps, and its
@@ -918,6 +921,9 @@ class Sessions:
                 blocked = self._blocked(row)
                 if blocked == "running":  # a turn that isn't a cut one runs there: nothing is pasted on top
                     self._moved_on(row, running=True)
+                elif blocked == "prompt":  # a notice Claude Code closes itself stands in the box's place for a minute
+                    self._close_notice(row)
+                    self._hold(row, blocked)
                 elif blocked and blocked != "remote":  # one whose Remote Control doesn't come on is watch_remote's
                     self._hold(row, blocked)
                 if blocked:
@@ -1027,6 +1033,7 @@ class Sessions:
                 if self._remote_on(row):
                     continue
                 self._enable(row)
+                self._close_notice(row)
                 if reached is None or now - max(row["rc_pending"], reached) < self.rc_wait:
                     continue
                 # What Claude Code last said of this run's Remote Control: in its transcript, else on its screen.
@@ -1060,6 +1067,22 @@ class Sessions:
         self._enabled[sid] = launched
         log.info("%s asked to enable Remote Control for its account, so Relay answered y", sid)
         self.tmux.answer_yes(sid)
+
+    def _close_notice(self, row: dict) -> None:
+        """Press Escape on a notice Claude Code closes itself (closing_notice), which 2.1.334 starts with in the prompt
+        box's place for about a minute: Escape closes it as its timeout does and changes no setting, where Enter would
+        pick an option. At most every NOTICE_EVERY seconds, and only while the screen shows one: never with a box up,
+        so never during a turn."""
+        sid = row["id"]
+        now = time.monotonic()
+        last = self._noticed.get(sid)
+        if last is not None and now - last < NOTICE_EVERY:
+            return
+        if not closing_notice(self.tmux.capture(sid, lines=0)):
+            return
+        self._noticed[sid] = now
+        log.info("%s shows a notice Claude Code closes itself, and Escape closed it", sid)
+        self.tmux.send_keys(sid, "Escape")
 
     def _mark(self, prompt: dict, status: str) -> None:
         fields = {"id": prompt["id"], "status": status}

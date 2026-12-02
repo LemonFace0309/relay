@@ -28,7 +28,7 @@ from Host.db import HostDB
 from Host.folders import usage_window
 from Host.ingest import _same_usage, number
 from Host.plans import Plans, claude_command
-from Host.screen import chrome_asking, prompt_up
+from Host.screen import NOTICE_EVERY, chrome_asking, closing_notice, prompt_up
 from Host.tmux import HostTmux
 
 log = logging.getLogger("relay.host")
@@ -212,14 +212,16 @@ class UsageProbe:
     def _start(self, name: str, plan_dir: Path, session: str) -> Optional[int]:
         """Start the plan's idle claude in its window, as `session`, and wait start_wait at most for its prompt. One
         that asks whether to use Claude in Chrome first is answered Escape, once, which keeps browser tools off, as they
-        were. Its pid."""
+        were. A notice Claude Code closes itself (2.1.334 starts with one) is answered Escape, which closes it as its
+        timeout does, at most every NOTICE_EVERY seconds. Its pid."""
         self.cfg.check_root.mkdir(parents=True, exist_ok=True)
         self.plans.trust(plan_dir, self.cfg.check_root)
         pid = self.tmux.open(name, claude_command(self.cfg, plan_dir, reader_args(session)), self.cfg.check_root)
         answered = False
+        closed = None  # when the last notice was closed (time.monotonic)
 
         def ready() -> bool:
-            nonlocal answered
+            nonlocal answered, closed
             screen = self.tmux.capture(name, lines=0)
             if prompt_up(screen, footer=None):
                 return True
@@ -227,6 +229,10 @@ class UsageProbe:
                 answered = True
                 log.info("usage: %s's claude asked whether to use Claude in Chrome, and Escape kept browser tools "
                          "off", name)
+                self.tmux.send_keys(name, "Escape")
+            elif closing_notice(screen) and (closed is None or time.monotonic() - closed >= NOTICE_EVERY):
+                closed = time.monotonic()
+                log.info("usage: %s shows a notice Claude Code closes itself, and Escape closed it", name)
                 self.tmux.send_keys(name, "Escape")
             return False
         if self._wait(ready, self.start_wait):

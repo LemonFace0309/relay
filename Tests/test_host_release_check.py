@@ -420,6 +420,28 @@ class ReleaseCheckTests(unittest.TestCase):
         self.assertTrue(self.run_check().passed)
         self.assertEqual([c["text"] for c in host_fakes.calls(self.cfg, "prompt")][1:], [STOP, RUN, ASK, RECALL])
 
+    def test_a_notice_claude_code_closes_itself_is_closed_with_escape_and_the_check_passes(self):
+        # Claude Code 2.1.334 starts with one in the prompt box's place for about 60 seconds, longer than a step.
+        self.second_plan()
+        self.mode(closing_notice=True)
+        with self.assertLogs("relay.host", "INFO") as logged:
+            self.assertTrue(self.run_check().passed)
+        self.assertGreaterEqual(len(host_fakes.calls(self.cfg, "notice-escape")), 3)  # each program that showed it
+        self.assertEqual(host_fakes.calls(self.cfg, "notice-enter"), [])  # which would pick "Apply (all models)"
+        self.assertEqual(host_fakes.calls(self.cfg, "notice-input"), [])  # nor was a prompt typed into it
+        said = [line for line in logged.output if "closes itself" in line]
+        self.assertTrue(said, logged.output)
+        self.assertNotIn("Autocompact", "".join(logged.output))  # the notice's words aren't logged
+
+    def test_a_notice_that_stays_is_closed_no_faster_than_every_few_seconds_and_fails_the_step(self):
+        self.mode(closing_notice="stays")
+        started = time.monotonic()
+        result = self.run_check(timeout=SHORT)
+        self.assertEqual((result.passed, result.step), (False, "chat"))
+        self.assertLess(time.monotonic() - started, 2 * SHORT + 6)
+        self.assertLessEqual(len(host_fakes.calls(self.cfg, "notice-escape")), 2)  # at 0 and 3 seconds at most
+        self.assertEqual(host_fakes.calls(self.cfg, "notice-enter"), [])
+
     def test_a_step_ends_within_its_limit_whatever_its_settle(self):
         self.mode(no_statusline=True)
         started = time.monotonic()

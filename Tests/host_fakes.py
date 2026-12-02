@@ -19,7 +19,10 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   question in the box's place that any Enter answers, {"chrome_dialog": true} first asks whether to use Claude in
   Chrome, as 2.1.332 does with the extension installed, which takes every key and goes once Escape keeps browser
   tools off (chrome-escape; {"chrome_dialog": "stays"} keeps asking), {"usage_silent": true} never answers
-  `/usage`, and {"usage_stale": true} keeps the numbers it knew, as one that couldn't refresh.
+  `/usage`, {"closing_notice": true} draws what 2.1.334 starts with, an announcement in the box's place that takes
+  every key and goes once Escape closes it (notice-escape; {"closing_notice": "stays"} keeps showing it), where an
+  Enter would pick its first option (notice-enter, which nothing of Relay's may send), in a session started with
+  --remote-control and in the usage reader's claude alike, and {"usage_stale": true} keeps the numbers it knew, as one that couldn't refresh.
 - Anything else is a session: it runs its settings' hooks the way Claude Code does (SessionStart, then
   UserPromptSubmit and Stop for each prompt pasted and submitted), and stays up until it's told to end: on SIGTERM
   or SIGHUP it runs SessionEnd with reason "other" and exits, as 2.1.330 does, and SIGKILL ends it without a word,
@@ -137,6 +140,12 @@ def mode():
     except (OSError, ValueError):
         return {}
 
+
+# What Claude Code 2.1.334 starts with in the prompt box's place, as captured on the mini: it closes itself after about
+# 60 seconds, and Escape closes it as the timeout does. Enter would pick "Apply (all models)".
+NOTICE = ("  Autocompact now defaults to 400k tokens\n\n  Auto will now compact near 400k tokens instead of 1M. Quality "
+          "should stay the same for most tasks at lower usage and cost.\n\n  \u276f Apply (all models)\n    "
+          "Apply (Haiku 5.5 only)\n    Keep 1M\n\n  Enter to confirm \u00b7 Esc to close\n")
 
 if args[:1] == ["--version"]:
     print("2.1.330 (Claude Code)")
@@ -347,6 +356,9 @@ if "--resume" not in args and ("--session-id" not in args or "--strict-mcp-confi
              "off\n    Yes, use my browser\n\n  Enter to confirm \u00b7 Esc to keep browser tools off\n")
     elif not mode().get("no_prompt"):
         idle()
+    noticed = mode().get("closing_notice")
+    if noticed and not asking and not chrome:
+        draw(NOTICE)
     draft = b""
     while True:
         try:
@@ -368,6 +380,15 @@ if "--resume" not in args and ("--session-id" not in args or "--strict-mcp-confi
                     if chrome != "stays":
                         chrome = None
                         idle()
+                continue
+            if noticed:  # it takes every key too: Escape closes it, and Enter would pick an option
+                if byte == 27:
+                    log("notice-escape")
+                    if noticed != "stays":
+                        noticed = None
+                        idle()
+                elif byte in (13, 10):
+                    log("notice-enter")
                 continue
             if byte in (13, 10):
                 log("enter", draft=draft.decode("utf-8", "replace"))
@@ -502,14 +523,21 @@ def box(typed="", under_way=False):
             + (UNDER_WAY if under_way and not started.get("quiet_footer") else "") + "\r\n")
 
 
+noticed = started.get("closing_notice")  # a notice in the box's place, until Escape closes it
+
+
 def show(text):
     """Text above Claude's prompt box, which stays at the bottom of the screen while no dialog is up."""
+    if noticed:  # in the box's place, on a screen of its own, so its last line is the bottom one
+        os.write(1, ("\x1b[2J\x1b[H" + text.replace("\n", "\r\n") + NOTICE.replace("\n", "\r\n")).encode())
+        return
     os.write(1, (text + ("" if dialog or started.get("no_prompt_box") else box())).encode())
 
 
 def redraw(typed="", under_way=False):
     """The prompt box again, below what's on the screen, as a turn starts or ends in a chat window."""
-    if "--remote-control" in args and not dialog and not asking_permission and not started.get("no_prompt_box"):
+    if "--remote-control" in args and not dialog and not asking_permission and not noticed \
+            and not started.get("no_prompt_box"):
         os.write(1, box(typed, under_way).encode())
 
 
@@ -736,6 +764,22 @@ while True:
         continue
     buf += chunk
     while buf:
+        if noticed:  # it takes every key: Escape closes it, an Enter would pick its first option, a paste is lost
+            if buf.startswith(b"\x1b[") or buf.startswith(b"\x1b") and len(buf) > 1:
+                log("notice-input")
+                buf = b""
+            elif buf.startswith(b"\x1b"):
+                buf = b""
+                log("notice-escape")
+                if noticed != "stays":
+                    noticed = None
+                os.write(1, b"\x1b[2J\x1b[H")
+                show("")
+            else:
+                if buf[:1] in (b"\r", b"\n"):
+                    log("notice-enter")
+                buf = buf[1:]
+            continue
         if enabling:  # it takes every key until Enter: y turns Remote Control on, as the server's own question does
             ends = [i for i in (buf.find(b"\r"), buf.find(b"\n")) if i >= 0]
             if not ends:
