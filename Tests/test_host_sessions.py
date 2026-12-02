@@ -1563,6 +1563,18 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(self.sessions.close_notices(), [])
         self.assertEqual(host_fakes.calls(self.cfg, "notice-enter"), [])
 
+    def test_an_escape_a_dialog_wasnt_taking_yet_is_pressed_again_on_a_chat_window(self):
+        host_fakes.set_mode(self.cfg, chrome_dialog=True, early_escape_lost=True)
+        self.remote_chat("early", state="parked")
+        self.sessions.resume("early")
+        self.wait_state("early", "idle")
+        with mock.patch("Host.sessions.NOTICE_EVERY", 0.6), mock.patch("Host.sessions.NOTICE_PASS", 0.0):
+            self.wait(lambda: (self.sessions.close_notices(), prompt_up(self.tmux.capture("early", lines=0)))[1],
+                      "its box never came back", timeout=20)
+        self.assertGreaterEqual(len(host_fakes.calls(self.cfg, "escape-lost")), 1)
+        self.assertEqual(len(host_fakes.calls(self.cfg, "chrome-escape")), 1)
+        self.assertEqual(host_fakes.calls(self.cfg, "notice-enter"), [])
+
     def test_a_turn_under_way_is_never_sent_the_notices_escape(self):
         host_fakes.set_mode(self.cfg)
         self.remote_chat("busy", state="parked")

@@ -22,7 +22,8 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   `/usage`, {"closing_notice": true} draws what 2.1.334 starts with, an announcement in the box's place that takes
   every key and goes once Escape closes it (notice-escape; {"closing_notice": "stays"} keeps showing it), where an
   Enter would pick its first option (notice-enter, which nothing of Relay's may send), in a session started with
-  --remote-control and in the usage reader's claude alike, and {"usage_stale": true} keeps the numbers it knew, as one that couldn't refresh.
+  --remote-control and in the usage reader's claude alike, {"early_escape_lost": true} loses an Escape that comes
+  within the first 0.5 s of its notice or Chrome question (escape-lost), as a dialog not yet taking keys would, and {"usage_stale": true} keeps the numbers it knew, as one that couldn't refresh.
 - Anything else is a session: it runs its settings' hooks the way Claude Code does (SessionStart, then
   UserPromptSubmit and Stop for each prompt pasted and submitted), and stays up until it's told to end: on SIGTERM
   or SIGHUP it runs SessionEnd with reason "other" and exits, as 2.1.330 does, and SIGKILL ends it without a word,
@@ -350,6 +351,7 @@ if "--resume" not in args and ("--session-id" not in args or "--strict-mcp-confi
         draw(known("  Showing last-known usage from 9:30am (couldn't refresh)") if m.get("usage_stale") else PANEL)
 
     tty.setraw(0)
+    born = time.time()
     os.write(1, b"\x1b[?1049h")  # the alternate screen, as Claude Code's own: it keeps no history
     asking = bool(mode().get("first_run_dialog"))
     chrome = mode().get("chrome_dialog")
@@ -378,14 +380,18 @@ if "--resume" not in args and ("--session-id" not in args or "--strict-mcp-confi
                     idle()
                 continue
             if chrome:  # it takes every key too: Escape keeps browser tools off, as they were
-                if byte == 27:
+                if byte == 27 and mode().get("early_escape_lost") and time.time() - born < 0.5:
+                    log("escape-lost")
+                elif byte == 27:
                     log("chrome-escape")
                     if chrome != "stays":
                         chrome = None
                         idle()
                 continue
             if noticed:  # it takes every key too: Escape closes it, and Enter would pick an option
-                if byte == 27:
+                if byte == 27 and mode().get("early_escape_lost") and time.time() - born < 0.5:
+                    log("escape-lost")
+                elif byte == 27:
                     log("notice-escape")
                     if noticed != "stays":
                         noticed = None
@@ -529,6 +535,7 @@ def box(typed="", under_way=False):
 # A notice (2.1.334's) or the Claude in Chrome question in the box's place, until Escape closes it: {"closing_notice":
 # true|"stays"} or {"chrome_dialog": true|"stays"}, which logs notice-escape or chrome-escape as Escape comes.
 noticed = started.get("closing_notice") or started.get("chrome_dialog")
+BORN = time.time()
 SHOWN = NOTICE if started.get("closing_notice") else CHROME_TEXT
 ESCAPED = "notice-escape" if started.get("closing_notice") else "chrome-escape"
 
@@ -775,6 +782,9 @@ while True:
             if buf.startswith(b"\x1b[") or buf.startswith(b"\x1b") and len(buf) > 1:
                 log("notice-input")
                 buf = b""
+            elif buf.startswith(b"\x1b") and started.get("early_escape_lost") and time.time() - BORN < 0.5:
+                buf = b""
+                log("escape-lost")
             elif buf.startswith(b"\x1b"):
                 buf = b""
                 log(ESCAPED)

@@ -67,8 +67,8 @@ from Host.ingest import normalize, number, strip_wrapper, usage_from
 from Host.locks import file_lock
 from Host.overlay import rc_settings, write_hook
 from Host.plans import Plans, claude_command
-from Host.screen import (BYPASS_FOOTER, ENABLE_ASK, NOTICE_EVERY, PERMISSION_ASK, REMOTE_ACTIVE, asking, chrome_question, closing_notice,
-                         prompt_up, turn_under_way)
+from Host.screen import (BYPASS_FOOTER, ENABLE_ASK, NOTICE_EVERY, PERMISSION_ASK, REMOTE_ACTIVE, asking, escape_closes,
+                         closing_notice, prompt_up, turn_under_way)
 from Host.servers import DEAD, STOP_GRACE, family_of, server_args, serving, wait_out
 from Host.sessions import REMOTE_PERMISSION, chat_args
 from Host.store import atomic_json
@@ -505,25 +505,26 @@ class ReleaseCheck:
 
     def _closer(self, window: str):
         """A function of the window's screen that presses Escape on what stands in the prompt box's place and Escape
-        answers: a notice Claude Code closes itself (Host.screen closing_notice), which 2.1.334 starts with for about a
-        minute, at most once every NOTICE_EVERY seconds; and "Claude in Chrome extension detected", which a new account
-        is asked as a claude starts (chrome_question), once. Escape closes the notice as its timeout does and keeps
-        browser tools off, as they were, and changes no other setting; Enter would pick an option, so only Escape is
-        ever sent, and only while no box is up."""
+        answers (Host.screen escape_closes): a notice Claude Code closes itself, which 2.1.334 starts with for about a
+        minute, or "Claude in Chrome extension detected", which a new account is asked as a claude starts. Again every
+        NOTICE_EVERY seconds while it shows, as a dialog not yet taking keys loses a press. Escape closes the notice as
+        its timeout does and keeps browser tools off, as they were, and changes no other setting; Enter would pick an
+        option, so only Escape is ever sent, and only while no box is up. Logged at the first press, and once more if
+        it took another."""
         last = [None]
-        asked = [False]
+        pressed = [0]
 
         def close(screen: str) -> None:
             now = time.monotonic()
-            if closing_notice(screen) and (last[0] is None or now - last[0] >= NOTICE_EVERY):
-                last[0] = now
-                log.info("release check: %s shows a notice Claude Code closes itself, and Escape closed it", window)
-            elif chrome_question(screen) and not asked[0]:
-                asked[0] = True
-                log.info("release check: %s's claude asked whether to use Claude in Chrome, and Escape kept browser "
-                         "tools off", window)
-            else:
+            if not escape_closes(screen) or (last[0] is not None and now - last[0] < NOTICE_EVERY):
                 return
+            last[0] = now
+            pressed[0] += 1
+            if pressed[0] == 1:
+                log.info("release check: %s shows %s, and Escape closed it", window, "a notice Claude Code closes "
+                         "itself" if closing_notice(screen) else "the Claude in Chrome question")
+            elif pressed[0] == 2:
+                log.info("release check: %s still showed it, and Escape closed it again", window)
             self.tmux.send_keys(window, "Escape")
         return close
 

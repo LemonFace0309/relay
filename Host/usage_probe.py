@@ -28,7 +28,7 @@ from Host.db import HostDB
 from Host.folders import usage_window
 from Host.ingest import _same_usage, number
 from Host.plans import Plans, claude_command
-from Host.screen import NOTICE_EVERY, chrome_asking, closing_notice, prompt_up
+from Host.screen import NOTICE_EVERY, closing_notice, escape_closes, prompt_up
 from Host.tmux import HostTmux
 
 log = logging.getLogger("relay.host")
@@ -211,28 +211,29 @@ class UsageProbe:
 
     def _start(self, name: str, plan_dir: Path, session: str) -> Optional[int]:
         """Start the plan's idle claude in its window, as `session`, and wait start_wait at most for its prompt. One
-        that asks whether to use Claude in Chrome first is answered Escape, once, which keeps browser tools off, as they
-        were. A notice Claude Code closes itself (2.1.334 starts with one) is answered Escape, which closes it as its
-        timeout does, at most every NOTICE_EVERY seconds. Its pid."""
+        that asks whether to use Claude in Chrome first, or shows a notice Claude Code closes itself (2.1.334 starts
+        with one), is answered Escape, which keeps browser tools off, as they were, or closes the notice as its timeout
+        does: again every NOTICE_EVERY seconds while it shows, as a dialog not yet taking keys loses a press. Its
+        pid."""
         self.cfg.check_root.mkdir(parents=True, exist_ok=True)
         self.plans.trust(plan_dir, self.cfg.check_root)
         pid = self.tmux.open(name, claude_command(self.cfg, plan_dir, reader_args(session)), self.cfg.check_root)
-        answered = False
-        closed = None  # when the last notice was closed (time.monotonic)
+        closed, pressed = None, 0  # when Escape last closed one (time.monotonic), and how many times
 
         def ready() -> bool:
-            nonlocal answered, closed
+            nonlocal closed, pressed
             screen = self.tmux.capture(name, lines=0)
             if prompt_up(screen, footer=None):
                 return True
-            if not answered and chrome_asking(screen):
-                answered = True
-                log.info("usage: %s's claude asked whether to use Claude in Chrome, and Escape kept browser tools "
-                         "off", name)
-                self.tmux.send_keys(name, "Escape")
-            elif closing_notice(screen) and (closed is None or time.monotonic() - closed >= NOTICE_EVERY):
+            if escape_closes(screen) and (closed is None or time.monotonic() - closed >= NOTICE_EVERY):
                 closed = time.monotonic()
-                log.info("usage: %s shows a notice Claude Code closes itself, and Escape closed it", name)
+                pressed += 1
+                if pressed == 1:
+                    log.info("usage: %s's claude %s, and Escape closed it", name, "shows a notice Claude Code closes "
+                             "itself" if closing_notice(screen) else "asked whether to use Claude in Chrome, which "
+                             "keeps browser tools off")
+                elif pressed == 2:
+                    log.info("usage: %s's claude still showed it, and Escape closed it again", name)
                 self.tmux.send_keys(name, "Escape")
             return False
         if self._wait(ready, self.start_wait):

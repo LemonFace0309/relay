@@ -372,6 +372,16 @@ class ProbeTests(unittest.TestCase):
         self.assertIn("usage-a", said[0])
         self.assertNotIn("Autocompact", "".join(logged.output))
 
+    def test_an_escape_a_dialog_wasnt_taking_yet_is_pressed_again_and_read(self):
+        for shown in ({"chrome_dialog": True}, {"closing_notice": True}):
+            with self.subTest(shown=shown):
+                host_fakes.set_mode(self.cfg, early_escape_lost=True, **shown)
+                with mock.patch.object(usage_probe, "NOTICE_EVERY", 0.6):
+                    self.assertEqual(self.probe.tick(self.now + (0 if "chrome_dialog" in shown else 10 ** 6)),
+                                     ["a", "b"])
+                self.assertGreaterEqual(len(host_fakes.calls(self.cfg, "escape-lost")), 1)
+                self.assertEqual(host_fakes.calls(self.cfg, "notice-enter"), [])
+
     def test_a_notice_that_stays_is_closed_every_few_seconds_at_most_and_is_no_reading(self):
         host_fakes.set_mode(self.cfg, closing_notice="stays")
         self.probe.start_wait = 0.8

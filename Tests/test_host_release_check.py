@@ -444,6 +444,15 @@ class ReleaseCheckTests(unittest.TestCase):
         self.assertGreaterEqual(len(host_fakes.calls(self.cfg, "chrome-escape")), 3)  # the chats' and the idle claude's
         self.assertEqual(host_fakes.calls(self.cfg, "notice-enter"), [])
 
+    def test_an_escape_a_dialog_wasnt_taking_yet_is_pressed_again_and_the_check_passes(self):
+        self.second_plan()
+        for shown in ({"chrome_dialog": True}, {"closing_notice": True}):
+            with self.subTest(shown=shown):
+                self.mode(early_escape_lost=True, **shown)
+                self.assertTrue(self.run_check().passed)
+                self.assertGreaterEqual(len(host_fakes.calls(self.cfg, "escape-lost")), 1)
+                self.assertEqual(host_fakes.calls(self.cfg, "notice-enter"), [])
+
     def test_a_notice_that_stays_is_closed_no_faster_than_every_few_seconds_and_fails_the_step(self):
         self.mode(closing_notice="stays")
         started = time.monotonic()

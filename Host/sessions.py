@@ -37,7 +37,7 @@ from Host.titles import readable_title
 from Host.locks import exclusive
 from Host.overlay import approvals, write_rc_settings
 from Host.plans import Plans, claude_command
-from Host.screen import (ENABLE_ASK, NOTICE_EVERY, REMOTE_ACTIVE, asking, chrome_question, closing_notice, prompt_up,
+from Host.screen import (ENABLE_ASK, NOTICE_EVERY, REMOTE_ACTIVE, asking, closing_notice, escape_closes, prompt_up,
                          turn_under_way)
 from Host.servers import END_WAIT, STOP_GRACE
 from Host.tmux import HostTmux
@@ -225,8 +225,7 @@ class Sessions:
         # The start of each chat window whose "Enable Remote Control?" Relay answered (_enable): once for each start.
         self._enabled: dict = {}
         # When Escape last closed a notice Claude Code closes itself in each chat window (_close_notice).
-        self._noticed: dict = {}
-        self._chromed: dict = {}  # the start of each chat window whose Claude in Chrome question Relay answered
+        self._noticed: dict = {}  # window -> (its start, when Escape last closed one, how many times)
         self._notice_pass = float("-inf")  # when close_notices last looked (time.monotonic)
         # A pass over many chats on this thread, and the mini's programs as it listed them (one_listing).
         self._pass = threading.local()
@@ -749,7 +748,6 @@ class Sessions:
                 self.tmux.kill_window(row["id"])
                 self._unended.pop(row["id"], None)
                 self._noticed.pop(row["id"], None)
-                self._chromed.pop(row["id"], None)
                 log.info("parked %s: %s", row["id"], ENDED_IN_APPS)
                 parked.append(row["id"])
         return parked
@@ -1089,8 +1087,6 @@ class Sessions:
         rows = self.db.rows("sessions", f"archived = 0 AND remote = 'window' AND {LIVE_SQL}")
         for sid in set(self._noticed) - {row["id"] for row in rows}:
             del self._noticed[sid]  # a window reaped or parked
-        for sid in set(self._chromed) - {row["id"] for row in rows}:
-            del self._chromed[sid]
         recent = [row for row in rows if time.time() - (row.get("launched") or 0) < NOTICE_WINDOW]
         if not recent:
             return []
@@ -1098,34 +1094,35 @@ class Sessions:
         return [row["id"] for row in recent if row["id"] in windows and self._close_notice(row)]
 
     def _close_notice(self, row: dict) -> bool:
-        """Press Escape on what stands in the prompt box's place and Escape answers: a notice Claude Code closes itself
-        (closing_notice), which 2.1.334 starts with for about a minute, at most every NOTICE_EVERY seconds; and "Claude
-        in Chrome extension detected" (chrome_question), once for each start of the window, which a new account is
-        asked and Escape answers by keeping browser tools off, as they were. Escape changes no other setting, where
-        Enter would pick an option. Only while the screen shows one, read again just before the key: never with a box
-        up, and never while a turn runs. Whether it was pressed."""
+        """Press Escape on what stands in the prompt box's place and Escape answers (escape_closes): a notice Claude
+        Code closes itself, which 2.1.334 starts with for about a minute, or "Claude in Chrome extension detected",
+        which a new account is asked as a claude starts and Escape answers by keeping browser tools off, as they were.
+        Again every NOTICE_EVERY seconds while it shows, as a dialog not yet taking keys loses a press. Escape changes
+        no other setting, where Enter would pick an option. Only while the screen shows one, read again just before the
+        key: never with a box up, and never while a turn runs. Logged at the first press for a start of the window, and
+        once more if it took another. Whether it was pressed."""
         sid, launched = row["id"], row.get("launched")
         now = time.monotonic()
-        last = self._noticed.get(sid)
-        notice = last is None or now - last >= NOTICE_EVERY
-        chrome = self._chromed.get(sid) != launched
-
-        def which() -> Optional[str]:
-            screen = self.tmux.capture(sid, lines=0)
-            if turn_under_way(screen):
-                return None
-            if notice and closing_notice(screen):
-                return "notice"
-            return "chrome" if chrome and chrome_question(screen) else None
-        found = which()
-        if not found or which() != found:  # once more, right before the key
+        began, last, count = self._noticed.get(sid, (launched, None, 0))
+        if began != launched:
+            began, last, count = launched, None, 0
+        if last is not None and now - last < NOTICE_EVERY:
             return False
-        if found == "notice":
-            self._noticed[sid] = now
-            log.info("%s shows a notice Claude Code closes itself, and Escape closed it", sid)
-        else:
-            self._chromed[sid] = launched
-            log.info("%s's claude asked whether to use Claude in Chrome, and Escape kept browser tools off", sid)
+
+        def shown() -> Optional[str]:
+            screen = self.tmux.capture(sid, lines=0)
+            if turn_under_way(screen) or not escape_closes(screen):
+                return None
+            return "notice" if closing_notice(screen) else "chrome"
+        found = shown()
+        if not found or shown() != found:  # once more, right before the key
+            return False
+        self._noticed[sid] = (launched, now, count + 1)
+        if count == 0:
+            log.info("%s shows %s, and Escape closed it", sid, "a notice Claude Code closes itself"
+                     if found == "notice" else "the Claude in Chrome question")
+        elif count == 1:
+            log.info("%s still showed it, and Escape closed it again", sid)
         self.tmux.send_keys(sid, "Escape")
         return True
 
