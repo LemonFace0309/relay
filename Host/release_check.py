@@ -67,7 +67,7 @@ from Host.ingest import normalize, number, strip_wrapper, usage_from
 from Host.locks import file_lock
 from Host.overlay import rc_settings, write_hook
 from Host.plans import Plans, claude_command
-from Host.screen import (BYPASS_FOOTER, ENABLE_ASK, NOTICE_EVERY, PERMISSION_ASK, REMOTE_ACTIVE, asking, closing_notice,
+from Host.screen import (BYPASS_FOOTER, ENABLE_ASK, NOTICE_EVERY, PERMISSION_ASK, REMOTE_ACTIVE, asking, chrome_question, closing_notice,
                          prompt_up, turn_under_way)
 from Host.servers import DEAD, STOP_GRACE, family_of, server_args, serving, wait_out
 from Host.sessions import REMOTE_PERMISSION, chat_args
@@ -504,18 +504,26 @@ class ReleaseCheck:
         return f"{who} didn't show Claude's prompt box within {self._limit()}." + self._said(window)
 
     def _closer(self, window: str):
-        """A function of the window's screen that presses Escape on a notice Claude Code closes itself (Host.screen
-        closing_notice), which Claude Code 2.1.334 starts with in the prompt box's place for about a minute: at most
-        once every NOTICE_EVERY seconds. Escape closes it as its timeout does and changes no setting; Enter would pick
-        an option, so only Escape is ever sent, and only while no box is up."""
+        """A function of the window's screen that presses Escape on what stands in the prompt box's place and Escape
+        answers: a notice Claude Code closes itself (Host.screen closing_notice), which 2.1.334 starts with for about a
+        minute, at most once every NOTICE_EVERY seconds; and "Claude in Chrome extension detected", which a new account
+        is asked as a claude starts (chrome_question), once. Escape closes the notice as its timeout does and keeps
+        browser tools off, as they were, and changes no other setting; Enter would pick an option, so only Escape is
+        ever sent, and only while no box is up."""
         last = [None]
+        asked = [False]
 
         def close(screen: str) -> None:
             now = time.monotonic()
-            if not closing_notice(screen) or (last[0] is not None and now - last[0] < NOTICE_EVERY):
+            if closing_notice(screen) and (last[0] is None or now - last[0] >= NOTICE_EVERY):
+                last[0] = now
+                log.info("release check: %s shows a notice Claude Code closes itself, and Escape closed it", window)
+            elif chrome_question(screen) and not asked[0]:
+                asked[0] = True
+                log.info("release check: %s's claude asked whether to use Claude in Chrome, and Escape kept browser "
+                         "tools off", window)
+            else:
                 return
-            last[0] = now
-            log.info("release check: %s shows a notice Claude Code closes itself, and Escape closed it", window)
             self.tmux.send_keys(window, "Escape")
         return close
 
