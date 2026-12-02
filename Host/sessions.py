@@ -82,6 +82,11 @@ MOVING = "A move, or a restart of Claude Code, is under way. Try again once it's
 NO_TRANSCRIPT = "Relay can't find this conversation's transcript, so it couldn't bring it back."
 PENDING = ("queued", "sent")  # a continue message not yet delivered, nor failed
 RC_WAIT = 60.0  # how long a chat window has to show Remote Control active before it's stopped as unreachable
+# Claude Code shows a closing notice (Host.screen closing_notice) as a program starts and for about 60 seconds after, so
+# only a window that started this recently is looked at (close_notices): a long-running chat can't show one, and a
+# pass over every window would spawn tmux for each, all the time.
+NOTICE_WINDOW = 180.0
+NOTICE_PASS = 2.0  # how often close_notices looks at all
 DIALOG_HOLD = 120.0  # how long after a chat window starts a continue message waits for Claude's prompt
 # How long a server's chat whose last prompt has nothing after it counts as Claude still at its first think. Claude
 # Code records a block only once it's whole, so a long think writes nothing for minutes; a quarter of an hour without
@@ -221,6 +226,7 @@ class Sessions:
         self._enabled: dict = {}
         # When Escape last closed a notice Claude Code closes itself in each chat window (_close_notice).
         self._noticed: dict = {}
+        self._notice_pass = float("-inf")  # when close_notices last looked (time.monotonic)
         # A pass over many chats on this thread, and the mini's programs as it listed them (one_listing).
         self._pass = threading.local()
         # Each chat window's transcript, as Relay last read it with no word of its chat ended in Claude's apps, and its
@@ -1070,16 +1076,22 @@ class Sessions:
         self.tmux.answer_yes(sid)
 
     def close_notices(self) -> list:
-        """Each chat window Relay runs, whatever its Remote Control or its queue, whose screen shows a notice Claude
-        Code closes itself, 2.1.334's start, gets Escape (_close_notice). A chat Charles uses from Claude's apps sits
-        behind one for about a minute otherwise. The windows closed."""
-        closed = []
-        for row in self.db.rows("sessions", f"archived = 0 AND remote = 'window' AND {LIVE_SQL}"):
-            if self.tmux.alive(row["id"]) and self._close_notice(row):
-                closed.append(row["id"])
-        for sid in set(self._noticed) - {row["id"] for row in self.db.rows("sessions", f"remote = 'window' AND {LIVE_SQL}")}:
+        """Each chat window Relay runs that started within NOTICE_WINDOW, whatever its Remote Control or its queue,
+        whose screen shows a notice Claude Code closes itself (2.1.334's start) gets Escape (_close_notice): a chat
+        Charles uses from Claude's apps sits behind one for about a minute otherwise. Looks at most every NOTICE_PASS
+        seconds, and lists the windows once. The windows closed."""
+        now = time.monotonic()
+        if now - self._notice_pass < NOTICE_PASS:
+            return []
+        self._notice_pass = now
+        rows = self.db.rows("sessions", f"archived = 0 AND remote = 'window' AND {LIVE_SQL}")
+        for sid in set(self._noticed) - {row["id"] for row in rows}:
             del self._noticed[sid]  # a window reaped or parked
-        return closed
+        recent = [row for row in rows if time.time() - (row.get("launched") or 0) < NOTICE_WINDOW]
+        if not recent:
+            return []
+        windows = self.tmux.windows()
+        return [row["id"] for row in recent if row["id"] in windows and self._close_notice(row)]
 
     def _close_notice(self, row: dict) -> bool:
         """Press Escape on a notice Claude Code closes itself (closing_notice), which 2.1.334 starts with in the prompt

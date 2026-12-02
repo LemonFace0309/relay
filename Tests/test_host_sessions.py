@@ -25,7 +25,7 @@ from Host.folders import Folders  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
 from Host.locks import exclusive  # noqa: E402
 from Host.plans import Plans  # noqa: E402
-from Host.sessions import (CONTINUE, DIALOG_HOLD, ENDED_WAIT, FIRST_THINK, HELD, RC_WAIT,  # noqa: E402
+from Host.sessions import (CONTINUE, DIALOG_HOLD, NOTICE_WINDOW, ENDED_WAIT, FIRST_THINK, HELD, RC_WAIT,  # noqa: E402
                            REVIVE_AGAIN_SECONDS, UNCHECKED, UNLISTED, WAITING_SECONDS, Sessions, continue_id,
                            turn_stopped, chat_name)
 from Host.tmux import HostTmux  # noqa: E402
@@ -1539,8 +1539,10 @@ class SessionsTests(unittest.TestCase):
         self.assertTrue(closing_notice(self.tmux.capture("quiet", lines=0)))
         with self.assertLogs("relay.host", "INFO"):
             self.assertEqual(self.sessions.close_notices(), ["quiet"])
+        self.sessions._notice_pass = float("-inf")
         self.wait(lambda: prompt_up(self.tmux.capture("quiet", lines=0)), "its box never came back")
         self.assertEqual(len(host_fakes.calls(self.cfg, "notice-escape")), 1)
+        self.sessions._notice_pass = float("-inf")
         self.assertEqual(self.sessions.close_notices(), [])  # a box up: nothing pressed
         self.assertEqual(host_fakes.calls(self.cfg, "notice-enter"), [])
 
@@ -1556,6 +1558,25 @@ class SessionsTests(unittest.TestCase):
                 mock.patch.object(self.tmux, "send_keys") as sent:
             self.assertFalse(self.sessions._close_notice(row))
         sent.assert_not_called()
+
+    def test_the_notice_pass_looks_only_at_windows_that_started_lately_and_only_every_few_seconds(self):
+        host_fakes.set_mode(self.cfg)
+        self.remote_chat("old", state="parked")
+        self.sessions.resume("old")
+        self.wait_state("old", "idle")
+        launched = self.db.get("sessions", "old")["launched"]
+        self.db.upsert("sessions", {"id": "old", "launched": launched - NOTICE_WINDOW - 1})
+        with mock.patch.object(self.tmux, "capture", wraps=self.tmux.capture) as captured:
+            self.sessions._notice_pass = float("-inf")
+            self.assertEqual(self.sessions.close_notices(), [])
+            captured.assert_not_called()  # started long ago: not captured at all
+            self.db.upsert("sessions", {"id": "old", "launched": time.time()})
+            self.sessions._notice_pass = float("-inf")
+            self.sessions.close_notices()
+            self.assertEqual(captured.call_count, 1)
+            self.sessions._notice_pass = time.monotonic() - 0.5  # the last pass was half a second ago
+            self.sessions.close_notices()
+            self.assertEqual(captured.call_count, 1)  # no second look
 
     def test_a_window_that_is_gone_is_forgotten_by_the_notice_pass(self):
         self.sessions._noticed["gone"] = 1.0
