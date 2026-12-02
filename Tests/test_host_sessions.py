@@ -20,6 +20,7 @@ from Contracts.claude import ENV_KEEP  # noqa: E402
 from Contracts.tmux_session import TmuxError  # noqa: E402
 from Host import HostError, processes, transcripts  # noqa: E402
 from Host.db import HostDB, set_state  # noqa: E402
+from Host.screen import closing_notice, prompt_up  # noqa: E402
 from Host.folders import Folders  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
 from Host.locks import exclusive  # noqa: E402
@@ -1525,6 +1526,41 @@ class SessionsTests(unittest.TestCase):
             self.pump()
             self.sessions.watch_remote()
         self.assertEqual([c for c in host_fakes.calls(self.cfg, "escape") if c["env"]["RELAY_SESSION"] == "clear"], [])
+
+    def test_a_notice_over_a_chat_with_remote_control_on_and_nothing_queued_is_closed(self):
+        # A chat Charles uses from Claude's apps, brought back: nothing is queued, and watch_remote's no longer its.
+        host_fakes.set_mode(self.cfg, closing_notice=True)
+        self.remote_chat("quiet", state="parked")
+        self.sessions.resume("quiet")
+        self.wait_state("quiet", "idle")
+        self.wait(lambda: (self.sessions.watch_remote(), self.db.get("sessions", "quiet")["rc_pending"])[1] is None,
+                  "Remote Control never came on")
+        self.assertEqual(host_fakes.calls(self.cfg, "notice-escape"), [])
+        self.assertTrue(closing_notice(self.tmux.capture("quiet", lines=0)))
+        with self.assertLogs("relay.host", "INFO"):
+            self.assertEqual(self.sessions.close_notices(), ["quiet"])
+        self.wait(lambda: prompt_up(self.tmux.capture("quiet", lines=0)), "its box never came back")
+        self.assertEqual(len(host_fakes.calls(self.cfg, "notice-escape")), 1)
+        self.assertEqual(self.sessions.close_notices(), [])  # a box up: nothing pressed
+        self.assertEqual(host_fakes.calls(self.cfg, "notice-enter"), [])
+
+    def test_a_turn_under_way_is_never_sent_the_notices_escape(self):
+        host_fakes.set_mode(self.cfg)
+        self.remote_chat("busy", state="parked")
+        self.sessions.resume("busy")
+        self.wait_state("busy", "idle")
+        row = self.db.get("sessions", "busy")
+        screen = "Autocompact\n  Enter to confirm \u00b7 Esc to close\n"
+        with mock.patch.object(self.tmux, "capture", return_value=screen), \
+                mock.patch("Host.sessions.turn_under_way", return_value=True), \
+                mock.patch.object(self.tmux, "send_keys") as sent:
+            self.assertFalse(self.sessions._close_notice(row))
+        sent.assert_not_called()
+
+    def test_a_window_that_is_gone_is_forgotten_by_the_notice_pass(self):
+        self.sessions._noticed["gone"] = 1.0
+        self.sessions.close_notices()
+        self.assertNotIn("gone", self.sessions._noticed)
 
     def test_a_window_not_at_claudes_prompt_holds_a_continue_message_only_so_long(self):
         self.assertEqual(self.held_continue("lost", no_prompt_box=True), ["queued", "failed"])

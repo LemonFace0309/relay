@@ -346,6 +346,7 @@ class HostApp:
     def tick(self) -> None:
         self.ingest.poll()
         self.sessions.deliver()
+        self.sessions.close_notices()
         now = time.monotonic()
         if now - self._last["reap"] >= REAP_SECONDS:
             self._last["reap"] = now

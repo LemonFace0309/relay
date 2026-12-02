@@ -741,6 +741,7 @@ class Sessions:
                     continue
                 self.tmux.kill_window(row["id"])
                 self._unended.pop(row["id"], None)
+                self._noticed.pop(row["id"], None)
                 log.info("parked %s: %s", row["id"], ENDED_IN_APPS)
                 parked.append(row["id"])
         return parked
@@ -1068,21 +1069,38 @@ class Sessions:
         log.info("%s asked to enable Remote Control for its account, so Relay answered y", sid)
         self.tmux.answer_yes(sid)
 
-    def _close_notice(self, row: dict) -> None:
+    def close_notices(self) -> list:
+        """Each chat window Relay runs, whatever its Remote Control or its queue, whose screen shows a notice Claude
+        Code closes itself, 2.1.334's start, gets Escape (_close_notice). A chat Charles uses from Claude's apps sits
+        behind one for about a minute otherwise. The windows closed."""
+        closed = []
+        for row in self.db.rows("sessions", f"archived = 0 AND remote = 'window' AND {LIVE_SQL}"):
+            if self.tmux.alive(row["id"]) and self._close_notice(row):
+                closed.append(row["id"])
+        for sid in set(self._noticed) - {row["id"] for row in self.db.rows("sessions", f"remote = 'window' AND {LIVE_SQL}")}:
+            del self._noticed[sid]  # a window reaped or parked
+        return closed
+
+    def _close_notice(self, row: dict) -> bool:
         """Press Escape on a notice Claude Code closes itself (closing_notice), which 2.1.334 starts with in the prompt
         box's place for about a minute: Escape closes it as its timeout does and changes no setting, where Enter would
-        pick an option. At most every NOTICE_EVERY seconds, and only while the screen shows one: never with a box up,
-        so never during a turn."""
+        pick an option. At most every NOTICE_EVERY seconds, and only while the screen shows one, read again just
+        before the key: never with a box up, and never while a turn runs. Whether it was pressed."""
         sid = row["id"]
         now = time.monotonic()
         last = self._noticed.get(sid)
         if last is not None and now - last < NOTICE_EVERY:
-            return
-        if not closing_notice(self.tmux.capture(sid, lines=0)):
-            return
+            return False
+        screen = self.tmux.capture(sid, lines=0)
+        if turn_under_way(screen) or not closing_notice(screen):
+            return False
+        screen = self.tmux.capture(sid, lines=0)  # once more, right before the key
+        if turn_under_way(screen) or not closing_notice(screen):
+            return False
         self._noticed[sid] = now
         log.info("%s shows a notice Claude Code closes itself, and Escape closed it", sid)
         self.tmux.send_keys(sid, "Escape")
+        return True
 
     def _mark(self, prompt: dict, status: str) -> None:
         fields = {"id": prompt["id"], "status": status}
