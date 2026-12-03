@@ -71,6 +71,8 @@ From 1 December 2026, on the mini, the pass before launch (branch `polish`), in 
 - The whole flow as a person goes through it (`RELAY_FOR_MAC_SETUP_TOUR=video`), at about 26 captures a second: This Mac, two accounts, three folders, the end, the panel's switch to the second account, and Settings with its pairing sheet; and Another Mac by a real pairing link to the mock. Each made into a video by `scripts/tour-video.py`.
 - Later that day, after Charles's critique: Settings as one window with a sidebar (General, Claude app, each Mac) in place of tabs, the panel headed by the Mac it shows, and setup's words cut. Captured in light and dark, and the video tour run again with a second Mac, a Mac Studio, added by its link from the panel: the panel's heading, the end's Runs on and Settings' sidebar each named the Mac whose chats they were.
 
+On 3 December 2026 (EST), after the restart-asks-first deploy (4d40543), a `launchctl kickstart` with rc-settings.json unchanged took over all seven servers and touched no chat. A chat whose shell Claude had stopped with TaskStop (New Videos Prep Nov 30) no longer counted as running background work; before, it held every restart. The Apple Watch chat's remaining agent counted, and its transcript kept growing.
+
 ## Seen on the MacBook
 
 On 29 November 2026, one `/usage` reading as the reader takes one, with Claude Code 2.1.330, the MacBook's own sign-in and a tmux server of its own: the prompt after 1.8 seconds, the panel 0.8 seconds after `/usage`, and 3.7 seconds from start to window closed. It saved no transcript of its session, and added one `/usage` line to the prompt history. `--no-session-persistence` refuses an interactive claude.
