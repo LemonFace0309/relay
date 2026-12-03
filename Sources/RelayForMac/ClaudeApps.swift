@@ -31,6 +31,9 @@ final class ClaudeApps {
     /// The store followed when last looked at, and the account in use on it then. A change on the same store is a
     /// switch. Another store is another Mac followed, or the same Mac paired again.
     @ObservationIgnored private var seen: (store: ObjectIdentifier, plan: String?)?
+    /// What in-use.json said as Relay started, until the account in use is first known: a switch made while Relay
+    /// wasn't open left that account's Claude open, which that first look follows as any switch.
+    @ObservationIgnored private var atStart: ClaudeInUse?
     /// What in-use.json says, once written.
     @ObservationIgnored private var noted: ClaudeInUse?
     @ObservationIgnored private var hasNoted = false
@@ -47,6 +50,7 @@ final class ClaudeApps {
         isOn = ProcessInfo.processInfo.environment["RELAY_FOR_MAC_CLAUDE_APPS"] == "1"
             || environment.defaults.bool(forKey: Self.settingKey)
         claude = ClaudeApp.installed(outside: root)
+        atStart = ClaudeInUse.read(in: root)
     }
 
     /// Follows the Mac the panel follows from now on, and puts Claude · Relay in Applications while it's on.
@@ -174,6 +178,8 @@ final class ClaudeApps {
         let id = ObjectIdentifier(store)
         let before = seen?.store == id ? seen?.plan : nil
         seen = (id, inUse?.id)
+        let started = atStart
+        atStart = nil
         guard isOn else { return }
         let changed = note(inUse)
         guard let inUse, let going = copy(of: inUse.id) else { return }
@@ -183,6 +189,12 @@ final class ClaudeApps {
             Task {
                 await open(going, as: inUse)
                 await ClaudeApp.quit(leaving)
+            }
+        } else if before == nil, let left = started?.left(for: going), !ClaudeApp.running(left).isEmpty {
+            // A switch made while Relay wasn't open, whose account's Claude is still open: followed now, as above.
+            Task {
+                await open(going, as: inUse)
+                await ClaudeApp.quit(left)
             }
         } else if changed {
             Task { try? await ready(going, for: inUse) }

@@ -94,6 +94,11 @@ public struct APIClient: Sendable {
         let _: JSONValue = try await send("DELETE", ["v1", "folders", name], timeout: 75)
     }
 
+    /// Restart now: the restart that waits on work under way goes at the host's next check, over that work.
+    public func restartNow() async throws {
+        let _: JSONValue = try await send("POST", ["v1", "restart"], body: .object([:]))
+    }
+
     /// Forgets a warning Charles dismissed, so no screen is shown it again.
     public func dismissNotice(_ seq: Int) async throws {
         let _: JSONValue = try await send("DELETE", ["v1", "notices", String(seq)])

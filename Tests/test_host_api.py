@@ -423,6 +423,18 @@ class APITests(unittest.TestCase):
                 self.app.sessions.dismiss(kept)
         self.assertEqual([n["seq"] for n in self.request("GET", "/v1/state")[1]["notices"]], [kept])
 
+    def test_restart_now_tells_the_daemon_to_go_over_the_work_under_way(self):   # 2026-12-03
+        # The warning that asks carries its button, and the route notes Charles's answer, to that question, for the
+        # daemon's next check. With no question out, nothing is noted.
+        self.assertEqual(self.request("POST", "/v1/restart", {}), (202, {}))
+        self.assertIsNone(self.db.setting("restart_go"))
+        seq = self.db.notice("Claude Code 2.1.340 is ready…", action="restart")
+        self.db.set_setting("restart_asked", {"seq": seq, "key": "2.1.340"})
+        self.assertEqual(self.request("GET", "/v1/state")[1]["notices"][-1]["data"]["action"], "restart")
+        self.assertEqual(self.request("POST", "/v1/restart", {}), (202, {}))
+        self.assertEqual(self.db.setting("restart_go")["key"], "2.1.340")
+        self.assertEqual(self.request("DELETE", f"/v1/notices/{seq}")[0], 200)
+
     def test_a_plan_is_signed_in_again_as_itself(self):   # E7 (hunt 2B I5, probe_signin)
         status, body = self.request("POST", "/v1/plans", {"label": "work"})
         made = body["plan"]["id"]

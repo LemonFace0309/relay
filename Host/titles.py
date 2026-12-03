@@ -2,8 +2,10 @@
 its own, so the database's session object and a notice can read a title as the ingest does."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import re
+from typing import Optional
 
 MENTION = re.compile(r'@"([^"]*)"\s*|@(\S+)\s*')  # an @-mention of a file: quoted (spaces allowed) or one word
 UPLOAD_NAME = re.compile(r"[0-9a-f]{8}-(.+)", re.DOTALL)
@@ -33,3 +35,16 @@ def readable_title(prompt: str) -> str:
     path = Path(first)
     upload = UPLOAD_NAME.fullmatch(path.name) if path.parent.parent.name == "uploads" else None
     return upload.group(1) if upload else path.name
+
+
+def custom_title(transcript: Optional[str]) -> Optional[str]:
+    """The chat's own title, as Claude's apps list it: what Claude Code keeps in custom-title.json beside the
+    transcript, which Relay names a chat it brings back with and a rename in Claude's apps writes. None without one."""
+    if not transcript:
+        return None
+    try:
+        custom = json.loads((Path(transcript).with_suffix("") / "custom-title.json").read_text())
+    except (OSError, ValueError):
+        return None
+    title = custom.get("customTitle") if isinstance(custom, dict) else None
+    return " ".join(title.split()) if isinstance(title, str) and title.strip() else None

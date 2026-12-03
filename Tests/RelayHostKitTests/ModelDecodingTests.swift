@@ -182,6 +182,18 @@ private func event(_ type: String, _ data: String, session: String? = nil) throw
     #expect(data.chat == "7f3c9a1e-5b2d")
 }
 
+@Test func aNoticeThatAsksWhetherToRestartCarriesItsButton() throws {
+    let text = "Claude Code 2.1.340 is ready, and goes in once the folders' servers restart."
+    guard case .notice(let data) = try event("notice", "{\"text\": \"\(text)\", \"level\": \"warn\", \"action\": \"restart\"}").data else {
+        Issue.record("notice didn't decode"); return
+    }
+    #expect(data.action == "restart")
+    guard case .notice(let plain) = try event("notice", #"{"text": "Moved to Plan B", "level": "info"}"#).data else {
+        Issue.record("notice didn't decode"); return
+    }
+    #expect(plain.action == nil)  // most notices, and every one from a host before it
+}
+
 @Test func noticeDismissedSaysWhichNotice() throws {
     let dismissed = try event("notice.dismissed", #"{"seq": 40}"#)
     #expect(dismissed.data == .noticeDismissed(NoticeDismissed(seq: 40)))

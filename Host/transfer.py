@@ -47,7 +47,7 @@ from Host.config import HostConfig
 from Host.db import HostDB, LIVE_STATES, rest_state, set_state
 from Host.ingest import full_windows, is_limited, limit_ends, number
 from Host.locks import exclusive
-from Host.notices import chat_name
+from Host.notices import chat_list, chat_name
 from Host.overlay import write_rc_settings
 from Host.plans import Plans, plural
 from Host.servers import Servers
@@ -377,7 +377,10 @@ class Transfer:
             with self.db.transaction():
                 if not data.get("announced"):
                     text = self._notice(source, target, entries, relaunch, data.get("reason"), data.get("version"))
-                    self.db.notice(text, "warn" if failed else "info")
+                    # A warning stays until Charles dismisses it: one that says work stopped, or that chats moved to
+                    # new sessions, must not leave the panel before he reads it, as an info notice does in seconds.
+                    lasting = failed or self._cut(entries) or (relaunch and self._new_sessions(entries))
+                    self.db.notice(text, "warn" if lasting else "info")
                     data["announced"] = True
                 if failed and not relaunch:  # a move was cut short by the plan it went to
                     self.plans.cool(target)
@@ -414,25 +417,50 @@ class Transfer:
         resets = [w["resetsAt"] for w in full_windows(usage, now) if number(w.get("resetsAt"))]
         return max(resets) if resets else None
 
+    @staticmethod
+    def _cut(entries: list) -> list:
+        """The entries whose chat's background work the stop cut: it died with the program, and doesn't come back."""
+        return [e for e in entries if e.get("background") and e.get("stopped")]
+
+    @staticmethod
+    def _new_sessions(entries: list) -> list:
+        """The entries of a server's chats that came back in windows of their own: each is a new session in Claude's
+        apps, under the same name, as a server's stop ends its chats, and Claude's apps show the old one as archived."""
+        return [e for e in entries if e.get("remote") == "server" and e.get("resumed") and not e.get("failed")]
+
+    def _names(self, entries: list) -> str:
+        """The entries' chats named as a sentence lists them, as Claude's apps title them (chat_list)."""
+        return chat_list([chat_name(self.db.get("sessions", e["id"]) or {"id": e["id"]}) for e in entries])
+
     def _notice(self, source: Optional[str], target: str, entries: list, relaunch: bool = False,
                 reason: Optional[str] = None, version: Optional[str] = None) -> str:
-        if relaunch:  # "Restarted Claude Code 2.1.340 on Work", naming the release it went to when there's one
+        cut = self._cut(entries)
+        if relaunch:  # "Restarted Claude Code 2.1.340 on Work.", naming the release it went to when there's one
             text, verb = f"Restarted Claude Code {version + ' ' if version else ''}on {self._label(target)}", "restart"
             if reason == "settings":
                 text += " for a settings change"
+            text += "."
+            moved = self._new_sessions(entries)
+            if moved:  # where each server's chat went, so an archived session in Claude's apps is no surprise
+                one = len(moved) == 1
+                text += (f" {self._names(moved)} {'continues' if one else 'continue'} in "
+                         f"{'a new session' if one else 'new sessions'} with the same "
+                         f"{'name' if one else 'names'}, and Claude shows the old {'one' if one else 'ones'} as "
+                         "archived.")
+            if cut:  # only when Charles chose Restart now, or a settings change he asked for
+                text += (f" The restart stopped background work in {self._names(cut)}. Ask Claude there to start it "
+                         "again if you still want it.")
         else:
             text, verb = f"Moved to {self._label(target)}", "move"
-        cut = [e for e in entries if e.get("background") and e.get("stopped")]
-        if cut:  # a move's Charles's call, so it isn't refused for this, and it names each chat whose work it cut
-            names = [chat_name(self.db.get("sessions", e["id"]) or {"id": e["id"]}) for e in cut]
-            text += " and stopped background work in " + " and ".join(filter(None, (", ".join(names[:-1]), names[-1])))
+            if cut:  # a move's Charles's call, so it isn't refused for this, and it names each chat whose work it cut
+                text += " and stopped background work in " + self._names(cut)
         if not relaunch:
             reset = self._reset(source)
             if reset:
                 text += f" · {self._label(source)} resets {clock(reset)}"
         failed = [e for e in entries if e.get("failed")]
         if failed:  # named, as no screen lists the chats: "gleam: Fix the login screen and 1 other couldn't move: …"
-            text += f" · {self._named(failed)} couldn't {verb}: {failed[0]['failed']}"
+            text += f"{' ' if relaunch else ' · '}{self._named(failed)} couldn't {verb}: {failed[0]['failed']}"
         return text
 
     def _named(self, entries: list) -> str:

@@ -15,8 +15,9 @@ on only to a release that passed the release test (Host.release_check).
   a row at most, then with the next look. `python3 -m Host claude check` tries the latest release at once,
   whatever the last look found (check_now).
 - Rolling out: a pin is what every launch uses from then on, each server's and each resume's. The servers that run
-  start again on it once no turn is under way, however long that takes, and no background work, or for that twelve
-  hours at most, their chats carried, in the daemon's restart that a changed rc-settings.json shares
+  start again on it once no turn or background work is under way, however long that takes, or when Charles chooses
+  Restart now on the question an hour's wait asks, their chats carried, in the daemon's restart that a changed
+  rc-settings.json shares
   (HostApp.settle_restarts, roll_out), unless a move since started them on it (moved_out). A chat window keeps the
   Claude Code it runs until its next resume (Ruling 35). Only the version in use and the one before it stay on disk,
   with any version a program still runs, a chat window's among them.
@@ -388,8 +389,8 @@ class Updater:
     def roll_out(self, everything: bool = False) -> Optional[dict]:
         """Start the servers again on the pinned Claude Code, their chats carried into windows of their own as any stop
         of a server carries them: a relaunch, the journal of a move with no switch (Transfer.relaunch, reason
-        "update"), which the daemon starts once no turn is under way, however long that takes, and no background
-        work, or for that twelve hours at most (HostApp.settle_restarts). Each chat window keeps the Claude Code it
+        "update"), which the daemon starts once no turn or background work is under way, however long that takes,
+        or when Charles chooses Restart now (HostApp.settle_restarts). Each chat window keeps the Claude Code it
         runs until its next resume, a move, a revival or a resume by hand, which starts it on the pin (Ruling 35),
         unless `everything` starts again, for a settings change the same relaunch serves. Its result, or None when
         there was nothing to start again. What couldn't start again is logged, and the relaunch's notice tells

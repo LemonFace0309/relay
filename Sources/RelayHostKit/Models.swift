@@ -414,10 +414,14 @@ public struct Notice: Codable, Hashable, Sendable {
     /// The chat that waits for Charles to bring it back by hand, which the notice tells him how to do. It stops
     /// waiting once it runs again, or he dismisses the notice.
     public var chat: String?
-    public init(text: String, level: NoticeLevel, chat: String? = nil) {
+    /// The button the notice comes with: "restart", Restart now, for the warning that asks whether to restart over the
+    /// work a restart waits for (`POST /v1/restart`). Nil for most, and from a host before it.
+    public var action: String?
+    public init(text: String, level: NoticeLevel, chat: String? = nil, action: String? = nil) {
         self.text = text
         self.level = level
         self.chat = chat
+        self.action = action
     }
 }
 

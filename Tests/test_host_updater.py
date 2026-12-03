@@ -464,21 +464,30 @@ class DaemonTests(unittest.TestCase):
             self.app.settle_restarts()
         relaunch.assert_called_once_with(reason="update", servers_only=True, version="2.1.340")  # once: they run it now
 
+    def notices(self) -> list:
+        """The host-wide notices so far, each as (its seq, its data)."""
+        return [(e["seq"], e["data"]) for e in self.app.db.events_after(0, 100000) if e["type"] == "notice"]
+
+    def dismissed(self) -> list:
+        """The seqs of the notices taken off every screen so far."""
+        return [e["data"]["seq"] for e in self.app.db.events_after(0, 100000) if e["type"] == "notice.dismissed"]
+
     def test_a_release_waits_for_the_turns_under_way_however_long_they_take(self):   # Ruling 35
         # The release before keeps working meanwhile: nothing is cut for a new one, at a moment nobody chose.
         self.busy()
         self.app.updater.tick()
         now = time.time()
         with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch:
-            for later in (0, daemon.RESTART_WAIT, 24 * 3600):
+            for later in (0, daemon.RESTART_ASK, 24 * 3600):
                 self.app.settle_restarts(now + later)
             relaunch.assert_not_called()
             set_state(self.app.db, "busy", "idle")
             self.app.settle_restarts(now + 24 * 3600 + 1)
         relaunch.assert_called_once_with(reason="update", servers_only=True, version="2.1.340")
 
-    def test_a_release_waits_for_background_work_that_ends_within_twelve_hours(self):   # G5, fix round 1
-        # A chat at rest with a shell Claude started in the background: its server's restart would cut the shell.
+    def test_a_release_waits_for_background_work_however_long_it_runs(self):   # 2026-12-03
+        # A chat at rest with a shell Claude started in the background: its server's restart would cut the shell. A
+        # release once stopped it after twelve hours; it never does now, however long the shell runs.
         transcript = self.cfg.test_tmp / "building.jsonl"
         started = time.time() - 60
         self.app.db.upsert("sessions", {"id": "building", "plan": "a", "state": "idle", "remote": "server",
@@ -489,11 +498,11 @@ class DaemonTests(unittest.TestCase):
         self.app.updater.tick()
         now = time.time()
         with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch:
-            for later in (0, daemon.RESTART_WAIT, 12 * 3600 - 1):
+            for later in (0, daemon.RESTART_ASK, 12 * 3600, 7 * 24 * 3600):
                 self.app.settle_restarts(now + later)
             relaunch.assert_not_called()
             host_fakes.background_done(transcript, "b8x2k4")
-            self.app.settle_restarts(now + 12 * 3600 - 1)
+            self.app.settle_restarts(now + 7 * 24 * 3600 + 1)
         relaunch.assert_called_once_with(reason="update", servers_only=True, version="2.1.340")
 
     def test_a_release_waits_for_agents_started_before_the_transcripts_last_4_mb(self):   # restart-background
@@ -511,11 +520,11 @@ class DaemonTests(unittest.TestCase):
         now = time.time()
         with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch, \
                 self.assertLogs("relay.host", "INFO") as logged:
-            for later in (0, daemon.RESTART_WAIT, 12 * 3600 - 1):
+            for later in (0, daemon.RESTART_ASK, 24 * 3600):
                 self.app.settle_restarts(now + later)
             relaunch.assert_not_called()
             host_fakes.background_done(transcript, "a71a32e2b6")
-            self.app.settle_restarts(now + 12 * 3600 - 1)
+            self.app.settle_restarts(now + 24 * 3600 + 1)
         relaunch.assert_called_once_with(reason="update", servers_only=True, version="2.1.340")
         self.assertIn("INFO:relay.host:Claude Code 2.1.340 waits to go out until no turn or background work is under "
                       "way in: reels", logged.output)
@@ -528,13 +537,11 @@ class DaemonTests(unittest.TestCase):
         self.app.db.upsert("sessions", {"id": "reels", "plan": "a", "state": "idle", "remote": "server",
                                         "cwd": str(self.cfg.projects_root), "created": started, "updated": started,
                                         "last_activity": started, "last_start": started,
-                                        "transcript": str(transcript)})
+                                        "title": "Cut the reel", "transcript": str(transcript)})
         host_fakes.run_in_background(transcript, "a71a32e2b6", agent=True)
         return transcript
 
-    def test_a_turn_under_way_holds_a_release_past_its_wait_for_background_work(self):   # fix round 1, Ruling 35
-        # A release never cuts a turn, however long background work elsewhere has held it too. Once the turn ends,
-        # the background work alone has held it past its twelve hours, so it goes at once, cutting that work.
+    def test_background_work_still_holds_a_release_once_a_turn_ends(self):   # Ruling 35, 2026-12-03
         self.reels()
         self.busy()
         self.app.updater.tick()
@@ -543,30 +550,162 @@ class DaemonTests(unittest.TestCase):
                 self.assertLogs("relay.host", "INFO"):
             for later in (0, 12 * 3600, 24 * 3600):
                 self.app.settle_restarts(now + later)
-            relaunch.assert_not_called()
             set_state(self.app.db, "busy", "idle")
             self.app.settle_restarts(now + 24 * 3600 + 1)
+            relaunch.assert_not_called()
+            host_fakes.background_done(self.cfg.test_tmp / "reels.jsonl", "a71a32e2b6")
+            self.app.settle_restarts(now + 24 * 3600 + 2)
         relaunch.assert_called_once_with(reason="update", servers_only=True, version="2.1.340")
 
-    def test_a_release_going_out_over_background_work_says_so_once(self):   # fix round 1
-        # Relay Host's log names the chats whose work it stops, and tried again after a relaunch that failed, it
-        # doesn't say so again.
+    def test_a_release_held_up_an_hour_asks_charles_once_and_goes_when_he_says(self):   # 2026-12-03
+        # A warning on every screen names the chat and what Restart now would stop. It's asked once: the checks
+        # after it, and a host started again, don't ask again. Restart now goes over the work, takes the warning off
+        # and is forgotten once done.
         self.reels()
         self.app.updater.tick()
         now = time.time()
-        refused = HostError("A transfer is already running.", 409)
-        with mock.patch.object(self.app.transfer, "relaunch", side_effect=[refused, RELAUNCHED]) as relaunch, \
-                self.assertLogs("relay.host", "WARNING") as logged:
-            for later in (0, 12 * 3600, 12 * 3600 + daemon.RESTART_RETRY):
-                self.app.settle_restarts(now + later)
-        self.assertEqual(relaunch.call_count, 2)
-        self.assertEqual([line for line in logged.output if "goes out now" in line], [
-            "WARNING:relay.host:Claude Code 2.1.340 waited 12 hours for the background work in reels, so it goes out "
-            "now and stops it"])
+        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch, \
+                self.assertLogs("relay.host", "INFO") as logged:
+            self.app.settle_restarts(now)
+            self.app.settle_restarts(now + daemon.RESTART_ASK - 1)
+            self.assertEqual(self.notices(), [])
+            self.app.settle_restarts(now + daemon.RESTART_ASK)
+            self.app.settle_restarts(now + daemon.RESTART_ASK + 60)
+            restarted = HostApp(self.cfg)  # a deploy: the wait starts again, but the question stands
+            with mock.patch.object(restarted.transfer, "relaunch", return_value=RELAUNCHED) as relaunched:
+                restarted.settle_restarts(now + 3 * daemon.RESTART_ASK)
+                relaunched.assert_not_called()
+            (asked,) = self.notices()
+            self.assertEqual(asked[1], {"level": "warn", "action": "restart", "text": (
+                "Claude Code 2.1.340 is ready. Relay waits to install it until this work is done: "
+                f"{self.cfg.projects_root.name}: Cut the reel (background work). Restart now stops it: replies pick up "
+                "where they stopped, background work doesn't.")})
+            relaunch.assert_not_called()
+            self.app.restart_now()
+            self.app.settle_restarts(now + 3 * daemon.RESTART_ASK)
+        relaunch.assert_called_once_with(reason="update", servers_only=True, version="2.1.340")
+        self.assertEqual(self.dismissed(), [asked[0]])
+        self.assertIsNone(self.app.db.setting(daemon.GO))
+        self.assertIn("WARNING:relay.host:Charles chose to restart now, so the folders start again over the work under "
+                      "way in: reels", logged.output)
 
-    def test_a_settings_restart_still_waits_half_an_hour_at_most_for_background_work(self):   # fix round 1
-        # Its own wait is unchanged by a release's twelve hours: RESTART_WAIT from when the servers first refused,
-        # whatever runs, and the one relaunch takes the pinned release with it.
+    def test_the_question_stays_on_every_screen_however_long_it_waits(self):   # 2026-12-03 review 1
+        # Other warnings reach a screen that connects later for a day. The question is the only way Charles is asked,
+        # so it stays while it waits for his answer, and goes once the restart does.
+        self.reels()
+        self.app.updater.tick()
+        now = time.time()
+        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED), \
+                self.assertLogs("relay.host", "INFO"):
+            self.app.settle_restarts(now)
+            self.app.settle_restarts(now + daemon.RESTART_ASK)
+            (asked,) = self.notices()
+            self.app.db.notice("An older warning, a day gone by the time Charles looks.")
+            shown = [event["seq"] for event in self.app.sessions.notices(now=time.time() + 3 * 24 * 3600)]
+            self.assertEqual(shown, [asked[0]])
+            self.app.restart_now()
+            self.app.settle_restarts(now + daemon.RESTART_ASK + 5)
+        self.assertEqual(self.app.sessions.notices(now=time.time() + 3 * 24 * 3600), [])
+
+    def test_restart_now_answers_only_the_question_it_was_asked(self):   # 2026-12-03 review 2
+        # Charles chose Restart now on the release's question. Servers that start refusing chats before the next
+        # check are another question: his answer to the first is forgotten, and the new one asked.
+        self.reels()
+        self.app.updater.tick()
+        now = time.time()
+        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch, \
+                self.assertLogs("relay.host", "INFO"):
+            self.app.settle_restarts(now)
+            self.app.settle_restarts(now + daemon.RESTART_ASK)
+            (release,) = self.notices()
+            self.app.restart_now()
+            self.assertEqual(self.app.db.setting(daemon.GO)["key"], "2.1.340")
+            with mock.patch.object(self.app.servers, "refusing", return_value=["relay"]):
+                self.app.settle_restarts(now + daemon.RESTART_ASK + 5)
+                relaunch.assert_not_called()
+                self.assertIsNone(self.app.db.setting(daemon.GO))
+                (_, settings) = self.notices()
+                self.assertTrue(settings[1]["text"].startswith("New chats in relay fail"), settings[1]["text"])
+                self.assertEqual(self.dismissed(), [release[0]])
+                self.app.restart_now()  # this question's answer
+                self.app.settle_restarts(now + daemon.RESTART_ASK + 10)
+        relaunch.assert_called_once_with(reason="update", servers_only=False, version="2.1.340")
+
+    def test_a_move_since_leaves_the_new_settings_file_in_place_for_a_refusal(self):   # 2026-12-03 re-review 3
+        # A move wrote Relay's file once every program stopped: the settings no longer wait, though the store says so
+        # until the next look. A refusal on that look gets Relay's file, never the one the wait held.
+        from Host import overlay
+        overlay.write_rc_settings(self.cfg)
+        self.app.db.set_setting(daemon.SETTINGS_WAIT, {"since": time.time(), "held": '{"old": true}'})
+        with mock.patch.object(self.app.servers, "refusing", return_value=["relay"]), \
+                mock.patch.object(self.app.servers, "running", return_value=["relay"]), \
+                mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED), \
+                self.assertLogs("relay.host", "INFO"):
+            self.app.settle_restarts()
+        self.assertTrue(overlay.rc_settings_current(self.cfg))
+        self.assertIsNone(self.app.db.setting(daemon.SETTINGS_WAIT))
+
+    def test_charles_is_told_once_of_a_folder_that_waits_for_its_chats_work(self):   # 2026-12-03 re-review 1, 4
+        # Once, through a host started again; not while Relay can't tell whether what the server left still runs; and
+        # the warning comes off once the folder waits no more.
+        folder = str(self.cfg.projects_root)
+        row = {"id": "reels", "cwd": folder, "title": "Cut the reel"}
+        told = lambda: [seq for seq, data in self.notices() if "runs on without it" in data["text"]]
+        with self.assertLogs("relay.host", "WARNING"):
+            self.app._tell_running_on({folder: [(row, "background")]})
+        HostApp(self.cfg)._tell_running_on({folder: [(row, "background")]})  # a deploy meanwhile
+        self.assertEqual(len(told()), 1)
+        HostApp(self.cfg)._tell_running_on({}, unsure={folder})
+        self.assertEqual(self.dismissed(), [])
+        self.app._tell_running_on({})
+        self.assertEqual(self.dismissed(), told())
+        self.assertIsNone(self.app.db.setting(daemon.RUNNING_ON))
+
+    def test_work_that_ends_after_the_question_lets_the_release_go_and_takes_it_off(self):
+        transcript = self.reels()
+        self.app.updater.tick()
+        now = time.time()
+        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch, \
+                self.assertLogs("relay.host", "INFO"):
+            self.app.settle_restarts(now)
+            self.app.settle_restarts(now + daemon.RESTART_ASK)
+            (asked,) = self.notices()
+            host_fakes.background_done(transcript, "a71a32e2b6")
+            self.app.settle_restarts(now + daemon.RESTART_ASK + 5)
+        relaunch.assert_called_once_with(reason="update", servers_only=True, version="2.1.340")
+        self.assertEqual(self.dismissed(), [asked[0]])
+
+    def test_a_question_charles_dismissed_isnt_asked_again(self):
+        self.reels()
+        self.app.updater.tick()
+        now = time.time()
+        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch, \
+                self.assertLogs("relay.host", "INFO"):
+            self.app.settle_restarts(now)
+            self.app.settle_restarts(now + daemon.RESTART_ASK)
+            (asked,) = self.notices()
+            self.app.sessions.dismiss(asked[0])
+            for later in (1, 2, 24 * 3600):
+                self.app.settle_restarts(now + daemon.RESTART_ASK + later)
+        relaunch.assert_not_called()
+        self.assertEqual(len(self.notices()), 1)
+
+    def test_restart_now_with_nothing_waiting_is_forgotten(self):
+        self.app.restart_now()
+        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch:
+            self.app.settle_restarts()
+        relaunch.assert_not_called()
+        self.assertIsNone(self.app.db.setting(daemon.GO))
+        self.reels()
+        self.app.updater.tick()  # a release that comes later waits for the work, as ever
+        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch, \
+                self.assertLogs("relay.host", "INFO"):
+            self.app.settle_restarts()
+        relaunch.assert_not_called()
+
+    def test_a_settings_restart_asks_at_once_and_never_stops_background_work_itself(self):   # 2026-12-03
+        # Servers that refuse chats take no new ones meanwhile, so Charles is asked straight away. The restart still
+        # waits for the work however long it runs, and the one relaunch takes the pinned release with it.
         self.reels()
         self.app.updater.tick()
         now = time.time()
@@ -574,39 +713,19 @@ class DaemonTests(unittest.TestCase):
                 mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch, \
                 self.assertLogs("relay.host", "WARNING"):
             self.app.settle_restarts(now)
-            self.app.settle_restarts(now + daemon.RESTART_WAIT - 1)
+            (asked,) = self.notices()
+            self.assertTrue(asked[1]["text"].startswith(
+                "New chats in relay fail until its server restarts, as Relay's settings file changed. Claude Code "
+                "2.1.340 goes in with it. Relay waits to restart until this work is done: "), asked[1]["text"])
+            self.assertEqual((asked[1]["level"], asked[1]["action"]), ("warn", "restart"))
+            self.app.settle_restarts(now + 7 * 24 * 3600)
             relaunch.assert_not_called()
-            self.app.settle_restarts(now + daemon.RESTART_WAIT)
+            self.app.restart_now()
+            self.app.settle_restarts(now + 7 * 24 * 3600 + 1)
         relaunch.assert_called_once_with(reason="update", servers_only=False, version="2.1.340")
 
-    def test_a_release_waits_only_for_the_servers_chats_and_says_once_which(self):   # G fix round, review Minor 3
-        # A release restarts the servers alone (Ruling 35): a chat window's turn and background work run on, on the
-        # release before, so they hold nothing up. Relay Host's log says once which chats it waits for.
-        transcript = self.cfg.test_tmp / "watching.jsonl"
-        started = time.time() - 60
-        self.app.db.upsert("sessions", {"id": "watching", "plan": "a", "state": "running", "remote": "window",
-                                        "cwd": str(self.cfg.projects_root), "created": started, "updated": started,
-                                        "last_activity": started, "launched": started, "transcript": str(transcript)})
-        host_fakes.begin_turn(transcript, "Watch the build")
-        host_fakes.run_in_background(transcript, "b-watch")
-        self.busy()
-        self.app.updater.tick()
-        now = time.time()
-        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch, \
-                self.assertLogs("relay.host", "INFO") as logged:
-            for later in (0, 60, 120):
-                self.app.settle_restarts(now + later)
-            relaunch.assert_not_called()
-            set_state(self.app.db, "busy", "idle")
-            self.app.settle_restarts(now + 180)
-        relaunch.assert_called_once_with(reason="update", servers_only=True, version="2.1.340")
-        waits = [line for line in logged.output if "waits to go out" in line]
-        self.assertEqual(waits, ["INFO:relay.host:Claude Code 2.1.340 waits to go out until no turn or background work "
-                                 "is under way in: busy"])
-
-    def test_a_settings_restart_waits_so_long_and_no_longer_and_takes_a_release_with_it(self):
-        # Servers that refuse chats take no new ones meanwhile, so their restart still waits RESTART_WAIT at most, and
-        # that one relaunch starts every server and chat window again, on the new release too.
+    def test_a_settings_restart_waits_for_the_turn_and_takes_a_release_with_it(self):
+        # That one relaunch starts every server and chat window again, on the new release too, once the turn ends.
         self.busy()
         self.app.updater.tick()
         now = time.time()
@@ -614,31 +733,36 @@ class DaemonTests(unittest.TestCase):
                 mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch, \
                 self.assertLogs("relay.host", "WARNING") as logged:
             self.app.settle_restarts(now)
-            self.app.settle_restarts(now + daemon.RESTART_WAIT - 1)
+            self.app.settle_restarts(now + 24 * 3600)
             relaunch.assert_not_called()
-            self.app.settle_restarts(now + daemon.RESTART_WAIT)
+            set_state(self.app.db, "busy", "idle")
+            self.app.settle_restarts(now + 24 * 3600 + 1)
         relaunch.assert_called_once_with(reason="update", servers_only=False, version="2.1.340")
-        self.assertTrue(any("still under way" in line for line in logged.output), logged.output)
+        self.assertEqual(len([line for line in logged.output if "refuse chats with Relay's own" in line]), 1)
         self.assertFalse(self.app.updater.rollout_pending())
 
-    def test_a_settings_restart_that_comes_due_while_a_release_waits_gets_its_own_wait(self):   # re-review, Minor 2
-        # The release waits for the turn however long. Servers that start refusing chats two hours in get the turn
-        # RESTART_WAIT from when they first refused, not from when the release came due.
+    def test_servers_that_start_refusing_while_a_release_waits_ask_afresh(self):
+        # The release asked after its hour. Servers that start refusing chats two hours in are news: the question
+        # before is taken off, and a new one, about the folders that fail, asked at once.
         self.busy()
         self.app.updater.tick()  # 2.1.340 pinned, waiting to go out
         now = time.time()
         refused = now + 2 * 3600
-        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch:
+        with mock.patch.object(self.app.transfer, "relaunch", return_value=RELAUNCHED) as relaunch, \
+                self.assertLogs("relay.host", "INFO"):
             self.app.settle_restarts(now)
-            self.app.settle_restarts(refused - 1)
-            with mock.patch.object(self.app.servers, "refusing", return_value=["relay"]), \
-                    self.assertLogs("relay.host", "WARNING") as logged:
-                self.app.settle_restarts(refused)  # first seen now
-                self.app.settle_restarts(refused + daemon.RESTART_WAIT - 1)
+            self.app.settle_restarts(now + daemon.RESTART_ASK)
+            (release,) = self.notices()
+            with mock.patch.object(self.app.servers, "refusing", return_value=["relay"]):
+                self.app.settle_restarts(refused)
+                self.app.settle_restarts(refused + 24 * 3600)
                 relaunch.assert_not_called()
-                self.app.settle_restarts(refused + daemon.RESTART_WAIT)
+                set_state(self.app.db, "busy", "idle")
+                self.app.settle_restarts(refused + 24 * 3600 + 1)
         relaunch.assert_called_once_with(reason="update", servers_only=False, version="2.1.340")
-        self.assertTrue(any("still under way after 30 minutes" in line for line in logged.output), logged.output)
+        (_, settings) = self.notices()
+        self.assertTrue(settings[1]["text"].startswith("New chats in relay fail"), settings[1]["text"])
+        self.assertEqual(self.dismissed(), [release[0], settings[0]])
 
     def test_a_relaunch_for_a_release_that_couldnt_start_is_tried_again(self):
         self.app.updater.tick()

@@ -551,7 +551,7 @@ class ApprovalsAPITests(HostCase):
     def test_approvals_are_bypass_or_ask_and_a_change_starts_everything_again(self):
         self.assertEqual(self.request("GET", "/v1/state")[1]["settings"], {"keepAwake": False, "approvals": "bypass"})
         started = []
-        with mock.patch.object(self.app, "keep_settings", side_effect=lambda: started.append(True)):
+        with mock.patch.object(self.app, "keep_settings", side_effect=lambda **_: started.append(True)):
             self.assertEqual(self.request("POST", "/v1/settings", {"approvals": "ask"}),
                              (200, {"settings": {"keepAwake": False, "approvals": "ask"}}))
             host_fakes.wait_until(lambda: started, message="the folders weren't started again")

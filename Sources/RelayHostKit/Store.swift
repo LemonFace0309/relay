@@ -258,6 +258,7 @@ public final class HostStore {
         case .noticeDismissed(let dismissal):
             // Dismissed on a screen, so off every screen. One dismissed here left at once, and this changes nothing.
             notices.removeAll { $0.id == dismissal.seq }
+            restarting.remove(dismissal.seq)
         case .folderState(let change):
             upsert(change.folder)
         case .claudeStatus(let change):
@@ -452,6 +453,21 @@ public final class HostStore {
         if kept { Task { [client] in try? await client.dismissNotice(id) } }
     }
 
+    /// The notices whose Restart now was chosen here, while the host takes them off once the restart goes.
+    public private(set) var restarting: Set<Int> = []
+
+    /// Restart now, from the warning `id` that asks it: the host restarts at its next check, over the work it waited
+    /// for, and takes the warning off every screen.
+    public func restartNow(_ id: Int) async {
+        restarting.insert(id)
+        do {
+            try await client.restartNow()
+        } catch {
+            restarting.remove(id)
+            fail(error, "Couldn't restart.")
+        }
+    }
+
     // MARK: Plumbing
 
     /// A request that failed: `message` and the error's own words land in `problem`, and a refused token disconnects.
@@ -498,15 +514,18 @@ public struct HostNotice: Hashable, Sendable, Identifiable {
     public let level: NoticeLevel
     /// The chat that waits for Charles, for a notice that says how to bring it back.
     public let chat: String?
+    /// The button it comes with: "restart" for Restart now (HostStore.restartNow).
+    public let action: String?
 
-    public init(id: Int, text: String, level: NoticeLevel, chat: String? = nil) {
+    public init(id: Int, text: String, level: NoticeLevel, chat: String? = nil, action: String? = nil) {
         self.id = id
         self.text = text
         self.level = level
         self.chat = chat
+        self.action = action
     }
 
     init(_ seq: Int, _ notice: Notice) {
-        self.init(id: seq, text: notice.text, level: notice.level, chat: notice.chat)
+        self.init(id: seq, text: notice.text, level: notice.level, chat: notice.chat, action: notice.action)
     }
 }

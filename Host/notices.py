@@ -4,7 +4,7 @@ chat's row and what happened to it, which Host.sessions stores (HostDB.notice)."
 from __future__ import annotations
 
 from Host import access
-from Host.titles import readable_title
+from Host.titles import custom_title, readable_title
 
 import os
 from typing import Optional
@@ -15,9 +15,18 @@ _DID = {"move": "moved", "restart": "restarted", "stop": "stopped"}
 
 def chat_name(row: dict) -> str:
     """How a notice names a session: its folder and title ("gleam: Fix the login screen"), or whichever it has, else
-    its id. Every caller passes at least {"id": …}, a session's row that's gone among them."""
-    folder, title = os.path.basename(row.get("cwd") or ""), readable_title(row.get("title") or "") or None
+    its id. The title is the one Claude's apps list it by (custom_title), so Charles can find it there, else Relay's
+    own (its first prompt). Every caller passes at least {"id": …}, a session's row that's gone among them."""
+    folder = os.path.basename(row.get("cwd") or "")
+    title = custom_title(row.get("transcript")) or readable_title(row.get("title") or "") or None
     return f"{folder}: {title}" if folder and title else title or folder or row["id"]
+
+
+def chat_list(names: list, most: int = 3) -> str:
+    """Chats named as a sentence lists them, the first `most` by name and how many more: "a, b and c", "a, b, c and 2
+    others"."""
+    shown = names[:most] + ([f"{len(names) - most} others"] if len(names) > most + 1 else names[most:])
+    return " and ".join(filter(None, (", ".join(shown[:-1]), shown[-1]))) if shown else ""
 
 
 def by_hand(command: str, sid: str) -> str:
@@ -133,3 +142,41 @@ def remote_failed(row: dict, continuing: object, said: str) -> str:
     if said:
         text += f" Claude Code said: {_sentence(said[:200])}"
     return text + f" Try again on {access.where()} with: {by_hand('resume', row['id'])}"
+
+
+# What a stop of a chat's program would cut, as Sessions.under_way says it, in a notice's words.
+_RUNS = {"turn": "a reply", "background": "background work"}
+# What Restart now does to what runs, as the notice that offers it says (restart_waits).
+_RESTART_NOW = "Restart now stops it: replies pick up where they stopped, background work doesn't."
+
+
+def restart_waits(busy: list, refusing: list, settings: bool, version: Optional[str]) -> str:
+    """The warning that asks Charles whether to restart now (HostApp._ask): what waits to restart and why, the chats
+    whose work holds it, each `busy` as (its row, "turn" or "background"), and what Restart now would stop. Relay never
+    stops that work on its own. `refusing` names the folders whose server takes no new chat meanwhile; `settings`, a
+    restart for Relay's settings, which starts every folder and chat window again; `version`, the Claude Code that
+    goes in."""
+    if refusing:
+        one = len(refusing) == 1
+        lead = (f"New chats in {chat_list(refusing)} fail until {'its server restarts' if one else 'their servers restart'}"
+                ", as Relay's settings file changed.")
+    elif settings:
+        lead = "Relay Host's update needs every folder and chat to restart."
+    else:
+        lead = f"Claude Code {version} is ready."
+    if settings and version:
+        lead += f" Claude Code {version} goes in with it."
+    named = chat_list([f"{chat_name(row)} ({_RUNS.get(runs, runs)})" for row, runs in busy])
+    waits = "to install it" if not settings else "to restart"
+    return f"{lead} Relay waits {waits} until this work is done: {named}. {_RESTART_NOW}"
+
+
+def runs_on(folder: str, busy: list) -> str:
+    """The warning that a folder's server ended unseen while chats it ran still work without it, each `busy` as (its
+    row, "turn" or "background") (Sessions.running_on): Relay waits for that work before it brings them back, and
+    never stops it to."""
+    named = chat_list([f"{chat_name(row)} ({_RUNS.get(runs, runs)})" for row, runs in busy])
+    one = len(busy) == 1
+    return (f"The Remote Control server for {folder} stopped, but this work runs on without it: {named}. Relay brings "
+            f"{'that chat' if one else 'those chats'} back in {'a window of its own' if one else 'windows of their own'}"
+            f" once the work is done, and Claude's apps show {'it' if one else 'them'} disconnected until then.")

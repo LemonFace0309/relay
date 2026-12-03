@@ -473,7 +473,13 @@ private struct Messages: View {
                 MessageRow(text: HostText(prose: problem, command: nil), warn: true) { store.dismissProblem() }
             }
             ForEach(store.notices) { notice in
-                MessageRow(text: HostText(notice.text), warn: notice.level == .warn) { store.dismissNotice(notice.id) }
+                MessageRow(text: HostText(notice.text), warn: notice.level == .warn,
+                           action: notice.action == "restart"
+                               ? MessageAction(title: store.restarting.contains(notice.id) ? "Restarting…" : "Restart now",
+                                               busy: store.restarting.contains(notice.id)) {
+                                   Task { await store.restartNow(notice.id) }
+                               }
+                               : nil) { store.dismissNotice(notice.id) }
                     .task(id: notice.id) {
                         guard notice.level != .warn else { return }
                         try? await Task.sleep(for: .seconds(6))
@@ -500,11 +506,21 @@ private struct Messages: View {
     }
 }
 
-/// One message: amber on the spine when it's a warning, its words, what it says to run set as code, and dismiss.
+/// The button a message comes with, under its words: Restart now, on the warning that asks whether to restart.
+private struct MessageAction {
+    let title: String
+    /// Chosen, while the host does it: the button stays, dimmed, until the message leaves.
+    let busy: Bool
+    let run: () -> Void
+}
+
+/// One message: amber on the spine when it's a warning, its words, what it says to run set as code, the button it
+/// comes with, and dismiss.
 private struct MessageRow: View {
     var lead: String?
     let text: HostText?
     let warn: Bool
+    var action: MessageAction?
     let dismiss: () -> Void
 
     var body: some View {
@@ -513,10 +529,18 @@ private struct MessageRow: View {
                 if warn { Dot(color: Theme.signal, size: PanelGrid.mark) }
             }
             .centeredOnCapHeight(of: 11)
-            HostWords(lead: lead.map { Text($0) }, text: text)
-                .font(Theme.small)
-                .foregroundStyle(warn ? Theme.primary : Theme.secondary)
-                .textSelection(.enabled)
+            VStack(alignment: .leading, spacing: 7) {
+                HostWords(lead: lead.map { Text($0) }, text: text)
+                    .font(Theme.small)
+                    .foregroundStyle(warn ? Theme.primary : Theme.secondary)
+                    .textSelection(.enabled)
+                if let action {
+                    Button(action.title, action: action.run)
+                        .buttonStyle(PillButtonStyle(compact: true))
+                        .fixedSize()
+                        .disabled(action.busy)
+                }
+            }
             Spacer(minLength: 8)
             Button(action: dismiss) {
                 Image(systemName: "xmark")

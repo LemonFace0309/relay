@@ -51,10 +51,12 @@ WRAPPERS = ("system-reminder", "local-command-caveat", "local-command-stdout", "
 WRAPPED = re.compile(r"<(" + "|".join(WRAPPERS) + r")(?:\s[^>]*)?>.*?(?:</\1>|\Z)", re.S)
 NOTE = re.compile(r"\[[^\]\n]*\]")  # a note of Claude Code's own in brackets: "[This turn ended before it finished.]"
 # What a line holds when it says anything of background work (background_said): the key of a call's result that
-# names a task it started in the background, quoted, as JSON writes every key, or a notification that one finished.
-# A line without any of them isn't parsed for it (Background). The quotes make the search a third faster, and a text
-# that only mentions a key doesn't match.
-BACKGROUND_NAMES = (b'"backgroundTaskId"', b'"isAsync"', b"task-notification")
+# names a task it started in the background, quoted, as JSON writes every key, a notification that one finished, or
+# TaskStop's result, which is all that says a task it stopped ended (2.1.335 sends no notification for it). A line
+# without any of them isn't parsed for it (Background). The quotes make the search a third faster, and a text that
+# only mentions a key doesn't match.
+BACKGROUND_NAMES = (b'"backgroundTaskId"', b'"isAsync"', b"task-notification", b"Successfully stopped task")
+STOPPED = "Successfully stopped task: "  # how TaskStop's result begins, in its message, once it stopped one
 READ_CHUNK = 4 * 1024 * 1024  # how much of a transcript Background reads at a time
 READERS = 64  # the transcripts whose readers background_work keeps, the one asked about longest ago going first
 _cache = {}  # path -> (its signature, when it was read, its records): _tail's, the read longest ago first
@@ -467,9 +469,9 @@ def _started_in_background(line: dict) -> Optional[tuple]:
 
 def background_said(line: dict) -> tuple:
     """What one record of a transcript says of the chat's background work: the IDs of the tasks Claude Code's
-    notifications in it say have finished, and the task its tool result started, as (its ID, "shell" or "agent",
-    Claude Code's time for the record), or None. Background keeps these as it reads a transcript a line at a time,
-    and background_running folds them."""
+    notifications in it say have finished, or its TaskStop result says it stopped (_stopped), and the task its tool
+    result started, as (its ID, "shell" or "agent", Claude Code's time for the record), or None. Background keeps
+    these as it reads a transcript a line at a time, and background_running folds them."""
     finished = [task for text in _notes(line) if "<task-notification>" in text for note in NOTIFIED.findall(text)
                 if TASK_DONE.search(note) for task in TASK_ID.findall(note)]
     started = None
@@ -477,7 +479,21 @@ def background_said(line: dict) -> tuple:
         task = _started_in_background(line)
         if task:
             started = (*task, _when(line))
+        stopped = _stopped(line)
+        if stopped:
+            finished.append(stopped)
     return finished, started
+
+
+def _stopped(line: dict) -> Optional[str]:
+    """The background task a TaskStop call's result says it stopped, as Claude Code records it
+    (toolUseResult: its message and task_id), or None. Never the result's words alone, which a file Claude read can
+    hold."""
+    result = line.get("toolUseResult")
+    if isinstance(result, dict) and isinstance(result.get("message"), str) and result["message"].startswith(STOPPED):
+        task = result.get("task_id")
+        return task if isinstance(task, str) and task else None
+    return None
 
 
 def background_running(said, since: float = 0.0) -> list:

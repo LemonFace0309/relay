@@ -159,6 +159,19 @@ private func snapshot(_ folder: URL, dates: Bool = false) throws -> [String: Str
     try ClaudeInUse.write(nil, in: root)
 }
 
+@Test func theAccountASwitchLeftWhileRelayWasClosedIsTheOneInUseBefore() {   // 2026-12-03
+    // Relay for Mac was closed while everything moved from C137 to superhappy, so C137's Claude stayed open. At its
+    // next start, in-use.json still names C137's copy: that's the one to quit once superhappy's opens.
+    let root = URL(fileURLWithPath: "/tmp/apps", isDirectory: true)
+    let superhappy = ClaudeCopy(root: root, mac: "mini.ts.net", plan: "a")
+    let before = ClaudeInUse(folder: "/tmp/apps/mini.ts.net/e", account: "C137", mac: "Mac mini")
+    #expect(before.left(for: superhappy)?.folder.path == "/tmp/apps/mini.ts.net/e")
+    #expect(ClaudeInUse(folder: "/tmp/apps/mini.ts.net/a/", account: "superhappy", mac: "Mac mini")
+        .left(for: superhappy) == nil)  // no switch
+    #expect(ClaudeInUse(folder: "/tmp/apps/other.ts.net/e", account: "C137", mac: "Other")
+        .left(for: superhappy) == nil)  // another Mac's, which this one's switch didn't leave
+}
+
 @Test func aTrialKeepsItsCopiesWhereItSays() {
     #expect(ClaudeInUse.root([:]) == ClaudeInUse.defaultRoot)
     #expect(ClaudeInUse.root(["RELAY_CLAUDE_APPS": ""]) == ClaudeInUse.defaultRoot)

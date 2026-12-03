@@ -37,6 +37,42 @@ class NoticesTests(unittest.TestCase):
         self.assertEqual(notices.chat_name({"id": "s1", "title": "Fix it"}), "Fix it")
         self.assertEqual(notices.chat_name({"id": "s1"}), "s1")
 
+    def test_a_chat_is_named_by_the_title_claudes_apps_list_it_by(self):   # 2026-12-03
+        # The notice of the release that restarted six chats named one "A few things:", its first prompt, when
+        # Claude's apps listed it as "Apple Watch integration and History hold menu".
+        import json, tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            transcript = Path(folder) / "023c9c9c.jsonl"
+            (Path(folder) / "023c9c9c").mkdir()
+            (Path(folder) / "023c9c9c" / "custom-title.json").write_text(
+                json.dumps({"customTitle": "Apple Watch integration and History hold menu", "by": "remote"}))
+            row = {"id": "023c9c9c", "cwd": "/Users/charles/Developer/pathlete", "title": "A few things:",
+                   "transcript": str(transcript)}
+            self.assertEqual(notices.chat_name(row), "pathlete: Apple Watch integration and History hold menu")
+            self.assertEqual(notices.chat_name({**row, "transcript": str(Path(folder) / "other.jsonl")}),
+                             "pathlete: A few things:")
+
+    def test_chats_are_listed_as_a_sentence_and_many_are_counted(self):
+        self.assertEqual(notices.chat_list(["a"]), "a")
+        self.assertEqual(notices.chat_list(["a", "b"]), "a and b")
+        self.assertEqual(notices.chat_list(["a", "b", "c", "d"]), "a, b, c and d")
+        self.assertEqual(notices.chat_list(["a", "b", "c", "d", "e", "f"]), "a, b, c and 3 others")
+        self.assertEqual(notices.chat_list([]), "")
+
+    def test_the_question_whether_to_restart_now_says_what_waits_and_what_it_would_stop(self):
+        busy = [(CHAT, "background"), ({"id": "s2", "cwd": "/x/pathlete", "title": "Ship it"}, "turn")]
+        self.assertEqual(notices.restart_waits(busy, [], False, "2.1.340"), (
+            "Claude Code 2.1.340 is ready. Relay waits to install it until this work is done: gleam: Fix the login "
+            "screen (background work) and pathlete: Ship it (a reply). Restart now stops it: replies pick up where "
+            "they stopped, background work doesn't."))
+        self.assertEqual(notices.restart_waits(busy[:1], [], True, None), (
+            "Relay Host's update needs every folder and chat to restart. Relay waits to restart until this work is "
+            "done: gleam: Fix the login screen (background work). Restart now stops it: replies pick up where they "
+            "stopped, background work doesn't."))
+        self.assertTrue(notices.restart_waits(busy, ["gleam", "relay"], True, "2.1.340").startswith(
+            "New chats in gleam and relay fail until their servers restart, as Relay's settings file changed. Claude "
+            "Code 2.1.340 goes in with it. Relay waits to restart until this work is done: "))
+
     def test_a_command_for_a_chat_takes_its_short_id(self):
         self.assertEqual(notices.by_hand("resume", CHAT["id"]), "python3 -m Host resume 7f3c9a1e")
         self.assertEqual(notices.by_hand("attach", CHAT["id"]), "python3 -m Host attach 7f3c9a1e")

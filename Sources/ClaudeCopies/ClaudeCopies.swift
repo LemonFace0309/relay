@@ -143,6 +143,16 @@ public struct ClaudeInUse: Codable, Equatable, Sendable {
         return URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
     }
 
+    /// The copy a switch left while Relay for Mac wasn't open to follow it: the one this record names, when it's
+    /// another account's on the same Mac as `going`, the account in use now. Nil when it's `going`, or on another Mac.
+    public func left(for going: ClaudeCopy) -> ClaudeCopy? {
+        let named = URL(fileURLWithPath: folder, isDirectory: true).standardizedFileURL
+        let now = going.folder.standardizedFileURL
+        guard named.path != now.path,
+              named.deletingLastPathComponent().path == now.deletingLastPathComponent().path else { return nil }
+        return ClaudeCopy(folder: URL(fileURLWithPath: folder, isDirectory: true))
+    }
+
     public static func read(in root: URL) -> ClaudeInUse? {
         guard let data = try? Data(contentsOf: root.appending(path: fileName)) else { return nil }
         return try? JSONDecoder().decode(ClaudeInUse.self, from: data)

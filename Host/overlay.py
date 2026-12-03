@@ -160,6 +160,20 @@ def rc_settings_current(cfg: HostConfig) -> bool:
         return False
 
 
+def write_rc_held(cfg: HostConfig, held: str) -> bool:
+    """Put back the settings file the servers run on while its restart waits (HostApp.keep_settings): what Relay
+    Host's start found there, never Relay's own, which would differ from what each of them started on. True when
+    rc-settings.json was written."""
+    data = held.encode()
+    try:
+        if cfg.rc_settings.read_bytes() == data:
+            return False
+    except OSError:
+        pass
+    _replace(cfg.rc_settings, data)
+    return True
+
+
 def write_rc_settings(cfg: HostConfig) -> bool:
     """Write rc-settings.json, only when what it holds changes, and Relay's copy of hook.py that it names first
     (write_hook), so no program ever runs settings whose hook isn't there. Claude Code 2.1.330's server keeps the

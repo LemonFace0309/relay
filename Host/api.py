@@ -186,6 +186,13 @@ def remove_folder(h, app, name, query, body):
     return 200, {}
 
 
+def restart(h, app, query, body):
+    """Restart now, on the warning that asks it (HostApp._ask): the restart that waits on work under way goes at the
+    daemon's next check, over that work."""
+    app.restart_now()
+    return 202, {}
+
+
 def dismiss_notice(h, app, seq, query, body):
     app.sessions.dismiss(int(seq))
     return 200, {}
@@ -224,7 +231,7 @@ def settings_route(h, app, query, body):
 
 def _keep_settings(app) -> None:
     try:
-        app.keep_settings()
+        app.keep_settings(asked=True)  # Charles confirmed the change, which starts everything again at once
     except BaseException:
         log.exception("couldn't start the folders again for the approvals setting; Relay Host's next start does")
     finally:
@@ -279,6 +286,7 @@ ROUTES = [(method, re.compile(pattern), handler) for method, pattern, handler in
     ("POST", r"/v1/folders", add_folder),
     ("DELETE", rf"/v1/folders/{NAME}", remove_folder),
     ("DELETE", r"/v1/notices/(\d+)", dismiss_notice),
+    ("POST", r"/v1/restart", restart),
     ("GET", r"/v1/projects", projects),
     ("GET", r"/v1/doctor", doctor),
     ("POST", r"/v1/settings", settings_route),

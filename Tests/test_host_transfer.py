@@ -354,7 +354,7 @@ class TransferTests(unittest.TestCase):
         time.sleep(0.5)  # a chat started all the same would have logged its launch by now
         self.assertEqual(len(self.launches(own)), 1)
         self.assertEqual(self.state(own), "parked")  # at rest, where its old program left it
-        self.assertEqual(self.host_notices()[-1], "Restarted Claude Code on Plan A · gleam couldn't restart: Relay "
+        self.assertEqual(self.host_notices()[-1], "Restarted Claude Code on Plan A. gleam couldn't restart: Relay "
                                                   "can't find this conversation's transcript, so it couldn't bring it "
                                                   "back.")
 
@@ -459,7 +459,7 @@ class TransferTests(unittest.TestCase):
             self.assertEqual(move()["moved"], [])
         self.assertEqual((self.launches("archived"), self.state("archived")), ([], "stopped"))
         self.assertEqual([p for p in self.db.rows("prompts") if p["text"] == CONTINUE], [])
-        self.assertEqual(self.host_notices(), ["Moved to Plan B", "Restarted Claude Code on Plan B for a settings change"])
+        self.assertEqual(self.host_notices(), ["Moved to Plan B", "Restarted Claude Code on Plan B for a settings change."])
         self.assertGreaterEqual(host_sessions.ENDED_WAIT, servers.STOP_GRACE + servers.END_WAIT)  # review Minor 1
 
     def test_a_move_leaves_the_chats_of_a_server_another_thread_is_stopping_to_that_stop(self):   # G re-review, Minor
@@ -865,7 +865,9 @@ class TransferTests(unittest.TestCase):
     def test_a_relaunch_carries_on_a_turn_whatever_mode_it_ran_in_unless_it_waited_for_charles(self):   # Ruling 36
         self.held_turns(self.serve("gleam"))
         self.assertEqual(len(self.transfer.relaunch(reason="settings")["moved"]), 8)
-        self.assertHeldBack("Restarted Claude Code on Plan A for a settings change", "restarted")
+        self.assertHeldBack("Restarted Claude Code on Plan A for a settings change. gleam: Clean up asking, gleam: "
+                            "Clean up approving, gleam: Clean up planning and 5 others continue in new sessions with "
+                            "the same names, and Claude shows the old ones as archived.", "restarted")
 
     def test_a_stop_that_refuses_the_question_a_turn_waits_on_still_keeps_it_from_carrying_on(self):   # E13
         folder = self.serve("gleam")
@@ -917,7 +919,7 @@ class TransferTests(unittest.TestCase):
         self.assertEqual((self.prompts(), [p for p in self.db.rows("prompts") if p["text"] == CONTINUE]), ([], []))
         self.assertEqual(self.host_notices(), [
             "Relay restarted gleam: Push the fix while Claude was waiting for you, so it didn't carry on. Reply to "
-            "Claude there if you still want it to go on.", "Restarted Claude Code on Plan A for a settings change"])
+            "Claude there if you still want it to go on.", "Restarted Claude Code on Plan A for a settings change."])
 
     def legacy_session(self, sid, active):
         """A session the chat window started, as an older host left it on the mini: no Remote Control row, its program
@@ -1077,7 +1079,7 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(self.host_notices()[1:], [
             "Claude's reply in gleam: Fix the coupon bug was cut off by the move and didn't carry on: Relay restarted "
             "it before it could continue. Ask Claude to continue if you still want it.",
-            "Restarted Claude Code on Plan B"])
+            "Restarted Claude Code on Plan B."])
 
     def test_a_move_finished_again_judges_a_mark_by_its_first_stop(self):
         folder = self.serve()
@@ -1267,7 +1269,9 @@ class TransferTests(unittest.TestCase):
         phases = [(e["data"]["phase"], e["data"]["reason"], e["data"]["target"]) for e in self.events("transfer")]
         self.assertEqual(phases, [("started", "update", "a"), ("done", "update", "a")])
         notice = [e["data"] for e in self.events("notice") if e["session"] is None][-1]
-        self.assertEqual(notice, {"text": "Restarted Claude Code on Plan A", "level": "info"})
+        # A warning, which stays until Charles dismisses it: each server's chat is a new session in Claude's apps.
+        self.assertEqual(notice, {"text": "Restarted Claude Code on Plan A. relay continues in a new session with the "
+                                          "same name, and Claude shows the old one as archived.", "level": "warn"})
 
 
 @unittest.skipIf(shutil.which("tmux") is None, "tmux not installed")
@@ -1440,12 +1444,13 @@ class DaemonMoveTests(unittest.TestCase):
         self.assertEqual([(e["phase"], e["reason"], e["relaunch"]) for e in events],
                          [("started", "settings", True), ("done", "settings", True)])
         notice = [e["data"] for e in app.db.events_after(0, 100000) if e["type"] == "notice" and not e["session"]]
-        self.assertEqual(notice[-1], {"text": "Restarted Claude Code on Plan A for a settings change", "level": "info"})
+        self.assertTrue(notice[-1]["text"].startswith("Restarted Claude Code on Plan A for a settings change."),
+                        notice[-1])
 
     def test_a_host_whose_remote_control_settings_changed_starts_the_folders_again(self):
         # A deploy changes what rc-settings.json holds. Each running server keeps the file's hash from its start and
-        # would start no more chats, so the folders start again with the new file, and their chats carry on.
-        spool_chat(self.cfg, "busy", self.folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Ship it"}))
+        # would start no more chats, so with nothing under way the folders start again with the new file at once.
+        spool_chat(self.cfg, "quiet", self.folder, time.time() - 60)
         self.daemon.ingest.poll()
         before = self.settings_hash()
         deploy = mock.patch.object(overlay, "QUICK_TIMEOUT", overlay.QUICK_TIMEOUT + 1)
@@ -1458,8 +1463,62 @@ class DaemonMoveTests(unittest.TestCase):
         self.assertEqual([c["settings"] for c in host_fakes.calls(self.cfg, "rc-start")], [before, after])
         with deploy:
             self.assertTrue(overlay.rc_settings_current(self.cfg))
-        self.carried_on(restarted, "busy")
         self.relaunched_for_settings(restarted)
+
+    def test_a_host_whose_settings_changed_mid_turn_waits_for_the_turn_to_end(self):   # 2026-12-03
+        # A deploy never cuts work: the servers run on, on the file they started with, which stays as it is until
+        # the turn ends. Then the folders start again with the new file.
+        spool_chat(self.cfg, "busy", self.folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Ship it"}))
+        self.daemon.ingest.poll()
+        before = self.settings_hash()
+        deploy = mock.patch.object(overlay, "QUICK_TIMEOUT", overlay.QUICK_TIMEOUT + 1)
+        with deploy, self.assertLogs("relay.host", "INFO") as logged:
+            restarted = HostApp(self.cfg)
+            restarted.startup()
+            for _ in range(2):
+                self.check(restarted)
+            self.assertEqual((self.settings_hash(), host_fakes.calls(self.cfg, "rc-stop")), (before, []))
+            self.assertTrue(restarted.db.setting(daemon.SETTINGS_WAIT))
+            set_state(restarted.db, "busy", "idle")  # the turn ends
+            self.check(restarted)
+            self.assertTrue(overlay.rc_settings_current(self.cfg))
+        self.assertIn("INFO:relay.host:rc-settings.json changed, so the folders start again with it once no turn or "
+                      "background work is under way in: busy", logged.output)
+        self.assertEqual(len(host_fakes.calls(self.cfg, "rc-stop")), 1)
+        self.assertEqual([c["settings"] for c in host_fakes.calls(self.cfg, "rc-start")], [before, self.settings_hash()])
+        self.assertIsNone(restarted.db.setting(daemon.SETTINGS_WAIT))
+        self.relaunched_for_settings(restarted)
+
+    def test_a_refusal_while_the_new_settings_wait_puts_back_the_file_the_servers_run_on(self):   # 2026-12-03 review 3
+        # The servers run on the file the host's start found while their restart waits for the turn. A chat in bypass
+        # mode changes it, so the folder refuses a chat: Relay puts that file back, never its new one, which every
+        # server would refuse. The folder takes chats again, and the wait goes on for the turn.
+        spool_chat(self.cfg, "busy", self.folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Ship it"}))
+        self.daemon.ingest.poll()
+        found = self.cfg.rc_settings.read_bytes()
+        deploy = mock.patch.object(overlay, "QUICK_TIMEOUT", overlay.QUICK_TIMEOUT + 1)
+        with deploy, self.assertLogs("relay.host", "INFO") as logged:
+            restarted = HostApp(self.cfg)
+            restarted.startup()
+            self.check(restarted)
+            self.assertEqual(restarted.db.setting(daemon.SETTINGS_WAIT)["held"], found.decode())
+            self.cfg.rc_settings.write_bytes(found + b"\n")  # a chat in bypass mode edits it
+            host_fakes.ask_for_chat(self.cfg, "relay")
+            host_fakes.wait_until(self.refusing)
+            for _ in range(2):
+                self.check(restarted)
+            self.assertEqual(self.cfg.rc_settings.read_bytes(), found)
+            self.assertEqual((restarted.servers.refusing(), host_fakes.calls(self.cfg, "rc-stop")), ([], []))
+            self.assertTrue(restarted.db.setting(daemon.SETTINGS_WAIT))
+            host_fakes.ask_for_chat(self.cfg, "relay")
+            self.assertEqual(len(host_fakes.calls(self.cfg, "rc-chat")), 1)  # the folder takes chats again
+            set_state(restarted.db, "busy", "idle")  # the turn ends: now the folders start again with the new file
+            self.check(restarted)
+            self.assertTrue(overlay.rc_settings_current(self.cfg))
+        self.assertIn("WARNING:relay.host:the servers for relay refused chats: rc-settings.json had changed, so Relay "
+                      "put the file they run on back", logged.output)
+        self.assertEqual(len(host_fakes.calls(self.cfg, "rc-stop")), 1)
+        self.assertIsNone(restarted.db.setting(daemon.SETTINGS_WAIT))
 
     def refusing(self):
         """The folder's server says it refused a chat: its settings file changed after it started."""
@@ -1639,16 +1698,22 @@ class DaemonMoveTests(unittest.TestCase):
             self.daemon.settle_restarts()
         self.assertEqual((overlay.rc_settings_current(self.cfg), self.daemon.servers.refusing()), (True, []))
 
-    def test_a_restart_for_a_refused_chat_waits_so_long_and_no_longer(self):
+    def test_a_restart_for_a_refused_chat_asks_and_goes_only_when_charles_says(self):   # 2026-12-03
+        # The turn under way holds it however long, and Charles is asked at once, as new chats in the folder fail.
         self.busy_chat()
         self.held_to_other_bytes()
-        with mock.patch.object(daemon, "RESTART_WAIT", 1.0), self.assertLogs("relay.host", "WARNING") as logged:
-            self.check()
+        with self.assertLogs("relay.host", "WARNING") as logged:
+            for _ in range(3):
+                self.check()
             self.assertEqual(len(self.starts()), 2)
-            time.sleep(1.1)
-            self.check()  # the turn runs on past the wait: the folders start again anyway, and the log says so
+            asked = [e for e in self.daemon.db.events_after(0, 100000) if e["type"] == "notice"
+                     and (e["data"] or {}).get("action") == "restart"]
+            self.assertEqual(len(asked), 1)
+            self.assertTrue(asked[0]["data"]["text"].startswith("New chats in relay fail until its server restarts"))
+            self.daemon.restart_now()
+            self.check()
         self.started_again()
-        self.assertTrue(any("still under way" in line for line in logged.output), logged.output)
+        self.assertTrue(any("Charles chose to restart now" in line for line in logged.output), logged.output)
         self.relaunched_for_settings(self.daemon)
 
     def test_a_restart_for_a_refused_chat_that_fails_is_tried_again(self):
@@ -1694,34 +1759,36 @@ class DaemonMoveTests(unittest.TestCase):
         self.assertEqual((self.state("served-old"), self.launches("served-old")), ("parked", []))
         self.assertFalse(self.daemon.updater.rollout_pending())
         notices = [e["data"] for e in self.daemon.db.events_after(0, 100000) if e["type"] == "notice"]
-        self.assertEqual(notices, [{"text": "Restarted Claude Code 2.1.340 on Plan A", "level": "info"}])  # its version
+        self.assertEqual(notices, [{"level": "warn", "text": (  # its version, and where the server's chat went
+            "Restarted Claude Code 2.1.340 on Plan A. relay: Fix the bug continues in a new session with the same name, "
+            "and Claude shows the old one as archived.")}])
 
-    def test_a_release_held_only_by_background_work_goes_out_after_twelve_hours_and_names_it(self):   # fix round 1
-        # A dev server Claude left running in a server's chat, and no turn: the release waits for it twelve hours at
-        # most, from when it first waited on it, then goes, and its notice names the chat whose work it stopped, as a
-        # move's does. Relay Host's log says so once.
+    def test_a_release_held_only_by_background_work_asks_and_goes_when_charles_says(self):   # 2026-12-03
+        # A dev server Claude left running in a server's chat, and no turn: the release waits for it however long,
+        # asks Charles after RESTART_ASK, and goes when he chooses Restart now. Its notice then names the chat whose
+        # work it stopped, and stays until he dismisses it.
         self.chats()
         set_state(self.daemon.db, "served", "idle")
         host_fakes.run_in_background(Path(self.daemon.db.get("sessions", "served")["transcript"]), "b-dev-server")
         self.daemon.updater._pin("2.1.340", host_fakes.install_claude(self.cfg, "2.1.340"))
         now = time.time()
-        with self.assertLogs("relay.host", "INFO") as logged:
-            for later in (0, 12 * 3600 - 1):
+        with self.assertLogs("relay.host", "INFO"):
+            for later in (0, daemon.RESTART_ASK, 7 * 24 * 3600):
                 self.daemon.settle_restarts(now + later)
                 self.assertEqual(self.daemon.db.rows("transfers"), [])
-            self.daemon.settle_restarts(now + 12 * 3600)
-            self.daemon.settle_restarts(now + 12 * 3600 + 1)  # it has gone out: nothing more
+            self.daemon.restart_now()
+            self.daemon.settle_restarts(now + 7 * 24 * 3600 + 1)
+            self.daemon.settle_restarts(now + 7 * 24 * 3600 + 2)  # it has gone out: nothing more
         (journal,) = self.daemon.db.rows("transfers")
         self.assertEqual((journal["phase"], journal["data"]["reason"]), ("done", "update"))
         self.assertEqual({entry["id"]: entry["background"] for entry in journal["data"]["sessions"]},
                          {"served": True, "served-old": False})
-        notices = [e["data"]["text"] for e in self.daemon.db.events_after(0, 100000) if e["type"] == "notice"]
-        self.assertEqual(notices, ["Restarted Claude Code 2.1.340 on Plan A and stopped background work in relay: Fix "
-                                   "the bug"])
-        cut = [line for line in logged.output if "goes out now" in line]
-        self.assertEqual(cut, ["WARNING:relay.host:Claude Code 2.1.340 waited 12 hours for the background work in "
-                               "served, so it goes out now and stops it"])
-        self.assertEqual(daemon.RELEASE_BACKGROUND_WAIT, 12 * 3600)
+        asked, done = [e["data"] for e in self.daemon.db.events_after(0, 100000) if e["type"] == "notice"]
+        self.assertEqual((asked["level"], asked["action"]), ("warn", "restart"))
+        self.assertEqual(done, {"level": "warn", "text": (
+            "Restarted Claude Code 2.1.340 on Plan A. relay: Fix the bug continues in a new session with the same name, "
+            "and Claude shows the old one as archived. The restart stopped background work in relay: Fix the bug. Ask "
+            "Claude there to start it again if you still want it.")})
 
     def test_a_mini_restart_brings_back_the_chats_from_the_last_day(self):   # Review Focus 5
         pids = self.chats()
@@ -1828,6 +1895,50 @@ class DaemonMoveTests(unittest.TestCase):
                            if c["env"]["RELAY_SESSION"] == "busy"]
         host_fakes.wait_until(lambda: (self.check(), prompts() == [CONTINUE])[1], timeout=20,
                               message="the cut-off turn never carried on")
+
+    def test_what_a_server_that_died_left_running_runs_on_while_its_background_work_does(self):   # 2026-12-03 review 4
+        # Ending what it left would stop the chat's agent for good, which Relay never does on its own: the folder's
+        # chats wait however long that takes, and Charles is told once. Once the agent ends, what the server left is
+        # ended, the chat comes back in a window of its own, and the warning comes off.
+        timeline = host_fakes.serve_with_chats(self.cfg, linger=None, name=host_fakes.SDK_CHAT)
+        self.addCleanup(host_fakes.end_chats, timeline)
+        self.daemon.revive_grace = 1.0
+        (first,) = host_fakes.calls(self.cfg, "rc-server")
+        os.kill(first["pid"], signal.SIGKILL)  # the next server Relay starts runs a chat of its own
+        host_fakes.wait_until(lambda: (self.check(), len(self.starts("rc-server")) == 2 and
+                                       self.daemon.servers.states()[0]["state"] == "serving")[1],
+                              timeout=20, message="the folder was never served again")
+        orphan = host_fakes.chat_pid(timeline)
+        spool_chat(self.cfg, "reels", self.folder, time.time(), ("UserPromptSubmit", {"prompt": "Cut the reel"}))
+        for _ in range(3):
+            self.check()  # each look notes what the server runs
+        transcript = Path(self.daemon.db.get("sessions", "reels")["transcript"])
+        host_fakes.run_in_background(transcript, "a71a32e2b6", agent=True)
+        spool_chat_hook(self.cfg, "reels", "Stop", last_assistant_message="The agent is cutting it.")
+        (_, second) = host_fakes.calls(self.cfg, "rc-server")
+        with mock.patch.object(servers, "END_WAIT", 0.5), self.assertLogs("relay.host", "INFO") as logged:
+            os.kill(second["pid"], signal.SIGKILL)  # it crashes too, and its chat runs on without it
+            host_fakes.wait_until(lambda: (self.check(), len(self.starts("rc-server")) == 3)[1], timeout=20,
+                                  message="the folder was never served again")
+            for _ in range(15):  # revive_grace many times over
+                self.check()
+                time.sleep(0.2)
+            self.assertTrue(alive(orphan))
+            self.assertEqual(self.launches("reels"), [])
+            told = [e for e in self.daemon.db.events_after(0, 100000) if e["type"] == "notice"
+                    and "runs on without it" in e["data"]["text"]]
+            self.assertEqual([e["data"] for e in told], [{"level": "warn", "text": (
+                "The Remote Control server for relay stopped, but this work runs on without it: relay: Cut the reel "
+                "(background work). Relay brings that chat back in a window of its own once the work is done, and "
+                "Claude's apps show it disconnected until then.")}])
+            host_fakes.background_done(transcript, "a71a32e2b6")
+            host_fakes.wait_until(lambda: (self.check(), self.launches("reels"))[1], timeout=30,
+                                  message="the chat never came back")
+        self.assertFalse(alive(orphan))
+        self.assertIn(told[0]["seq"], [e["data"]["seq"] for e in self.daemon.db.events_after(0, 100000)
+                                        if e["type"] == "notice.dismissed"])
+        self.assertTrue(any("ended unseen and left a program running, so Relay ends it" in line
+                            for line in logged.output), logged.output)
 
     def test_what_a_server_that_died_left_running_comes_back_though_it_says_it_was_told_to_end(self):   # review I1
         # A real chat runs its hooks: SessionStart as its server starts it, and SessionEnd "other" when Relay ends what

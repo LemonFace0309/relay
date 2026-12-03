@@ -232,14 +232,18 @@ class Servers:
             return sorted(folder["name"] for folder, record in self._served()
                           if record["refusing"] in ("seen", "restart"))
 
-    def written_back(self) -> None:
+    def written_back(self, held: bool = False) -> None:
         """Relay's own bytes are back in the file. A server started on them takes chats again: a refusal on its
         screen from now on is a new one. One started on other bytes is held to those, so from now on it refuses
         every chat, and one already waiting to start again refused with Relay's bytes in place: both need starting
-        again (restart_pending)."""
+        again (restart_pending). With `held`, the file every server runs on while a settings restart waits is back
+        instead (HostApp._held): each of them started on it, so each takes chats again."""
         with self.lock:
             for _, record in self._served():
-                if record["relays_bytes"] is False and record["refusing"] is None:
+                if held:
+                    if record["refusing"] == "seen":
+                        record["refusing"] = None
+                elif record["relays_bytes"] is False and record["refusing"] is None:
                     record["refusing"] = "seen"
                 elif record["relays_bytes"] is not False and record["refusing"] == "seen":
                     record["refusing"] = None
@@ -445,6 +449,23 @@ class Servers:
         if left:
             self._set_left(name, {})
         return True
+
+    def left_running(self, paths) -> dict:
+        """Of these folders, those whose servers that ended unseen left programs that still run (_left), each True,
+        and those where Relay can't tell, each None: the mini's programs can't be listed, or another thread stops a
+        server meanwhile."""
+        if not self.lock.acquire(blocking=False):
+            return dict.fromkeys(paths)
+        try:
+            found = {}
+            for folder in self.folders.rows():
+                if folder["path"] in paths:
+                    alive = _alive(self._left(folder["name"]))
+                    if alive is None or alive:
+                        found[folder["path"]] = None if alive is None else True
+            return found
+        finally:
+            self.lock.release()
 
     def left_over(self, due: dict) -> dict:
         """Those of the folders due to have their chats looked at (ended) whose earlier servers left nothing running,

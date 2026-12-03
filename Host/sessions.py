@@ -15,7 +15,6 @@ the transcript is checked, and Charles is told rather than the message sent agai
 from __future__ import annotations
 
 from contextlib import contextmanager
-import json
 import logging
 import os
 from pathlib import Path
@@ -33,7 +32,7 @@ from Host.config import HostConfig
 from Host.db import HostDB, LIVE_SQL, LIVE_STATES, MID_TURN, rest_state, set_state
 from Host.folders import Folders, folder_of
 from Host.ingest import CONTINUE
-from Host.titles import readable_title
+from Host.titles import custom_title, readable_title
 from Host.locks import exclusive
 from Host.overlay import approvals, write_rc_settings
 from Host.plans import Plans, claude_command
@@ -72,6 +71,9 @@ REVIVE_UNSERVED = 300.0         # how long a folder's chats wait for a server th
 # archived it. A move or a restart decides such a chat at once, before its journal (Transfer.begin).
 ENDED_WAIT = STOP_GRACE + END_WAIT
 WAITING_SECONDS = 24 * 3600     # how long a screen that connects later is shown a warning it missed
+# The setting that names the warning asking Charles whether to restart now, {"seq", "key"} (HostApp._ask): shown to a
+# screen that connects however long the restart has waited, as it's the only way Charles is asked.
+RESTART_ASKED = "restart_asked"
 HELD = "This conversation is open in another program on the mini. Close it there first."
 UNLISTED = -1  # holder() when the mini's programs can't be listed: not a pid, but held all the same
 UNCHECKED = ("Relay couldn't check whether another program on the mini has this conversation open. Try again in a "
@@ -176,14 +178,9 @@ def chat_name(row: dict) -> Optional[str]:
     in custom-title.json beside the transcript's name; else Relay's stored title (the first prompt, without the file mentions Claude's apps put at its start), on one line and
     cut at a word to TITLE_LENGTH characters with "…" when cut; None for a chat with neither."""
     transcript = row.get("transcript")
-    if transcript:
-        try:
-            custom = json.loads((Path(transcript).with_suffix("") / "custom-title.json").read_text())
-            title = custom.get("customTitle") if isinstance(custom, dict) else None
-            if isinstance(title, str) and title.strip():
-                return title.strip()
-        except (OSError, ValueError):
-            pass
+    custom = custom_title(transcript)
+    if custom:
+        return custom
     title = " ".join(readable_title(str(row.get("title") or "")).split())
     if not title:  # none stored, or one cut off inside a file's mention: the chat's first prompt, if its transcript has it
         title = " ".join(readable_title(first_prompt(transcript)).split())
@@ -332,10 +329,13 @@ class Sessions:
         """The warnings of the last day that a screen connecting now is still to be shown, oldest first: GET
         /v1/state's `notices`, for a screen that wasn't connected when they came, as a Mac asleep at night misses a
         revival's. Each stays until Charles dismisses it, and one that says how to bring a chat back
-        (_wait_for_charles) only while that chat still waits for him. Older ones are left to python3 -m Host ls."""
+        (_wait_for_charles) only while that chat still waits for him. Older ones are left to python3 -m Host ls, but
+        for the one that asks whether to restart now (RESTART_ASKED), which stays while it waits for his answer."""
         since = (time.time() if now is None else now) - WAITING_SECONDS
         waits = {row["waiting"] for row in self.db.rows("sessions", "archived = 0 AND waiting IS NOT NULL")}
-        return [event for event in self.db.warnings_since(since)
+        asked = self.db.setting(RESTART_ASKED)
+        keep = asked.get("seq") if isinstance(asked, dict) and isinstance(asked.get("seq"), int) else None
+        return [event for event in self.db.warnings_since(since, keep)
                 if not (event["data"] or {}).get("chat") or event["seq"] in waits]
 
     def dismiss(self, seq: int) -> None:
@@ -776,8 +776,9 @@ class Sessions:
         archiving a chat there only disconnects it, so its program would run on. The program stops and the row
         rests, parked unless it never got going, and a resume by hand brings the conversation back. A turn under way
         is left alone, unless it was stopped: by its mark, or, for a local Escape before Claude's first reply, which
-        leaves none, by a screen showing Claude idle at its prompt. So is a chat a server runs, which ends with its
-        server. Nothing closes while a transfer runs."""
+        leaves none, by a screen showing Claude idle at its prompt. So is one whose program still runs background work
+        (a shell or an agent Claude started there), which a close would stop at a moment Charles didn't choose, and a
+        chat a server runs, which ends with its server. Nothing closes while a transfer runs."""
         now = time.time() if now is None else now
         closed = []
         with exclusive(self.cfg, blocking=False) as held:
@@ -791,6 +792,8 @@ class Sessions:
                     if not self._idle_on_screen(row):
                         continue
                     set_state(self.db, row["id"], "idle")  # its turn is over, though no hook said so
+                if self.background(row):
+                    continue
                 if not self.stop(row["id"]):
                     log.warning("close_idle: the program for %s wouldn't stop", row["id"])
                     continue
@@ -832,6 +835,25 @@ class Sessions:
                 elif self._bring_back(row, now):
                     revived.append(row["id"])
         return revived
+
+    def running_on(self, servers: dict) -> dict:
+        """Of the folders whose earlier servers' chats are due to be looked at (Servers.ended), as revive takes them,
+        those where such a chat runs background work (background): {folder path: [(its row, "background")]}. A
+        server's chat can run on out of the pane of the server that ended, and ending it (Servers.left_over) would
+        stop that work for good, which Relay never does on its own: its folder waits while what that server left
+        still runs (HostApp.revive_served). A turn under way is cut and carries on in the chat's window, as a
+        restart's does."""
+        served = [Path(folder["path"]).resolve() for folder in Folders(self.db, self.cfg).rows()]
+        due = {Path(path).resolve(): path for path in servers}
+        held = {}
+        for row in self.db.rows("sessions", f"archived = 0 AND remote = 'server' AND {LIVE_SQL}", order="rowid"):
+            folder = folder_of(row.get("cwd"), served)
+            if folder not in due:
+                continue
+            start = servers[due[folder]]
+            if (start is None or (row.get("last_start") or 0) < start) and self.background(row):
+                held.setdefault(due[folder], []).append((row, "background"))
+        return held
 
     def rest_ended(self, now: Optional[float] = None, wait: Optional[float] = None) -> list:
         """Each server's chat whose program ended, told to, while its own server still ran (Ingest notes when), once

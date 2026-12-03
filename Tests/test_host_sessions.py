@@ -126,6 +126,28 @@ class TranscriptTests(unittest.TestCase):
         host_fakes.background_done(self.path, "b2vee2dby", status="stopped", how="turn")  # its program had ended
         self.assertEqual(background_work(path), [])
 
+    def test_background_work_claude_stopped_with_taskstop_has_ended(self):   # 2026-12-03
+        # Claude Code 2.1.335 sends no notification for a task TaskStop stops: its result is all that says so. The
+        # mini's "New Videos Prep Nov 30" held every restart for a shell stopped that way the day before.
+        path, now = str(self.path), time.time()
+        host_fakes.run_in_background(self.path, "bbezefxgv", at=now - 60)
+        host_fakes.run_in_background(self.path, "a725c54ce9a3e499a", at=now - 50, agent=True)
+        self.write(self.user([{"type": "tool_result", "tool_use_id": "toolu_read", "is_error": False,
+                               "content": "Successfully stopped task: a725c54ce9a3e499a (a test's words)"}],
+                             toolUseResult={"type": "text", "file": {"filePath": "/Users/charles/notes.md"}}))
+        self.assertEqual(background_work(path), ["bbezefxgv", "a725c54ce9a3e499a"])  # words read in a file: no stop
+        stopped = "Successfully stopped task: bbezefxgv (cd ~/Developer/content-calendar && python3 scripts/cal.py add)"
+        self.write(self.user([{"type": "tool_result", "tool_use_id": "toolu_stop", "is_error": False,
+                               "content": json.dumps({"message": stopped})}],
+                             toolUseResult={"message": stopped, "task_id": "bbezefxgv", "task_type": "local_bash",
+                                            "command": "cd ~/Developer/content-calendar"}))
+        self.assertEqual(background_work(path), ["a725c54ce9a3e499a"])
+        said = "Successfully stopped task: a725c54ce9a3e499a (Edit nested corners reel)"
+        self.write(self.user([{"type": "tool_result", "tool_use_id": "toolu_stop2", "content": said}],
+                             toolUseResult={"message": said, "task_id": "a725c54ce9a3e499a",
+                                            "task_type": "local_agent", "command": "Edit nested corners reel"}))
+        self.assertEqual(background_work(path), [])
+
     def test_background_work_is_only_what_claude_code_says_it_started(self):   # G fix round, review I4
         # A file Claude read, a search or a diff can hold the very words of a background task's result, Relay's own
         # code and notes among them: only Claude Code's own record of the call's result says it started one.
@@ -1114,6 +1136,19 @@ class SessionsTests(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual(self.prompts_to("stopped"), ["Delete the old migrations"])  # nothing told it to go on
         self.assertEqual(self.db.rows("prompts"), [])  # nor was any continue message queued
+
+    def test_close_idle_leaves_a_window_whose_background_work_still_runs(self):   # 2026-12-03
+        # Quiet for four days, but an agent Claude started in the background still runs there: closing the window
+        # would stop it at a moment Charles didn't choose. Once it's done, the window closes as any other.
+        pid = self.window_chat("watching")
+        transcript = Path(self.db.get("sessions", "watching")["transcript"])
+        host_fakes.run_in_background(transcript, "a-watch", agent=True)
+        self.db.upsert("sessions", {"id": "watching", "launched": time.time() - 5 * 86400})
+        self.last_active("watching", 4 * 86400)
+        self.assertEqual(self.sessions.close_idle(), [])
+        self.assertTrue(alive(pid))
+        host_fakes.background_done(transcript, "a-watch")
+        self.assertEqual(self.sessions.close_idle(), ["watching"])
 
     def test_close_idle_closes_a_window_whose_turn_was_stopped(self):
         self.window_chat("stopped")

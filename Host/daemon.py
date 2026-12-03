@@ -8,10 +8,11 @@ left.
 Then it loops every 0.25 s: ingest, deliver, and every few seconds the reaper, the chat windows whose Remote Control
 hasn't come on yet, the plans' statuses, the Remote Control servers, the restarts they wait for (settle_restarts), and
 the chats of each server that ended unseen (revive_served). A restart waits until no turn or background work is
-under way: for a newer Claude Code Relay pinned, the servers start again on it, their chats carried, however long a
-turn takes, and twelve hours at most for background work alone; for servers that refuse chats over a changed settings
-file, which Relay's bytes going back didn't cure, every server and chat window starts again, after half an hour at most
-whatever runs. Every ten minutes it refreshes
+under way, however long that takes, and never stops either on its own: for a newer Claude Code Relay pinned, the
+servers start again on it, their chats carried; for servers that refuse chats over a changed settings file, which
+Relay's bytes going back didn't cure, or a settings file Relay Host's start found changed while work ran, every server
+and chat window starts again. A restart that waits asks Charles, with a warning that names the work and offers Restart
+now (_ask): at once for servers that refuse chats, else after RESTART_ASK. Every ten minutes it refreshes
 the plans' sign-ins, closes the chat windows idle for three days, and asks whether a look for a newer Claude Code is
 due, which runs on a thread of its own, as does each plan's /usage every half hour. The API serves on its own thread.
 tmux owns the sessions and the Remote Control servers, so restarting or upgrading the daemon never stops one.
@@ -35,7 +36,8 @@ from Host.devices import ensure_local
 from Host.folders import Folders
 from Host.ingest import Ingest, number
 from Host.locks import exclusive, take
-from Host.overlay import hook_runs, rc_settings_current, write_hook, write_rc_settings
+from Host.notices import restart_waits, runs_on
+from Host.overlay import hook_runs, rc_settings_current, write_hook, write_rc_held, write_rc_settings
 from Host.pairing import Pairings
 from Host.power import KeepAwake
 from Host.plans import (Plans, ago, checked_by_host, expires_at, in_about, mask_email, over_ssh, sign_in_again,
@@ -43,7 +45,7 @@ from Host.plans import (Plans, ago, checked_by_host, expires_at, in_about, mask_
 from Host.release_check import ReleaseCheck
 from Host.releases import version_of
 from Host.servers import Servers
-from Host.sessions import REVIVE_GRACE, REVIVE_UNSERVED, Sessions
+from Host.sessions import RESTART_ASKED as ASKED, REVIVE_GRACE, REVIVE_UNSERVED, Sessions
 from Host.tmux import HostTmux
 from Host.transcripts import repair_titles
 from Host.transfer import Transfer
@@ -58,11 +60,18 @@ REFRESH_SECONDS = 600.0
 UPDATE_SECONDS = 600.0  # how often the updater is asked whether a look for a newer Claude Code is due
 EXPIRY_WARNING_DAYS = 3.0
 DISK_FLOOR = 5 * 1024 ** 3
-RESTART_WAIT = 30 * 60.0  # how long a restart for servers that refuse chats waits for turns under way to end
-RESTART_RETRY = 300.0     # how soon such a restart that failed is tried again
-# How long a release waits for background work alone, a shell Claude left running say, from when it first waited on
-# some: a turn under way holds it however long (Ruling 35).
-RELEASE_BACKGROUND_WAIT = 12 * 3600.0
+RESTART_RETRY = 300.0     # how soon a restart that failed is tried again
+# How long a restart waits on a turn or background work under way before it asks Charles whether to stop it now. It
+# never stops that work on its own: a turn holds it however long (Ruling 35), and so, since 2026-12-03, does background
+# work, which a release's twelve-hour limit stopped in six chats that day. Servers that refuse chats ask at once.
+RESTART_ASK = 60 * 60.0
+# The setting: rc-settings.json changed with work under way, so its restart waits (keep_settings), {"since", "held"}:
+# when, and the file the servers run on meanwhile, which a refusal puts back.
+SETTINGS_WAIT = "settings_wait"
+# The setting: each folder whose server ended waits for its chats' background work (revive_served), as Charles was
+# told of it, {path: {"ids", "seq"}}: the chats, and the warning that says so.
+RUNNING_ON = "running_on"
+GO = "restart_go"  # the setting: Charles chose Restart now (restart_now), {"key", "at"}: of which question, when
 TAILSCALE_APP = Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale")
 STUCK = "transfer_stuck"  # the setting: the journal Charles was told couldn't be finished, while it's still open
 CANT_CONFIRM = ("Relay can't confirm it from an SSH session, as macOS keeps the login keychain from it there, and "
@@ -99,13 +108,10 @@ class HostApp:
         self.stopping = threading.Event()
         self.api = None
         self.revive_grace = REVIVE_GRACE
-        # When servers first refused chats, which only starting them again cures (settle_restarts): that restart's
-        # wait counts from then. A release waits for a turn however long, and for background work alone from when it
-        # first waited on some (_background_due), RELEASE_BACKGROUND_WAIT at most.
-        self._settings_due = None
-        self._background_due = None
-        self._waited = None  # what a release last waited for, as the log said it: (the pin, the chats)
-        self._cut = None     # the background work a release last went out over, as the log said: (the pin, the chats)
+        # When a restart first waited on work under way (settle_restarts), which it asks Charles about RESTART_ASK on.
+        self._waiting_since = None
+        self._waited = None   # what a restart last waited for, as the log said it: (why, the chats)
+        self._refused = None  # the folders whose refusals the log last named
         self._restart_next = 0.0  # the soonest a restart is tried again
         now = time.monotonic()
         self._last = {"reap": 0.0, "check": 0.0, "refresh": now, "usage": now, "update": now}
@@ -176,20 +182,21 @@ class HostApp:
             log.exception("couldn't tell Charles that a transfer's journal couldn't be finished")
 
     def settle_restarts(self, now: Optional[float] = None) -> None:
-        """Start the folders again (a relaunch, their chats carried) for whatever needs it, once no turn is under way.
-        A relaunch that fails is tried again RESTART_RETRY later.
-        - A newer Claude Code Relay pinned (Updater.roll_out): the servers start again on it, however long the turns
-          under way take, as the release before keeps working meanwhile (Ruling 35). Background work alone, a shell
-          Claude left running say, holds it RELEASE_BACKGROUND_WAIT at most, from when it first waited on some: then
-          it goes, Relay Host's log says so once, and its notice names the chats whose work it stopped (Transfer).
-          Chat windows keep the Claude Code they run until their next resume.
+        """Start the folders again (a relaunch, their chats carried) for whatever needs it, once no turn or background
+        work is under way, however long that takes: Relay never stops either on its own. A restart that waits asks
+        Charles (_ask), and goes at once when he chooses Restart now (restart_now). A relaunch that fails is tried again
+        RESTART_RETRY later. What needs one:
+        - A newer Claude Code Relay pinned (Updater.roll_out): the servers start again on it, as the release before
+          keeps working meanwhile (Ruling 35). Only the servers' chats hold it. Chat windows keep the Claude Code they
+          run until their next resume.
         - Each server that refused a chat because rc-settings.json changed after it started (Servers.refusing), as a
           chat in bypass mode can change it. Relay's own bytes go back first: a server started on them takes chats
           again. One that refuses with them back started on other bytes, and only starting again cures it: until
-          then each folder says it takes no new chats, so every server and chat window starts again, RESTART_WAIT at
-          most after they first refused, whatever runs: a wait of its own, however long a release had waited before.
+          then each folder says it takes no new chats, and every server and chat window starts again.
           One whose server wouldn't stop can't cure it: that folder says so, and nothing starts every folder again for
           it until the host next starts (Servers.stuck).
+        - A settings file Relay Host's start found changed while work ran (keep_settings, SETTINGS_WAIT): every server
+          and chat window starts again, as for a refusal.
         When both are due, the one relaunch for the settings takes the new Claude Code out too, and when the pin can't
         go out after all, its file gone, the settings still have theirs. Skipped while another thread stops or starts
         a server, which can take a minute: the next check comes round in seconds."""
@@ -207,84 +214,152 @@ class HostApp:
             log.warning("the folders couldn't start again %s: %s",
                         "on the new Claude Code" if "update" in causes else "for their settings", error)
             return
-        self._settings_due = self._background_due = None
+        self._waiting_since = None
+        if "settings" in causes:
+            self.db.set_setting(SETTINGS_WAIT, None)
+        self.db.set_setting(GO, None)
+        self._answer_ask()
         journal = self.db.get("transfers", result["id"]) if result else None
         stuck = self.servers.stuck(((journal or {}).get("data") or {}).get("stuckServers") or [])
         if stuck:  # starting every folder again can't cure them: no more of that for them until the host starts
             log.warning("the servers for %s wouldn't stop to take Relay's settings, so Relay leaves them until it "
                         "next starts", ", ".join(stuck))
 
+    def restart_now(self) -> None:
+        """Charles chose Restart now, on the warning that asks him (_ask), or POST /v1/restart: the restart that waits
+        goes at the next check, over whatever work holds it. Noted in the store, as the API serves on a thread of its
+        own, with the question he answered: what waits for a restart then. Should that change first, as when servers
+        start refusing chats, or nothing waits any more, his answer is forgotten, and a new question asked. With no
+        question out, nothing is noted."""
+        asked = self.db.setting(ASKED)
+        if not isinstance(asked, dict):
+            log.info("Charles chose to restart now, but Relay hasn't asked, so nothing restarts")
+            return
+        self.db.set_setting(GO, {"key": asked.get("key"), "at": time.time()})
+        log.info("Charles chose to restart now")
+
     def _restart_now(self, now: float) -> set:
         """Why the folders start again now (settle_restarts): "update" for a Claude Code Relay pinned since they
-        started, and "settings" for servers that refuse chats once Relay's bytes are back. Empty while nothing needs
-        it, or it waits. Under Servers.lock."""
+        started, and "settings" for servers that refuse chats once Relay's bytes are back, or a settings file that
+        waits for its restart. Empty while nothing needs it, or it waits for the work under way. Under Servers.lock."""
         refusing = self.servers.refusing()
-        if refusing and write_rc_settings(self.cfg):
-            log.warning("the servers for %s refused chats: rc-settings.json had changed, so Relay put its own back",
-                        ", ".join(refusing))
-            self.servers.written_back()
+        waiting = self._settings_wait()  # first: a move or a relaunch since may have written Relay's file
+        held = self._held() if waiting else None
+        if refusing and (write_rc_held(self.cfg, held) if held is not None else write_rc_settings(self.cfg)):
+            log.warning("the servers for %s refused chats: rc-settings.json had changed, so Relay put %s back",
+                        ", ".join(refusing), "its own" if held is None else "the file they run on")
+            self.servers.written_back(held=held is not None)
             refusing = self.servers.refusing()  # those started on other bytes, which only starting again cures
         if self.updater.moved_out():  # a move started everything on the new Claude Code, but for these
             self.usage.close_windows()  # each plan's idle claude starts again on it with its next reading
         update = self.updater.rollout_pending()
-        if not refusing:
-            self._settings_due = None  # the next refusal starts its wait afresh
-        if not refusing and not update:
-            self._background_due = None  # and the next release its wait for background work
+        settings = bool(refusing) or waiting
+        if not settings and not update:
+            self._waiting_since = self._refused = None  # the next restart starts its wait afresh
+            if self.db.setting(GO):
+                self.db.set_setting(GO, None)
+            self._answer_ask()  # nothing waits for Charles's answer any more
             return set()
+        go = self.db.setting(GO)
+        if go and (not isinstance(go, dict) or go.get("key") != self._key(refusing, settings, update)):
+            self.db.set_setting(GO, None)  # his answer was to another question, which _ask takes off
+            go = None
         if refusing:
             self.servers.restart_pending(refusing)
-            if self._settings_due is None:
-                self._settings_due = now
+            if tuple(refusing) != self._refused:
+                self._refused = tuple(refusing)
                 log.warning("the servers for %s refuse chats with Relay's own rc-settings.json, so the folders start "
-                            "again once no turn is under way", ", ".join(refusing))
-        # A release restarts the servers alone, so only their chats can hold it up; a settings restart, everything.
-        busy = self.sessions.under_way(servers_only=not refusing)
-        if update and not refusing and busy:
-            self._say_waited(list(busy))
-        background = [sid for sid, held in busy.items() if held == "background"]
-        if refusing or not background:
-            self._background_due = None
-        elif self._background_due is None:
-            self._background_due = now
-        if refusing:
-            # Servers that refuse chats meanwhile start none, so their restart waits RESTART_WAIT at most, from when
-            # they first refused, however long a release had waited before.
-            waits = bool(busy) and now - self._settings_due < RESTART_WAIT
+                            "again once no turn or background work is under way", ", ".join(refusing))
         else:
-            # A release never cuts a turn: the one before keeps working (Ruling 35). Background work alone holds it
-            # RELEASE_BACKGROUND_WAIT at most, from when it first waited on some.
-            waits = "turn" in busy.values() or (bool(background) and
-                                                now - self._background_due < RELEASE_BACKGROUND_WAIT)
-        if waits or now < self._restart_next:
+            self._refused = None
+        # A release restarts the servers alone, so only their chats can hold it up; a settings restart, everything.
+        busy = self.sessions.under_way(servers_only=not settings)
+        if not busy:
+            self._waiting_since = None
+        elif self._waiting_since is None:
+            self._waiting_since = now
+        if busy and not go:
+            self._say_waited(list(busy), settings, update)
+            if refusing or now - self._waiting_since >= RESTART_ASK:
+                self._ask(busy, refusing, settings, update)
             return set()
-        if busy and refusing:
-            log.warning("turns or background work in %d chats were still under way after %.0f minutes, so the "
-                        "folders start again now", len(busy), RESTART_WAIT / 60)
-        elif background:
-            self._say_cut(background)
+        if now < self._restart_next:
+            return set()
+        if busy:
+            log.warning("Charles chose to restart now, so the folders start again over the work under way in: %s",
+                        ", ".join(busy))
         self._restart_next = now + RESTART_RETRY
-        causes = {"settings"} if refusing else set()
+        causes = {"settings"} if settings else set()
         if update:
             causes.add("update")
         return causes
 
-    def _say_waited(self, busy: list) -> None:
-        """Say once in Relay Host's log which chats a pinned release waits for, and again only when they change."""
-        waited = (self.db.setting("claude_version"), tuple(busy))
-        if waited != self._waited:
-            self._waited = waited
+    def _settings_wait(self) -> bool:
+        """Whether a settings file Relay Host's start found changed waits for its restart (keep_settings): no longer
+        once the file holds Relay's bytes, which only a move or a relaunch writes meanwhile, once every program has
+        stopped, nor once no server runs on the old file, which is then written as it is. A refusal meanwhile puts the
+        old file back (_held), never Relay's, which every server would refuse."""
+        if not self.db.setting(SETTINGS_WAIT):
+            return False
+        if not rc_settings_current(self.cfg) and self.servers.running():
+            return True
+        write_rc_settings(self.cfg)
+        self.db.set_setting(SETTINGS_WAIT, None)
+        return False
+
+    def _held(self) -> Optional[str]:
+        """The settings file the servers run on while its restart waits (SETTINGS_WAIT), as Relay Host's start found
+        it, or None: none waits, or it was missing then."""
+        wait = self.db.setting(SETTINGS_WAIT)
+        held = wait.get("held") if isinstance(wait, dict) else None
+        return held if isinstance(held, str) else None
+
+    def _say_waited(self, busy: list, settings: bool, update: bool) -> None:
+        """Say once in Relay Host's log which chats a restart waits for, and again only when they change."""
+        waited = ("settings" if settings else self.db.setting("claude_version"), tuple(busy))
+        if waited == self._waited:
+            return
+        self._waited = waited
+        if settings:
+            log.info("the folders start again for their settings once no turn or background work is under way in: %s",
+                     ", ".join(busy))
+        else:
             log.info("Claude Code %s waits to go out until no turn or background work is under way in: %s",
                      waited[0], ", ".join(busy))
 
-    def _say_cut(self, chats: list) -> None:
-        """Say once in Relay Host's log that a pinned release goes out over the background work it waited
-        RELEASE_BACKGROUND_WAIT for, and in which chats: its notice names them too (Transfer)."""
-        cut = (self.db.setting("claude_version"), tuple(chats))
-        if cut != self._cut:
-            self._cut = cut
-            log.warning("Claude Code %s waited %.0f hours for the background work in %s, so it goes out now and stops "
-                        "it", cut[0], RELEASE_BACKGROUND_WAIT / 3600, ", ".join(chats))
+    def _ask(self, busy: dict, refusing: list, settings: bool, update: bool) -> None:
+        """Ask Charles, on every screen, whether to restart now: a warning that names the work the restart waits for
+        and what Restart now would stop (Host.notices.restart_waits), with that button. Once for each thing that waits:
+        a new release, or servers that refuse chats, asks again; the same one, dismissed, doesn't. The one asked before
+        is taken off first."""
+        version = self.db.setting("claude_version") if update else None
+        key = self._key(refusing, settings, update)
+        asked = self.db.setting(ASKED) or {}
+        if asked.get("key") == key:
+            return
+        self._answer_ask()
+        rows = [(self.db.get("sessions", sid) or {"id": sid}, runs) for sid, runs in busy.items()]
+        text = restart_waits(rows, refusing, settings, version)
+        with self.db.transaction():
+            seq = self.db.notice(text, "warn", action="restart")
+            self.db.set_setting(ASKED, {"seq": seq, "key": key})
+        log.info("asked Charles whether to restart now: %s", text)
+
+    def _key(self, refusing: list, settings: bool, update: bool) -> str:
+        """What a restart waits for, as the question that asks Charles about it says (_ask): its settings, the servers
+        that refuse chats, and the Claude Code that goes in. Another key is another question, and Restart now answers
+        only the one it was asked of (restart_now)."""
+        version = self.db.setting("claude_version") if update else None
+        return " ".join(filter(None, ("settings" if settings else None, ",".join(refusing) or None, version)))
+
+    def _answer_ask(self) -> None:
+        """Take off the warning that asked Charles whether to restart now (_ask), on every screen: the restart went,
+        or nothing waits for it any more."""
+        asked = self.db.setting(ASKED)
+        if not asked:
+            return
+        self._dismiss(asked.get("seq") if isinstance(asked, dict) else None)
+        self.db.set_setting(ASKED, None)
 
     def _relaunch(self, causes: set) -> Optional[dict]:
         """Start the folders again, their chats carried: the servers alone on a newer Claude Code Relay pinned
@@ -298,22 +373,41 @@ class HostApp:
                 return result
         return self.transfer.relaunch(reason="settings") if "settings" in causes else None
 
-    def keep_settings(self) -> None:
+    def keep_settings(self, asked: bool = False) -> None:
         """rc-settings.json as this Relay writes it. A server keeps the file's hash from its start and starts no chat
         once the content differs, so the file changes only while no server runs: written as it is when none does,
         else through a relaunch, which writes it once every server and chat has stopped and starts them all again,
-        their chats carried, on a newer Claude Code too if one waits to go out. A journal a dead host left is finished
-        first, and finishing it writes the file: while one can't be finished, the file waits for it."""
+        their chats carried, on a newer Claude Code too if one waits to go out. That relaunch never stops work on its
+        own: at Relay Host's start, after a deploy say, with a turn or background work under way, the file waits
+        (SETTINGS_WAIT) and settle_restarts starts the folders again once nothing runs, or Charles chooses to. One he
+        `asked` for, a change of the approvals setting, goes at once. A journal a dead host left is finished first,
+        and finishing it writes the file: while one can't be finished, the file waits for it."""
         with exclusive(self.cfg):
             if not self._recover():
                 return
             if rc_settings_current(self.cfg):
+                self.db.set_setting(SETTINGS_WAIT, None)
                 return
             if self.plans.current() is not None and self.servers.running():
+                busy = {} if asked else self.sessions.under_way()
+                if busy:
+                    log.info("rc-settings.json changed, so the folders start again with it once no turn or background "
+                             "work is under way in: %s", ", ".join(busy))
+                    if not self._held():  # a host started again in the wait keeps the file it found first
+                        try:
+                            held = self.cfg.rc_settings.read_text()
+                        except (OSError, ValueError):
+                            held = None
+                        self.db.set_setting(SETTINGS_WAIT, {"since": time.time(), "held": held})
+                    return
                 log.info("rc-settings.json changed, so Relay starts the folders again with it")
                 self._relaunch({"settings", "update"} if self.updater.rollout_pending() else {"settings"})
+                self.db.set_setting(SETTINGS_WAIT, None)
+                self.db.set_setting(GO, None)
+                self._answer_ask()
             else:
                 write_rc_settings(self.cfg)
+                self.db.set_setting(SETTINGS_WAIT, None)
 
     def revive_served(self) -> list:
         """The chats of each folder whose server ended with them still live, unseen: after a reboot, a crash, or a
@@ -321,16 +415,54 @@ class HostApp:
         again brings back its own recent chats first, each reporting starting), or once it has gone REVIVE_UNSERVED
         without one that serves, the rest come back in windows of their own or rest (Sessions.revive). First, what
         the server that ended left running is ended (Servers.left_over): a chat of its can run on without it, and
-        one conversation never has two programs. Nothing of this is held in memory: a host started again in the
-        wait, by a deploy say, waits out what's left of it."""
+        one conversation never has two programs. But never over background work, which can't carry on as a cut-off
+        turn does: a folder whose earlier server left programs running, with background work in its chats, waits
+        until none runs (Sessions.running_on), however long that takes, and Charles is told once. Nothing of this is held in memory: a host started again in the wait, by a deploy say,
+        waits out what's left of it."""
         due = self.servers.ended(self.revive_grace, REVIVE_UNSERVED)
         if not due:
             return []
         with exclusive(self.cfg, blocking=False) as held:
             if not held:
                 return []
-            due = self.servers.left_over(due)
+            running, unsure = self.sessions.running_on(due), set()
+            if running:  # held only while what the server left still runs: work in a program that's gone is gone
+                still = self.servers.left_running(running)
+                unsure = {path for path, alive in still.items() if alive is None}
+                running = {path: busy for path, busy in running.items() if path in still}
+            self._tell_running_on({path: busy for path, busy in running.items() if path not in unsure}, unsure)
+            due = self.servers.left_over({path: start for path, start in due.items() if path not in running})
             return self.sessions.revive(servers=due) if due else []
+
+    def _tell_running_on(self, running: dict, unsure: set = frozenset()) -> None:
+        """Tell Charles, on every screen, of each folder whose chats run on with background work after their server
+        ended, once for each set of chats (Sessions.running_on), and take it off once that folder waits no more. A
+        folder where Relay can't tell whether what the server left still runs waits as it was, and isn't told of.
+        What he was told is kept in the store (RUNNING_ON), so a host started again doesn't tell him twice."""
+        told = self.db.setting(RUNNING_ON)
+        told = {path: was for path, was in told.items() if isinstance(was, dict)} if isinstance(told, dict) else {}
+        before = dict(told)
+        for path, busy in running.items():
+            ids = [row["id"] for row, _ in busy]
+            if path in told and told[path].get("ids") == ids:
+                continue
+            self._dismiss(told.get(path, {}).get("seq"))
+            text = runs_on(os.path.basename(path), busy)
+            told[path] = {"ids": ids, "seq": self.db.notice(text, "warn")}
+            log.warning("%s", text)
+        for path in set(told) - set(running) - set(unsure):
+            self._dismiss(told.pop(path).get("seq"))
+        if told != before:
+            self.db.set_setting(RUNNING_ON, told or None)
+
+    def _dismiss(self, seq: Optional[int]) -> None:
+        """Take a warning of Relay's own off every screen, as no longer true: one Charles dismissed already stays so."""
+        if seq is None:
+            return
+        try:
+            self.sessions.dismiss(int(seq))
+        except HostError:
+            pass
 
     def rest_ended(self) -> list:
         """The chats ended in Claude's apps, which rest once it's clear their server isn't stopping

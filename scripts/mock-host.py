@@ -61,6 +61,7 @@ class Host:
         # The device asking: this Mac's own screen, until a Mac pairs, as every client shares the mock's one token.
         self.you = "local"
         self.signins = 0
+        self.asked = []  # the warning that asks whether to restart now, while it waits (--asking)
         self.devices = [{"id": "local", "name": "This Mac", "created": time.time() - 86400, "lastSeen": time.time(),
                          "local": True},
                         {"id": "mock", "name": "MacBook Pro", "created": time.time() - 3600,
@@ -99,6 +100,13 @@ class Host:
 
     # Events and state
 
+    def ask(self):
+        """The warning a host shows when a new Claude Code waits on work under way, with Restart now."""
+        self.asked.append(self.emit("notice", {"level": "warn", "action": "restart", "text": (
+            "Claude Code 2.1.340 is ready. Relay waits to install it until this work is done: pathlete: Apple Watch "
+            "integration and History hold menu (background work). Restart now stops it: replies pick up where they "
+            "stopped, background work doesn't.")}))
+
     def emit(self, kind, data, t=None):
         with self.lock:
             event = {"seq": len(self.events) + 1, "t": round(t if t is not None else time.time(), 3),
@@ -112,7 +120,7 @@ class Host:
 
     def state(self):
         with self.lock:
-            return {"plans": self.plans, "folders": self.folders, "claude": self.claude, "notices": [],
+            return {"plans": self.plans, "folders": self.folders, "claude": self.claude, "notices": list(self.asked),
                     "lastSeq": len(self.events), "settings": self.settings,
                     "host": {"version": "1", "claudeVersion": self.claude["version"], "name": NAME,
                              "model": MODEL}}
@@ -278,6 +286,14 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
         log("stream closed after event %d" % last)
+
+    def post_restart(self, query, body):
+        """Restart now: the warning that asked comes off, as the host's does once its restart goes."""
+        with self.host.lock:
+            asked, self.host.asked = self.host.asked, []
+        for notice in asked:
+            self.host.emit("notice.dismissed", {"seq": notice["seq"]})
+        return self.reply(202, {})
 
     def post_transfer(self, query, body):
         target = self.host.plan(body.get("plan"))
@@ -453,6 +469,7 @@ ROUTES = {
         (r"/v1/pairings", Handler.post_pairings),
         (r"/v1/settings", Handler.post_settings),
         (r"/v1/access", Handler.get_access),
+        (r"/v1/restart", Handler.post_restart),
     ],
     "PATCH": [
         (r"/v1/plans/([^/]+)", Handler.patch_plan),
@@ -474,11 +491,15 @@ def main():
     parser.add_argument("--fresh", action="store_true", help="start with no plans and no folders, as a new Mac")
     parser.add_argument("--name", default=NAME, help="what the mock calls its Mac")
     parser.add_argument("--model", default=MODEL, help="what kind of Mac it is, such as Mac Studio")
+    parser.add_argument("--asking", action="store_true",
+                        help="start with the warning that asks whether to restart over work under way")
     args = parser.parse_args()
     NAME, MODEL = args.name, args.model
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     server.daemon_threads = True
     server.relay = Host(args.ping, fresh=args.fresh)
+    if args.asking:
+        server.relay.ask()
     server.token = args.token
     log("Mock Relay Host on http://127.0.0.1:%d, token %s" % (args.port, args.token))
     try:

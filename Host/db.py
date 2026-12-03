@@ -148,12 +148,15 @@ class HostDB:
                                   (time.time() if t is None else float(t), session, type, _dump(data)))
             return int(cursor.lastrowid)
 
-    def notice(self, text: str, level: str = "warn", chat: Optional[str] = None) -> int:
+    def notice(self, text: str, level: str = "warn", chat: Optional[str] = None, action: Optional[str] = None) -> int:
         """Store a host-wide notice, which every screen shows: a warning stays until Charles dismisses it
-        (dismiss_warning). `chat` names the chat one waits for him on (Sessions._wait_for_charles). Its seq."""
+        (dismiss_warning). `chat` names the chat one waits for him on (Sessions._wait_for_charles), and `action` the
+        button a screen shows with it: "restart" (Restart now, POST /v1/restart). Its seq."""
         data = {"level": level, "text": text}
         if chat is not None:
             data["chat"] = chat
+        if action is not None:
+            data["action"] = action
         return self.add_event(None, "notice", data)
 
     @staticmethod
@@ -166,11 +169,12 @@ class HostDB:
                                    (int(seq), int(limit))).fetchall()
         return [self._event(row) for row in rows]
 
-    def warnings_since(self, t: float) -> list:
+    def warnings_since(self, t: float, keep: Optional[int] = None) -> list:
         """The host-wide warn notices stored at or after t that Charles hasn't dismissed (dismiss_warning), oldest
-        first."""
-        rows = self.conn().execute("SELECT * FROM events WHERE session IS NULL AND type = 'notice' AND t >= ? AND "
-                                   "seq NOT IN (SELECT seq FROM dismissed) ORDER BY seq", (float(t),)).fetchall()
+        first, and the one `keep` names, however old."""
+        rows = self.conn().execute("SELECT * FROM events WHERE session IS NULL AND type = 'notice' AND (t >= ? OR "
+                                   "seq = ?) AND seq NOT IN (SELECT seq FROM dismissed) ORDER BY seq",
+                                   (float(t), -1 if keep is None else int(keep))).fetchall()
         return [event for event in map(self._event, rows) if (event["data"] or {}).get("level") == "warn"]
 
     def dismiss_warning(self, seq: int) -> bool:
