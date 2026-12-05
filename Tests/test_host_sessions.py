@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import threading
 import time
 import unittest
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -25,12 +27,13 @@ from Host.folders import Folders  # noqa: E402
 from Host.ingest import Ingest  # noqa: E402
 from Host.locks import exclusive  # noqa: E402
 from Host.plans import Plans  # noqa: E402
-from Host.sessions import (CONTINUE, DIALOG_HOLD, NOTICE_WINDOW, ENDED_WAIT, FIRST_THINK, HELD, RC_WAIT,  # noqa: E402
-                           REVIVE_AGAIN_SECONDS, UNCHECKED, UNLISTED, WAITING_SECONDS, Sessions, continue_id,
-                           turn_stopped, chat_name)
+from Host.sessions import (CONTINUE, DIALOG_HOLD, NOTICE_WINDOW, ENDED_WAIT, FIRST_THINK, HELD,  # noqa: E402
+                           LIMIT_GRACE, RC_WAIT, REVIVE_AGAIN_SECONDS, UNCHECKED, UNLISTED, WAITING_SECONDS, Sessions,
+                           continue_id, limit_continue_id, turn_stopped, chat_name)
 from Host.tmux import HostTmux  # noqa: E402
 from Host.transcripts import (_records, api_error, asked_since, background_work, ended_in_apps,  # noqa: E402
-                              reply_began, transcript_has, turn_finished, waits_for_charles)
+                              limit_resets, limit_stop, reply_began, transcript_has, turn_finished,
+                              waits_for_charles)
 from Host.transfer import Transfer  # noqa: E402
 
 # What a session's environment may hold: Contracts.claude's short list and the four Relay sets. The rest are added
@@ -376,6 +379,67 @@ class TranscriptTests(unittest.TestCase):
                    self.user([{"type": "tool_result", "tool_use_id": "t1", "content": "app.py"}]),
                    self.NO_RESPONSE, self.user(self.NOTIFICATION))
         self.assertTrue(reply_began(str(self.path)))
+
+    def test_the_usage_limit_that_ended_a_turn_is_read_with_its_record(self):
+        said = "You've hit your 5-hour limit · resets 9am (America/New_York)"
+        stop = dict(self.api_error("rate_limit", said), uuid="5b0f2c1e-7d4a-4f0e-9c1a-2b3c4d5e6f70",
+                    timestamp="2026-12-05T12:05:23.114Z")
+        when = datetime(2026, 12, 5, 12, 5, 23, 114000, tzinfo=timezone.utc).timestamp()
+        dropped = self.api_error("server_error", "API Error: Connection dropped (ECONNRESET)")
+        for lines, found in (([stop], {"id": stop["uuid"], "time": when, "text": said}),
+                             # Claude Code's notes and a background task's notification after it don't answer it.
+                             ([stop, self.NO_RESPONSE, self.user(self.NOTIFICATION)],
+                              {"id": stop["uuid"], "time": when, "text": said}),
+                             ([dropped], None),  # another API error
+                             ([stop, self.user("keep going")], None),  # asked again since
+                             ([dict(stop, uuid=None)], {"id": stop["timestamp"], "time": when, "text": said}),
+                             ([dict(stop, uuid=None, timestamp=None)], None), ([], None)):
+            with self.subTest(lines=lines):
+                self.path.unlink(missing_ok=True)
+                self.write(self.user("Find more to clean up"), *lines)
+                self.assertEqual(limit_stop(str(self.path)), found)
+
+    def test_when_a_usage_limit_resets_is_read_from_what_claude_code_showed(self):
+        # Wordings Claude Code 2.1.3xx wrote to Charles's transcripts: within a day, a time in the zone it names;
+        # further out, a date too.
+        new_york, toronto, shanghai = (ZoneInfo(name) for name in ("America/New_York", "America/Toronto",
+                                                                   "Asia/Shanghai"))
+
+        def at(*fields, zone=new_york):
+            return datetime(*fields, tzinfo=zone).timestamp()
+        stopped = at(2026, 12, 5, 7, 5, 23)
+        for said, resets in (("You've hit your 5-hour limit · resets 9am (America/New_York)", at(2026, 12, 5, 9, 0)),
+                             ("You've hit your 5-hour limit · resets 4:10am (Asia/Shanghai)",
+                              at(2026, 12, 6, 4, 10, zone=shanghai)),  # 20:05 there, so the next day's
+                             ("You've hit your session limit · resets 8:40pm (America/Toronto)",
+                              at(2026, 12, 5, 20, 40, zone=toronto)),
+                             ("You've hit your 5-hour limit · resets 2am (America/New_York)", at(2026, 12, 6, 2, 0)),
+                             # The message drops the seconds: its own minute is today's.
+                             ("You've hit your 5-hour limit · resets 7:05am (America/New_York)",
+                              at(2026, 12, 5, 7, 5)),
+                             ("You've hit your weekly limit · resets Dec 8 at 9am (America/New_York)",
+                              at(2026, 12, 8, 9, 0)),
+                             ("You've hit your weekly limit · resets Jan 2 at 6am (America/New_York)",
+                              at(2027, 1, 2, 6, 0)),  # December's message for January
+                             ("You've hit your weekly limit · resets Jan 2, 2027 at 6am (America/New_York)",
+                              at(2027, 1, 2, 6, 0)),
+                             ("You've hit your weekly limit · resets Dec 8, 9am (America/New_York)",
+                              at(2026, 12, 8, 9, 0)),
+                             ("You've hit your 5-hour limit · resets 9 AM (America/New_York)",
+                              at(2026, 12, 5, 9, 0)),
+                             # What it can't place: no reset, a zone or a time that doesn't exist, no zone.
+                             ("You've hit your monthly spend limit · raise it at "
+                              "claude.ai/settings/usage?from=cc_cli_limit_message", None),
+                             ("You've hit your 5-hour limit · resets 9am (Mars/Olympus_Mons)", None),
+                             ("You've hit your 5-hour limit · resets 13pm (America/New_York)", None),
+                             ("You've hit your weekly limit · resets Feb 30 at 9am (America/New_York)", None),
+                             ("You've hit your 5-hour limit · resets 9am", None), ("", None)):
+            with self.subTest(said=said):
+                self.assertEqual(limit_resets(said, stopped), resets)
+        self.assertIsNone(limit_resets("You've hit your 5-hour limit · resets 9am (America/New_York)", None))
+        # The next day's reset keeps its time of day across a change of the clocks.
+        self.assertEqual(limit_resets("You've hit your 5-hour limit · resets 9am (America/New_York)",
+                                      at(2027, 3, 13, 10, 0)), at(2027, 3, 14, 9, 0))
 
     def test_an_api_error_that_ended_a_turn_is_read_by_its_kind(self):   # Ruling 28
         self.assertIsNone(api_error(None))
@@ -2021,6 +2085,91 @@ class SessionsTests(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual((self.prompts_to("dropped"), self.prompts_to("blocked")), ([], []))
         self.assertEqual(self.host_notices(), [])
+
+    @staticmethod
+    def resets_at(at, limit="5-hour limit"):
+        """What Claude Code 2.1.337 shows when a usage limit stops a turn, for one that resets at `at`, in UTC."""
+        when = datetime.fromtimestamp(at, timezone.utc)
+        shown = f"{when.hour % 12 or 12}" + (f":{when.minute:02d}" if when.minute else "") + \
+            ("am" if when.hour < 12 else "pm")
+        day = f"{when:%b} {when.day} at " if at - time.time() > 86400 else ""
+        return f"You've hit your {limit} · resets {day}{shown} (UTC)"
+
+    def limited(self, sid, said):
+        """The usage limit stops the chat's turn, showing `said`, as Claude Code 2.1.337 records it in the transcript
+        and its StopFailure hook reports it. The record's uuid."""
+        transcript = Path(self.db.get("sessions", sid)["transcript"])
+        host_fakes.begin_turn(transcript, "Find more to clean up")
+        stop = host_fakes.fail_turn(transcript, "rate_limit", said)
+        host_fakes.spool_hook(self.cfg, sid, "StopFailure", error="rate_limit", last_assistant_message=said)
+        self.wait_state(sid, "error")
+        return stop
+
+    def test_a_chat_window_the_usage_limit_stopped_carries_on_once_the_limit_has_reset(self):
+        host_fakes.set_mode(self.cfg, suggest="commit the follow-up files")  # Claude Code's, dim: nothing typed
+        self.window_chat("limited")
+        before = self.db.get("sessions", "limited")["last_activity"]
+        resets = (int(time.time()) // 60 + 120) * 60
+        prompt = limit_continue_id("limited", self.limited("limited", self.resets_at(resets)))
+        # Not until the limit has reset and Claude Code's own continue has had its time, nor while a move runs.
+        self.assertEqual(self.sessions.continue_after_limits(now=resets + LIMIT_GRACE - 1), [])
+        self.db.upsert("transfers", {"id": "tr_open", "target": "a", "phase": "stopping", "started": time.time()})
+        self.assertEqual(self.sessions.continue_after_limits(now=resets + LIMIT_GRACE), [])
+        self.db.upsert("transfers", {"id": "tr_open", "finished": time.time()})
+        # Then Relay's continue message goes, once.
+        with self.assertLogs("relay.host", "INFO") as logged:
+            self.assertEqual(self.sessions.continue_after_limits(now=resets + LIMIT_GRACE), [prompt])
+        self.assertEqual(self.sessions.continue_after_limits(now=resets + LIMIT_GRACE), [])
+        self.wait_prompt(prompt, "delivered")
+        self.wait_state("limited", "idle")
+        self.assertEqual(self.prompts_to("limited"), [CONTINUE])
+        self.assertIn("limited's usage limit has reset", "\n".join(logged.output))
+        # It's Relay's turn, not Charles's: his last activity in the chat stays where it was.
+        self.assertEqual(self.db.get("sessions", "limited")["last_activity"], before)
+        self.assertEqual(self.host_notices(), [])
+
+    def test_a_usage_limit_stop_is_left_alone_once_carried_on_or_without_a_reset_in_reach(self):
+        resets = (int(time.time()) // 60 + 120) * 60
+        # Claude Code's own continue carried it on, or Charles did: its transcript no longer ends in the stop, though
+        # its state may not say so yet.
+        self.window_chat("carried")
+        self.limited("carried", self.resets_at(resets))
+        own = ("I hit my usage limit while you were working, but it has reset now. Please continue from where you "
+               "left off.")
+        self.ask("carried", own)
+        self.wait(lambda: self.state("carried") == "idle", "Claude Code's own continue never ran")
+        self.db.upsert("sessions", {"id": "carried", "state": "error"})
+        # A week's limit, further out than Relay waits.
+        self.window_chat("weekly")
+        self.limited("weekly", self.resets_at(resets + 3 * 86400, "weekly limit"))
+        # A spend limit, which names no reset; and a chat its folder's server runs, with no window of Relay's to type
+        # into.
+        for sid, said, remote in (("spent", "You've hit your monthly spend limit · raise it at "
+                                            "claude.ai/settings/usage?from=cc_cli_limit_message", "window"),
+                                  ("served", self.resets_at(resets), "server")):
+            self.remote_chat(sid, state="error", remote=remote)
+            transcript = Path(self.db.get("sessions", sid)["transcript"])
+            host_fakes.begin_turn(transcript, "Find more to clean up")
+            host_fakes.fail_turn(transcript, "rate_limit", said)
+        for now in (resets + LIMIT_GRACE, resets + 3 * 86400 + LIMIT_GRACE):
+            self.assertEqual(self.sessions.continue_after_limits(now=now), [])
+        self.assertEqual((self.prompts_to("carried"), self.prompts_to("weekly"), self.db.rows("prompts")),
+                         ([own], [], []))
+
+    def test_a_window_not_at_claudes_prompt_or_with_a_draft_in_its_box_isnt_typed_into(self):
+        resets = (int(time.time()) // 60 + 120) * 60
+        host_fakes.set_mode(self.cfg, no_prompt_box=True)  # something Relay doesn't know stands in the box's place
+        self.window_chat("boxless")
+        self.limited("boxless", self.resets_at(resets))
+        host_fakes.set_mode(self.cfg, draw_drafts=True)
+        self.window_chat("drafted")
+        self.limited("drafted", self.resets_at(resets))
+        self.tmux.paste("drafted", "half a thought")  # typed on the mini's own screen, not sent
+        host_fakes.wait_until(lambda: "❯ half a thought" in self.tmux.capture("drafted", lines=0))
+        for _ in range(3):  # each pass looks again, and leaves them, and tells Charles nothing
+            self.assertEqual(self.sessions.continue_after_limits(now=resets + LIMIT_GRACE), [])
+        self.assertEqual((self.prompts_to("boxless"), self.prompts_to("drafted")), ([], []))
+        self.assertEqual((self.db.rows("prompts"), self.host_notices()), ([], []))
 
     def test_a_chat_whose_folder_has_a_hash_in_its_name_starts_in_that_folder(self):
         # tmux reads #S in a start folder as its session's name, and starts in the home folder when that isn't there.

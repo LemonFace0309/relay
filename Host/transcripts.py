@@ -6,6 +6,7 @@ written; with strict, only a missing one does, and any other read error raises (
 must never read as Claude Code writing nothing)."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 import json
 import logging
 import os
@@ -13,6 +14,7 @@ import re
 import threading
 import time
 from typing import Iterator, Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from Host.db import HostDB, update_session
 from Host.ingest import cut_title, normalize, parse_iso, strip_wrapper
@@ -55,6 +57,12 @@ NOTE = re.compile(r"\[[^\]\n]*\]")  # a note of Claude Code's own in brackets: "
 # TaskStop's result, which is all that says a task it stopped ended (2.1.335 sends no notification for it). A line
 # without any of them isn't parsed for it (Background). The quotes make the search a third faster, and a text that
 # only mentions a key doesn't match.
+# When the usage limit that ended a turn resets, as Claude Code 2.1.3xx says it in its record of the error: a time in
+# the zone it names ("resets 9am (America/New_York)", "resets 4:10am (Asia/Shanghai)"), and further out than a day,
+# a date first ("resets Nov 6 at 5am (America/Toronto)"). A spend limit names no reset.
+RESETS = re.compile(r"\bresets (?:(?P<month>[A-Za-z]{3}) (?P<day>\d{1,2})(?:, (?P<year>\d{4}))?(?: at|,) )?"
+                    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s?(?P<half>[ap])m \((?P<zone>[^()\s]+)\)", re.I)
+MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 BACKGROUND_NAMES = (b'"backgroundTaskId"', b'"isAsync"', b"task-notification", b"Successfully stopped task")
 STOPPED = "Successfully stopped task: "  # how TaskStop's result begins, in its message, once it stopped one
 READ_CHUNK = 4 * 1024 * 1024  # how much of a transcript Background reads at a time
@@ -298,6 +306,50 @@ def api_error(path: Optional[str], strict: bool = False) -> Optional[str]:
     if answer is None or not answer.get("isApiErrorMessage"):
         return None
     return answer["error"] if isinstance(answer.get("error"), str) else ""
+
+
+def limit_stop(path: Optional[str], strict: bool = False) -> Optional[dict]:
+    """Claude Code's record of the usage limit that ended the transcript's last turn (api_error's "rate_limit"): its
+    `id` (its uuid, or its time where it has none), when it was written, and the `text` it showed, which says when the
+    limit resets (limit_resets). None when no usage limit ended the turn, or its record names neither."""
+    answer = _answer(path, strict)
+    if answer is None or not answer.get("isApiErrorMessage") or answer.get("error") != "rate_limit":
+        return None
+    found = answer.get("uuid") or answer.get("timestamp")
+    if not isinstance(found, str) or not found:
+        return None
+    return {"id": found, "time": _when(answer), "text": _text_of(answer["message"].get("content"))}
+
+
+def limit_resets(text: str, stopped: Optional[float]) -> Optional[float]:
+    """When the usage limit Claude Code's message says resets (RESETS), as Unix seconds, read in the zone it names
+    relative to when the limit stopped the turn. A time alone is the first such time at or after the stop, from the
+    minute it stopped in, as the message drops the seconds; a date without its year is the first such date then. None
+    when the message names no reset that can be placed."""
+    match = RESETS.search(text or "")
+    if match is None or stopped is None or not 1 <= int(match["hour"]) <= 12:
+        return None
+    try:
+        zone = ZoneInfo(match["zone"])
+    except (ZoneInfoNotFoundError, ValueError):
+        return None
+    hour = int(match["hour"]) % 12 + (12 if match["half"].lower() == "p" else 0)
+    minute = int(match["minute"] or 0)
+    early = stopped - 60  # the start of the minute it stopped in, or before
+    try:
+        if match["month"] is None:
+            when = datetime.fromtimestamp(stopped, zone).replace(hour=hour, minute=minute, second=0, microsecond=0)
+            if when.timestamp() < early:
+                when += timedelta(days=1)  # tomorrow's, at the same time of day whatever the clocks did
+            return when.timestamp()
+        month = MONTHS.index(match["month"].lower()) + 1
+        year = int(match["year"] or datetime.fromtimestamp(stopped, zone).year)
+        when = datetime(year, month, int(match["day"]), hour, minute, tzinfo=zone)
+        if match["year"] is None and when.timestamp() < early:
+            when = when.replace(year=year + 1)  # December's message for a reset in January
+        return when.timestamp()
+    except ValueError:  # no such month, or no such day in it
+        return None
 
 
 def _when(line: dict) -> Optional[float]:

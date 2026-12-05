@@ -11,7 +11,7 @@ conversation never has two writers. A chat window whose Remote Control doesn't c
 and nothing is typed into one before it does, or while Claude Code is asking something there. Relay's continue
 message is pasted only into an idle chat, once, and counts as delivered when Claude Code's own UserPromptSubmit hook
 reports it; when that report doesn't come, the transcript is checked, and Charles is told rather than the message
-sent again.
+sent again. A chat window a usage limit stopped gets it too, once the limit has reset (continue_after_limits).
 """
 from __future__ import annotations
 
@@ -38,11 +38,12 @@ from Host.locks import exclusive
 from Host.overlay import approvals, write_rc_settings
 from Host.plans import Plans, claude_command
 from Host.screen import (ENABLE_ASK, NOTICE_EVERY, REMOTE_ACTIVE, asking, closing_notice, escape_closes, prompt_up,
-                         turn_under_way)
+                         turn_under_way, typed_in_box)
 from Host.servers import END_WAIT, STOP_GRACE
 from Host.tmux import HostTmux
-from Host.transcripts import (api_error, asked_since, background_work, ended_in_apps, first_prompt, remote_said,
-                              reply_began, transcript_has, turn_finished, turn_stopped, unanswered_since, waits_for_charles)
+from Host.transcripts import (api_error, asked_since, background_work, ended_in_apps, first_prompt, limit_resets,
+                              limit_stop, remote_said, reply_began, transcript_has, turn_finished, turn_stopped,
+                              unanswered_since, waits_for_charles)
 
 log = logging.getLogger("relay.host")
 
@@ -90,6 +91,13 @@ RC_WAIT = 60.0  # how long a chat window has to show Remote Control active befor
 NOTICE_WINDOW = 180.0
 NOTICE_PASS = 2.0  # how often close_notices looks at all
 DIALOG_HOLD = 120.0  # how long after a chat window starts a continue message waits for Claude's prompt
+# How long after the reset Claude Code named Relay carries on a chat window a usage limit stopped
+# (continue_after_limits): Claude Code 2.1.337's own continue, which it sends some chats 30 to 90 s after a reset,
+# goes first.
+LIMIT_GRACE = 180.0
+# A usage limit that resets further out than this from the stop leaves its chat for Charles: a plan's week, say, which
+# a move to a plan with room carries on at once (carry_on).
+LIMIT_HORIZON = 6 * 3600.0
 # How long a server's chat whose last prompt has nothing after it counts as Claude still at its first think. Claude
 # Code records a block only once it's whole, so a long think writes nothing for minutes; a quarter of an hour without
 # a block is far past one, and the turn is one stopped before Claude's first reply. A stop from Claude's apps marks
@@ -102,6 +110,12 @@ def continue_id(transfer_id: str, session_id: str) -> str:
     """The continue message's prompt ID for a session a transfer carried, the same however often its journal is
     finished, so it's queued once."""
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"relay-continue:{transfer_id}:{session_id}"))
+
+
+def limit_continue_id(session_id: str, stop: str) -> str:
+    """The continue message's prompt ID for a chat window a usage limit stopped, from the ID of Claude Code's record of
+    the stop (Host.transcripts.limit_stop), so each stop is carried on once (continue_after_limits)."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"relay-limit-continue:{session_id}:{stop}"))
 
 
 def carry_on(errored: bool, error: Optional[str], under_way: bool, replied: bool,
@@ -229,6 +243,8 @@ class Sessions:
         # Each chat window's transcript, as Relay last read it with no word of its chat ended in Claude's apps, and its
         # program's start then: one that hasn't changed since isn't read again (_ended_in_apps).
         self._unended: dict = {}
+        # Each chat window a usage limit stopped: its transcript as Relay last read it, and the stop (_limit_stop).
+        self._limits: dict = {}
 
     # Rows
 
@@ -977,6 +993,108 @@ class Sessions:
                 self.db.add_event(sid, "prompt.status", {"id": prompt["id"], "status": "sent"})
                 sent.append(prompt["id"])
         return sent
+
+    def continue_after_limits(self, now: Optional[float] = None) -> list:
+        """Carry on each chat window a usage limit stopped once the limit has reset, as Charles asked (5 December
+        2026): the continue message, pasted LIMIT_GRACE after the reset Claude Code named, once for each stop, while
+        the transcript still ends in it (_limit_stop), so a chat Claude Code's own continue, or Charles, carried on
+        is left alone. A stop that names no reset, or one further out than LIMIT_HORIZON, is left for Charles.
+        Nothing is typed into a window whose prompt box isn't up (_blocked: a question in its place, a turn running)
+        or holds a draft: each pass looks again, and Charles isn't told, as the chat waits for whoever is at that
+        screen. A chat its folder's server runs has no window of Relay's to type into, so only Claude Code's own
+        continue carries it on. Skipped while a transfer runs, which carries its chats on itself. The prompt IDs
+        sent."""
+        now = time.time() if now is None else now
+        rows = self.db.rows("sessions", "archived = 0 AND remote = 'window' AND state = 'error'")
+        for gone in set(self._limits) - {row["id"] for row in rows}:
+            del self._limits[gone]
+        due = []
+        for row in rows:
+            stop = self._limit_stop(row)
+            if stop is not None and stop["resets"] is not None and now >= stop["resets"] + LIMIT_GRACE \
+                    and self.db.get("prompts", stop["prompt"]) is None:
+                due.append(row["id"])
+        sent = []
+        if not due:
+            return sent
+        with exclusive(self.cfg, blocking=False) as held:
+            if not held or self._transfer_unfinished():
+                return sent
+            for sid in due:
+                prompt = self._continue_limited(sid)
+                if prompt is not None:
+                    sent.append(prompt)
+        return sent
+
+    def _limit_stop(self, row: dict) -> Optional[dict]:
+        """Claude Code's record of the usage limit that ended the chat's last turn (Host.transcripts.limit_stop), with
+        its continue message's ID (`prompt`) and when that may go: `resets`, the reset the record names, or None for
+        one that names none, or one further out than LIMIT_HORIZON. None when no usage limit ended the turn. The
+        transcript is read again only once it has changed, and each stop is logged once."""
+        transcript = row.get("transcript")
+        try:
+            found = os.stat(transcript) if transcript else None
+        except OSError:
+            found = None
+        seen = (found.st_size, found.st_mtime_ns, found.st_ino) if found else None
+        kept = self._limits.get(row["id"])
+        if kept is not None and seen is not None and kept[0] == seen:
+            return kept[1]
+        stop = limit_stop(transcript)
+        if stop is not None:
+            stop["prompt"] = limit_continue_id(row["id"], stop["id"])
+            stop["resets"] = resets = limit_resets(stop["text"], stop["time"])
+            if resets is not None and resets - stop["time"] > LIMIT_HORIZON:
+                stop["resets"] = None
+            if kept is None or kept[1] is None or kept[1]["prompt"] != stop["prompt"]:
+                if stop["resets"] is not None:
+                    log.info("%s was stopped by its usage limit, which resets at %s: Relay carries it on %d minutes "
+                             "after", row["id"], time.strftime("%H:%M", time.localtime(resets)), LIMIT_GRACE // 60)
+                elif resets is not None:
+                    log.info("%s was stopped by its usage limit, which resets %s, too far out for Relay to carry it "
+                             "on", row["id"], time.strftime("%b %d at %H:%M", time.localtime(resets)))
+                else:
+                    log.info("%s was stopped by a usage limit that names no reset Relay can read (%r), so Relay "
+                             "doesn't carry it on", row["id"], stop["text"][:120])
+            elif kept[1].get("waited"):
+                stop["waited"] = True
+        self._limits[row["id"]] = (seen, stop)
+        return stop
+
+    def _continue_limited(self, sid: str) -> Optional[str]:
+        """Paste the continue message into a chat window whose usage limit has reset (continue_after_limits), if it
+        still ends in that stop and waits at Claude's prompt with nothing typed: its prompt ID, or None."""
+        row = self.db.get("sessions", sid)
+        if row is None or row.get("archived") or row.get("state") != "error" or not self.tmux.alive(sid):
+            return None
+        stop = self._limit_stop(row)
+        if stop is None or self.db.get("prompts", stop["prompt"]) is not None \
+                or self.db.rows("prompts", "session = ? AND status = 'sent'", (sid,)):
+            return None
+        try:
+            blocked = self._blocked(row) or (
+                "a draft in its box" if typed_in_box(self.tmux.capture(sid, lines=0, colours=True)) else None)
+        except TmuxError as error:
+            log.warning("%s's window couldn't be read: %s", sid, error)
+            return None
+        if blocked:
+            if not stop.get("waited"):
+                stop["waited"] = True
+                log.info("%s's usage limit has reset, but its window isn't at Claude's prompt (%s): Relay looks "
+                         "again", sid, blocked)
+            return None
+        try:
+            self.tmux.paste(sid, CONTINUE)
+            self.tmux.enter(sid)
+        except TmuxError as error:
+            log.warning("%s's continue message couldn't be pasted: %s", sid, error)
+            return None
+        now = time.time()
+        self.db.upsert("prompts", {"id": stop["prompt"], "session": sid, "text": CONTINUE, "status": "sent",
+                                   "created": now, "sent": now, "delivered": None})
+        self.db.add_event(sid, "prompt.status", {"id": stop["prompt"], "status": "sent"})
+        log.info("%s's usage limit has reset, so Relay sent its continue message", sid)
+        return stop["prompt"]
 
     def fail_leftovers(self) -> list:
         """Fail each prompt still queued or sent that isn't Relay's continue message: one the removed chat window

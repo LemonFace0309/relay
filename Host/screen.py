@@ -34,6 +34,14 @@ UNDER_WAY = "esc to interrupt"
 # every NOTICE_EVERY seconds.
 CLOSES = "Esc to close"
 NOTICE_EVERY = 3.0
+# The first line of the list of a conversation's agents that Claude Code 2.1.337 draws under the prompt box's footer,
+# after a blank line, while agents it started in the background are listed: the main thread, with its sign
+# ("⏺ main"). Each agent follows, a line of its own ("◯ general-purpose  Checking p2-quiet.sh …").
+AGENTS = re.compile(r"\S\s+main")
+# What a screen captured with its colours (HostTmux.capture with colours) draws them with, and a run of dim text,
+# which Claude Code 2.1.337 draws its suggestion of what to ask next in: up to the code that ends it, or the line's end.
+COLOURS = re.compile(r"\x1b\[[0-9;:]*m")
+DIM = re.compile(r"\x1b\[2m.*?(?=\x1b\[(?:0|22)?m|$)")
 REMOTE_ACTIVE = "/remote-control is active"  # what 2.1.330 says once a chat's Remote Control is on, as it records it
 
 
@@ -44,11 +52,24 @@ def _top_rule(line: str) -> bool:
     return bool(RULE.fullmatch(line) or TITLED_RULE.fullmatch(line))
 
 
-def _under_boxes(screen: str) -> list:
-    """The lines under each prompt box at the bottom of the screen, at most three of them. A box is a top rule
-    (_top_rule), a line starting "❯" (empty, typed, or a placeholder), the indented lines of a draft that runs on
+def _without_agents(screen: str) -> str:
+    """The screen above the list of the conversation's agents at its bottom (AGENTS), which is the last of what's
+    drawn under a blank line, or the whole screen when it shows none."""
+    lines = screen.rstrip().splitlines()
+    blank = next((i for i in range(len(lines) - 1, -1, -1) if not lines[i].strip()), None)
+    if blank is not None and blank + 1 < len(lines) and AGENTS.fullmatch(lines[blank + 1].strip()):
+        return "\n".join(lines[:blank])
+    return screen
+
+
+def _boxes(screen: str) -> list:
+    """Each prompt box at the bottom of the screen, as the index of its "❯" line among the screen's lines and the
+    lines under it, at most three of them, above the list of agents that may follow (_without_agents). A box is a top
+    rule (_top_rule), a line starting "❯" (empty, typed, or a placeholder), the indented lines of a draft that runs on
     below it, as a prompt of two lines Claude Code puts back in the box does, and a plain rule."""
-    drawn = [line.rstrip() for line in screen.splitlines() if line.strip()]
+    every = _without_agents(screen).splitlines()
+    shown = [i for i, line in enumerate(every) if line.strip()]  # where each line drawn is on the screen
+    drawn = [every[i].rstrip() for i in shown]
     lines = [line.strip() for line in drawn]
     found = []
     for end in range(len(lines) - 1, max(0, len(lines) - 4) - 1, -1):  # the bottom rule, at most three lines up
@@ -59,8 +80,25 @@ def _under_boxes(screen: str) -> list:
                 and not RULE.fullmatch(lines[start]):
             start -= 1  # a line of the draft, run on below the box's "❯" line
         if start > 0 and lines[start].startswith("\u276f") and _top_rule(lines[start - 1]):
-            found.append(lines[end + 1:])
+            found.append((shown[start], lines[end + 1:]))
     return found
+
+
+def _under_boxes(screen: str) -> list:
+    """The lines under each prompt box at the bottom of the screen (_boxes)."""
+    return [below for _, below in _boxes(screen)]
+
+
+def typed_in_box(screen: str) -> str:
+    """What's typed in Claude's prompt box at the bottom of a screen captured with its colours (COLOURS): its "❯"
+    line's text, without what Claude Code draws there dim, its suggestion of what to ask next, which typing replaces.
+    "" when nothing is typed, or no box is up."""
+    raw = screen.splitlines()
+    boxes = _boxes("\n".join(COLOURS.sub("", line) for line in raw))
+    if not boxes:
+        return ""
+    after = raw[max(index for index, _ in boxes)].split("\u276f", 1)[-1]
+    return COLOURS.sub("", DIM.sub("", after)).replace("\xa0", " ").strip()
 
 
 def _mode(below: list) -> Optional[str]:

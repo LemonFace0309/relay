@@ -92,6 +92,10 @@ Worth knowing before you switch:
 - Claude's prompt cache doesn't carry across accounts, so each chat's next reply costs a little more than usual.
 - A chat shows in the Claude apps of the account it runs on, so after a switch your chats are under the new account. [A Claude app for each account](#a-claude-app-for-each-account) makes that one click on a Mac.
 
+### When an account hits its limit
+
+If you don't switch, a reply the 5-hour limit stopped carries on by itself about 3 minutes after the limit resets, unless Claude Code carried it on already or you've written in that chat since. Relay waits if something is typed in the chat's box on the host, or Claude is asking something there. It leaves a chat whose limit resets more than 6 hours later, such as a week's limit, for you to switch or continue. Chats started in the Claude apps since the last switch or Claude Code update run in their folder's server, where Relay can't type, so only Claude Code's own continue reaches them.
+
 ### Get a notification when a chat finishes
 
 Relay for Mac sends a macOS notification when a chat finishes, needs you or stops. It's on from the start, in Settings › General. macOS asks only once whether Relay may show them, and only when you choose Allow… in the panel or in Settings › General.

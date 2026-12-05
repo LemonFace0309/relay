@@ -58,8 +58,9 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   keeps each turn running before its reply begins, nothing of it recorded, until Escape, as a long first think does;
   {"turn_on_start": true} starts a turn of its own once it's up, as a background task's notification does: its footer
   says so, and no hook does;
-  {"drop_prompts": true} saves each prompt to the transcript but sends no hook for
-  it, {"lose_prompts": true} keeps no trace of it at all, {"ignore_term": true} ignores SIGTERM,
+  {"suggest": text} shows text dim in an empty box, as 2.1.337 suggests what to ask next, and {"draw_drafts": true}
+  draws what's typed and not yet sent in the box; {"drop_prompts": true} saves each prompt to the transcript but sends
+  no hook for it, {"lose_prompts": true} keeps no trace of it at all, {"ignore_term": true} ignores SIGTERM,
   {"deaf_after_turn": seconds} drops what's typed for that long after each reply (its input isn't ready again yet,
   which Relay's delivery waits out), and {"session_exits": text} prints text and exits 1 at once, as a release that
   refuses a flag would. With {"chat_asks_enable": true}, a --remote-control chat under an account whose Remote
@@ -524,10 +525,14 @@ def statusline(replied=True):
 def box(typed="", under_way=False):
     """Claude Code 2.1.330's prompt box in bypass, which a dialog takes the place of. 2.1.332 draws a named session's
     name in its top rule ("\u2500\u2500\u2500 Relay probe \u2500"), and the status line's output under the box, above
-    the footer."""
+    the footer. With nothing typed, the box shows {"suggest": text} dim, as 2.1.337 draws its suggestion of what to
+    ask next, which typing replaces."""
     top = "\u2500" * (57 - len(title)) + " " + title + " \u2500" if title else "\u2500" * 60
     under = ("  " + status + "\r\n" if status else "") + FOOTER
     typed = typed.replace("\n", "\r\n  ")  # a draft's later lines, indented under its first
+    suggestion = mode().get("suggest")
+    if not typed and suggestion:
+        typed = "\x1b[2m" + suggestion + "\x1b[22m"
     return (top + "\r\n\u276f " + typed + "\r\n" + "\u2500" * 60 + "\r\n" + under
             + (UNDER_WAY if under_way and not started.get("quiet_footer") else "") + "\r\n")
 
@@ -838,6 +843,8 @@ while True:
         else:
             draft += buf[:1]
             buf = buf[1:]
+    if draft and mode().get("draw_drafts"):  # what's typed and not yet sent, in the box, as Claude Code draws it
+        redraw(draft.decode("utf-8", "replace"))
 '''
 
 _counter = itertools.count()
@@ -1284,11 +1291,14 @@ def ordinary_turns(transcript: Path, size: int, at: Optional[float] = None) -> N
             {"type": "system", "subtype": "turn_duration", "isMeta": False}], at)
 
 
-def fail_turn(transcript: Path, kind: str, text: str) -> None:
+def fail_turn(transcript: Path, kind: str, text: str) -> str:
     """Claude Code's record of the API error that ended a turn, as its transcripts hold it: a synthetic assistant record
-    with the error's kind ("rate_limit" for a usage limit, "server_error", "invalid_request") and what it showed."""
-    _write_turn(transcript, [{"type": "assistant", "isApiErrorMessage": True, "error": kind,
+    with the error's kind ("rate_limit" for a usage limit, "server_error", "invalid_request") and what it showed. Its
+    uuid."""
+    found = str(uuid.uuid4())
+    _write_turn(transcript, [{"type": "assistant", "isApiErrorMessage": True, "error": kind, "uuid": found,
                               "message": {"model": "<synthetic>", "content": [{"type": "text", "text": text}]}}])
+    return found
 
 
 def stop_turn(transcript: Path, prompt: str, tool_use: bool = False) -> None:

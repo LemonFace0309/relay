@@ -107,13 +107,16 @@ class HostTmux(Tmux):
         except ValueError:
             return None
 
-    def capture(self, name: str, lines: int = 200, join: bool = False) -> str:
-        """The window's screen and the last `lines` lines above it; with lines=0, the screen as it is now."""
+    def capture(self, name: str, lines: int = 200, join: bool = False, colours: bool = False) -> str:
+        """The window's screen and the last `lines` lines above it; with lines=0, the screen as it is now. With
+        `colours`, the codes the screen is drawn with are kept (Host.screen.typed_in_box)."""
         args = ["capture-pane", "-p", "-t", self._target(name)]
         if lines:
             args += ["-S", f"-{lines}"]
         if join:
             args.insert(2, "-J")  # rejoin lines the terminal wrapped, so a long link reads whole
+        if colours:
+            args.insert(2, "-e")
         return self._run(*args).stdout
 
     def send_keys(self, name: str, *keys: str) -> None:

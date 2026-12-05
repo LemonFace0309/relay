@@ -492,6 +492,7 @@ class HostApp:
             self.revive_served()
             self.rest_ended()
             self.sessions.park_ended_in_apps()
+            self.sessions.continue_after_limits()
         if now - self._last["refresh"] >= REFRESH_SECONDS:
             self._last["refresh"] = now
             self.plans.refresh()

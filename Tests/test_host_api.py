@@ -175,6 +175,13 @@ class APITests(unittest.TestCase):
         self.assertIn(f"transfer {tid} stopped partway; Relay Host's next check of its servers finishes its journal",
                       logged.output[0])
 
+    def test_each_check_carries_on_the_chat_windows_a_usage_limit_stopped(self):
+        with mock.patch.object(self.app.sessions, "continue_after_limits", return_value=[]) as carried:
+            self.app._last["check"] = float("-inf")  # a check is due
+            self.app.tick()
+            self.app.tick()  # the next check's, not this one's
+        carried.assert_called_once_with()
+
     def test_servers_start_once_the_first_plan_appears(self):
         cfg = host_fakes.make_host(self)
         app = HostApp(cfg)

@@ -4,7 +4,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from Host.screen import asking, chrome_asking, closing_notice, prompt_up, turn_under_way  # noqa: E402
+from Host.screen import asking, chrome_asking, closing_notice, prompt_up, turn_under_way, typed_in_box  # noqa: E402
 
 RULE = "\u2500" * 60
 BYPASS = "  \u23f5\u23f5 bypass permissions on (shift+tab to cycle)"
@@ -94,6 +94,48 @@ class ScreenTests(unittest.TestCase):
             with self.subTest(top=top, turn="running"):
                 self.assertTrue(prompt_up(screen(*shown)))
                 self.assertTrue(turn_under_way(screen(*shown)))
+
+    def test_the_list_of_agents_under_the_boxs_footer_leaves_the_box_at_the_bottom(self):
+        # Claude Code 2.1.337 in a 200-column window whose chat started agents in the background, captured on the mini
+        # on 5 December: under the footer, after a blank line, its list of the conversation's agents, the main
+        # thread first.
+        status = "  Opus 5.5 · 5h 100% · 7d 26%"
+        footer = "  ⏵⏵ bypass permissions on · 3 shells · ⧉ Pathlete for Apple Watch · ↓ to manage"
+        agents = ("  ⏺ main",
+                  "  ◯ general-purpose       Checking p2-quiet.sh filming progress" + " " * 70
+                  + "failed · 3h 6m 28s · ↓ 314.0k to",
+                  "  ◯ general-purpose (+1)  Waiting on critique agent" + " " * 82
+                  + "failed · 1h 17m 4s · ↓ 343.7k to")
+        box = ["─" * 200, "❯ show me the 3D mockups when they're ready", "─" * 200, status]
+        idle = screen("  req_011Chia1fGS11CcpiwCeZtcS, model sent to the API: claude-opus-5-5)", *box, footer, "",
+                      *agents, "")
+        self.assertTrue(prompt_up(idle))
+        self.assertFalse(turn_under_way(idle))
+        self.assertTrue(turn_under_way(idle.replace("↓ to manage", "esc to interrupt · ↓ to manage")))
+        # The list is known by its main thread, first: other lines under a blank one leave no box at the bottom.
+        for below in (("  Done.", "  ⏺ main"), ("Results", "  ⏺ main", "  ◯ general-purpose"),
+                      ("  ⏺ maintenance", "  ◯ general-purpose")):
+            with self.subTest(below=below):
+                self.assertFalse(prompt_up(screen(*box, footer, "", *below)))
+
+    def test_what_is_typed_in_the_box_is_told_from_claude_codes_dim_suggestion(self):
+        # Claude Code 2.1.337 suggests what to ask next in an empty box, drawn dim, which typing replaces: a capture
+        # with the screen's colours (tmux capture-pane -e) tells the two apart.
+        def shown(line):
+            return screen("⏺ Done.", "", RULE, line, RULE, "  Opus 5.5 · 5h 2% · 7d 27%", BYPASS)
+        for line, typed in (("❯ \x1b[2mcommit the follow-up files\x1b[22m", ""),
+                            ("\x1b[39m❯\x1b[39m \x1b[2mcommit the follow-up files\x1b[0m", ""),
+                            ("❯ \x1b[2mcommit the follow-up files", ""), ("❯ ", ""), ("❯", ""),
+                            ("❯ half a thought", "half a thought"),
+                            ("❯ \x1b[1mhalf\x1b[22m a\xa0thought", "half a thought")):
+            with self.subTest(line=line):
+                self.assertEqual(typed_in_box(shown(line)), typed)
+        # Only the box at the bottom counts, below the list of agents if one follows: a draft above it doesn't.
+        above = (RULE, "❯ old draft", RULE, "", "Done.")
+        self.assertEqual(typed_in_box(screen(*above, RULE, "❯ ", RULE, BYPASS, "", "  ⏺ main")), "")
+        self.assertEqual(typed_in_box(screen(*above, RULE, "❯ new", RULE, BYPASS, "", "  ⏺ main")), "new")
+        # With a question in the box's place, nothing is typed in a box.
+        self.assertEqual(typed_in_box(screen("Do you want to proceed?", "❯ 1. Yes", "  2. No")), "")
 
     def test_only_the_line_that_starts_with_the_modes_sign_is_its_footer(self):
         # A status line can print anything, the footer's words among them.
