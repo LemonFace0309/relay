@@ -312,9 +312,9 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(claude.base_env()["DISABLE_AUTOUPDATER"], "1")
 
     def test_a_clean_env_command_carries_only_the_environment_its_given(self):
-        self.assertEqual(claude.clean_env_command({"HOME": "/Users/charles", "TERM": "xterm-256color"},
+        self.assertEqual(claude.clean_env_command({"HOME": "/Users/someone", "TERM": "xterm-256color"},
                                                   "/opt/claude", ["auth", "status", "--json"]),
-                         ["/usr/bin/env", "-i", "HOME=/Users/charles", "TERM=xterm-256color", "/opt/claude", "auth",
+                         ["/usr/bin/env", "-i", "HOME=/Users/someone", "TERM=xterm-256color", "/opt/claude", "auth",
                           "status", "--json"])
         self.assertEqual(claude.clean_env_command({}, "/opt/claude", []), ["/usr/bin/env", "-i", "/opt/claude"])
 

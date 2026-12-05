@@ -1,8 +1,8 @@
-You're on charless-mac-mini-m6, my Mac mini. Help me set it up as the home for Relay Host, using computer use wherever a step needs the GUI. Work through the steps in order, check each one with the command given, and stop to ask me when a step needs a decision I haven't made here.
+You're on my Mac mini. Help me set it up as the home for Relay Host, using computer use wherever a step needs the GUI. Work through the steps in order, check each one with the command given, and stop to ask me when a step needs a decision I haven't made here.
 
 ## Context
 
-Relay Host will run my Claude Code sessions on this mini around the clock, under several Claude subscriptions ("plans"). It keeps each session in tmux, and I'll drive them from my MacBook Pro with an app called Relay for Mac, over Tailscale. The code is in my private repo github.com/LemonFace0309/relay. Claude on my MacBook is building the host on the `relay-host-core` branch and will deploy it to this mini over SSH. Your job is only the groundwork below.
+Relay Host will run my Claude Code sessions on this mini around the clock, under several Claude subscriptions ("plans"). It keeps each session in tmux, and I'll drive them from my MacBook Pro with an app called Relay for Mac, over Tailscale. The code is in my repo github.com/LemonFace0309/relay. Claude on my MacBook is building the host on the `relay-host-core` branch and will deploy it to this mini over SSH. Your job is only the groundwork below.
 
 ## Ground rules
 

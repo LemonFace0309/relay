@@ -6,7 +6,7 @@ import Network
 public struct InterfaceAddress: Hashable, Sendable {
     /// The interface's name, such as utun9.
     public var interface: String
-    /// The address as text, such as 100.68.129.98 or fd7a:115c:a1e0::d138:8163.
+    /// The address as text, such as 100.86.142.17 or fd7a:115c:a1e0::ab12:cd34.
     public var address: String
 
     public init(interface: String, address: String) {

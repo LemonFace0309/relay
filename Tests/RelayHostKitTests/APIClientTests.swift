@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import RelayHostKit
 
-private let base = URL(string: "https://charless-mac-mini-m6.tailnet.ts.net")!
+private let base = URL(string: "https://studio-mac-mini.tailnet.ts.net")!
 
 private let planJSON = #"{"id": "b", "label": "work", "priority": 1, "current": false, "signedIn": true, "emailMasked": null, "subscription": "max", "status": "ok", "loginExpiresAt": null, "usage": null}"#
 
@@ -14,7 +14,7 @@ private let planJSON = #"{"id": "b", "label": "work", "priority": 1, "current": 
     await transport.on("POST /v1/transfer") { _, _ in (202, #"{"transfer": {"id": "t1", "target": "b", "phase": "started"}}"#) }
     await transport.on("POST /v1/plans") { _, _ in (201, "{\"plan\": \(planJSON), \"signin\": {\"url\": \"https://claude.ai/oauth\"}}") }
     await transport.on("POST /v1/plans/b/code") { _, _ in (200, "{\"plan\": \(planJSON)}") }
-    await transport.on("GET /v1/projects") { _, _ in (200, #"{"root": "/Users/charles/Developer", "projects": []}"#) }
+    await transport.on("GET /v1/projects") { _, _ in (200, #"{"root": "/Users/someone/Developer", "projects": []}"#) }
     await transport.on("GET /v1/doctor") { _, _ in (200, #"{"checks": []}"#) }
     let client = APIClient(baseURL: base, token: "device-token", transport: transport)
 
@@ -30,7 +30,7 @@ private let planJSON = #"{"id": "b", "label": "work", "priority": 1, "current": 
 
     let requests = await transport.requests
     #expect(requests.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == "Bearer device-token" })
-    #expect(requests.allSatisfy { $0.url?.host() == "charless-mac-mini-m6.tailnet.ts.net" })
+    #expect(requests.allSatisfy { $0.url?.host() == "studio-mac-mini.tailnet.ts.net" })
 
     // Bodies follow the contract.
     #expect(await transport.requests(to: "POST /v1/transfer").map(body(of:)) == [["plan": .string("b")]])
@@ -128,27 +128,27 @@ private let planJSON = #"{"id": "b", "label": "work", "priority": 1, "current": 
 }
 
 @Test func hostAddressesAreNormalised() {
-    #expect(APIClient.hostURL(from: " https://charless-mac-mini-m6.tailnet.ts.net/ ")?.absoluteString == "https://charless-mac-mini-m6.tailnet.ts.net")
+    #expect(APIClient.hostURL(from: " https://studio-mac-mini.tailnet.ts.net/ ")?.absoluteString == "https://studio-mac-mini.tailnet.ts.net")
     #expect(APIClient.hostURL(from: "http://127.0.0.1:7788")?.absoluteString == "http://127.0.0.1:7788")
-    #expect(APIClient.hostURL(from: "charless-mac-mini-m6.tailnet.ts.net")?.absoluteString == "https://charless-mac-mini-m6.tailnet.ts.net")
+    #expect(APIClient.hostURL(from: "studio-mac-mini.tailnet.ts.net")?.absoluteString == "https://studio-mac-mini.tailnet.ts.net")
     #expect(APIClient.hostURL(from: "ftp://example.com") == nil)
     #expect(APIClient.hostURL(from: "") == nil)
 }
 
 @Test func foldersAreAddedWithTheirPathAndRemovedByName() async throws {
     let transport = MockTransport()
-    let folder = #"{"name": "relay", "path": "/Users/charles/Developer/relay", "spawn": "worktree", "state": "starting", "url": null, "detail": null}"#
+    let folder = #"{"name": "relay", "path": "/Users/someone/Developer/relay", "spawn": "worktree", "state": "starting", "url": null, "detail": null}"#
     await transport.on("POST /v1/folders") { _, _ in (201, "{\"folder\": \(folder)}") }
     await transport.on("DELETE /v1/folders/relay") { _, _ in (200, "{}") }
     let client = APIClient(baseURL: base, token: "device-token", transport: transport)
 
-    let added = try await client.addFolder(path: "/Users/charles/Developer/relay", spawn: "worktree")
+    let added = try await client.addFolder(path: "/Users/someone/Developer/relay", spawn: "worktree")
     try await client.removeFolder(name: "relay")
 
     #expect(added.name == "relay")
     #expect(added.state == "starting")
     let post = try #require(await transport.requests(to: "POST /v1/folders").first)
-    #expect(body(of: post)["path"]?.stringValue == "/Users/charles/Developer/relay")
+    #expect(body(of: post)["path"]?.stringValue == "/Users/someone/Developer/relay")
     #expect(body(of: post)["spawn"]?.stringValue == "worktree")
     let delete = try #require(await transport.requests(to: "DELETE /v1/folders/relay").first)
     #expect(delete.value(forHTTPHeaderField: "Authorization") == "Bearer device-token")

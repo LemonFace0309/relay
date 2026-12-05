@@ -1,6 +1,6 @@
 # Relay handoff
 
-Relay is Relay Host, on Charles's Mac mini (charless-mac-mini-m6), and Relay for Mac, its menu bar panel, which runs on both Macs. (It replaced an older menu bar app that switched accounts locally; that app is gone.) [README.md](README.md) says what each does and how to set them up, and [Host/README.md](Host/README.md) covers the host in detail.
+Relay is Relay Host, on Charles's Mac mini, and Relay for Mac, its menu bar panel, which runs on both Macs. (It replaced an older menu bar app that switched accounts locally; that app is gone.) [README.md](README.md) says what each does and how to set them up, and [Host/README.md](Host/README.md) covers the host in detail.
 
 ## Read first
 
@@ -27,7 +27,7 @@ Relay is Relay Host, on Charles's Mac mini (charless-mac-mini-m6), and Relay for
 Push the branch to the mini from the MacBook:
 
 ```sh
-GIT_SSH_COMMAND="ssh -o BatchMode=yes -o HostKeyAlias=Charless-Mac-mini.local" git push charlesliu@charless-mac-mini-m6:Developer/relay relay-host-core:refs/remotes/macbook/relay-host-core
+GIT_SSH_COMMAND="ssh -o BatchMode=yes -o HostKeyAlias=<mini>.local" git push <you>@<mini>:Developer/relay relay-host-core:refs/remotes/macbook/relay-host-core
 ```
 
 Then, over SSH on the mini: `git merge --ff-only macbook/relay-host-core && launchctl kickstart -k gui/$(id -u)/dev.relay.host`. First check that no move's journal is open (`select count(*) from transfers where finished is null` in `~/Library/Application Support/Claude Relay/host/host.db`) and that no turn is running. Relay for Mac is built with `scripts/build-mac-client.sh`, which writes `.build/Relay for Mac.app`. Quit the running app, copy the build to `~/Applications/Relay for Mac.app` and open it. Do this on both Macs. On the mini, build from a window of Relay's tmux server (`tmux -L relay`): codesign needs the login keychain, which plain SSH can't reach. When the API changes shape, deploy the app before the host.

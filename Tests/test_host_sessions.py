@@ -134,7 +134,7 @@ class TranscriptTests(unittest.TestCase):
         host_fakes.run_in_background(self.path, "a725c54ce9a3e499a", at=now - 50, agent=True)
         self.write(self.user([{"type": "tool_result", "tool_use_id": "toolu_read", "is_error": False,
                                "content": "Successfully stopped task: a725c54ce9a3e499a (a test's words)"}],
-                             toolUseResult={"type": "text", "file": {"filePath": "/Users/charles/notes.md"}}))
+                             toolUseResult={"type": "text", "file": {"filePath": "/Users/someone/notes.md"}}))
         self.assertEqual(background_work(path), ["bbezefxgv", "a725c54ce9a3e499a"])  # words read in a file: no stop
         stopped = "Successfully stopped task: bbezefxgv (cd ~/Developer/content-calendar && python3 scripts/cal.py add)"
         self.write(self.user([{"type": "tool_result", "tool_use_id": "toolu_stop", "is_error": False,
@@ -156,7 +156,7 @@ class TranscriptTests(unittest.TestCase):
                                "content": "   1\t# The background task a call's result names: \"Command running in "
                                           "background with ID: bdtaoz5og.\" or \"… moved to the background (ID: "
                                           "b2vee2dby).\""}],
-                             toolUseResult={"type": "text", "file": {"filePath": "/Users/charles/Host/transcripts.py"}}))
+                             toolUseResult={"type": "text", "file": {"filePath": "/Users/someone/Host/transcripts.py"}}))
         self.assertEqual(background_work(str(self.path)), [])
 
     def test_background_work_is_a_shell_or_an_agent_read_a_record_at_a_time(self):   # watch: subagents
@@ -1919,14 +1919,14 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(argv[3], "x" * 59 + "\u2026")
 
     def test_a_stored_title_that_starts_with_a_file_mention_comes_back_without_it(self):
-        up = "/Users/charlesliu/Library/Application Support/Claude Relay/profiles/b/uploads/b92990ec-adb2"
+        up = "/Users/studiomini/Library/Application Support/Claude Relay/profiles/b/uploads/b92990ec-adb2"
         argv = self.titled_launch("t-mention", title=f'@"{up}/4c888deb-Pathlete_Bryce.docx" I sent this to Tyler. Help me plan')
         self.assertEqual(argv[2:6], ["--remote-control", "I sent this to Tyler. Help me plan", "--name",
                                      "I sent this to Tyler. Help me plan"])
         argv = self.titled_launch("t-only", title=f'@"{up}/4c888deb-Pathlete_Bryce.docx"')
         self.assertEqual(argv[3], "Pathlete_Bryce.docx")
         # A title stored before this change, cut off inside the quotes, has no name; Claude names the chat itself.
-        argv = self.titled_launch("t-cut", title='@"/Users/charlesliu/Library/Application Support/Claude Rela\u2026')
+        argv = self.titled_launch("t-cut", title='@"/Users/studiomini/Library/Application Support/Claude Rela\u2026')
         self.assertEqual(argv[:3], ["--resume", "t-cut", "--remote-control"])
         self.assertEqual(argv[3], "--permission-mode")
         self.assertEqual(chat_name({"title": "mail a@b.com"}), "mail a@b.com")

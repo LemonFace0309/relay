@@ -14,8 +14,8 @@ from Host import config, overlay  # noqa: E402
 
 HOOK = ROOT / "Host" / "hook.py"
 CLAUDE_SESSION = "2cd7da72-3857-44a0-8900-6826c9ce6178"
-COMMON = {"session_id": CLAUDE_SESSION, "cwd": "/Users/charles/.relay-contracts/project",
-          "transcript_path": "/Users/charles/.relay-contracts/relay/profiles/a/projects/p/" + CLAUDE_SESSION + ".jsonl",
+COMMON = {"session_id": CLAUDE_SESSION, "cwd": "/Users/someone/.relay-contracts/project",
+          "transcript_path": "/Users/someone/.relay-contracts/relay/profiles/a/projects/p/" + CLAUDE_SESSION + ".jsonl",
           "prompt_id": "1d70a384-449f-4f6e-843d-4188df57351c", "permission_mode": "default"}
 # Shapes recorded from Claude Code 2.1.330 (~/.relay-contracts/events).
 STOP = dict(COMMON, hook_event_name="Stop", stop_hook_active=False, last_assistant_message="DONE",

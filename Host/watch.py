@@ -317,7 +317,7 @@ def used(window, now: float) -> str:
 
 def account(plans: tuple, now: float) -> str:
     """The account everything runs on, its week, and each model's own week its reading has, by name, as the panel
-    lists them: "c.liu0309 active (week 2%, Fable 3%)"."""
+    lists them: "freelance active (week 2%, Fable 3%)"."""
     current = next((plan for plan in plans if plan.get("current")), None)
     if current is None:
         return "no account yet"

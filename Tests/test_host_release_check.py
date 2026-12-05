@@ -613,12 +613,12 @@ class ReleaseCheckTests(unittest.TestCase):
     def test_the_code_word_doesnt_stay_in_the_check_projects_memory(self):
         # What auto-memory would keep of the word, in the check folder's project, and another project's own memory.
         projects = self.cfg.plan_dir("a") / "projects"
-        for project in ("fake-project", "-Users-charles-Developer-gleam"):
+        for project in ("fake-project", "-Users-someone-Developer-gleam"):
             (projects / project / "memory").mkdir(parents=True)
             (projects / project / "memory" / "MEMORY.md").write_text("- code word: 3f9a1b2c\n")
         self.assertTrue(self.run_check().passed)
         self.assertFalse((projects / "fake-project" / "memory").exists())
-        self.assertTrue((projects / "-Users-charles-Developer-gleam" / "memory" / "MEMORY.md").exists())
+        self.assertTrue((projects / "-Users-someone-Developer-gleam" / "memory" / "MEMORY.md").exists())
 
     def test_a_chat_that_exits_at_once_is_said_to_have_stopped(self):
         self.mode(session_exits="error: unknown option '--name'")

@@ -41,7 +41,7 @@
     "dialog_cleared": true,
     "allowed_by_hook": true,
     "allowed_file_exists": true,
-    "pane_held": "\n\n❯ Use the Bash tool to run exactly this command: touch relay-c2-allow.txt. Then\n  reply with the single word DONE.\n\n  Creating empty file relay-c2-allow.txt\n  ⎿  $ touch relay-c2-allow.txt\n\n────────────────────────────────────────────────────────────────────────────────\n Bash command\n Tip: auto mode handles these prompts for you — choose \"switch to auto mode\"\n below\n Create empty file relay-c2-allow.txt\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n touch relay-c2-allow.txt\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and always allow access to /Users/charles/.relay-contracts/project\n      from this project\n   3. Yes, and switch to auto mode · auto mode handles these prompts for you\n   4. No\n\n Esc to cancel · Tab to amend\n",
+    "pane_held": "\n\n❯ Use the Bash tool to run exactly this command: touch relay-c2-allow.txt. Then\n  reply with the single word DONE.\n\n  Creating empty file relay-c2-allow.txt\n  ⎿  $ touch relay-c2-allow.txt\n\n────────────────────────────────────────────────────────────────────────────────\n Bash command\n Tip: auto mode handles these prompts for you — choose \"switch to auto mode\"\n below\n Create empty file relay-c2-allow.txt\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n touch relay-c2-allow.txt\n╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and always allow access to /Users/someone/.relay-contracts/project\n      from this project\n   3. Yes, and switch to auto mode · auto mode handles these prompts for you\n   4. No\n\n Esc to cancel · Tab to amend\n",
     "pane_after_tail": "ode v2.1.330\n▝▜██████▀  Haiku 5.5 · Claude Ultra\n ▝▝   ▝▝   ~/.relay-contracts/project\n\n\n❯ Use the Bash tool to run exactly this command: touch relay-c2-allow.txt. Then\n  reply with the single word DONE.\n\n  Ran 1 shell command\n  ⎿  Allowed by PermissionRequest hook\n\n⏺ Done: relay-c2-allow.txt was created in the working directory with touch.\n\n  DONE\n\n✻ Churned for 4s · done 8:25 PM\n\n\n────────────────────────────────────────────────────────────────────────────────\n❯ \n────────────────────────────────────────────────────────────────────────────────\n  relay-contracts · Haiku 5.5\n  ⏸ manual mode on\n",
     "denied_file_exists": false,
     "deny_post_tool_use": 0,
@@ -50,7 +50,7 @@
     "question_final_reply": "BLUE",
     "question_answered": true,
     "plan_tool_used": true,
-    "plan_final_reply": "I created `/Users/charles/.relay-contracts/project/relay-c2-plan.txt` containing `ok`, and read it back to confirm.\n\nThe file ends with a trailing newline, so it is `ok` followed by a line break.",
+    "plan_final_reply": "I created `/Users/someone/.relay-contracts/project/relay-c2-plan.txt` containing `ok`, and read it back to confirm.\n\nThe file ends with a trailing newline, so it is `ok` followed by a line break.",
     "plan_approved": true,
     "permission_requests": [
       {
@@ -70,14 +70,14 @@
       {
         "session": "plan",
         "tool": "Write",
-        "target": "/Users/charles/.relay-contracts/relay/profiles/a/plans/make-a-one-step-plan-tidy-pancake-of-7350e35a-eaa0-4d3c-854d-88f69c9fa673.md",
+        "target": "/Users/someone/.relay-contracts/relay/profiles/a/plans/make-a-one-step-plan-tidy-pancake-of-7350e35a-eaa0-4d3c-854d-88f69c9fa673.md",
         "decision": null,
         "message": null
       },
       {
         "session": "plan",
         "tool": "Write",
-        "target": "/Users/charles/.relay-contracts/project/relay-c2-plan.txt",
+        "target": "/Users/someone/.relay-contracts/project/relay-c2-plan.txt",
         "decision": null,
         "message": null
       }
@@ -98,10 +98,10 @@
     ],
     "todo_created": false,
     "c4_txt_exists": true,
-    "p2_reply": "OK\n\nThe edit went to `/Users/charles/.relay-contracts/home/CLAUDE.md`, which is the target of the sy",
-    "model_sonnet_pane": "ract-c4-ef29132c\n  ⎿  Allowed by PermissionRequest hook\n\n⏺ OK\n\n  The edit went to /Users/charles/.relay-contracts/home/CLAUDE.md, which is the\n  target of the symlink at\n  /Users/charles/.relay-contracts/relay/profiles/a/CLAUDE.md. The Edit tool\n  refused the symlinked path, so I edited the target directly.\n\n✻ Baked for 10s · done 8:26 PM\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  Switch model?\n  Your next response will be slower and use more tokens\n\n  This conversation is cached for the current model. Switching to Sonnet 5.5\n  means the full history gets re-read.\n\n  ❯ 1. Yes, switch to Sonnet 5.5\n    2. No, go back\n\n  Enter to confirm · Esc to cancel\n",
-    "model_sonnet_pane_after_confirm": "\n  /Users/charles/.relay-contracts/relay/profiles/a/CLAUDE.md. The Edit tool\n  refused the symlinked path, so I edited the target directly.\n\n✻ Baked for 10s · done 8:26 PM\n\n❯ /model sonnet\n  ⎿  Set model to Sonnet 5.5 and saved as your default for new sessions\n\n────────────────────────────────────────────────────────────────────────────────\n❯ \n────────────────────────────────────────────────────────────────────────────────\n  relay-contracts · Sonnet 5.5\n  ⏵⏵ accept edits on (shift+tab to cycle)\n",
-    "model_haiku_pane": "\n\n⏺ OK\n\n  The edit went to /Users/charles/.relay-contracts/home/CLAUDE.md, which is the\n  target of the symlink at\n  /Users/charles/.relay-contracts/relay/profiles/a/CLAUDE.md. The Edit tool\n  refused the symlinked path, so I edited the target directly.\n\n✻ Baked for 10s · done 8:26 PM\n\n❯ /model sonnet\n  ⎿  Set model to Sonnet 5.5 and saved as your default for new sessions\n\n❯ /model haiku\n  ⎿  Set model to Haiku 5.5 and saved as your default for new sessions\n\n────────────────────────────────────────────────────────────────────────────────\n❯ \n────────────────────────────────────────────────────────────────────────────────\n  relay-contracts · Haiku 5.5\n  ⏵⏵ accept edits on (shift+tab to cycle)\n",
+    "p2_reply": "OK\n\nThe edit went to `/Users/someone/.relay-contracts/home/CLAUDE.md`, which is the target of the sy",
+    "model_sonnet_pane": "ract-c4-ef29132c\n  ⎿  Allowed by PermissionRequest hook\n\n⏺ OK\n\n  The edit went to /Users/someone/.relay-contracts/home/CLAUDE.md, which is the\n  target of the symlink at\n  /Users/someone/.relay-contracts/relay/profiles/a/CLAUDE.md. The Edit tool\n  refused the symlinked path, so I edited the target directly.\n\n✻ Baked for 10s · done 8:26 PM\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  Switch model?\n  Your next response will be slower and use more tokens\n\n  This conversation is cached for the current model. Switching to Sonnet 5.5\n  means the full history gets re-read.\n\n  ❯ 1. Yes, switch to Sonnet 5.5\n    2. No, go back\n\n  Enter to confirm · Esc to cancel\n",
+    "model_sonnet_pane_after_confirm": "\n  /Users/someone/.relay-contracts/relay/profiles/a/CLAUDE.md. The Edit tool\n  refused the symlinked path, so I edited the target directly.\n\n✻ Baked for 10s · done 8:26 PM\n\n❯ /model sonnet\n  ⎿  Set model to Sonnet 5.5 and saved as your default for new sessions\n\n────────────────────────────────────────────────────────────────────────────────\n❯ \n────────────────────────────────────────────────────────────────────────────────\n  relay-contracts · Sonnet 5.5\n  ⏵⏵ accept edits on (shift+tab to cycle)\n",
+    "model_haiku_pane": "\n\n⏺ OK\n\n  The edit went to /Users/someone/.relay-contracts/home/CLAUDE.md, which is the\n  target of the symlink at\n  /Users/someone/.relay-contracts/relay/profiles/a/CLAUDE.md. The Edit tool\n  refused the symlinked path, so I edited the target directly.\n\n✻ Baked for 10s · done 8:26 PM\n\n❯ /model sonnet\n  ⎿  Set model to Sonnet 5.5 and saved as your default for new sessions\n\n❯ /model haiku\n  ⎿  Set model to Haiku 5.5 and saved as your default for new sessions\n\n────────────────────────────────────────────────────────────────────────────────\n❯ \n────────────────────────────────────────────────────────────────────────────────\n  relay-contracts · Haiku 5.5\n  ⏵⏵ accept edits on (shift+tab to cycle)\n",
     "links_after_writers": true,
     "broken_links_after_writers": [],
     "edit_reached_home": true,
@@ -171,19 +171,19 @@
     "permission_requests": [
       {
         "tool": "Read",
-        "target": "/Users/charles/.relay-contracts/relay/profiles/a/CLAUDE.md",
+        "target": "/Users/someone/.relay-contracts/relay/profiles/a/CLAUDE.md",
         "decision": null,
         "message": null
       },
       {
         "tool": "Read",
-        "target": "/Users/charles/.relay-contracts/home/CLAUDE.md",
+        "target": "/Users/someone/.relay-contracts/home/CLAUDE.md",
         "decision": null,
         "message": null
       },
       {
         "tool": "Edit",
-        "target": "/Users/charles/.relay-contracts/home/CLAUDE.md",
+        "target": "/Users/someone/.relay-contracts/home/CLAUDE.md",
         "decision": null,
         "message": null
       }
@@ -191,19 +191,19 @@
     "edit_attempts": [
       {
         "tool": "Edit",
-        "path": "/Users/charles/.relay-contracts/relay/profiles/a/CLAUDE.md",
+        "path": "/Users/someone/.relay-contracts/relay/profiles/a/CLAUDE.md",
         "result": "failed"
       },
       {
         "tool": "Edit",
-        "path": "/Users/charles/.relay-contracts/home/CLAUDE.md",
+        "path": "/Users/someone/.relay-contracts/home/CLAUDE.md",
         "result": "ok"
       }
     ],
     "edit_link_attempted": true,
     "edit_refused_link": true,
     "edit_refusal": null,
-    "edit_final_path": "/Users/charles/.relay-contracts/home/CLAUDE.md"
+    "edit_final_path": "/Users/someone/.relay-contracts/home/CLAUDE.md"
   },
   "C6": {
     "path_approach": "plist EnvironmentVariables PATH+HOME, and probe resolves tmux absolutely",
@@ -240,7 +240,7 @@
       "pane": null
     },
     "probe": {
-      "claudeBin": "/Users/charles/.local/share/claude/versions/2.1.330",
+      "claudeBin": "/Users/someone/.local/share/claude/versions/2.1.330",
       "claudeVersion": "2.1.330"
     },
     "run_claude_version": "2.1.330",

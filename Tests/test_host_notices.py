@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from Host import notices  # noqa: E402
 
-CHAT = {"id": "7f3c9a1e-5b2d-4c8e", "cwd": "/Users/charles/Developer/gleam", "title": "Fix the login screen"}
+CHAT = {"id": "7f3c9a1e-5b2d-4c8e", "cwd": "/Users/someone/Developer/gleam", "title": "Fix the login screen"}
 NAME = "gleam: Fix the login screen"
 
 
@@ -25,15 +25,15 @@ def tearDownModule():
 
 class NoticesTests(unittest.TestCase):
     def test_a_title_that_starts_with_a_files_mention_never_names_a_chat(self):
-        cwd = "/Users/charles/Developer/gleam"
-        cut = '@"/Users/charlesliu/Library/Application Support/Claude Rela\u2026'
+        cwd = "/Users/someone/Developer/gleam"
+        cut = '@"/Users/studiomini/Library/Application Support/Claude Rela\u2026'
         self.assertEqual(notices.chat_name({"id": "s1", "cwd": cwd, "title": cut}), "gleam")
         self.assertEqual(notices.chat_name({"id": "s1", "cwd": cwd, "title": '@"/a b/up.docx" Fix it'}), "gleam: Fix it")
         self.assertEqual(notices.chat_name({"id": "s1", "title": cut}), "s1")
 
     def test_a_chat_is_named_by_its_folder_and_title_or_whichever_it_has(self):
         self.assertEqual(notices.chat_name(CHAT), NAME)
-        self.assertEqual(notices.chat_name({"id": "s1", "cwd": "/Users/charles/Developer/gleam"}), "gleam")
+        self.assertEqual(notices.chat_name({"id": "s1", "cwd": "/Users/someone/Developer/gleam"}), "gleam")
         self.assertEqual(notices.chat_name({"id": "s1", "title": "Fix it"}), "Fix it")
         self.assertEqual(notices.chat_name({"id": "s1"}), "s1")
 
@@ -46,7 +46,7 @@ class NoticesTests(unittest.TestCase):
             (Path(folder) / "023c9c9c").mkdir()
             (Path(folder) / "023c9c9c" / "custom-title.json").write_text(
                 json.dumps({"customTitle": "Apple Watch integration and History hold menu", "by": "remote"}))
-            row = {"id": "023c9c9c", "cwd": "/Users/charles/Developer/pathlete", "title": "A few things:",
+            row = {"id": "023c9c9c", "cwd": "/Users/someone/Developer/pathlete", "title": "A few things:",
                    "transcript": str(transcript)}
             self.assertEqual(notices.chat_name(row), "pathlete: Apple Watch integration and History hold menu")
             self.assertEqual(notices.chat_name({**row, "transcript": str(Path(folder) / "other.jsonl")}),

@@ -102,7 +102,7 @@ Moved chats now appear in the target account's Claude apps. The first reply is s
 
 ### Usage (my call)
 
-The status line is Relay's usage source. It runs in interactive chats: the trial's resumed chat under c597liu reported rate limits. Chats a server starts probably don't run it, because they have no terminal. So Relay keeps one idle `claude` per account in a hidden tmux window, under that account's folder. Every 30 minutes it types `/usage` there and reads the 5-hour and 7-day percentages and reset times off the screen.
+The status line is Relay's usage source. It runs in interactive chats: the trial's resumed chat under client reported rate limits. Chats a server starts probably don't run it, because they have no terminal. So Relay keeps one idle `claude` per account in a hidden tmux window, under that account's folder. Every 30 minutes it types `/usage` there and reads the 5-hour and 7-day percentages and reset times off the screen.
 
 `/usage` asks Claude's servers for the numbers without a model call, so it spends no usage. That keeps every account's bars fresh, the current account and the others alike. Status lines from running chats update them in between. The first phase confirms that `/usage` spends nothing. If it does, the interval becomes 2 hours. The release test checks that `/usage` still reads correctly.
 

@@ -38,9 +38,9 @@ NOW = 1_790_000_000.0
 FIRST = "7f3c9a1e-0000-4000-8000-000000000001"
 SECOND = "7f3c9a1e-0000-4000-8000-000000000002"
 THIRD = "7f3c9a1e-0000-4000-8000-000000000003"
-RELAY = "/Users/charles/Developer/relay"
+RELAY = "/Users/someone/Developer/relay"
 SERVED = [{"name": "relay", "path": RELAY, "spawn": "same-dir", "window": "rc-relay-3f9a1b"},
-          {"name": "gleam", "path": "/Users/charles/Developer/gleam", "spawn": "same-dir", "window": "rc-gleam-0c1d2e"}]
+          {"name": "gleam", "path": "/Users/someone/Developer/gleam", "spawn": "same-dir", "window": "rc-gleam-0c1d2e"}]
 WINDOWS = {"relay": ("@0", False), "rc-relay-3f9a1b": ("@1", False), "rc-gleam-0c1d2e": ("@2", False),
            SECOND: ("@5", False), "usage-a": ("@7", False)}
 
@@ -332,13 +332,13 @@ class FolderTests(unittest.TestCase):
                                      "Con…")
         self.assertEqual(len(text(line)), 80)
         self.assertEqual(line[1], ("●", "amber"))
-        missing = watch.FolderRow("old", "/x/old", "error", "Folder not found: /Users/charles/Developer/old", None)
+        missing = watch.FolderRow("old", "/x/old", "error", "Folder not found: /Users/someone/Developer/old", None)
         self.assertTrue(text(watch.folder_line(missing, 100, 5)).endswith("Folder not found: ~/Developer/old"))
         self.assertEqual(text(watch.folder_line(watch.FolderRow("relay", RELAY, "serving", "", "@1"), 100, 5)),
                          "  ● serving    relay")
 
 
-def plan(plan_id="a", label="c.liu0309", current=True, signed_in=True, status="ok", week=0.0, resets=None,
+def plan(plan_id="a", label="freelance", current=True, signed_in=True, status="ok", week=0.0, resets=None,
          expires=None, models=None) -> dict:
     """A plan as Relay Host's Plans.objects() gives it, and GET /v1/state: with `models` as its /usage screen read
     each model's own week, or without them, as a reading from before Relay read them."""
@@ -347,7 +347,7 @@ def plan(plan_id="a", label="c.liu0309", current=True, signed_in=True, status="o
     if models is not None:
         usage["models"] = models
     return {"id": plan_id, "label": label, "priority": 0, "current": current, "signedIn": signed_in,
-            "emailMasked": "c.•••@gmail.com", "subscription": "max", "status": status, "loginExpiresAt": expires,
+            "emailMasked": "pe•••@example.com", "subscription": "max", "status": status, "loginExpiresAt": expires,
             "usage": usage}
 
 
@@ -364,7 +364,7 @@ def snapshot(**fields) -> watch.Snapshot:
 class HeaderTests(unittest.TestCase):
     def test_names_the_active_account_its_week_the_claude_code_and_the_folders_serving(self):
         self.assertEqual(text(watch.header(snapshot())),
-                         "Relay · c.liu0309 active (week 0%) · Claude Code 2.1.332 · 5 folders serving")
+                         "Relay · freelance active (week 0%) · Claude Code 2.1.332 · 5 folders serving")
 
     def test_counts_the_folders_serving_among_those_served(self):
         some = snapshot(folders=(folder("a"), folder("b", "starting"), folder("c", "blocked", BLOCKED)))
@@ -375,9 +375,9 @@ class HeaderTests(unittest.TestCase):
     def test_the_week_is_unknown_before_its_reading_and_once_it_has_reset(self):
         def account(*plans):
             return text(watch.header(snapshot(plans=plans, version=None, folders=()))).split(" · ")[1]
-        self.assertEqual(account(plan(week=41.7)), "c.liu0309 active (week 41%)")  # rounded down, as /usage reads
-        self.assertEqual(account(plan(week=None)), "c.liu0309 active (week ?)")
-        self.assertEqual(account(plan(week=100.0, resets=NOW - 1)), "c.liu0309 active (week ?)")
+        self.assertEqual(account(plan(week=41.7)), "freelance active (week 41%)")  # rounded down, as /usage reads
+        self.assertEqual(account(plan(week=None)), "freelance active (week ?)")
+        self.assertEqual(account(plan(week=100.0, resets=NOW - 1)), "freelance active (week ?)")
         self.assertEqual(account(plan("a", current=False), plan("b", label=" ", week=12.0)), "Plan B active (week 12%)")
         self.assertEqual(account(), "no account yet")
 
@@ -387,18 +387,18 @@ class HeaderTests(unittest.TestCase):
         week = NOW + 3600
         fable = {"usedPercentage": 3.9, "resetsAt": week}
         self.assertEqual(account(plan(week=2.0, resets=week, models={"Fable": fable})),
-                         "c.liu0309 active (week 2%, Fable 3%)")
+                         "freelance active (week 2%, Fable 3%)")
         # A reading without it, or from before Relay read them, reads as before.
-        self.assertEqual(account(plan(week=2.0, models={})), "c.liu0309 active (week 2%)")
-        self.assertEqual(account(plan(week=2.0)), "c.liu0309 active (week 2%)")
+        self.assertEqual(account(plan(week=2.0, models={})), "freelance active (week 2%)")
+        self.assertEqual(account(plan(week=2.0)), "freelance active (week 2%)")
         # Each one the reading has, by name, as the panel lists them; one that has reset since is unknown, as the week.
         both = {"Sonnet only": {"usedPercentage": 7.0, "resetsAt": week}, "Fable": fable}
-        self.assertEqual(account(plan(week=86.0, models=both)), "c.liu0309 active (week 86%, Fable 3%, Sonnet only 7%)")
+        self.assertEqual(account(plan(week=86.0, models=both)), "freelance active (week 86%, Fable 3%, Sonnet only 7%)")
         gone = {"Fable": {"usedPercentage": 85.0, "resetsAt": NOW - 1}}
-        self.assertEqual(account(plan(week=None, models=gone)), "c.liu0309 active (week ?, Fable ?)")
+        self.assertEqual(account(plan(week=None, models=gone)), "freelance active (week ?, Fable ?)")
         # Only the active account's: another's Fable is the panel's to show.
         self.assertEqual(account(plan(week=2.0), plan("b", "Work", current=False, models={"Fable": fable})),
-                         "c.liu0309 active (week 2%)")
+                         "freelance active (week 2%)")
 
     def test_a_problem_shows_in_the_panels_words_red_or_amber(self):
         snap = snapshot(answering=False, transfer={"id": "tr_1", "target": "b", "phase": "started", "reason": "button",
@@ -423,7 +423,7 @@ class HeaderTests(unittest.TestCase):
         self.assertEqual(said("update"), ["Claude Code is starting everything again for its update"])
         self.assertEqual(said("settings"), ["Relay is starting the folders again for a settings change"])
         self.assertEqual(said("restart"), ["Relay is starting everything again"])
-        self.assertEqual(said("button", relaunch=False), ["A move to c.liu0309 is under way"])
+        self.assertEqual(said("button", relaunch=False), ["A move to freelance is under way"])
 
     def test_records_that_cant_be_read_say_so_in_red(self):
         snap = watch.Snapshot(now=NOW, unreadable="Relay Host hasn't run on this Mac yet")
@@ -433,7 +433,7 @@ class HeaderTests(unittest.TestCase):
     def test_problems_come_first_so_a_narrow_terminal_still_shows_them(self):
         snap = snapshot(answering=False)
         line = watch.fit(watch.header(snap), 40)
-        self.assertEqual(text(line), "Relay · Relay Host not answering · c.li…")
+        self.assertEqual(text(line), "Relay · Relay Host not answering · free…")
         self.assertEqual(text(watch.fit(watch.header(snapshot()), 200)), text(watch.header(snapshot())))
 
 
@@ -444,7 +444,7 @@ LOG = ("2026-11-28 12:45:23,138 INFO relay.host transfer tr_41e64d1fc441: to c, 
        "so it rests as parked\n"
        "2026-11-28 12:48:00,000 ERROR relay.host loop: a step failed; it runs again next time\n"
        "Traceback (most recent call last):\n"
-       "  File \"/Users/charles/Developer/relay/Host/daemon.py\", line 1, in tick\n"
+       "  File \"/Users/someone/Developer/relay/Host/daemon.py\", line 1, in tick\n"
        "ValueError: boom\n"
        "2026-11-28 12:49:00,000 INFO relay.host ingest: 0b5e1f2a-1111-4222-8333-444455556666 ended (other) while its "
        "server still runs\n")
@@ -540,7 +540,7 @@ class ScreenTests(unittest.TestCase):
     def test_the_screen_top_to_bottom(self):
         lines = [text(line.parts) for line in watch.screen(self.snap, f"chat:{FIRST}", 120, 24)]
         self.assertEqual(len(lines), 24)
-        self.assertEqual(lines[:2], ["Relay · gleam: Blocked · c.liu0309 active (week 0%) · Claude Code 2.1.332 · "
+        self.assertEqual(lines[:2], ["Relay · gleam: Blocked · freelance active (week 0%) · Claude Code 2.1.332 · "
                                      "1 of 2 folders serving", ""])
         self.assertEqual(lines[2], "Chats · live, or active in the last hour")
         self.assertTrue(lines[3].startswith("› ● working    relay  Run ls with Bash, write ok"))
@@ -607,11 +607,11 @@ def seed(cfg) -> None:
     parked two hours ago, an archived chat, and host.log."""
     db = HostDB(cfg.db_path)
     now = time.time()
-    auth = {"loggedIn": True, "authMethod": "claude.ai", "email": "c.liu0309@example.com", "subscriptionType": "max",
+    auth = {"loggedIn": True, "authMethod": "claude.ai", "email": "freelance@example.com", "subscriptionType": "max",
             "checkedAt": now}
     usage = {"fiveHour": {"usedPercentage": 3.0, "resetsAt": now + 3600},
              "sevenDay": {"usedPercentage": 7.9, "resetsAt": now + 86400}, "observedAt": now}
-    db.upsert("plans", {"id": "a", "label": "c.liu0309", "priority": 0, "config": str(cfg.plan_dir("a")),
+    db.upsert("plans", {"id": "a", "label": "freelance", "priority": 0, "config": str(cfg.plan_dir("a")),
                         "usage": usage, "status": "ok", "auth": auth})
     db.upsert("plans", {"id": "b", "label": "Work", "priority": 1, "config": str(cfg.plan_dir("b")), "usage": None,
                         "status": "ok", "auth": auth})
@@ -649,7 +649,7 @@ class SourceTests(unittest.TestCase):
 
     def test_reads_relay_hosts_records_as_the_panel_would_show_them(self):
         snap = watch.Source(self.cfg, answers=lambda cfg: True).read()
-        self.assertEqual(text(watch.header(snap)), "Relay · A move to Work is under way · c.liu0309 active "
+        self.assertEqual(text(watch.header(snap)), "Relay · A move to Work is under way · freelance active "
                                                    "(week 7%) · Claude Code 2.1.332 · 1 folder serving")
         (chat,) = snap.chats  # not the archived one, nor the one parked two hours ago
         self.assertEqual((chat.id, chat.state, chat.in_apps, chat.server), (FIRST, "working", True, "relay"))
@@ -1134,7 +1134,7 @@ class LiveScreenTests(unittest.TestCase):
     def test_the_screen_shows_the_header_a_chat_and_the_keys_and_q_quits(self):
         screen = self.watch()
         shown = screen.until("Enter", " watch live · ", " quit")
-        for part in ("Relay", "A move to Work is under way", "c.liu0309 active (week 7%)", "Claude Code 2.1.332",
+        for part in ("Relay", "A move to Work is under way", "freelance active (week 7%)", "Claude Code 2.1.332",
                      "1 folder serving", "working", "Run ls with Bash, write ok", "in claude.ai", "Folders", "serving",
                      "Recent activity", "12:45", '"Old work" ended (other), so it rests as parked'):
             self.assertIn(part, shown)

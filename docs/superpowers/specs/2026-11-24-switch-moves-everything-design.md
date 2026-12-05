@@ -32,7 +32,7 @@ complexity around active conversations.
    - returns what moved, what was paused mid-reply, and what stayed and why.
 3. The app opens the conversation that was on screen in the new account, reloads it, and restores
    its effort and permission mode (Claude's import still drops them). Then it reads usage.
-4. Toast: "Now in c597liu · 19 conversations. Paused mid-reply: “X”, “Y”. Say “continue” to pick
+4. Toast: "Now in client · 19 conversations. Paused mid-reply: “X”, “Y”. Say “continue” to pick
    them up."
 
 ## What goes

@@ -75,7 +75,7 @@ class ProcessesTests(unittest.TestCase):
         self.assertIsNone(processes.elapsed(child.pid))
 
     def test_a_programs_arguments_read_as_they_are_in_any_letters(self):
-        binary = "/Users/charles/Library/Application Support/café/claude"
+        binary = "/Users/someone/Library/Application Support/café/claude"
         child = self.program(binary)
         (found,) = [p for p in processes.listing() if p.pid == child.pid]
         self.assertTrue(found.args.endswith(binary), found.args)

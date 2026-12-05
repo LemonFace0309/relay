@@ -2,7 +2,7 @@ import Foundation
 
 /// What an account's row says on Settings › Claude app, where each account has a Claude of its own, and its button.
 public struct ClaudeAppRow: Hashable, Sendable {
-    /// "c5•••@gmail.com · Signed in · In use": who it signs in as, then its state in words.
+    /// "cl•••@example.com · Signed in · In use": who it signs in as, then its state in words.
     public var detail: String
     /// "Open", or "Sign In…" for a Claude never opened. Both open that account's Claude, where it signs in.
     public var action: String

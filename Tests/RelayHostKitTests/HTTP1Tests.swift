@@ -52,9 +52,9 @@ import Testing
 
     // A query, and an IPv6 address, in brackets in Host.
     let projects = URLRequest(url: URL(string:
-        "http://[fd7a:115c:a1e0::3]:7788/v1/projects?path=/Users/charles/My%20App")!)
+        "http://[fd7a:115c:a1e0::3]:7788/v1/projects?path=/Users/someone/My%20App")!)
     #expect(String(decoding: try HTTP1.requestBytes(projects), as: UTF8.self) ==
-            "GET /v1/projects?path=/Users/charles/My%20App HTTP/1.1\r\nHost: [fd7a:115c:a1e0::3]:7788\r\n" +
+            "GET /v1/projects?path=/Users/someone/My%20App HTTP/1.1\r\nHost: [fd7a:115c:a1e0::3]:7788\r\n" +
             "Connection: close\r\n\r\n")
 }
 

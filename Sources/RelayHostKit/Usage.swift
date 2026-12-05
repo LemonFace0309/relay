@@ -155,7 +155,7 @@ extension Plan {
         readingAge(at: date) != nil
     }
 
-    /// The row's tooltip: who it signs in as and on what, and when each window it shows resets. "c5•••@gmail.com ·
+    /// The row's tooltip: who it signs in as and on what, and when each window it shows resets. "cl•••@example.com ·
     /// Max\n5h resets in 4h 44m\nWeek resets Mon 5:59 AM\nFable resets Mon 5:59 AM".
     public func usageHelp(at date: Date) -> String {
         let resets = windows.compactMap { kind, window -> String? in

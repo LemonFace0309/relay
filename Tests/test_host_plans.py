@@ -28,7 +28,7 @@ class PlansTests(unittest.TestCase):
         return [e["data"]["plan"] for e in self.db.events_after(0, 10000) if e["type"] == "plan.status"]
 
     def test_add_creates_a_linked_profile(self):
-        path = self.plans.add("a", "charles.liu0309")
+        path = self.plans.add("a", "personal")
         self.assertEqual(path, self.cfg.store_root / "profiles" / "a")
         for name in ("projects", "skills", "CLAUDE.md", "settings.json"):
             with self.subTest(name=name):
@@ -40,7 +40,7 @@ class PlansTests(unittest.TestCase):
         # "Resume this conversation?", and the offers shown with it, would take what Relay types.
         self.assertIs(config["resumeReturnDismissed"], True)
         row = self.db.get("plans", "a")
-        self.assertEqual((row["label"], row["priority"], row["config"]), ("charles.liu0309", 0, str(path)))
+        self.assertEqual((row["label"], row["priority"], row["config"]), ("personal", 0, str(path)))
         self.assertEqual(self.plans.current(), "a")  # the first plan becomes current
         self.plans.add("b", "work")
         self.assertEqual(self.db.get("plans", "b")["priority"], 1)  # each new plan comes last

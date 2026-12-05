@@ -41,10 +41,10 @@ class CLITests(unittest.TestCase):
         self.assertEqual(self.run_cli("ls"), (0, "No sessions yet. Start a chat from Claude's apps, in a folder Relay "
                                                  "serves.\n"))
         self.db.upsert("sessions", {"id": "7f3c9a1e-0000-4000-8000-000000000001", "plan": "a", "state": "running",
-                                    "cwd": "/Users/charles/Developer/gleam", "title": "Fix the lesson list",
+                                    "cwd": "/Users/someone/Developer/gleam", "title": "Fix the lesson list",
                                     "created": 1.0, "updated": 2.0})
         self.db.upsert("sessions", {"id": "7f3c9a1e-0000-4000-8000-000000000002", "plan": "b", "state": "parked",
-                                    "cwd": "/Users/charles/Developer/relay", "created": 3.0, "updated": 3.0})
+                                    "cwd": "/Users/someone/Developer/relay", "created": 3.0, "updated": 3.0})
         self.db.upsert("sessions", {"id": "archived-one", "plan": "a", "state": "stopped", "cwd": "/x/old",
                                     "created": 4.0, "updated": 4.0, "archived": 1})
         code, out = self.run_cli("ls")

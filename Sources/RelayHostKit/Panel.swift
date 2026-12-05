@@ -22,7 +22,7 @@ extension Plan {
     /// Its row offers Sign in again… this long before its sign-in runs out.
     static let renewal: Double = 7 * 86_400
 
-    /// "ch•••@gmail.com · Max": who it signs in as, and on what subscription.
+    /// "pe•••@example.com · Max": who it signs in as, and on what subscription.
     public var account: String? {
         let parts = [emailMasked, subscription.map(sentenceCase)].compactMap { $0 }.filter { !$0.isEmpty }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
@@ -299,7 +299,7 @@ private func sentenceCase(_ raw: String) -> String {
 // MARK: The connection
 
 extension HostStore {
-    /// The host's own name: "charless-mac-mini-m6" from its tailnet address, and an IP address or bare name whole.
+    /// The host's own name: "studio-mac-mini" from its tailnet address, and an IP address or bare name whole.
     nonisolated public static func shortName(of url: URL) -> String {
         guard let host = url.host(), !host.isEmpty else { return url.absoluteString }
         if host.allSatisfy({ $0.isNumber || $0 == "." || $0 == ":" }) { return host }
@@ -317,7 +317,7 @@ extension HostStore {
         return octets.count == 4 && octets[0] == "127" && octets.allSatisfy { UInt8($0) != nil }
     }
 
-    /// "charless-mac-mini-m6", or "Relay Host" for the one on this Mac.
+    /// "studio-mac-mini", or "Relay Host" for the one on this Mac.
     public var hostName: String { Self.isLocal(hostURL) ? "Relay Host" : Self.shortName(of: hostURL) }
 
     /// "the mini", or the Mac's name in the list (hostLabel), or "Relay Host" on the Mac it runs on, where a name
@@ -390,7 +390,7 @@ public struct FootLine: Hashable, Sendable {
 }
 
 extension HostStore.Connection {
-    /// "Connected to charless-mac-mini-m6", "Can't reach charless-mac-mini-m6", and so on.
+    /// "Connected to studio-mac-mini", "Can't reach studio-mac-mini", and so on.
     public func summary(host: String) -> String {
         switch self {
         case .live: "Connected to \(host)"

@@ -67,8 +67,8 @@ class FoldersTests(unittest.TestCase):
                 self.assertEqual(row["window"], window_name(name, row["path"]))
                 self.assertRegex(row["window"], "^" + re.escape(start) + "[0-9a-f]{6}$")
         # Two folders of one name at two paths never share a window, as one at a path reused would its old server.
-        self.assertNotEqual(window_name("app", "/Users/charles/Developer/app"),
-                            window_name("app", "/Users/charles/Work/app"))
+        self.assertNotEqual(window_name("app", "/Users/someone/Developer/app"),
+                            window_name("app", "/Users/someone/Work/app"))
 
     def test_each_plans_sign_in_and_usage_windows_are_named_after_it(self):
         self.assertEqual((login_window("a"), usage_window("a")), ("login-a", "usage-a"))
