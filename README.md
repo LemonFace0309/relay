@@ -164,7 +164,7 @@ Relay can also run on more than one host, say a Mac mini at home and a Mac Studi
 
 ## Troubleshooting
 
-- **You use another VPN beside Tailscale.** Relay for Mac reaches the host through Tailscale's own network interface, so the other VPN's routes and proxy can't take the connection. You can leave it on.
+- **You use another VPN beside Tailscale.** Relay for Mac reaches the host through Tailscale's own network interface, and asks Tailscale itself for the host's address, so the other VPN's routes, proxy and DNS can't take the connection, even with Use Tailscale DNS turned off. You can leave it on.
 - **Notifications don't appear.** When the panel says "Notifications for Relay are off in System Settings", choose Open Settings… and allow them for Relay for Mac. Also check that Notify me when a chat finishes is on in Settings › General.
 - **Settings › Claude app says "Needs signing in".** That account's Claude hasn't been opened on this Mac yet. Choose Sign In… beside it and sign in with the email the row shows. You do this once per account, on each Mac.
 - **The host can't be reached.** The line at the bottom of the panel turns amber and says the host isn't connected, and Relay keeps trying. Check that the host is awake and logged in, that Tailscale is connected on both Macs, and that Remote access is on in the host's Settings. On the host itself, Host Checks… in the gear menu runs Relay Host's own checks, and if Relay Host isn't running, Set Up Again… starts it.

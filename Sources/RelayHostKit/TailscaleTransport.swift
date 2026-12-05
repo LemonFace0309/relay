@@ -2,12 +2,14 @@ import Foundation
 import Network
 import os
 
-/// Reaches a host on the tailnet past another VPN's routes. Every connection is bound to this Mac's interface on the
-/// tailnet, such as utun9, so the kernel takes Tailscale's own route, which is scoped to that interface, rather than
-/// a route another VPN adds for Tailscale's range, or that VPN's proxy. A minimal HTTP/1.1 client runs over it, a
-/// connection per request, over TLS with the host's name for SNI, its certificate checked as usual, and ALPN
-/// http/1.1 alone. An http address is refused, as App Transport Security refuses plain HTTP beyond the local
-/// network: Network.framework doesn't apply it, so this transport does.
+/// Reaches a host on the tailnet past another VPN's routes and DNS. Every connection is bound to this Mac's interface
+/// on the tailnet, such as utun9, so the kernel takes Tailscale's own route, which is scoped to that interface, rather
+/// than a route another VPN adds for Tailscale's range, or that VPN's proxy. The host's name is looked up with
+/// Tailscale's own resolver over that interface first (MagicDNS), since the system's resolver may not know it or may
+/// answer with another VPN's address. A minimal HTTP/1.1 client runs over it, a connection per request, over TLS with
+/// the host's name for SNI, its certificate checked against that name as usual, and ALPN http/1.1 alone. An http
+/// address is refused, as App Transport Security refuses plain HTTP beyond the local network: Network.framework
+/// doesn't apply it, so this transport does.
 ///
 /// The binding is `NWParameters.requiredInterface`. `requiredLocalEndpoint`, Tailscale's address, isn't enough:
 /// Network.framework chooses a connection's path before it binds the address, and with Shadowrocket on it chose
@@ -18,15 +20,18 @@ public struct TailscaleTransport: HTTPTransport {
     public let interface: String
     /// Whether an http address goes over plain TCP. Only the loopback tests set it.
     let allowsPlainHTTP: Bool
+    /// The resolver a host's name is looked up with first: Tailscale's own, but in the loopback tests.
+    let resolver: NWEndpoint
 
     public init(interface: String) {
         self.init(interface: interface, allowsPlainHTTP: false)
     }
 
-    /// `allowsPlainHTTP` for the loopback tests alone.
-    init(interface: String, allowsPlainHTTP: Bool) {
+    /// `allowsPlainHTTP` and `resolver` for the loopback tests alone.
+    init(interface: String, allowsPlainHTTP: Bool, resolver: NWEndpoint = MagicDNS.resolver) {
         self.interface = interface
         self.allowsPlainHTTP = allowsPlainHTTP
+        self.resolver = resolver
     }
 
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
@@ -48,12 +53,15 @@ public struct TailscaleTransport: HTTPTransport {
             throw URLError.relay(.appTransportSecurityRequiresSecureConnection)
         }
         let name = interface
+        let resolver = resolver
         return try await withTimeout(request.timeoutInterval) {
             // The interface as it is now: Tailscale may have gone since this transport was chosen.
             guard let interface = await NWChannel.interface(named: name) else {
                 throw URLError.relay(.cannotConnectToHost)
             }
-            return try await NWChannel.open(url, through: interface, tls: scheme == "https")
+            // The host's address as Tailscale knows it, or nil to leave its name to the system's resolver.
+            let address = await MagicDNS.address(of: url.host() ?? "", through: interface, resolver: resolver)
+            return try await NWChannel.open(url, at: address, through: interface, tls: scheme == "https")
         }
     }
 }
@@ -74,9 +82,11 @@ final class NWChannel: ByteChannel {
         connection.cancel()
     }
 
-    /// Connects to `url`'s host through `interface`, over TLS unless `tls` is false, and returns once the connection
-    /// is ready.
-    static func open(_ url: URL, through interface: NWInterface, tls: Bool) async throws -> NWChannel {
+    /// Connects to `url`'s host through `interface`, at `address` when there is one and otherwise wherever the system
+    /// resolves its name, over TLS unless `tls` is false, and returns once the connection is ready. TLS names the host
+    /// as `url` does either way, so its certificate is checked against that name.
+    static func open(_ url: URL, at address: NWEndpoint.Host? = nil, through interface: NWInterface,
+                     tls: Bool) async throws -> NWChannel {
         guard let host = url.host(), !host.isEmpty, let number = UInt16(exactly: url.port ?? (tls ? 443 : 80)),
               let port = NWEndpoint.Port(rawValue: number) else {
             throw URLError.relay(.badURL)
@@ -95,7 +105,7 @@ final class NWChannel: ByteChannel {
         parameters.requiredInterface = interface
         // No proxy reaches the tailnet: another VPN's proxy took these connections whenever it could.
         parameters.preferNoProxies = true
-        let channel = NWChannel(NWConnection(host: NWEndpoint.Host(host), port: port, using: parameters))
+        let channel = NWChannel(NWConnection(host: address ?? NWEndpoint.Host(host), port: port, using: parameters))
         try await channel.start()
         return channel
     }
