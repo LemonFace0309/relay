@@ -35,7 +35,7 @@ private let now = Date(timeIntervalSince1970: 1_764_020_000)
     #expect(unread.readingAge(at: now) == nil)
     // The row says it, so its tooltip no longer does.
     #expect(account(five: window, seven: nil, readAgo: 3 * 3600).usageHelp(at: now)
-            == "c5•••@gmail.com · Max\n5h resets in 2h")
+            == "cl•••@example.com · Max\n5h resets in 2h")
 }
 
 @Test func howLongAgoReadsInItsLargestWholeUnit() {
@@ -58,7 +58,7 @@ private let now = Date(timeIntervalSince1970: 1_764_020_000)
 
 private func account(five: UsageWindow?, seven: UsageWindow?, models: [String: UsageWindow]? = nil,
                      status: PlanStatus = .ok, readAgo: Double = 60) -> Plan {
-    Plan(id: "b", label: "c597liu", priority: 1, current: false, signedIn: true, emailMasked: "c5•••@gmail.com",
+    Plan(id: "b", label: "client", priority: 1, current: false, signedIn: true, emailMasked: "cl•••@example.com",
          subscription: "max", status: status,
          usage: PlanUsage(fiveHour: five, sevenDay: seven, models: models,
                           observedAt: now.timeIntervalSince1970 - readAgo))
@@ -85,7 +85,7 @@ private func onTheHour(_ hour: Int, daysAway days: Int) -> Double {
 }
 
 @Test func aRowShowsEachWindowItsAccountReportsAndLeavesOutTheRest() {
-    // Charles's superhappy reports only its week: no 5h, no dash, no "Not reported".
+    // The personal plan reports only its week: no 5h, no dash, no "Not reported".
     let week = account(five: nil, seven: window(77, resetsIn: 5 * 86_400)).meters(at: now)
     #expect(week.map(\.window) == [.sevenDay])
     #expect(week.map(\.label) == ["Week"])
@@ -117,7 +117,7 @@ private func onTheHour(_ hour: Int, daysAway days: Int) -> Double {
 }
 
 @Test func theFiveHourLineSaysWhenItResetsAtAnyShare() {
-    // Charles asked for every expiration to show: c.liu0309's session at 38%, resetting in 3h 12m, says so, in the
+    // Charles asked for every expiration to show: the freelance plan's session at 38%, resetting in 3h 12m, says so, in the
     // week's form, and a session at 0% too.
     let low = account(five: window(38, resetsIn: 3 * 3600 + 12 * 60), seven: window(44, resetsIn: 3600 + 40 * 60))
         .meters(at: now)
@@ -129,7 +129,7 @@ private func onTheHour(_ hour: Int, daysAway days: Int) -> Double {
 }
 
 @Test func aFiveHourLineWithNoResetSaysNone() {
-    // c597liu's session on 29 November: "0% used", and no Resets line under it.
+    // The client plan's session on 29 November: "0% used", and no Resets line under it.
     let idle = account(five: window(0, resetsIn: nil), seven: window(96, resetsIn: 9 * 3600 + 39 * 60)).meters(at: now)
     #expect(idle.map(\.reset) == [nil, "resets 9h 39m"])
     #expect(account(five: window(91, resetsIn: nil), seven: nil).meters(at: now).map(\.reset) == [nil])
@@ -146,8 +146,8 @@ private func onTheHour(_ hour: Int, daysAway days: Int) -> Double {
 }
 
 @Test func everyAccountsWeekSaysWhenItResets() {
-    // Charles's three accounts at 6:20am New York time on 29 November: c.liu0309's week at 44% resetting at 8am,
-    // c597liu's at 96% at 3:59pm, and superhappy's at 86% on 3 December, more than a day away.
+    // Charles's three accounts at 6:20am New York time on 29 November: the freelance plan's week at 44% resetting at 8am,
+    // the client plan at 96% at 3:59pm, and the personal one at 86% on 3 December, more than a day away.
     let soon = account(five: nil, seven: window(44, resetsIn: 3600 + 40 * 60)).meters(at: now)
     #expect(soon.map(\.reset) == ["resets 1h 40m"])
     #expect(soon.map(\.warns) == [false])
@@ -284,10 +284,10 @@ private func onTheHour(_ hour: Int, daysAway days: Int) -> Double {
     let plan = account(five: window(3, resetsIn: 4 * 3600 + 44 * 60), seven: monday,
                        models: ["Fable": window(51, resetsIn: Double(mondayMorning))])
     #expect(plan.usageHelp(at: now)
-            == "c5•••@gmail.com · Max\n5h resets in 4h 44m\nWeek resets \(resets)\nFable resets \(resets)")
+            == "cl•••@example.com · Max\n5h resets in 4h 44m\nWeek resets \(resets)\nFable resets \(resets)")
     // A window that has reset since its reading waits for the next, and says nothing.
     let old = account(five: window(64, resetsIn: -60), seven: monday, readAgo: 50 * 60)
-    #expect(old.usageHelp(at: now) == "c5•••@gmail.com · Max\nWeek resets \(resets)")
+    #expect(old.usageHelp(at: now) == "cl•••@example.com · Max\nWeek resets \(resets)")
     var bare = account(five: nil, seven: nil)
     bare.emailMasked = nil
     bare.subscription = nil
@@ -301,12 +301,12 @@ private func claudeAccount(_ email: String?, current: Bool = false) -> Plan {
 }
 
 @Test func anAccountsClaudeSaysWhetherItIsSignedInAfterItsEmail() {
-    #expect(claudeAccount("c5•••@gmail.com").claudeAppRow(opened: true)
-            == ClaudeAppRow(detail: "c5•••@gmail.com · Signed in", action: "Open"))
-    #expect(claudeAccount("ch•••@superhappy.so").claudeAppRow(opened: false)
-            == ClaudeAppRow(detail: "ch•••@superhappy.so · Needs signing in", action: "Sign In…"))
-    #expect(claudeAccount("ch•••@formstudios.so", current: true).claudeAppRow(opened: true)
-            == ClaudeAppRow(detail: "ch•••@formstudios.so · Signed in · In use", action: "Open"))
+    #expect(claudeAccount("cl•••@example.com").claudeAppRow(opened: true)
+            == ClaudeAppRow(detail: "cl•••@example.com · Signed in", action: "Open"))
+    #expect(claudeAccount("wo•••@example.com").claudeAppRow(opened: false)
+            == ClaudeAppRow(detail: "wo•••@example.com · Needs signing in", action: "Sign In…"))
+    #expect(claudeAccount("wo•••@example.com", current: true).claudeAppRow(opened: true)
+            == ClaudeAppRow(detail: "wo•••@example.com · Signed in · In use", action: "Open"))
 }
 
 @Test func anAccountsClaudeWithNoEmailKnownSaysItsStateAlone() {

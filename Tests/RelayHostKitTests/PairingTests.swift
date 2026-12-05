@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import RelayHostKit
 
-private let mini = URL(string: "https://charless-mac-mini-m6.tailnet.ts.net")!
+private let mini = URL(string: "https://studio-mac-mini.tailnet.ts.net")!
 private let paired = HostLink(url: mini, token: "macbook-token", source: .paired)
 private let local = URL(string: "http://127.0.0.1:7788")!
 private let mock = ["RELAY_FOR_MAC_HOST": "http://127.0.0.1:7799", "RELAY_FOR_MAC_TOKEN": "mock-token"]
@@ -59,8 +59,8 @@ private let fromMock = HostLink(url: URL(string: "http://127.0.0.1:7799")!, toke
 // MARK: The token file
 
 @Test func relayHostKeepsTheTokenOfAScreenOnItsMacInItsOwnFolder() {
-    #expect(PairingPolicy.localTokenFile(home: URL(fileURLWithPath: "/Users/charlesliu")).path
-            == "/Users/charlesliu/Library/Application Support/Claude Relay/host/local-token")
+    #expect(PairingPolicy.localTokenFile(home: URL(fileURLWithPath: "/Users/studiomini")).path
+            == "/Users/studiomini/Library/Application Support/Claude Relay/host/local-token")
 }
 
 @Test func theTokenFileIsReadWholeOrNotAtAll() throws {
@@ -84,7 +84,7 @@ private let fromMock = HostLink(url: URL(string: "http://127.0.0.1:7799")!, toke
 // MARK: Pairing by hand
 
 @Test func pairingAgainForgetsTheTokenOfTheHostPairedBefore() {
-    let other = URL(string: "https://charless-mac-studio.tailnet.ts.net")!
+    let other = URL(string: "https://mac-studio.tailnet.ts.net")!
     #expect(PairingPolicy.tokenToForget(previous: mini, new: other) == mini)
     // The same host: its token is replaced where it is.
     #expect(PairingPolicy.tokenToForget(previous: mini, new: mini) == nil)

@@ -265,7 +265,7 @@ class APITests(unittest.TestCase):
         self.assertIsNotNone(self.db.get("devices", "macbook")["last_seen"])
 
     def test_a_plans_usage_carries_each_models_week_as_its_usage_screen_read_it(self):
-        # c597liu's /usage on the mini at 6:20am on 29 November: its session, its week for all models, and Fable's
+        # The client plan's /usage on the mini at 6:20am on 29 November: its session, its week for all models, and Fable's
         # week of its own.
         screen = ("  Current session\n  0% used\n\n  Current week (all models)\n  ████ 96% used\n"
                   "  Resets Nov 29 at 3:59pm (America/New_York)\n\n  Current week (Fable)\n  █ 12% used\n"

@@ -135,15 +135,15 @@ private func snapshot(_ folder: URL, dates: Bool = false) throws -> [String: Str
 @Test func aCopyMadeReadyForOneAccountIsntOpenedAsAnother() throws {
     let copy = ClaudeCopy(root: try temporaryFolder(), mac: "mini", plan: "b")
     #expect(copy.readRecord() == nil)
-    try copy.write(ClaudeCopy.Record(account: "Work", email: "ch•••@gmail.com", mac: "Mac mini"))
+    try copy.write(ClaudeCopy.Record(account: "Work", email: "pe•••@example.com", mac: "Mac mini"))
     let record = try #require(copy.readRecord())
     #expect(record.account == "Work")
     // Renamed in Relay, or signed out on the Mac for now: the same account.
-    #expect(!record.isOtherAccount(than: "ch•••@gmail.com"))
+    #expect(!record.isOtherAccount(than: "pe•••@example.com"))
     #expect(!record.isOtherAccount(than: nil))
     // The Mac gave this letter to another account.
-    #expect(record.isOtherAccount(than: "wo•••@studio.com"))
-    #expect(!ClaudeCopy.Record(account: "Work", email: nil, mac: "Mac mini").isOtherAccount(than: "wo•••@studio.com"))
+    #expect(record.isOtherAccount(than: "wo•••@example.com"))
+    #expect(!ClaudeCopy.Record(account: "Work", email: nil, mac: "Mac mini").isOtherAccount(than: "wo•••@example.com"))
 }
 
 // MARK: The account in use, for Claude · Relay
@@ -151,7 +151,7 @@ private func snapshot(_ folder: URL, dates: Bool = false) throws -> [String: Str
 @Test func inUseIsWrittenReadAndTakenAway() throws {
     let root = try temporaryFolder().appending(path: "Claude apps", directoryHint: .isDirectory)
     #expect(ClaudeInUse.read(in: root) == nil)
-    let inUse = ClaudeInUse(folder: "/tmp/apps/mini/b", account: "Work", mac: "Mac mini", email: "ch•••@gmail.com")
+    let inUse = ClaudeInUse(folder: "/tmp/apps/mini/b", account: "Work", mac: "Mac mini", email: "pe•••@example.com")
     try ClaudeInUse.write(inUse, in: root)
     #expect(ClaudeInUse.read(in: root) == inUse)
     try ClaudeInUse.write(nil, in: root)
@@ -160,16 +160,16 @@ private func snapshot(_ folder: URL, dates: Bool = false) throws -> [String: Str
 }
 
 @Test func theAccountASwitchLeftWhileRelayWasClosedIsTheOneInUseBefore() {   // 2026-12-03
-    // Relay for Mac was closed while everything moved from C137 to superhappy, so C137's Claude stayed open. At its
-    // next start, in-use.json still names C137's copy: that's the one to quit once superhappy's opens.
+    // Relay for Mac was closed while everything moved from Team to Personal, so Team's Claude stayed open. At its
+    // next start, in-use.json still names Team's copy: that's the one to quit once Personal's opens.
     let root = URL(fileURLWithPath: "/tmp/apps", isDirectory: true)
-    let superhappy = ClaudeCopy(root: root, mac: "mini.ts.net", plan: "a")
-    let before = ClaudeInUse(folder: "/tmp/apps/mini.ts.net/e", account: "C137", mac: "Mac mini")
-    #expect(before.left(for: superhappy)?.folder.path == "/tmp/apps/mini.ts.net/e")
-    #expect(ClaudeInUse(folder: "/tmp/apps/mini.ts.net/a/", account: "superhappy", mac: "Mac mini")
-        .left(for: superhappy) == nil)  // no switch
-    #expect(ClaudeInUse(folder: "/tmp/apps/other.ts.net/e", account: "C137", mac: "Other")
-        .left(for: superhappy) == nil)  // another Mac's, which this one's switch didn't leave
+    let personal = ClaudeCopy(root: root, mac: "mini.ts.net", plan: "a")
+    let before = ClaudeInUse(folder: "/tmp/apps/mini.ts.net/e", account: "Team", mac: "Mac mini")
+    #expect(before.left(for: personal)?.folder.path == "/tmp/apps/mini.ts.net/e")
+    #expect(ClaudeInUse(folder: "/tmp/apps/mini.ts.net/a/", account: "personal", mac: "Mac mini")
+        .left(for: personal) == nil)  // no switch
+    #expect(ClaudeInUse(folder: "/tmp/apps/other.ts.net/e", account: "Team", mac: "Other")
+        .left(for: personal) == nil)  // another Mac's, which this one's switch didn't leave
 }
 
 @Test func aTrialKeepsItsCopiesWhereItSays() {

@@ -13,7 +13,7 @@ import SwiftUI
  *   │ Claude app   │               Runs your chats in gleam…  │  on while it's connected, and what runs there
  *   │ Macs         │                                          │
  *   │ ▭ This Mac   │  Accounts                                │  each group on one quiet card, its rows apart by
- *   │ ▭ Mac mini ▤ │  ● Personal  ch•••@gmail.com · In use    │  space alone: no rules between them
+ *   │ ▭ Mac mini ▤ │  ● Personal  pe•••@example.com · In use    │  space alone: no rules between them
  *   │ + Add a Mac… │  …                                       │
  *   └──────────────┴──────────────────────────────────────────┘
  *

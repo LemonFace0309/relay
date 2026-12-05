@@ -190,3 +190,7 @@ swift test                                                      # Relay for Mac'
 ```
 
 `Host/` is Relay Host, Python 3.9 standard library only. `Sources/RelayForMac` is Relay for Mac, with its model and API client in `Sources/RelayHostKit`. `Sources/ClaudeCopies` keeps a Claude app for each account, and `Sources/ClaudeRelay` is Claude · Relay. `Contracts/` runs the real `claude` against what Relay Host relies on.
+
+## License
+
+Relay is open source under the [MIT License](LICENSE). Fork it and make it yours.

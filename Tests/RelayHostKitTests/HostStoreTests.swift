@@ -332,7 +332,7 @@ private func waitingNotice(_ seq: Int, chat: String) -> Event {
 /// A chat as session.updated carries it: the whole session, of which the panel reads only whether it's archived.
 private func sessionObject(_ id: String, title: String?, archived: Bool = false) -> String {
     let titleField = title.map { "\"\($0)\"" } ?? "null"
-    return "{\"session\": {\"id\": \"\(id)\", \"plan\": \"a\", \"cwd\": \"/Users/charles/Developer/gleam\", \"project\": \"gleam\", \"title\": \(titleField), \"state\": \"idle\", \"created\": 1764020000.0, \"updated\": 1764020000.0, \"model\": null, \"permissionMode\": null, \"archived\": \(archived)}}"
+    return "{\"session\": {\"id\": \"\(id)\", \"plan\": \"a\", \"cwd\": \"/Users/someone/Developer/gleam\", \"project\": \"gleam\", \"title\": \(titleField), \"state\": \"idle\", \"created\": 1764020000.0, \"updated\": 1764020000.0, \"model\": null, \"permissionMode\": null, \"archived\": \(archived)}}"
 }
 
 @Test @MainActor func aChatThatWaitsForCharlesShowsWhenThisMacConnectsUntilItRunsAgain() {
@@ -546,29 +546,29 @@ private func switchEvents(failing: Bool = false) -> [(type: String, session: Str
         ("transfer", nil, transfer("started")),
         ("folder.state", nil, "{\"folder\": \(folderJSON("relay", state: "stopped", url: nil))}"),
         ("session.state", "s1", #"{"state": "parked", "error": null}"#),
-        ("plan.status", nil, "{\"plan\": \(planObject("a", "superhappy", priority: 0, current: false))}"),
-        ("plan.status", nil, "{\"plan\": \(planObject("b", "c597liu", priority: 1, current: true))}"),
+        ("plan.status", nil, "{\"plan\": \(planObject("a", "personal", priority: 0, current: false))}"),
+        ("plan.status", nil, "{\"plan\": \(planObject("b", "client", priority: 1, current: true))}"),
         ("folder.state", nil, "{\"folder\": \(folderJSON("relay", state: "starting", url: nil))}"),
         ("session.moved", "s1", #"{"from": "a", "to": "b", "reason": "transfer"}"#)
     ]
     if failing {
         events += [
-            ("notice", nil, #"{"text": "Moved to c597liu · gleam: Fix the login screen couldn't move: Its program wouldn't stop.", "level": "warn"}"#),
-            ("plan.status", nil, "{\"plan\": \(planObject("b", "c597liu", priority: 1, current: true, status: "cooling"))}"),
+            ("notice", nil, #"{"text": "Moved to client · gleam: Fix the login screen couldn't move: Its program wouldn't stop.", "level": "warn"}"#),
+            ("plan.status", nil, "{\"plan\": \(planObject("b", "client", priority: 1, current: true, status: "cooling"))}"),
             ("transfer", nil, transfer("failed"))
         ]
     } else {
-        events += [("notice", nil, #"{"text": "Moved to c597liu", "level": "info"}"#), ("transfer", nil, transfer("done"))]
+        events += [("notice", nil, #"{"text": "Moved to client", "level": "info"}"#), ("transfer", nil, transfer("done"))]
     }
     return events
 }
 
-/// The second screen's store, connected, with superhappy current as before the switch.
+/// The second screen's store, connected, with the personal plan current as before the switch.
 @MainActor
 private func secondScreen(lastSeq: Int = 42, transfer: TransferProgress? = nil) -> HostStore {
     let (store, _) = offlineStore()
-    store.load(HostState(plans: [Plan(id: "a", label: "superhappy", priority: 0, current: true, signedIn: true),
-                                 Plan(id: "b", label: "c597liu", priority: 1, current: false, signedIn: true)],
+    store.load(HostState(plans: [Plan(id: "a", label: "personal", priority: 0, current: true, signedIn: true),
+                                 Plan(id: "b", label: "client", priority: 1, current: false, signedIn: true)],
                          lastSeq: lastSeq, transfer: transfer))
     store.handle(.open)
     return store
@@ -586,7 +586,7 @@ private func offers(_ store: HostStore) -> [SwitchOffer] {
         store.apply(event(43 + offset, change.type, change.data, session: change.session))
         // Every step of the way one account is current, so the dot goes from one row to the next and never off both.
         #expect(store.plans.filter(\.current).count == 1, "after \(change.type) at \(43 + offset)")
-        // Until the host says c597liu is current, its row says Switching…, as on the screen that asked.
+        // Until the host says the client plan is current, its row says Switching…, as on the screen that asked.
         if store.transfer != nil, store.currentPlan?.id == "a" {
             #expect(offers(store) == [.current, .switching], "after \(change.type) at \(43 + offset)")
         }
@@ -595,7 +595,7 @@ private func offers(_ store: HostStore) -> [SwitchOffer] {
     #expect(store.move == nil)
     #expect(offers(store) == [.available, .current])
     #expect(store.waitReason == nil)
-    #expect(store.notices.map(\.text) == ["Moved to c597liu"])
+    #expect(store.notices.map(\.text) == ["Moved to client"])
 }
 
 @Test @MainActor func aSwitchThatFailsOnAnotherScreenEndsWhereTheHostSaysWithNothingLeftSwitching() {
@@ -604,7 +604,7 @@ private func offers(_ store: HostStore) -> [SwitchOffer] {
         store.apply(event(43 + offset, change.type, change.data, session: change.session))
         #expect(store.plans.filter(\.current).count == 1, "after \(change.type) at \(43 + offset)")
     }
-    // The host moved to c597liu before a chat failed to: it's current, cooling, and the warning says what didn't move.
+    // The host moved to the client plan before a chat failed to: it's current, cooling, and the warning says what didn't move.
     #expect(store.currentPlan?.id == "b")
     #expect(store.currentPlan?.status == .cooling)
     #expect(store.move == nil)
@@ -631,7 +631,7 @@ private func offers(_ store: HostStore) -> [SwitchOffer] {
 @Test @MainActor func aScreenWhoseStreamDropsMidSwitchCatchesUpAndEndsOnItsAccount() async throws {
     let transport = MockTransport()
     func plans(current: String) -> String {
-        "[\(planObject("a", "superhappy", priority: 0, current: current == "a")), \(planObject("b", "c597liu", priority: 1, current: current == "b"))]"
+        "[\(planObject("a", "personal", priority: 0, current: current == "a")), \(planObject("b", "client", priority: 1, current: current == "b"))]"
     }
     let before = "{\"plans\": \(plans(current: "a")), \"folders\": [], \"lastSeq\": 42}"
     // At the reconnect the host is further on: the plan changed, and the transfer is still under way.
@@ -651,7 +651,7 @@ private func offers(_ store: HostStore) -> [SwitchOffer] {
     while await transport.streamRequests.count < 2, ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(5))
     }
-    // Back, with nothing new yet: the dot stays where it was, and c597liu still says Switching….
+    // Back, with nothing new yet: the dot stays where it was, and the client plan still says Switching….
     #expect(store.currentPlan?.id == "a")
     #expect(offers(store) == [.current, .switching])
 
@@ -701,7 +701,7 @@ private func offers(_ store: HostStore) -> [SwitchOffer] {
         // Between the first load and the reconnect the host gets a new store: its log starts over, behind this one.
         attempt == 0
             ? (200, #"{"plans": [], "folders": [], "lastSeq": 42}"#)
-            : (200, #"{"plans": [], "lastSeq": 3, "folders": [{"name": "site", "path": "/Users/charles/Developer/site", "spawn": "same-dir", "state": "serving", "url": null, "detail": null}]}"#)
+            : (200, #"{"plans": [], "lastSeq": 3, "folders": [{"name": "site", "path": "/Users/someone/Developer/site", "spawn": "same-dir", "state": "serving", "url": null, "detail": null}]}"#)
     }
     await transport.queueStream(.chunks([
         sseEvent(43, session: nil, type: "notice", data: #"{"text": "Relay moved gleam before Claude answered its last prompt, so it didn't send it on.", "level": "warn"}"#)
@@ -738,13 +738,13 @@ private func offers(_ store: HostStore) -> [SwitchOffer] {
 
 private func folderJSON(_ name: String, state: String = "serving", url: String? = "https://claude.ai/code?environment=env_01") -> String {
     let urlField = url.map { "\"\($0)\"" } ?? "null"
-    return "{\"name\": \"\(name)\", \"path\": \"/Users/charles/Developer/\(name)\", \"spawn\": \"same-dir\", \"state\": \"\(state)\", \"url\": \(urlField), \"detail\": null}"
+    return "{\"name\": \"\(name)\", \"path\": \"/Users/someone/Developer/\(name)\", \"spawn\": \"same-dir\", \"state\": \"\(state)\", \"url\": \(urlField), \"detail\": null}"
 }
 
 @Test @MainActor func foldersLoadWithTheStateAndFollowEvents() {
     let (store, _) = offlineStore()
     var loaded = state(lastSeq: 10)
-    loaded.folders = [ServedFolder(name: "relay", path: "/Users/charles/Developer/relay", spawn: "same-dir", state: "serving",
+    loaded.folders = [ServedFolder(name: "relay", path: "/Users/someone/Developer/relay", spawn: "same-dir", state: "serving",
                                    url: "https://claude.ai/code?environment=env_01", detail: nil)]
     store.load(loaded)
     #expect(store.folders.map(\.name) == ["relay"])
@@ -764,13 +764,13 @@ private func folderJSON(_ name: String, state: String = "serving", url: String? 
     store.load(state())
     await transport.on("POST /v1/folders") { _, _ in (201, "{\"folder\": \(folderJSON("relay", state: "starting", url: nil))}") }
 
-    await store.addFolder(path: "/Users/charles/Developer/relay")
+    await store.addFolder(path: "/Users/someone/Developer/relay")
 
     #expect(store.folders.map(\.name) == ["relay"])
     #expect(store.problem == nil)
     let sent = await transport.requests(to: "POST /v1/folders")
     #expect(sent.count == 1)
-    #expect(body(of: sent[0])["path"]?.stringValue == "/Users/charles/Developer/relay")
+    #expect(body(of: sent[0])["path"]?.stringValue == "/Users/someone/Developer/relay")
     #expect(body(of: sent[0])["spawn"] == nil)
 }
 
@@ -779,7 +779,7 @@ private func folderJSON(_ name: String, state: String = "serving", url: String? 
     store.load(state())
     await transport.on("POST /v1/folders") { _, _ in (409, #"{"error": "A folder named app is already served."}"#) }
 
-    await store.addFolder(path: "/Users/charles/Work/app")
+    await store.addFolder(path: "/Users/someone/Work/app")
 
     #expect(store.folders.isEmpty)
     #expect(store.problem?.contains("A folder named app is already served.") == true)
@@ -788,7 +788,7 @@ private func folderJSON(_ name: String, state: String = "serving", url: String? 
 @Test @MainActor func anActionWhoseTokenIsRefusedSaysSoAndDisconnects() async {
     let (store, transport) = offlineStore()
     var loaded = state()
-    loaded.folders = [ServedFolder(name: "relay", path: "/Users/charles/Developer/relay", spawn: "same-dir", state: "serving",
+    loaded.folders = [ServedFolder(name: "relay", path: "/Users/someone/Developer/relay", spawn: "same-dir", state: "serving",
                                    url: nil, detail: nil)]
     store.load(loaded)
     await transport.on("DELETE /v1/folders/relay") { _, _ in (401, #"{"error": "unauthorized"}"#) }
@@ -803,7 +803,7 @@ private func folderJSON(_ name: String, state: String = "serving", url: String? 
 @Test @MainActor func removeFolderTakesItOffAtOnceAndBringsItBackWhenRefused() async {
     let (store, transport) = offlineStore()
     var loaded = state()
-    loaded.folders = [ServedFolder(name: "relay", path: "/Users/charles/Developer/relay", spawn: "same-dir", state: "serving",
+    loaded.folders = [ServedFolder(name: "relay", path: "/Users/someone/Developer/relay", spawn: "same-dir", state: "serving",
                                    url: nil, detail: nil)]
     store.load(loaded)
     await transport.on("DELETE /v1/folders/relay") { _, _ in (200, "{}") }
@@ -826,7 +826,7 @@ private func folderJSON(_ name: String, state: String = "serving", url: String? 
     for refused in [false, true] {
         let (store, transport) = offlineStore()
         var loaded = state(lastSeq: 10)
-        loaded.folders = [ServedFolder(name: "relay", path: "/Users/charles/Developer/relay", spawn: "same-dir", state: "serving",
+        loaded.folders = [ServedFolder(name: "relay", path: "/Users/someone/Developer/relay", spawn: "same-dir", state: "serving",
                                        url: nil, detail: nil)]
         store.load(loaded)
         let release = DispatchSemaphore(value: 0)
@@ -856,7 +856,7 @@ private func folderJSON(_ name: String, state: String = "serving", url: String? 
 @Test @MainActor func aRemovedFolderStaysGoneWhenItsServerSaysItStoppedAfterTheHostAnswered() async {
     let (store, transport) = offlineStore()
     var loaded = state(lastSeq: 10)
-    loaded.folders = [ServedFolder(name: "relay", path: "/Users/charles/Developer/relay", spawn: "same-dir", state: "serving",
+    loaded.folders = [ServedFolder(name: "relay", path: "/Users/someone/Developer/relay", spawn: "same-dir", state: "serving",
                                    url: nil, detail: nil)]
     store.load(loaded)
     await transport.on("DELETE /v1/folders/relay") { _, _ in (200, "{}") }

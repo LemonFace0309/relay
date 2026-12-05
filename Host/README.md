@@ -135,7 +135,7 @@ A chat window whose turn a usage limit stopped ("You've hit your 5-hour limit ·
 /usr/bin/python3 -m Host attach 7f3c     # any unique start of the ID
 ```
 
-It runs `tmux -L relay attach-session -t relay:<id>`. Detach with Ctrl-b d; the session keeps running. From the MacBook: `mosh charless-mac-mini-m6 -- sh -c 'cd ~/Developer/relay && /usr/bin/python3 -m Host attach 7f3c'`.
+It runs `tmux -L relay attach-session -t relay:<id>`. Detach with Ctrl-b d; the session keeps running. From the MacBook: `mosh <mini> -- sh -c 'cd ~/Developer/relay && /usr/bin/python3 -m Host attach 7f3c'`.
 
 ## Watch it live
 
@@ -143,7 +143,7 @@ It runs `tmux -L relay attach-session -t relay:<id>`. Detach with Ctrl-b d; the 
 /usr/bin/python3 -m Host watch
 ```
 
-One screen, read afresh every 2 seconds: the active account and its week, with each model's own week its reading has (`c.liu0309 active (week 2%, Fable 3%)`), the Claude Code Relay runs, the folders serving, and in red or amber what the panel warns of (Relay Host not answering, a folder blocked, a move under way, a plan signed out or limited); the chats live or active in the last hour, newest first, each working, needs you (a question or a plan to approve waits), idle, starting, failed, or for an hour after, parked or stopped, and `in claude.ai` for one its folder's server runs, after the subagents and background shells its program still runs, as `Sessions.background` counts them for a restart (`9 subagents working`, `2 background shells`, `9 subagents, 1 shell working`); each folder's server; and host.log's last 8 lines, chats named by their titles. Enter watches the chosen chat's window, or a folder's server, which is what a chat in claude.ai shows, read-only: ← → step through the list, q or Esc comes back. It reads host.db read-only, takes no lock of Relay's, and starts, stops or types into nothing of Relay's. While watching, it adds tmux sessions of its own, `relay-watch-<pid>-<n>`, grouped with `relay`, and a control-mode client that keeps Relay's windows at 200 × 50 whatever the terminal's size; all of them go when it comes back.
+One screen, read afresh every 2 seconds: the active account and its week, with each model's own week its reading has (`freelance active (week 2%, Fable 3%)`), the Claude Code Relay runs, the folders serving, and in red or amber what the panel warns of (Relay Host not answering, a folder blocked, a move under way, a plan signed out or limited); the chats live or active in the last hour, newest first, each working, needs you (a question or a plan to approve waits), idle, starting, failed, or for an hour after, parked or stopped, and `in claude.ai` for one its folder's server runs, after the subagents and background shells its program still runs, as `Sessions.background` counts them for a restart (`9 subagents working`, `2 background shells`, `9 subagents, 1 shell working`); each folder's server; and host.log's last 8 lines, chats named by their titles. Enter watches the chosen chat's window, or a folder's server, which is what a chat in claude.ai shows, read-only: ← → step through the list, q or Esc comes back. It reads host.db read-only, takes no lock of Relay's, and starts, stops or types into nothing of Relay's. While watching, it adds tmux sessions of its own, `relay-watch-<pid>-<n>`, grouped with `relay`, and a control-mode client that keeps Relay's windows at 200 × 50 whatever the terminal's size; all of them go when it comes back.
 
 ## Transfer
 

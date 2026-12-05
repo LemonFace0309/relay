@@ -17,8 +17,8 @@ Relay Host (`Host/api.py`) serves this API and Relay for Mac (`Sources/RelayHost
 
 **Plan**
 ```json
-{"id": "a", "label": "charles.liu0309", "priority": 0, "current": true,
- "signedIn": true, "emailMasked": "ch•••@gmail.com", "subscription": "max",
+{"id": "a", "label": "personal", "priority": 0, "current": true,
+ "signedIn": true, "emailMasked": "pe•••@example.com", "subscription": "max",
  "status": "ok", "loginExpiresAt": 1766000000,
  "usage": {"fiveHour": {"usedPercentage": 12.0, "resetsAt": 1764030000},
            "sevenDay": {"usedPercentage": 78.0, "resetsAt": 1764290000},
@@ -51,7 +51,7 @@ Relay Host (`Host/api.py`) serves this API and Relay for Mac (`Sources/RelayHost
 
 **Session**, a chat as Relay Host records it, which `session.created` and `session.updated` carry:
 ```json
-{"id": "7f3c9a1e-…", "plan": "a", "cwd": "/Users/charles/Developer/gleam", "project": "gleam",
+{"id": "7f3c9a1e-…", "plan": "a", "cwd": "/Users/someone/Developer/gleam", "project": "gleam",
  "title": "Fix the lesson list", "state": "idle", "created": 1764020000.0, "updated": 1764020100.0,
  "model": "opus", "permissionMode": "default", "archived": false}
 ```
@@ -89,7 +89,7 @@ Some notices ask Charles to bring a chat back by hand, on the mini, and end with
 
 ## Folders
 
-Relay runs one Remote Control server for each folder it serves, under the current plan. A `Folder` is `{"name": "relay", "path": "/Users/charles/Developer/relay", "spawn": "same-dir", "state": "serving", "url": "https://claude.ai/code?environment=…", "detail": ""}`. `name` is the folder's last component and identifies it. `state` is `starting`, `serving`, `blocked` (the Claude app or another terminal already serves it; `detail` says what to turn off, and Relay tries again every 5 minutes), `error` (`detail` says why, and Relay starts it again with a growing delay) or `stopped`. `url` is the link that opens the folder in Claude, and is null until the server is `serving`. Relay Host records each chat one of these servers starts as a Session.
+Relay runs one Remote Control server for each folder it serves, under the current plan. A `Folder` is `{"name": "relay", "path": "/Users/someone/Developer/relay", "spawn": "same-dir", "state": "serving", "url": "https://claude.ai/code?environment=…", "detail": ""}`. `name` is the folder's last component and identifies it. `state` is `starting`, `serving`, `blocked` (the Claude app or another terminal already serves it; `detail` says what to turn off, and Relay tries again every 5 minutes), `error` (`detail` says why, and Relay starts it again with a growing delay) or `stopped`. `url` is the link that opens the folder in Claude, and is null until the server is `serving`. Relay Host records each chat one of these servers starts as a Session.
 
 ## Claude Code
 
@@ -115,11 +115,11 @@ Relay launches its own copy of Claude Code, pinned in the mini's `host/claude/<v
 | `POST /v1/transfer` | `{"plan": "b"}` | `202 {"transfer": {"id": "…", "target": "b", "phase": "started"}}`. `409` before anything stops when the plan is signed out ("Plan B is signed out."), its sign-in has expired ("Plan B's sign-in expired. Sign in again first.") or it's limited ("Plan B has no room until 3:40 PM."), is already current, or another transfer is running; `404` for an unknown plan |
 | `POST /v1/plans` | `{"label": "work"}`, or `{"id": "b", "label": "work"}` to sign plan b in again | `201 {"plan": Plan, "signin": {"url": "https://…"}}`. With `id`, the plan the mini has under it keeps its place and gets a new link: the panel's Sign in again… on a plan that's signed out or whose sign-in runs out within a week, and its sheet's every retry, so no try makes another plan |
 | `POST /v1/plans/{id}/code` | `{"code": "…"}` | `200 {"plan": Plan}`. `409` once that sign-in has ended, as a wrong code ends it ("This sign-in has ended. For a new link, choose Sign in again… on the plan in Relay for Mac, or run on the mini: python3 -m Host plans login b") |
-| `POST /v1/folders` | `{"path": "/Users/charles/Developer/relay", "spawn": "same-dir"}` | `201 {"folder": Folder}`; `spawn` is `same-dir` (the default) or `worktree`. `400` for a path that isn't a folder, `409` when a folder with that name is already served |
+| `POST /v1/folders` | `{"path": "/Users/someone/Developer/relay", "spawn": "same-dir"}` | `201 {"folder": Folder}`; `spawn` is `same-dir` (the default) or `worktree`. `400` for a path that isn't a folder, `409` when a folder with that name is already served |
 | `DELETE /v1/folders/{name}` | | `{name}` is the folder's name, percent-encoded (`My%20App`, `caf%C3%A9`; a `+` may stay as it is). `200 {}` once that folder's server and the chats it ran have stopped, which can take up to a minute while a chat finishes (a server gives its chats 30 s). Those chats rest, and `python3 -m Host resume <short id>` on the mini brings one back. `404` for a name Relay doesn't serve, `409` when the server wouldn't stop |
 | `POST /v1/restart` | `{}` | `202 {}`: Restart now. The restart that waits on a turn or background work under way (a new Claude Code, or `rc-settings.json`) goes at the daemon's next check, over that work. It answers the question the host asked: with none out, nothing restarts, and should what waits change before that check, as when servers start refusing chats, the answer is forgotten and a new question asked. The question stays in `GET /v1/state`'s `notices` however long it waits |
 | `DELETE /v1/notices/{seq}` | | `200 {}` once no screen is shown that `warn` notice again, and no chat waits with it, and its `notice.dismissed` event is stored; `404` for a seq that's no `warn` notice, or one dismissed already, which stores no event |
-| `GET /v1/projects` | `?path=~/Code`, optional | `{"root": "/Users/charles/Developer", "parent": "/Users/charles", "projects": [{"name": "relay", "path": "/Users/charles/Developer/relay"}]}`: the folders in `path`, or in the projects folder, which is `RELAY_HOST_PROJECTS`, else `~/Developer`, else the first of `~/Code`, `~/Projects`, `~/src`… there is, else the home folder; hidden ones left out, 500 at most. `parent` is the folder above, `null` at `/`. `400` for a `path` that isn't a full path, `404` for one that isn't a folder |
+| `GET /v1/projects` | `?path=~/Code`, optional | `{"root": "/Users/someone/Developer", "parent": "/Users/someone", "projects": [{"name": "relay", "path": "/Users/someone/Developer/relay"}]}`: the folders in `path`, or in the projects folder, which is `RELAY_HOST_PROJECTS`, else `~/Developer`, else the first of `~/Code`, `~/Projects`, `~/src`… there is, else the home folder; hidden ones left out, 500 at most. `parent` is the folder above, `null` at `/`. `400` for a `path` that isn't a full path, `404` for one that isn't a folder |
 | `PATCH /v1/plans/{id}` | `{"label": "Work"}` | `200 {"plan": Plan}` with the plan under its new name, and one `plan.status` event, so every screen updates. The name is trimmed and 1 to 40 characters: `400` "Give the account a name." for none, `400` "A name can be up to 40 characters." for more; `409` "Another account is already called Work." when another plan has it (compared trimmed, ignoring case; a plan's own name in another case is allowed); `404` for an unknown plan. Nothing else changes: not the sign-in, the plan's ID or folder, the current plan, or anything running |
 | `DELETE /v1/plans/{id}` | | `200 {}` once the plan is signed out with Claude Code's own `claude auth logout` and its row is gone, with a `plan.removed` event. Its folder stays, so its ID is never given to another plan. `409` for the current plan ("Everything runs on Work now. Switch to another account before removing it.") and while a move is under way; `404` for an unknown plan |
 | `POST /v1/settings` | `{"keepAwake": true}`, `{"approvals": "ask"}` | `200 {"settings": Settings}`, every setting as it is now, and a `settings` event when one changed; a change of `approvals` starts every server and chat again (above). `400` for a setting Relay doesn't have (`{"autoTransfer": …}` among them: the automatic move stays gone), a value of the wrong type, or an `approvals` that isn't `bypass` or `ask` |

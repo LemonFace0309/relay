@@ -41,7 +41,7 @@ class IngestTests(unittest.TestCase):
         self.db.upsert("plans", {"id": "b", "label": "Plan B", "priority": 1, "config": self.plan_b})
         self.db.set_setting("current_plan", "a")
         for sid in (C2, C1):
-            self.db.upsert("sessions", {"id": sid, "plan": "a", "cwd": "/Users/charles/.relay-contracts/project",
+            self.db.upsert("sessions", {"id": sid, "plan": "a", "cwd": "/Users/someone/.relay-contracts/project",
                                         "state": "starting", "created": 1.0, "updated": 1.0})
         self.ingest = ingest.Ingest(self.db, self.cfg)
 
@@ -515,12 +515,12 @@ class IngestTests(unittest.TestCase):
     def test_a_chat_a_server_started_is_adopted(self):
         t = 1795269000.0
         self.spool_raw("chat-1", [{"t": t, "event": "SessionStart", "relay": None, "config": self.plan_a,
-                                   "data": {"session_id": "chat-1", "cwd": "/Users/charles/Developer/relay",
+                                   "data": {"session_id": "chat-1", "cwd": "/Users/someone/Developer/relay",
                                             "transcript_path": "/x/chat-1.jsonl", "source": "startup"}}])
         self.ingest.poll()
         row = self.db.get("sessions", "chat-1")
         self.assertEqual((row["plan"], row["remote"], row["state"], row["cwd"], row["transcript"]),
-                         ("a", "server", "idle", "/Users/charles/Developer/relay", "/x/chat-1.jsonl"))
+                         ("a", "server", "idle", "/Users/someone/Developer/relay", "/x/chat-1.jsonl"))
         self.assertEqual(len(self.events("chat-1", ("session.created",))), 1)
         self.spool_raw("chat-1", [{"t": t + 1, "event": "UserPromptSubmit", "relay": None, "config": self.plan_a,
                                    "data": {"session_id": "chat-1", "prompt": "hi"}}])
@@ -565,7 +565,7 @@ class IngestTests(unittest.TestCase):
         self.ingest.poll()
         self.assertIsNone(self.db.get("sessions", "chat-2"))
 
-UPLOAD = "/Users/charlesliu/Library/Application Support/Claude Relay/profiles/b/uploads/b92990ec-adb2-5b81-9261-77289573a0dd"
+UPLOAD = "/Users/studiomini/Library/Application Support/Claude Relay/profiles/b/uploads/b92990ec-adb2-5b81-9261-77289573a0dd"
 
 
 class TitleTests(unittest.TestCase):
@@ -600,13 +600,13 @@ class TitleTests(unittest.TestCase):
         self.assertEqual((len(title), title[-1]), (60, "\u2026"))
 
     def test_a_mention_cut_off_before_its_closing_quote_leaves_nothing_to_title_by(self):
-        self.assertEqual(ingest.cut_title('@"/Users/charlesliu/Library/Application Support/Claude Rela'), "")
+        self.assertEqual(ingest.cut_title('@"/Users/studiomini/Library/Application Support/Claude Rela'), "")
 
     def test_a_titles_first_prompt_comes_from_the_hook_without_the_mention(self):
         self.assertEqual(ingest.readable_title(f'@"{UPLOAD}/4c888deb-x.docx" Plan it\nmore'), "Plan it\nmore")
 
 
-FRAGMENT = '@"/Users/charlesliu/Library/Application Support/Claude Rela\u2026'  # chat b92990ec's stored title
+FRAGMENT = '@"/Users/studiomini/Library/Application Support/Claude Rela\u2026'  # chat b92990ec's stored title
 ASKED = f'@"{UPLOAD}/4c888deb-Pathlete_Bryce_Call_Priorities.docx" I sent this message to Tyler. Help me plan and then we\'ll build out the stuff for this.'
 
 
@@ -632,7 +632,7 @@ class RepairTests(unittest.TestCase):
         transcript = self.tmp / "t" / f"{sid}.jsonl"
         if prompt is not None:
             write_transcript(transcript, prompt)
-        self.db.upsert("sessions", {"id": sid, "plan": "a", "cwd": "/Users/charles/Developer/gleam", "title": title,
+        self.db.upsert("sessions", {"id": sid, "plan": "a", "cwd": "/Users/someone/Developer/gleam", "title": title,
                                     "state": "parked", "created": 1.0, "updated": 1.0, "transcript": str(transcript)})
 
     def title(self, sid):
@@ -692,7 +692,7 @@ class RepairTests(unittest.TestCase):
         self.assertIsNone(sessions.chat_name(dict(row, transcript=None)))
 
     def test_an_unquoted_mention_cut_by_the_limit_is_not_a_file_name(self):
-        self.assertEqual(titles.readable_title("@/Users/charlesliu/Library/Application_Support/Claude_Relay/prof\u2026"),
+        self.assertEqual(titles.readable_title("@/Users/studiomini/Library/Application_Support/Claude_Relay/prof\u2026"),
                          "")
         self.assertEqual(titles.readable_title("@/tmp/short.txt"), "short.txt")
 

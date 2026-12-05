@@ -13,20 +13,20 @@ private let macBook = [
     InterfaceAddress(interface: "lo0", address: "fe80::1%lo0"),
     InterfaceAddress(interface: "en0", address: "172.20.10.2"),
     InterfaceAddress(interface: "utun9", address: "fe80::4c76:a45b:209f:1c39%utun9"),
-    InterfaceAddress(interface: "utun9", address: "100.68.129.98"),
-    InterfaceAddress(interface: "utun9", address: "fd7a:115c:a1e0::d138:8163"),
+    InterfaceAddress(interface: "utun9", address: "100.86.142.17"),
+    InterfaceAddress(interface: "utun9", address: "fd7a:115c:a1e0::ab12:cd34"),
     InterfaceAddress(interface: "utun10", address: "198.18.0.1")
 ]
 private let offTailnet = macBook.filter { $0.interface != "utun9" }
-private let mini = URL(string: "https://charless-mac-mini-m6.tailb7fddc.ts.net")!
+private let mini = URL(string: "https://studio-mac-mini.tail1234.ts.net")!
 
 // MARK: This Mac on the tailnet
 
 @Test func thisMacsTailscaleAddressIsFoundAmongItsInterfaces() {
-    #expect(Tailscale.address(in: macBook) == InterfaceAddress(interface: "utun9", address: "100.68.129.98"))
+    #expect(Tailscale.address(in: macBook) == InterfaceAddress(interface: "utun9", address: "100.86.142.17"))
     // A tailnet without IPv4 addresses.
-    #expect(Tailscale.address(in: macBook.filter { $0.address != "100.68.129.98" }) ==
-            InterfaceAddress(interface: "utun9", address: "fd7a:115c:a1e0::d138:8163"))
+    #expect(Tailscale.address(in: macBook.filter { $0.address != "100.86.142.17" }) ==
+            InterfaceAddress(interface: "utun9", address: "fd7a:115c:a1e0::ab12:cd34"))
     // Tailscale disconnected.
     #expect(Tailscale.address(in: offTailnet) == nil)
     #expect(Tailscale.address(in: []) == nil)
@@ -48,9 +48,9 @@ private let mini = URL(string: "https://charless-mac-mini-m6.tailb7fddc.ts.net")
     let otherVPN = InterfaceAddress(interface: "utun3", address: "100.96.0.2")
     // Tailscale's own IPv6 prefix marks its interface.
     #expect(Tailscale.address(in: [hotspot, otherVPN] + macBook) ==
-            InterfaceAddress(interface: "utun9", address: "100.68.129.98"))
+            InterfaceAddress(interface: "utun9", address: "100.86.142.17"))
     // Without it, a tunnel comes before a network's own interface: Tailscale's is a tunnel on every Mac.
-    let tailscale = InterfaceAddress(interface: "utun9", address: "100.68.129.98")
+    let tailscale = InterfaceAddress(interface: "utun9", address: "100.86.142.17")
     #expect(Tailscale.address(in: [hotspot, tailscale]) == tailscale)
 }
 
@@ -62,8 +62,8 @@ private let mini = URL(string: "https://charless-mac-mini-m6.tailb7fddc.ts.net")
 // MARK: Choosing the transport
 
 @Test func aTailnetHostIsAMagicDNSNameOrAnAddressInTailscalesRanges() {
-    for host in ["charless-mac-mini-m6.tailb7fddc.ts.net", "MINI.TAILNET.TS.NET", "mini.tailnet.ts.net.",
-                 "100.71.90.24", "fd7a:115c:a1e0::3"] {
+    for host in ["studio-mac-mini.tail1234.ts.net", "MINI.TAILNET.TS.NET", "mini.tailnet.ts.net.",
+                 "100.79.12.34", "fd7a:115c:a1e0::3"] {
         #expect(Tailscale.isTailnetHost(host), "\(host)")
     }
     for host in ["127.0.0.1", "localhost", "mini.local", "192.168.1.20", "ts.net", "nots.net",
@@ -73,8 +73,8 @@ private let mini = URL(string: "https://charless-mac-mini-m6.tailb7fddc.ts.net")
 }
 
 @Test func aMacOnTheTailnetIsReachedOverTailscaleWhileThisMacIsOnIt() {
-    for url in ["https://charless-mac-mini-m6.tailb7fddc.ts.net", "https://mini.tailnet.ts.net/v1/state",
-                "HTTPS://100.71.90.24", "https://[fd7a:115c:a1e0::3]"] {
+    for url in ["https://studio-mac-mini.tail1234.ts.net", "https://mini.tailnet.ts.net/v1/state",
+                "HTTPS://100.79.12.34", "https://[fd7a:115c:a1e0::3]"] {
         #expect(TransportChoice(for: URL(string: url)!, addresses: macBook) == .tailscale(interface: "utun9"), "\(url)")
     }
 }
@@ -89,7 +89,7 @@ private let mini = URL(string: "https://charless-mac-mini-m6.tailb7fddc.ts.net")
 
 @Test func plainHTTPToTheTailnetKeepsURLSessionAndItsTransportSecurity() {
     // App Transport Security allows plain HTTP only to the local network, and only URLSession applies it.
-    for url in ["http://charless-mac-mini-m6.tailb7fddc.ts.net", "http://100.71.90.24:7788",
+    for url in ["http://studio-mac-mini.tail1234.ts.net", "http://100.79.12.34:7788",
                 "http://[fd7a:115c:a1e0::3]:7788"] {
         #expect(TransportChoice(for: URL(string: url)!, addresses: macBook) == .urlSession, "\(url)")
     }
@@ -108,6 +108,6 @@ private let mini = URL(string: "https://charless-mac-mini-m6.tailb7fddc.ts.net")
     // Tailscale disconnects, then comes back on another interface.
     addresses.withLock { $0 = offTailnet }
     #expect(transport.transport(for: toMini) is URLSessionTransport)
-    addresses.withLock { $0 = [InterfaceAddress(interface: "utun4", address: "100.68.129.98")] }
+    addresses.withLock { $0 = [InterfaceAddress(interface: "utun4", address: "100.86.142.17")] }
     #expect((transport.transport(for: toMini) as? TailscaleTransport)?.interface == "utun4")
 }

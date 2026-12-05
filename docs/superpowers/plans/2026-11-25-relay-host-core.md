@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Charles's Claude plans run on charless-mac-mini-m6, and he drives every session from one Mac app on his MacBook. That means starting sessions, prompting, approving, watching progress, and Transfer all between plans.
+**Goal:** Charles's Claude plans run on his Mac mini, and he drives every session from one Mac app on his MacBook. That means starting sessions, prompting, approving, watching progress, and Transfer all between plans.
 
 **Architecture:**
 - **Mini:** `Host/` is a Python package run by a LaunchAgent in the mini's GUI session. It does six things:

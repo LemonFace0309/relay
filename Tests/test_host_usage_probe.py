@@ -25,8 +25,8 @@ from Host.tmux import HostTmux  # noqa: E402
 FIXTURE = ROOT / "Tests" / "fixtures" / "usage-2.1.330.txt"
 NEW_YORK = ZoneInfo("America/New_York")
 # Two plans' /usage on the mini on 29 November 2026, Claude Code 2.1.332, as Charles's brief gives them: its blank
-# lines dropped. c597liu's session window has nothing to say when it resets.
-C597LIU = """\
+# lines dropped. The client plan's session window has nothing to say when it resets.
+CLIENT = """\
   Current session
                                                      0% used
   Current week (all models)
@@ -36,7 +36,7 @@ C597LIU = """\
   ██████                                             12% used
   Resets Nov 29 at 3:59pm (America/New_York)
 """
-SUPERHAPPY = """\
+PERSONAL = """\
   Current week (all models)
   ███████████████████████████████████████████        86% used
   Resets Dec 3 at 2pm (America/New_York)
@@ -91,14 +91,14 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(usage["observedAt"], now)
 
     def test_each_models_week_is_read_beside_the_week_for_all_models(self):
-        for shown in (C597LIU, drawn(C597LIU), drawn(C597LIU) + "\n" + drawn(CONTRIBUTING), C597LIU + CONTRIBUTING):
+        for shown in (CLIENT, drawn(CLIENT), drawn(CLIENT) + "\n" + drawn(CONTRIBUTING), CLIENT + CONTRIBUTING):
             with self.subTest(shown=shown):
                 self.assertEqual(usage_probe.parse_usage(shown, SCREEN_DAY), {
                     "fiveHour": {"usedPercentage": 0.0, "resetsAt": None},
                     "sevenDay": {"usedPercentage": 96.0, "resetsAt": NOV_29},
                     "models": {"Fable": {"usedPercentage": 12.0, "resetsAt": NOV_29}},
                     "observedAt": SCREEN_DAY})
-        for shown in (SUPERHAPPY, drawn(SUPERHAPPY)):
+        for shown in (PERSONAL, drawn(PERSONAL)):
             with self.subTest(shown=shown):
                 self.assertEqual(usage_probe.parse_usage(shown, SCREEN_DAY), {
                     "fiveHour": None,
@@ -107,7 +107,7 @@ class ParseTests(unittest.TestCase):
                     "observedAt": SCREEN_DAY})
 
     def test_a_panel_with_only_the_week_for_all_models_has_no_model_weeks(self):
-        week = SUPERHAPPY.split("  Current week (Fable)")[0]
+        week = PERSONAL.split("  Current week (Fable)")[0]
         for shown in (week, drawn(week), drawn(week) + "\n" + drawn(CONTRIBUTING), week + CONTRIBUTING):
             with self.subTest(shown=shown):
                 self.assertEqual(usage_probe.parse_usage(shown, SCREEN_DAY), {
@@ -117,7 +117,7 @@ class ParseTests(unittest.TestCase):
     def test_any_models_week_is_kept_under_the_name_the_panel_shows(self):
         # Claude Code 2.1.332 draws "Current week (Sonnet only)" on a Max plan, and "Current week (<name>)" for each
         # model the account has a weekly limit of its own for.
-        screen = (C597LIU + "  Current week (Sonnet only)\n  ███ 7% used\n  Resets Dec 1 at 9am (America/New_York)\n"
+        screen = (CLIENT + "  Current week (Sonnet only)\n  ███ 7% used\n  Resets Dec 1 at 9am (America/New_York)\n"
                   "  CURRENT WEEK (ALL MODELS)\n  ██ 4% used\n  Resets Dec 6 at 3:59pm (America/New_York)\n")
         usage = usage_probe.parse_usage(screen, SCREEN_DAY)
         self.assertEqual(usage["models"], {
@@ -131,8 +131,8 @@ class ParseTests(unittest.TestCase):
     def test_the_tables_below_the_limits_are_never_read_as_one(self):
         # What's contributing and the tables by share have percentages, and the usage credits a "% used" and a
         # reset of their own: none of it is a limit, nor changes one, with the blank lines the panel draws or without.
-        for shown in (drawn(SUPERHAPPY) + "\n" + drawn(CONTRIBUTING), SUPERHAPPY + CONTRIBUTING,
-                      CONTRIBUTING + SUPERHAPPY):
+        for shown in (drawn(PERSONAL) + "\n" + drawn(CONTRIBUTING), PERSONAL + CONTRIBUTING,
+                      CONTRIBUTING + PERSONAL):
             with self.subTest(shown=shown):
                 usage = usage_probe.parse_usage(shown, SCREEN_DAY)
                 self.assertEqual((usage["sevenDay"], usage["models"]),
@@ -140,10 +140,10 @@ class ParseTests(unittest.TestCase):
                                   {"Fable": {"usedPercentage": 51.0, "resetsAt": DEC_3}}))
         self.assertIsNone(usage_probe.parse_usage(CONTRIBUTING, SCREEN_DAY))
         # A model's week alone, with neither the session nor the week for all models, isn't a reading.
-        self.assertIsNone(usage_probe.parse_usage(SUPERHAPPY.split("2pm (America/New_York)\n", 1)[1], SCREEN_DAY))
+        self.assertIsNone(usage_probe.parse_usage(PERSONAL.split("2pm (America/New_York)\n", 1)[1], SCREEN_DAY))
         # Nor is a title that only quotes the panel's, in a narrow terminal's one-line form.
         narrow = "  Current week (Fable) · Resets Nov 29 at 3:59pm (America/New_York)\n  ██ 12% used\n"
-        self.assertEqual(usage_probe.parse_usage(SUPERHAPPY.split("  Current week (Fable)")[0] + narrow,
+        self.assertEqual(usage_probe.parse_usage(PERSONAL.split("  Current week (Fable)")[0] + narrow,
                                                  SCREEN_DAY)["models"], {})
 
     def test_a_session_window_and_a_reset_in_the_next_year(self):

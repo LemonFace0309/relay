@@ -170,7 +170,7 @@ private func chunk(_ text: String) -> String {
 
     // As App Transport Security refuses it: not to loopback, not to the tailnet, not a request nor a stream.
     let refusing = TailscaleTransport(interface: "lo0")
-    for url in [server.url.appending(path: "v1/state"), URL(string: "http://100.71.90.24:7788/v1/state")!,
+    for url in [server.url.appending(path: "v1/state"), URL(string: "http://100.79.12.34:7788/v1/state")!,
                 URL(string: "http://mini.tailnet.ts.net/v1/state")!] {
         let sent = await #expect(throws: URLError.self, "\(url)") { try await refusing.send(URLRequest(url: url)) }
         #expect(sent?.code == .appTransportSecurityRequiresSecureConnection, "\(url)")

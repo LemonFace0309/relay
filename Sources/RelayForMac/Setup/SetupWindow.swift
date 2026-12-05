@@ -1036,7 +1036,7 @@ private struct SummaryLine: View {
     }
 }
 
-/// "/Users/charles/Developer" as "~/Developer".
+/// "/Users/someone/Developer" as "~/Developer".
 func tilde(_ path: String) -> String {
     path.replacing(/^\/Users\/[^\/]+/, with: "~")
 }

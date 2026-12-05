@@ -83,7 +83,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).res
 **Files:**
 - Create: `~/Developer/relay/`, a copy of `~/Documents/Codex/2026-11-19/can-you-help-me-build-a/outputs/Relay/`
 - Create: `~/Developer/relay/.gitignore`
-- Create: `docs/superpowers/specs/2026-11-21-relay-host-design.html`, copied from `/Users/charles/Library/Application Support/Claude Relay/Desktop/desktop-profiles/876df93cb94f/scratch-workspaces/e5e6df60-b6f6-48ab-85a1-236803c02da9/45249e2e-2e48-4941-b094-f96d6665f4a0/scratch-2026-11-20-67b52b/design/relay-host-design.html`
+- Create: `docs/superpowers/specs/2026-11-21-relay-host-design.html`, copied from `/Users/someone/Library/Application Support/Claude Relay/Desktop/desktop-profiles/876df93cb94f/scratch-workspaces/e5e6df60-b6f6-48ab-85a1-236803c02da9/45249e2e-2e48-4941-b094-f96d6665f4a0/scratch-2026-11-20-67b52b/design/relay-host-design.html`
 - Create: `docs/superpowers/plans/2026-11-21-relay-host-phase-0-contracts.md`, this file, copied from the same session folder's `docs/superpowers/plans/`
 
 **Interfaces:**
@@ -738,7 +738,7 @@ Expected: six rows, none `ERROR`, and the results file updated for the installed
 
 - [ ] **Step 3: Check the mini's memory if the mini is reachable**
 
-Run: `ssh charless-mac-mini-m6 sysctl -n hw.memsize`
+Run: `ssh <mini> sysctl -n hw.memsize`
 Expected: at least `34359738368` (32 GB). If the mini isn't reachable yet, list this as the first item of Phase 1's plan instead.
 
 - [ ] **Step 4: Run every unit test once more**

@@ -21,7 +21,7 @@ class HostDBTests(unittest.TestCase):
         row = {"id": "s1", "cwd": "/Users/c/gleam", "state": "idle"}
         shown = lambda title: hostdb.session_object(dict(row, title=title))["title"]  # noqa: E731
         self.assertEqual(shown('@"/Users/c/My Files/up.docx" Plan it'), "Plan it")
-        self.assertEqual(shown('@"/Users/charlesliu/Library/Application Support/Claude Rela\u2026'), None)
+        self.assertEqual(shown('@"/Users/studiomini/Library/Application Support/Claude Rela\u2026'), None)
         self.assertEqual((shown("Fix it"), shown(""), shown(None)), ("Fix it", None, None))
 
     def test_events_are_numbered_and_read_back_after_a_seq(self):
@@ -88,10 +88,10 @@ class HostDBTests(unittest.TestCase):
         self.assertEqual(window, "rc-relay")
 
     def test_a_session_belongs_to_its_folder_or_the_project_its_worktree_came_from(self):
-        self.assertEqual(hostdb.folder_name("/Users/charles/Developer/gleam"), "gleam")
-        self.assertEqual(hostdb.folder_name("/Users/charles/Developer/gleam/"), "gleam")
-        self.assertEqual(hostdb.folder_name("/Users/charles/Developer/gleam/.claude/worktrees/fix-login"), "gleam")
-        self.assertEqual(hostdb.folder_name("/Users/charles/Developer/gleam/.claude/worktrees/fix-login/app"), "gleam")
+        self.assertEqual(hostdb.folder_name("/Users/someone/Developer/gleam"), "gleam")
+        self.assertEqual(hostdb.folder_name("/Users/someone/Developer/gleam/"), "gleam")
+        self.assertEqual(hostdb.folder_name("/Users/someone/Developer/gleam/.claude/worktrees/fix-login"), "gleam")
+        self.assertEqual(hostdb.folder_name("/Users/someone/Developer/gleam/.claude/worktrees/fix-login/app"), "gleam")
         for cwd in (None, "", "/"):
             with self.subTest(cwd=cwd):
                 self.assertIsNone(hostdb.folder_name(cwd))

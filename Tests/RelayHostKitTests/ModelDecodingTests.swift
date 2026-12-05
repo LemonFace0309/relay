@@ -10,8 +10,8 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
 }
 
 private let planJSON = """
-{"id": "a", "label": "charles.liu0309", "priority": 0, "current": true,
- "signedIn": true, "emailMasked": "ch•••@gmail.com", "subscription": "max",
+{"id": "a", "label": "personal", "priority": 0, "current": true,
+ "signedIn": true, "emailMasked": "pe•••@example.com", "subscription": "max",
  "status": "ok", "loginExpiresAt": 1766000000,
  "usage": {"fiveHour": {"usedPercentage": 12.0, "resetsAt": 1764030000},
            "sevenDay": {"usedPercentage": 78.0, "resetsAt": 1764290000},
@@ -36,11 +36,11 @@ private func event(_ type: String, _ data: String, session: String? = nil) throw
 @Test func planDecodesTheContractExample() throws {
     let plan = try decode(Plan.self, planJSON)
     #expect(plan.id == "a")
-    #expect(plan.label == "charles.liu0309")
+    #expect(plan.label == "personal")
     #expect(plan.priority == 0)
     #expect(plan.current)
     #expect(plan.signedIn)
-    #expect(plan.emailMasked == "ch•••@gmail.com")
+    #expect(plan.emailMasked == "pe•••@example.com")
     #expect(plan.subscription == "max")
     #expect(plan.status == .ok)
     #expect(plan.loginExpiresAt == 1766000000)
@@ -118,7 +118,7 @@ private func event(_ type: String, _ data: String, session: String? = nil) throw
 }
 
 @Test func sessionUpdatedSaysWhetherTheChatIsArchived() throws {
-    let session = #"{"id": "7f3c9a1e-…", "plan": "a", "cwd": "/Users/charles/Developer/gleam", "project": "gleam", "title": "Fix the lesson list", "state": "idle", "created": 1764020000.0, "updated": 1764020100.0, "model": "opus", "permissionMode": "default", "archived": true}"#
+    let session = #"{"id": "7f3c9a1e-…", "plan": "a", "cwd": "/Users/someone/Developer/gleam", "project": "gleam", "title": "Fix the lesson list", "state": "idle", "created": 1764020000.0, "updated": 1764020100.0, "model": "opus", "permissionMode": "default", "archived": true}"#
     guard case .sessionUpdated(let archived) = try event("session.updated", "{\"session\": \(session)}").data,
           case .sessionCreated(let older) = try event("session.created", #"{"session": {"id": "s2", "state": "starting"}}"#).data else {
         Issue.record("session.updated didn't decode"); return
@@ -304,8 +304,8 @@ private func event(_ type: String, _ data: String, session: String? = nil) throw
     let coded = try decode(PlanResponse.self, "{\"plan\": \(planJSON)}")
     #expect(coded.plan.signedIn)
 
-    let projects = try decode(ProjectList.self, #"{"root": "/Users/charles/Developer", "projects": [{"name": "relay", "path": "/Users/charles/Developer/relay"}]}"#)
-    #expect(projects.projects.map(\.path) == ["/Users/charles/Developer/relay"])
+    let projects = try decode(ProjectList.self, #"{"root": "/Users/someone/Developer", "projects": [{"name": "relay", "path": "/Users/someone/Developer/relay"}]}"#)
+    #expect(projects.projects.map(\.path) == ["/Users/someone/Developer/relay"])
 
     let doctor = try decode(DoctorReport.self, #"{"checks": [{"name": "Plan b signed in", "ok": false, "detail": "Run Add plan again"}]}"#)
     #expect(doctor.checks.first?.detail == "Run Add plan again")
@@ -316,7 +316,7 @@ private func event(_ type: String, _ data: String, session: String? = nil) throw
 @Test func foldersDecodeAndUpdateFromEvents() throws {
     let state = try decode(HostState.self, """
     {"plans": [], "lastSeq": 1,
-     "folders": [{"name": "relay", "path": "/Users/charles/Developer/relay", "spawn": "worktree", "state": "serving",
+     "folders": [{"name": "relay", "path": "/Users/someone/Developer/relay", "spawn": "worktree", "state": "serving",
                   "url": "https://claude.ai/code?environment=env_01", "detail": null}]}
     """)
     #expect(state.folders.map(\.name) == ["relay"])
@@ -329,7 +329,7 @@ private func event(_ type: String, _ data: String, session: String? = nil) throw
     #expect(older.folders == [])
 
     guard case .folderState(let change) = try event("folder.state", """
-    {"folder": {"name": "relay", "path": "/Users/charles/Developer/relay", "spawn": "same-dir", "state": "blocked",
+    {"folder": {"name": "relay", "path": "/Users/someone/Developer/relay", "spawn": "same-dir", "state": "blocked",
                 "url": null, "detail": "The Claude app is serving this folder"}}
     """, session: nil).data else {
         Issue.record("folder.state didn't decode"); return

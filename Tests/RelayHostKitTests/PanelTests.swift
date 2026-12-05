@@ -4,24 +4,24 @@ import Testing
 
 private let now = Date(timeIntervalSince1970: 1_764_020_000)
 
-private func plan(signedIn: Bool = true, email: String? = "ch•••@gmail.com", subscription: String? = "max",
+private func plan(signedIn: Bool = true, email: String? = "pe•••@example.com", subscription: String? = "max",
                   status: PlanStatus = .ok, expiresIn: Double? = nil) -> Plan {
     Plan(id: "a", label: "Personal", priority: 0, current: false, signedIn: signedIn, emailMasked: email,
          subscription: subscription, status: status, loginExpiresAt: expiresIn.map { now.timeIntervalSince1970 + $0 })
 }
 
 private func folder(_ state: String, url: String? = nil, detail: String? = nil) -> ServedFolder {
-    ServedFolder(name: "gleam", path: "/Users/charles/Developer/gleam", spawn: "same-dir", state: state, url: url,
+    ServedFolder(name: "gleam", path: "/Users/someone/Developer/gleam", spawn: "same-dir", state: state, url: url,
                  detail: detail)
 }
 
 // MARK: Plans
 
 @Test func aPlanSaysWhoItSignsInAsAndOnWhat() {
-    #expect(plan().account == "ch•••@gmail.com · Max")
+    #expect(plan().account == "pe•••@example.com · Max")
     #expect(plan(email: nil, subscription: "pro").account == "Pro")
-    #expect(plan(subscription: nil).account == "ch•••@gmail.com")
-    #expect(plan(subscription: "claude_team").account == "ch•••@gmail.com · Claude team")
+    #expect(plan(subscription: nil).account == "pe•••@example.com")
+    #expect(plan(subscription: "claude_team").account == "pe•••@example.com · Claude team")
     #expect(plan(email: nil, subscription: nil).account == nil)
 }
 
@@ -77,14 +77,14 @@ private func folder(_ state: String, url: String? = nil, detail: String? = nil) 
 }
 
 @Test @MainActor func anAccountOffersASwitchOnlyWhileItCanTakeOne() {
-    let store = HostStore(client: APIClient(baseURL: URL(string: "https://charless-mac-mini-m6.tailb7fddc.ts.net")!,
+    let store = HostStore(client: APIClient(baseURL: URL(string: "https://studio-mac-mini.tail1234.ts.net")!,
                                             token: "t"))
     func account(_ id: String, current: Bool = false, signedIn: Bool = true, status: PlanStatus = .ok,
                  expiresIn: Double? = nil) -> Plan {
         Plan(id: id, label: id, priority: 0, current: current, signedIn: signedIn, status: status,
              loginExpiresAt: expiresIn.map { Date.now.timeIntervalSince1970 + $0 })
     }
-    let plans = [account("superhappy", current: true), account("c597liu"),
+    let plans = [account("personal", current: true), account("client"),
                  account("work", signedIn: false, status: .signedOut), account("spare", status: .limited),
                  account("old", expiresIn: -60)]
     store.load(HostState(plans: plans, lastSeq: 1))
@@ -102,7 +102,7 @@ private func folder(_ state: String, url: String? = nil, detail: String? = nil) 
     #expect(store.switchOffer(for: plans[1], at: .now) == .unavailable("Not connected to the mini."))
     store.handle(.open)
     // A switch under way, from this Mac or another: its account says Switching…, and the rest wait for it.
-    let started = TransferProgress(id: "t1", target: "c597liu", phase: .started, reason: "button")
+    let started = TransferProgress(id: "t1", target: "client", phase: .started, reason: "button")
     store.apply(Event(seq: 2, t: 1_764_020_000, session: nil, data: .transfer(started)))
     #expect(Array(offers().prefix(2)) == [.current, .switching])
     store.apply(Event(seq: 3, t: 1_764_020_000, session: nil,
@@ -132,7 +132,7 @@ private func folder(_ state: String, url: String? = nil, detail: String? = nil) 
     #expect(folder("serving", detail: " ").note == nil)
     #expect(folder("serving").note == nil)
     // The mini's home reads as ~, as folders do everywhere else.
-    #expect(folder("error", detail: "Folder not found: /Users/charlesliu/Developer/humanpost").note
+    #expect(folder("error", detail: "Folder not found: /Users/studiomini/Developer/humanpost").note
             == "Folder not found: ~/Developer/humanpost")
 }
 
@@ -148,7 +148,7 @@ private func folder(_ state: String, url: String? = nil, detail: String? = nil) 
     let blocked = folder("blocked", detail: fix).status
     #expect(blocked == FolderStatus(tone: .blocked, label: "Blocked", note: fix))
     #expect(blocked?.warns == true)
-    let missing = folder("error", detail: "Folder not found: /Users/charlesliu/Developer/gleam").status
+    let missing = folder("error", detail: "Folder not found: /Users/studiomini/Developer/gleam").status
     #expect(missing == FolderStatus(tone: .error, label: "Error", note: "Folder not found: ~/Developer/gleam"))
     #expect(missing?.warns == true)
     #expect(folder("starting").status?.warns == false)
@@ -177,16 +177,16 @@ private func folder(_ state: String, url: String? = nil, detail: String? = nil) 
 @Test @MainActor func onlyFoldersRelayDoesntServeYetCanBeAdded() {
     let store = HostStore(client: APIClient(baseURL: URL(string: "http://127.0.0.1:7788")!, token: "t"))
     store.load(HostState(plans: [], lastSeq: 1, folders: [folder("serving")]))
-    let list = ProjectList(root: "/Users/charles/Developer", projects: [
-        Project(name: "claude-editing", path: "/Users/charles/Developer/claude-editing"),
-        Project(name: "gleam", path: "/Users/charles/Developer/gleam"),
-        Project(name: "relay", path: "/Users/charles/Developer/relay")
+    let list = ProjectList(root: "/Users/someone/Developer", projects: [
+        Project(name: "claude-editing", path: "/Users/someone/Developer/claude-editing"),
+        Project(name: "gleam", path: "/Users/someone/Developer/gleam"),
+        Project(name: "relay", path: "/Users/someone/Developer/relay")
     ])
     #expect(store.addableProjects(in: list).map(\.name) == ["claude-editing", "relay"])
 }
 
 @Test @MainActor func changesWaitForTheMiniAndForAnyTransfer() {
-    let mini = HostStore(client: APIClient(baseURL: URL(string: "https://charless-mac-mini-m6.tailb7fddc.ts.net")!,
+    let mini = HostStore(client: APIClient(baseURL: URL(string: "https://studio-mac-mini.tail1234.ts.net")!,
                                            token: "t"))
     mini.load(HostState(plans: [], lastSeq: 1))
     #expect(mini.waitReason == "Not connected to the mini.")
@@ -333,7 +333,7 @@ private func claude(_ result: ReleaseResult?, candidate: String? = "2.1.340", st
 // MARK: The foot
 
 @Test @MainActor func theFootSaysTheMiniIsConnectedAndWhichClaudeCodeItRuns() {
-    let mini = URL(string: "https://charless-mac-mini-m6.tailb7fddc.ts.net")!
+    let mini = URL(string: "https://studio-mac-mini.tail1234.ts.net")!
     let store = HostStore(client: APIClient(baseURL: mini, token: "t"))
     store.load(HostState(plans: [], lastSeq: 1, host: HostInfo(version: "1", claudeVersion: "2.1.332"),
                          claude: claude(.current, candidate: nil, checkedAgo: 4 * 3600)))
@@ -341,13 +341,13 @@ private func claude(_ result: ReleaseResult?, candidate: String? = "2.1.340", st
     // When Relay last looked for a newer Claude Code is for the tooltip, with the host's address.
     #expect(store.footLine(at: now) == FootLine(
         text: "Mini connected · Claude Code 2.1.332", short: "Connected", tone: .quiet,
-        help: "https://charless-mac-mini-m6.tailb7fddc.ts.net\nRelay looked for a newer Claude Code 4h ago"))
+        help: "https://studio-mac-mini.tail1234.ts.net\nRelay looked for a newer Claude Code 4h ago"))
     // A host from before Relay pinned its Claude Code says only its version, and one without even that, nothing.
     let older = HostStore(client: APIClient(baseURL: mini, token: "t"))
     older.load(HostState(plans: [], lastSeq: 1, host: HostInfo(version: "1", claudeVersion: "2.1.330")))
     older.handle(.open)
     #expect(older.footLine(at: now).text == "Mini connected · Claude Code 2.1.330")
-    #expect(older.footLine(at: now).help == "https://charless-mac-mini-m6.tailb7fddc.ts.net")
+    #expect(older.footLine(at: now).help == "https://studio-mac-mini.tail1234.ts.net")
     let bare = HostStore(client: APIClient(baseURL: mini, token: "t"))
     bare.load(HostState(plans: [], lastSeq: 1))
     bare.handle(.open)
@@ -355,7 +355,7 @@ private func claude(_ result: ReleaseResult?, candidate: String? = "2.1.340", st
 }
 
 @Test @MainActor func theFootSaysWhenTheMiniIsOutOfReachInAmberAndHowToGetItBack() {
-    let store = HostStore(client: APIClient(baseURL: URL(string: "https://charless-mac-mini-m6.tailb7fddc.ts.net")!,
+    let store = HostStore(client: APIClient(baseURL: URL(string: "https://studio-mac-mini.tail1234.ts.net")!,
                                             token: "t"))
     store.load(HostState(plans: [], lastSeq: 1, host: HostInfo(version: "1", claudeVersion: "2.1.332")))
     store.handle(.open)
@@ -363,17 +363,17 @@ private func claude(_ result: ReleaseResult?, candidate: String? = "2.1.340", st
     store.handle(.dropped(.closed, retryIn: .seconds(1), failures: 1))
     #expect(store.footLine(at: now) == FootLine(
         text: "Reconnecting to the mini…", short: "Reconnecting…", tone: .working,
-        help: "https://charless-mac-mini-m6.tailb7fddc.ts.net\nThe host closed the stream.\nCheck that the mini is "
+        help: "https://studio-mac-mini.tail1234.ts.net\nThe host closed the stream.\nCheck that the mini is "
             + "awake and on your tailnet. Relay for Mac keeps trying."))
     store.handle(.dropped(.failed("Could not connect to the server."), retryIn: .seconds(8), failures: 3))
     #expect(store.footLine(at: now) == FootLine(
         text: "Mini not connected", short: "Not connected", tone: .warning,
-        help: "https://charless-mac-mini-m6.tailb7fddc.ts.net\nCould not connect to the server.\nCheck that the mini "
+        help: "https://studio-mac-mini.tail1234.ts.net\nCould not connect to the server.\nCheck that the mini "
             + "is awake and on your tailnet. Relay for Mac keeps trying."))
     store.handle(.unauthorized)
     #expect(store.footLine(at: now) == FootLine(
         text: "Mini refused this Mac's token", short: "Token refused", tone: .warning,
-        help: "https://charless-mac-mini-m6.tailb7fddc.ts.net\nPair again with a new token from the mini."))
+        help: "https://studio-mac-mini.tail1234.ts.net\nPair again with a new token from the mini."))
 }
 
 @Test @MainActor func onTheMiniItselfTheFootSaysThisMacAndTheClaudeCodeItRuns() {
@@ -427,7 +427,7 @@ private func claude(_ result: ReleaseResult?, candidate: String? = "2.1.340", st
 // MARK: The connection
 
 @Test func theHostGoesByItsOwnName() {
-    #expect(HostStore.shortName(of: URL(string: "https://charless-mac-mini-m6.tailb7fddc.ts.net")!) == "charless-mac-mini-m6")
+    #expect(HostStore.shortName(of: URL(string: "https://studio-mac-mini.tail1234.ts.net")!) == "studio-mac-mini")
     #expect(HostStore.shortName(of: URL(string: "http://127.0.0.1:7788")!) == "127.0.0.1")
     #expect(HostStore.shortName(of: URL(string: "http://localhost:7788")!) == "localhost")
 }
@@ -436,7 +436,7 @@ private func claude(_ result: ReleaseResult?, candidate: String? = "2.1.340", st
     for local in ["http://127.0.0.1:7788", "http://localhost:7788", "http://[::1]:7788", "http://127.0.0.2:7788"] {
         #expect(HostStore.isLocal(URL(string: local)!), "\(local)")
     }
-    let remotes = ["https://charless-mac-mini-m6.tailb7fddc.ts.net", "http://100.101.102.103:7788",
+    let remotes = ["https://studio-mac-mini.tail1234.ts.net", "http://100.101.102.103:7788",
                    "http://10.0.0.127:7788"]
     for remote in remotes {
         #expect(!HostStore.isLocal(URL(string: remote)!), "\(remote)")
@@ -445,16 +445,16 @@ private func claude(_ result: ReleaseResult?, candidate: String? = "2.1.340", st
     let local = HostStore(client: APIClient(baseURL: URL(string: "http://127.0.0.1:7788")!, token: "t"))
     #expect(local.hostName == "Relay Host")
     #expect(local.connection.summary(host: local.hostName) == "Connecting to Relay Host…")
-    let mini = HostStore(client: APIClient(baseURL: URL(string: "https://charless-mac-mini-m6.tailb7fddc.ts.net")!,
+    let mini = HostStore(client: APIClient(baseURL: URL(string: "https://studio-mac-mini.tail1234.ts.net")!,
                                            token: "t"))
-    #expect(mini.hostName == "charless-mac-mini-m6")
+    #expect(mini.hostName == "studio-mac-mini")
 }
 
 @Test func theConnectionSaysWhereItStands() {
-    let host = "charless-mac-mini-m6"
-    #expect(HostStore.Connection.live.summary(host: host) == "Connected to charless-mac-mini-m6")
-    #expect(HostStore.Connection.connecting.summary(host: host) == "Connecting to charless-mac-mini-m6…")
-    #expect(HostStore.Connection.reconnecting.summary(host: host) == "Reconnecting to charless-mac-mini-m6…")
-    #expect(HostStore.Connection.offline.summary(host: host) == "Can't reach charless-mac-mini-m6")
-    #expect(HostStore.Connection.unauthorized.summary(host: host) == "charless-mac-mini-m6 refused this Mac's token")
+    let host = "studio-mac-mini"
+    #expect(HostStore.Connection.live.summary(host: host) == "Connected to studio-mac-mini")
+    #expect(HostStore.Connection.connecting.summary(host: host) == "Connecting to studio-mac-mini…")
+    #expect(HostStore.Connection.reconnecting.summary(host: host) == "Reconnecting to studio-mac-mini…")
+    #expect(HostStore.Connection.offline.summary(host: host) == "Can't reach studio-mac-mini")
+    #expect(HostStore.Connection.unauthorized.summary(host: host) == "studio-mac-mini refused this Mac's token")
 }

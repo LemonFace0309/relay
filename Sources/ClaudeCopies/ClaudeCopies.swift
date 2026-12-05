@@ -78,7 +78,7 @@ extension ClaudeCopy {
     public struct Record: Codable, Equatable, Sendable {
         /// The account's name in Relay, when the record was written.
         public var account: String
-        /// Who it signs in as, masked as the host shows it ("ch•••@gmail.com"). Nil while unknown.
+        /// Who it signs in as, masked as the host shows it ("pe•••@example.com"). Nil while unknown.
         public var email: String?
         /// The Mac it's on, by name.
         public var mac: String

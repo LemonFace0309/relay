@@ -27,7 +27,7 @@
   - Both must be green before every commit.
 - Commits end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 - Deploy the host:
-  1. `GIT_SSH_COMMAND="ssh -o BatchMode=yes -o HostKeyAlias=Charless-Mac-mini.local" git push charlesliu@charless-mac-mini-m6:Developer/relay relay-host-core:refs/remotes/macbook/relay-host-core`
+  1. `GIT_SSH_COMMAND="ssh -o BatchMode=yes -o HostKeyAlias=<mini>.local" git push <you>@<mini>:Developer/relay relay-host-core:refs/remotes/macbook/relay-host-core`
   2. Over SSH on the mini: `git merge --ff-only macbook/relay-host-core && launchctl kickstart -k gui/$(id -u)/dev.relay.host`
 - Deploy the app: `scripts/build-mac-client.sh`, then quit the running `.build/Relay for Mac.app` and open the new build.
 - When the API shape changes, deploy the app before the host.
@@ -225,11 +225,11 @@
   def test_a_chat_a_server_started_is_adopted(self):
       t = 1795269000.0
       self.spool_raw("chat-1", [{"t": t, "event": "SessionStart", "relay": None, "config": self.plan_a,
-                                 "data": {"session_id": "chat-1", "cwd": "/Users/charles/Developer/relay",
+                                 "data": {"session_id": "chat-1", "cwd": "/Users/someone/Developer/relay",
                                           "transcript_path": "/x/chat-1.jsonl", "source": "startup"}}])
       self.ingest.poll()
       row = self.db.get("sessions", "chat-1")
-      self.assertEqual((row["plan"], row["remote"], row["state"], row["cwd"]), ("a", "server", "idle", "/Users/charles/Developer/relay"))
+      self.assertEqual((row["plan"], row["remote"], row["state"], row["cwd"]), ("a", "server", "idle", "/Users/someone/Developer/relay"))
       self.spool_raw("chat-1", [{"t": t + 1, "event": "UserPromptSubmit", "relay": None, "config": self.plan_a,
                                  "data": {"session_id": "chat-1", "prompt": "hi"}}])
       self.ingest.poll()
@@ -303,8 +303,8 @@
   - `test_relaunch_restarts_servers_and_resumes_chats_on_the_same_plan`
 - [ ] **Step 2: Watch them fail.** Then implement, and watch them pass.
 - [ ] **Step 3: Deploy the host. Live check:**
-  - Start a chat from Charles's Claude app in relay. Move everything to c597liu.
-  - The chat continues in c597liu's app, and gleam and relay serve under c597liu.
+  - Start a chat from Charles's Claude app in relay. Move everything to client.
+  - The chat continues in client's app, and gleam and relay serve under client.
   - Move back.
 - [ ] **Step 4: Commit** with "Relay Host: Remote Control chats are closed when idle and come back after a restart".
 
