@@ -26,7 +26,7 @@ from Host import HostError, processes
 from Host.config import HostConfig
 from Host.db import HostDB
 from Host.folders import usage_window
-from Host.ingest import _same_usage, number
+from Host.ingest import _same_usage, number, until_reset
 from Host.plans import Plans, claude_command
 from Host.screen import NOTICE_EVERY, closing_notice, escape_closes, prompt_up
 from Host.tmux import HostTmux
@@ -137,6 +137,19 @@ def parse_usage(screen: str, now: float) -> Optional[dict]:
         return None
     models = {name: window for name, window in found["models"].items() if shown(window)}
     return {"fiveHour": five, "sevenDay": week, "models": models, "observedAt": now}
+
+
+def _keep_weeks(usage: dict, old: dict, now: float) -> None:
+    """A panel that drew no week for all models, which every plan's /usage shows, is a reading of the session alone:
+    the weeks the last reading showed, for all models and each model's own, stay as they were read until each
+    resets, and so does the screen's own week, which says whether the plan is full (Ruling 38), never a status
+    line's. On 2026-12-05 one of the 5,390 readings the mini took that week drew a plan out of its week with its
+    session alone, and the panel lost the week that held it full until the next reading."""
+    usage["sevenDay"] = until_reset(old.get("sevenDay"), now)
+    usage["screen"]["sevenDay"] = until_reset((old.get("screen") or {}).get("sevenDay"), now)
+    models = old.get("models") if isinstance(old.get("models"), dict) else {}
+    kept = {name: window for name, window in models.items() if until_reset(window, now)}
+    usage["models"] = dict(kept, **(usage.get("models") or {}))
 
 
 def reader_args(session: str) -> list:
@@ -303,6 +316,8 @@ class UsageProbe:
             plan = self.db.get("plans", plan_id) or {}
             old = plan.get("usage") or {}
             usage["screen"] = {name: usage.get(name) for name in ("fiveHour", "sevenDay", "observedAt")}
+            if usage.get("sevenDay") is None:
+                _keep_weeks(usage, old, now)
             if number(old.get("limitedUntil")) and old["limitedUntil"] > now:
                 usage["limitedUntil"] = old["limitedUntil"]  # a rate_limit failure counts until its time passes
             if not self.db.update("plans", {"id": plan_id, "usage": usage}):

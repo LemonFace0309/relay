@@ -244,6 +244,59 @@ class IngestTests(unittest.TestCase):
         self.status_line(now, config=self.plan_b, session=C1, seven_day=(5, week))
         self.assertNotIn("models", self.db.get("plans", "b")["usage"])
 
+    def test_a_screen_that_shows_no_week_keeps_the_weeks_it_knew_until_they_reset(self):
+        # On 2026-12-05 one /usage reading of a plan out of its week drew the session alone, of the 5,390 the mini read
+        # that week. The panel lost the week that held the plan full, and each model's, until the next reading.
+        plans, now = self.signed_in_plans(), time.time()
+        week = now + 2000
+        self.screen("a", now - 900, five_hour=(0, None), seven_day=(100, week), Fable=(9, week - 60))
+        self.screen("a", now, five_hour=(0, now + 17_520))
+        usage = self.db.get("plans", "a")["usage"]
+        self.assertEqual(usage["fiveHour"], {"usedPercentage": 0.0, "resetsAt": now + 17_520})  # what it did show
+        self.assertEqual(usage["sevenDay"], {"usedPercentage": 100.0, "resetsAt": week})
+        self.assertEqual(usage["models"], {"Fable": {"usedPercentage": 9.0, "resetsAt": week - 60}})
+        self.assertEqual(usage["screen"], {"fiveHour": {"usedPercentage": 0.0, "resetsAt": now + 17_520},
+                                           "sevenDay": {"usedPercentage": 100.0, "resetsAt": week}, "observedAt": now})
+        self.assertEqual(usage["observedAt"], now)
+        self.assertEqual(plans.status(plans.require("a"), now), "limited")  # still full: the week hasn't reset
+        self.assertEqual(self.events(None, ("plan.usage",))[-1]["data"]["usage"]["sevenDay"],
+                         {"usedPercentage": 100.0, "resetsAt": week})  # and the panel is told so
+        # A model's week that has reset by then goes, though the week for all models stays.
+        self.screen("a", week - 30, five_hour=(0, None))
+        usage = self.db.get("plans", "a")["usage"]
+        self.assertEqual((usage["sevenDay"]["resetsAt"], usage["models"]), (week, {}))
+        # Once the week has reset too, a reading without it says nothing of it, and the plan has room.
+        self.screen("a", week + 60, five_hour=(3, week + 18_000))
+        usage = self.db.get("plans", "a")["usage"]
+        self.assertEqual((usage["sevenDay"], usage["models"], usage["screen"]["sevenDay"]), (None, {}, None))
+        self.assertEqual(plans.status(plans.require("a"), week + 60), "ok")
+        # Nor is a week kept that never said when it resets: nothing says when it would end.
+        self.screen("b", now - 900, seven_day=(50, None))
+        self.screen("b", now, five_hour=(1, now + 3600))
+        self.assertIsNone(self.db.get("plans", "b")["usage"]["sevenDay"])
+
+    def test_a_screen_kept_week_is_the_screens_own_so_a_status_line_still_makes_no_plan_full(self):   # Ruling 38
+        plans, now = self.signed_in_plans(), time.time()
+        week = now + 3 * 86400
+        self.screen("a", now - 600, seven_day=(62, week))
+        self.status_line(now - 300, seven_day=(100, week))
+        self.screen("a", now, five_hour=(4, now + 3600))
+        usage = self.db.get("plans", "a")["usage"]
+        self.assertEqual(usage["sevenDay"], {"usedPercentage": 100.0, "resetsAt": week})  # what the panel shows
+        self.assertEqual(usage["screen"]["sevenDay"], {"usedPercentage": 62.0, "resetsAt": week})
+        self.assertEqual(plans.status(plans.require("a"), now), "ok")
+
+    def test_a_status_line_that_reports_no_week_keeps_the_week_it_knew_until_it_resets(self):
+        now = time.time()
+        week = now + 86400
+        self.status_line(now - 60, five_hour=(10, now + 3600), seven_day=(70, week))
+        self.status_line(now, five_hour=(11, now + 3600))
+        usage = self.db.get("plans", "a")["usage"]
+        self.assertEqual((usage["fiveHour"]["usedPercentage"], usage["sevenDay"]),
+                         (11.0, {"usedPercentage": 70.0, "resetsAt": week}))
+        self.status_line(week + 1, five_hour=(1, week + 3600))
+        self.assertIsNone(self.db.get("plans", "a")["usage"]["sevenDay"])
+
     def test_a_models_week_at_100_percent_makes_no_plan_full(self):   # Ruling 38
         # Fable used up leaves every other model working, so the plan still takes chats and moves.
         plans, now = self.signed_in_plans(), time.time()

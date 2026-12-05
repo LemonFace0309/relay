@@ -94,6 +94,14 @@ def exhausted(usage: Optional[dict], now: float) -> list:
     return found
 
 
+def until_reset(window, now: float) -> Optional[dict]:
+    """The window as it was read, while the reset it named is still ahead: what a reading that doesn't show it leaves
+    in place. None once it has reset, or when it never said when it would."""
+    if isinstance(window, dict) and number(window.get("resetsAt")) and window["resetsAt"] > now:
+        return window
+    return None
+
+
 def full_windows(usage: Optional[dict], now: float) -> list:
     """Every window at 100% or more that hasn't reset, the latest reading's and the /usage screen's. Once a usage-limit
     failure or the screen has made a plan full (limit_ends), these say when it has room again."""
@@ -432,6 +440,8 @@ class Ingest:
             return  # before the first reply Claude Code reports no rate_limits, which says nothing
         old = plan.get("usage") or {}
         usage = usage_from(limits, t)
+        if usage["sevenDay"] is None:
+            usage["sevenDay"] = until_reset(old.get("sevenDay"), t)  # one that reports no week leaves the one known
         if number(old.get("limitedUntil")) and old["limitedUntil"] > t:
             usage["limitedUntil"] = old["limitedUntil"]  # a rate_limit failure counts until its time passes
         if isinstance(old.get("models"), dict):
