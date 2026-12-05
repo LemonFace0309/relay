@@ -1,3 +1,4 @@
+import AppKit
 import RelayHostKit
 import SwiftUI
 
@@ -7,6 +8,7 @@ struct RelayForMacApp: App {
 
     init() {
         DevelopmentSnapshots.startIfRequested()
+        DevelopmentRun.quitWhenDue()
     }
 
     var body: some Scene {
@@ -71,6 +73,22 @@ private struct HostWindow<Content: View>: View {
             content(store)
         } else {
             Color.clear.frame(width: 1, height: 1).onAppear { dismiss() }
+        }
+    }
+}
+
+extension DevelopmentRun {
+    /// Quits a development run once its time is up (`lifetime`), saying so on standard error.
+    static func quitWhenDue() {
+        // An app, as the login item tells one from a build run bare (MainAppLoginItem).
+        let isApp = Bundle.main.bundleURL.pathExtension == "app"
+        guard let lifetime = lifetime(environment: ProcessInfo.processInfo.environment, isApp: isApp) else { return }
+        Task {
+            // On the continuous clock, which counts the time the Mac sleeps too.
+            do { try await Task.sleep(for: .seconds(lifetime)) } catch { return }
+            let line = "Relay for Mac: a development run quits after \(Int(lifetime)) s; RELAY_FOR_MAC_QUIT_AFTER=0 keeps it\n"
+            FileHandle.standardError.write(Data(line.utf8))
+            NSApp.terminate(nil)
         }
     }
 }
