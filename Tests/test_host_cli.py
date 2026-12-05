@@ -356,8 +356,8 @@ class CLITests(unittest.TestCase):
         app.tmux.paste(busy, "long job")  # from Charles's phone
         app.tmux.enter(busy)
         host_fakes.wait_until(lambda: app.tick() or app.db.get("sessions", busy)["state"] == "running")
-        for sid in (idle, busy):  # from more than a day ago, so neither comes back on its own
-            app.db.upsert("sessions", {"id": sid, "last_activity": time.time() - 30 * 3600})
+        for sid in (idle, busy):  # quiet for more than three days, so neither comes back on its own
+            app.db.upsert("sessions", {"id": sid, "last_activity": time.time() - 4 * 86400})
         # The mini restarts: tmux goes, and its programs end, each running its SessionEnd first.
         host_fakes.end_tmux(Tmux(socket=self.cfg.socket, binary=self.cfg.tmux_bin))
         (self.cfg.host / "hook.py").write_text("# hook.py as an earlier deploy had it\n")

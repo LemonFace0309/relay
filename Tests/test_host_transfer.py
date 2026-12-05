@@ -298,13 +298,14 @@ class TransferTests(unittest.TestCase):
 
     # Remote Control
 
-    def test_a_move_restarts_the_servers_and_carries_recent_chats(self):
+    def test_a_move_restarts_the_servers_and_carries_every_open_chat(self):
         folder = self.serve()
         now = time.time()
+        self.adopt("old", folder, now - 4 * 86400)  # quiet for longer than a chat window stays open
+        self.adopt("quiet", folder, now - 2 * 86400)
         self.adopt("recent", folder, now - 3600)
-        self.adopt("old", folder, now - 2 * 86400)
         result = self.transfer.run("b")
-        self.assertEqual((result["phase"], result["moved"]), ("done", ["recent"]))
+        self.assertEqual((result["phase"], result["moved"]), ("done", ["quiet", "recent"]))
         self.assertEqual(len(host_fakes.calls(self.cfg, "rc-stop")), 1)  # plan a's server, and its chats with it
         self.wait_served("b")
         self.assertEqual(host_fakes.calls(self.cfg, "rc-server")[-1]["env"]["CLAUDE_CONFIG_DIR"],
@@ -320,12 +321,15 @@ class TransferTests(unittest.TestCase):
         recent = self.db.get("sessions", "recent")
         self.assertEqual((recent["remote"], recent["plan"]), ("window", "b"))
         self.wait(lambda: self.state("recent") == "idle", "the moved chat never started")
-        # The one from two days ago ended with its server and stays on disk, where Resume can bring it back.
+        # So does the one quiet for two days: a chat window stays open for three.
+        (quiet,) = self.launches("quiet", 1)
+        self.assertEqual(quiet["env"]["CLAUDE_CONFIG_DIR"], str(self.cfg.plan_dir("b")))
+        # The one from four days ago ended with its server and stays on disk, where Resume can bring it back.
         self.assertFalse([c for c in host_fakes.calls(self.cfg, "session") if "old" in c["argv"]])
         old = self.db.get("sessions", "old")
         self.assertEqual((old["state"], old["remote"], old["plan"]), ("parked", "server", "a"))
         moved = [(e["session"], e["data"]) for e in self.events("session.moved")]
-        self.assertEqual(moved, [("recent", {"from": "a", "to": "b", "reason": "transfer"})])
+        self.assertEqual(moved, [(sid, {"from": "a", "to": "b", "reason": "transfer"}) for sid in ("quiet", "recent")])
         self.sessions.resume("old")  # python3 -m Host resume
         (again,) = self.launches("old", 1)
         self.assertEqual((again["argv"][:3], again["env"]["CLAUDE_CONFIG_DIR"]),
@@ -948,9 +952,9 @@ class TransferTests(unittest.TestCase):
 
     def test_a_move_takes_the_chat_windows_sessions_as_chat_windows(self):   # C1 (hunt 2B)
         # Two of the sessions the chat window started still run as the host is upgraded. Charles stopped a turn in one
-        # from his phone; the other has had nothing from him for two days.
+        # from his phone; the other has had nothing from him for four days.
         stopped = self.legacy_session("stopped", active=60)
-        self.legacy_session("aged", active=2 * 86400)
+        self.legacy_session("aged", active=4 * 86400)
         HostDB(self.cfg.db_path)  # the upgraded host opens the store: they're chat windows now
         self.wait(lambda: self.state("stopped") == self.state("aged") == "idle", "the sessions never started")
         host_fakes.spool_hook(self.cfg, "stopped", "UserPromptSubmit", prompt="Delete the old migrations")
@@ -958,7 +962,7 @@ class TransferTests(unittest.TestCase):
         self.pump()
         self.assertEqual(self.state("stopped"), "running")
         result = self.transfer.run("b")
-        # The one with a prompt in the last day carries on in Remote Control under plan b, and the turn he stopped
+        # The one with a prompt a minute ago carries on in Remote Control under plan b, and the turn he stopped
         # stays stopped.
         self.assertEqual(result["moved"], ["stopped"])
         launch = self.launches("stopped", 2)[-1]
@@ -971,7 +975,7 @@ class TransferTests(unittest.TestCase):
             self.pump()
             time.sleep(0.05)
         self.assertEqual(self.db.rows("prompts"), [])
-        # The other stays on disk under plan a, at rest, as a chat with nothing in the last day does.
+        # The other stays on disk under plan a, at rest, as a chat with nothing in three days does.
         aged = self.db.get("sessions", "aged")
         self.assertEqual((aged["state"], aged["plan"], len(self.launches("aged"))), ("parked", "a", 1))
 
@@ -1165,7 +1169,7 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(notice, {"text": "Moved to Plan B · relay and 1 other couldn't move: Its server wouldn't stop.",
                                   "level": "warn"})
 
-    def test_chat_windows_stop_and_only_the_last_days_come_back(self):
+    def test_chat_windows_stop_and_only_the_open_ones_come_back(self):
         folder = self.serve()
         for sid in ("fresh", "aged"):
             self.adopt(sid, folder, time.time() - 60)
@@ -1174,7 +1178,7 @@ class TransferTests(unittest.TestCase):
         self.wait(lambda: self.state("fresh") == "idle" and self.state("aged") == "idle",
                   "the chat windows never started")
         pids = {sid: self.db.get("sessions", sid)["pid"] for sid in ("fresh", "aged")}
-        self.db.upsert("sessions", {"id": "aged", "last_activity": time.time() - 2 * 86400})
+        self.db.upsert("sessions", {"id": "aged", "last_activity": time.time() - 4 * 86400})
         result = self.transfer.run("b")
         self.assertEqual((result["phase"], result["moved"]), ("done", ["fresh"]))
         self.assertEqual((alive(pids["fresh"]), alive(pids["aged"])), (False, False))
@@ -1232,7 +1236,7 @@ class TransferTests(unittest.TestCase):
         folder = self.serve()
         now = time.time()
         self.adopt("recent", folder, now - 3600, ("Stop", {"effort": {"level": "high"}}), model="claude-opus-5-5")
-        self.adopt("old", folder, now - 2 * 86400)
+        self.adopt("old", folder, now - 4 * 86400)
         own = host_fakes.chat_window(self.sessions, self.project)
         self.wait(lambda: self.state(own) == "idle", "the session never started")
         with self.assertRaises(HostError) as refused:  # a move needs another plan
@@ -1323,7 +1327,7 @@ class DaemonMoveTests(unittest.TestCase):
 
     def chats(self):
         """Two chats the folder's server runs and two in windows of their own, one of each last active 2 hours ago
-        and the other 30 hours ago. The recent served one is mid-turn. The pids of the windows' programs."""
+        and the other four days ago. The recent served one is mid-turn. The pids of the windows' programs."""
         windows = ("windowed", "windowed-old")
         spool_chat(self.cfg, "served", self.folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Fix the bug"}))
         for sid in ("served-old",) + windows:
@@ -1334,7 +1338,7 @@ class DaemonMoveTests(unittest.TestCase):
             self.daemon.sessions.resume(sid)  # by hand, as python3 -m Host resume does
         host_fakes.wait_until(lambda: (self.daemon.tick(), {self.state(sid) for sid in windows} == {"idle"})[1],
                               timeout=15, message="the chat windows never started")
-        for sid, hours in (("served", 2), ("served-old", 30), ("windowed", 2), ("windowed-old", 30)):
+        for sid, hours in (("served", 2), ("served-old", 96), ("windowed", 2), ("windowed-old", 96)):
             self.daemon.db.upsert("sessions", {"id": sid, "last_activity": time.time() - hours * 3600})
         return {sid: self.daemon.db.get("sessions", sid)["pid"] for sid in windows}
 
@@ -1754,7 +1758,7 @@ class DaemonMoveTests(unittest.TestCase):
         self.assertEqual([len(self.launches(sid)) for sid in ("windowed", "windowed-old")], [1, 1])
         self.served("a")
         self.assertIn(str(release), self.daemon.tmux.started_with(self.window()))
-        self.assertEqual(len(self.launches("served", 1)), 1)  # the server's chat from the last day, in a window,
+        self.assertEqual(len(self.launches("served", 1)), 1)  # the server's chat still open, in a window,
         self.assertIn(str(release), self.daemon.tmux.started_with("served"))  # on the new release
         self.assertEqual((self.state("served-old"), self.launches("served-old")), ("parked", []))
         self.assertFalse(self.daemon.updater.rollout_pending())
@@ -1829,7 +1833,7 @@ class DaemonMoveTests(unittest.TestCase):
         self.assertEqual((row["remote"], row["plan"]), ("window", "a"))
         restored = self.daemon.db.get("sessions", "restored")
         self.assertEqual((restored["remote"], restored["state"], self.launches("restored")), ("server", "idle", []))
-        # The ones from 30 hours ago stay on disk, ended, for Resume by hand.
+        # The ones from four days ago stay on disk, ended, for Resume by hand.
         time.sleep(0.5)  # a chat started again would have logged its launch by now
         for sid, count in (("served-old", 0), ("windowed-old", 1)):
             with self.subTest(sid=sid):
@@ -1844,7 +1848,7 @@ class DaemonMoveTests(unittest.TestCase):
         for sid in ("calm", "old"):
             spool_chat(self.cfg, sid, self.folder, time.time())
         self.daemon.ingest.poll()
-        self.daemon.db.upsert("sessions", {"id": "old", "last_activity": time.time() - 30 * 3600})
+        self.daemon.db.upsert("sessions", {"id": "old", "last_activity": time.time() - 4 * 86400})
         (server,) = host_fakes.calls(self.cfg, "rc-server")
         os.kill(server["pid"], signal.SIGKILL)  # it crashes, its chats with it, and no hook says so
         prompts = lambda: [c["text"] for c in host_fakes.calls(self.cfg, "prompt")
@@ -1858,7 +1862,7 @@ class DaemonMoveTests(unittest.TestCase):
                 (launch,) = self.launches(sid, 1)
                 self.assertEqual(launch["argv"][:3], ["--resume", sid, "--remote-control"])
         self.assertEqual(self.daemon.db.get("sessions", "calm")["remote"], "window")
-        # The one from 30 hours ago rests, and Resume brings it back by hand.
+        # The one from four days ago rests, and Resume brings it back by hand.
         self.assertEqual(self.state("old"), "parked")
         self.daemon.sessions.resume("old")
         self.assertEqual(len(self.launches("old", 1)), 1)

@@ -84,7 +84,7 @@ After that, Relay lives in the menu bar. Its icon is a small Mac mini. To use th
 
 Each account in the panel shows its 5-hour window and its week, in amber once either reaches 90%. Point at another account and choose Switch.
 
-Relay stops each chat, checks that it has stopped, starts your folders again under the new account, and brings back every chat from the last day. A reply that was cut off carries on by itself. A notice then says when the old account resets, such as "Moved to Work · Personal resets 3:40 PM".
+Relay stops each chat, checks that it has stopped, starts your folders again under the new account, and brings back every chat that's still open: any with a message in the last three days, after which Relay closes an idle chat anyway. A reply that was cut off carries on by itself. A notice then says when the old account resets, such as "Moved to Work · Personal resets 3:40 PM".
 
 Worth knowing before you switch:
 

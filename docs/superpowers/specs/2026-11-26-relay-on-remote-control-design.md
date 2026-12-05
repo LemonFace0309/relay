@@ -81,17 +81,17 @@ It has no PermissionRequest hook and no held PreToolUse. Every server and resume
 
 A chat a server starts is an ordinary Claude Code session. Its hooks reach Relay's spool with its session ID, and `CLAUDE_CONFIG_DIR` names the plan. Ingest adopts these chats into the sessions table, marked as started by Remote Control: today it ignores sessions it didn't start. Relay records whether each chat is mid-turn and whether its process is alive.
 
-**Bringing chats back (my call):** whenever Relay has to stop a server or a chat window, it uses the same path as a move. This covers moves, Claude Code updates and crashes. Relay notes the chats to carry, stops, then resumes each one in its own window, under the current plan. A chat is carried when its process is alive and it had a prompt or a reply in the last 24 hours. Others stay on disk, archived in the old account's apps.
+**Bringing chats back (my call):** whenever Relay has to stop a server or a chat window, it uses the same path as a move. This covers moves, Claude Code updates and crashes. Relay notes the chats to carry, stops, then resumes each one in its own window, under the current plan. A chat is carried when its process is alive and it had a prompt or a reply in the last 3 days, the span after which an idle chat window closes. (Until 5 December 2026 it was the last 24 hours, which left open chats behind at a move; Charles asked for every open chat to be carried.) Others stay on disk, archived in the old account's apps.
 
 **Chat windows (my call):** a resumed chat runs in its own `claude --resume … --remote-control` window. Ending or archiving it in Claude's apps only disconnects it, and from the phone only `/exit` ends the process. So:
 - Relay closes a resumed chat's window after 3 days without a prompt or a reply. The conversation stays on disk.
-- When the mini restarts, or a window dies, Relay resumes the chats that were live in the last 24 hours.
+- When the mini restarts, or a window dies, Relay resumes the chats that were live in the last 3 days.
 - `python3 -m Host resume <id>` brings back any older one by hand.
 
 ### Moving everything
 
 Moving reuses the transfer journal (`Host/transfer.py`) with new steps:
-1. Note the chats to carry under the current plan: live ones with a prompt or reply in the last 24 hours, whether a server started them or they're resumed chat windows.
+1. Note the chats to carry under the current plan: live ones with a prompt or reply in the last 3 days, whether a server started them or they're resumed chat windows.
 2. Stop the current plan's servers and resumed chat windows.
 3. Make the target plan current.
 4. Start a server for every folder under the target.
@@ -161,7 +161,7 @@ One small window replaces the session window.
 1. **Served folders:** pathlete, humanpost, gleam, claude-editing and relay. Change them in the accounts window.
 2. **New chats share the folder** (same-dir). It's a per-folder setting, so any folder can switch to a git worktree per chat.
 3. **No empty chat per folder.** Stopping a server archives its chats, and only Relay brings chats back.
-4. **What a move carries:** chats with a prompt or reply in the last 24 hours. Idle resumed windows close after 3 days.
+4. **What a move carries:** every open chat: those with a prompt or reply in the last 3 days, after which idle resumed windows close.
 5. **Usage freshness:** from `/usage` every 30 minutes for every account, with no model calls, plus running chats' status lines.
 6. **Bypass with no confirmation step:** `skipDangerousModePermissionPrompt` is set in the Remote Control settings.
 

@@ -1014,7 +1014,7 @@ class SessionsTests(unittest.TestCase):
         with self.assertRaises(ProcessLookupError):
             os.kill(stubborn_pid, 0)
 
-    def test_a_chat_from_more_than_a_day_ago_whose_program_ends_rests(self):
+    def test_a_chat_quiet_for_more_than_three_days_whose_program_ends_rests(self):
         idle = host_fakes.chat_window(self.sessions, self.project)
         self.wait_state(idle, "idle")
         host_fakes.set_mode(self.cfg, hold_turn=True)
@@ -1023,7 +1023,7 @@ class SessionsTests(unittest.TestCase):
         self.ask(busy, "long job")
         self.wait_state(busy, "running")
         for sid in (idle, busy):
-            self.last_active(sid, 30 * 3600)
+            self.last_active(sid, 4 * 86400)
             os.kill(self.db.get("sessions", sid)["pid"], signal.SIGKILL)
         host_fakes.wait_until(lambda: not self.tmux.alive(idle) and not self.tmux.alive(busy))
         self.sessions.reap()
@@ -1180,9 +1180,9 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(self.state("own"), "parked")
 
     def test_a_session_the_chat_window_started_waits_for_charles_as_any_chat_does(self):   # C1 (hunt 2B)
-        # Its program, which an earlier Relay started, ended mid-turn while the host was being upgraded, two days after
-        # its last prompt: as a chat window, it rests stopped, and every screen is told how to bring it back.
-        self.remote_chat("own", state="running", age=2 * 86400, remote=None, permission_mode="acceptEdits")
+        # Its program, which an earlier Relay started, ended mid-turn while the host was being upgraded, four days
+        # after its last prompt: as a chat window, it rests stopped, and every screen is told how to bring it back.
+        self.remote_chat("own", state="running", age=4 * 86400, remote=None, permission_mode="acceptEdits")
         HostDB(self.cfg.db_path)  # the upgraded host opens the store
         self.assertEqual(self.sessions.revive(), [])
         self.assertEqual(self.state("own"), "stopped")
@@ -1752,7 +1752,7 @@ class SessionsTests(unittest.TestCase):
     def test_a_continue_message_goes_only_to_the_program_it_was_queued_for(self):
         for sid in ("moved", "aged"):
             self.window_chat(sid)
-        self.last_active("aged", 30 * 3600)
+        self.last_active("aged", 4 * 86400)
         for sid in ("moved", "aged"):  # nothing delivers in between: each program ends before its message is pasted
             self.sessions.queue_continue(sid, f"p-{sid}")  # as a move does, for the program it started
             self.end_program(sid)
@@ -1865,16 +1865,17 @@ class SessionsTests(unittest.TestCase):
         self.wait_prompt("p-second", "delivered")
         self.assertEqual(self.prompts_to("continuing"), [CONTINUE, CONTINUE])
 
-    def test_revive_brings_back_only_chats_from_the_last_day(self):   # Review Focus 5
-        pids = {sid: self.window_chat(sid) for sid in ("fresh", "aged", "kept", "ended")}
-        for sid, hours in (("fresh", 2), ("aged", 30), ("kept", 2)):
+    def test_revive_brings_back_only_chats_still_open(self):   # Review Focus 5
+        pids = {sid: self.window_chat(sid) for sid in ("fresh", "quiet", "aged", "kept", "ended")}
+        for sid, hours in (("fresh", 2), ("quiet", 48), ("aged", 96), ("kept", 2)):
             self.last_active(sid, hours * 3600)
         self.assertTrue(self.sessions.stop("ended"))  # ended a minute before the restart, as /exit does
-        # The host restarts: two windows went with it, and one outlived it.
-        for sid in ("fresh", "aged", "ended"):
+        # The host restarts: three windows went with it, and one outlived it.
+        for sid in ("fresh", "quiet", "aged", "ended"):
             self.tmux.kill_window(sid)
-        host_fakes.wait_until(lambda: not alive(pids["fresh"]) and not alive(pids["aged"]))
-        self.assertEqual(self.sessions.revive(), ["fresh"])
+        host_fakes.wait_until(lambda: not any(alive(pids[sid]) for sid in ("fresh", "quiet", "aged")))
+        # The one quiet for two days comes back too: a chat window stays open for three.
+        self.assertEqual(self.sessions.revive(), ["fresh", "quiet"])
         first, second = self.launches("fresh", 2)
         self.assertEqual(second["argv"], ["--resume", "fresh", "--remote-control", "--permission-mode",
                                           "bypassPermissions", "--settings", str(self.cfg.rc_settings)])
@@ -1882,7 +1883,7 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual(second["env"]["CLAUDE_CONFIG_DIR"], str(self.cfg.plan_dir("a")))
         self.wait_state("fresh", "idle")
         self.assertEqual(self.db.get("sessions", "fresh")["remote"], "window")
-        # The one from 30 hours ago stays on disk, parked; the one that outlived the host runs on.
+        # The one from four days ago stays on disk, parked; the one that outlived the host runs on.
         self.assertEqual(self.state("aged"), "parked")
         self.assertEqual(self.sessions.reap(), [])
         self.assertEqual([len(self.launches(sid)) for sid in ("aged", "kept", "ended")], [1, 1, 1])
@@ -1963,14 +1964,14 @@ class SessionsTests(unittest.TestCase):
         self.remote_chat("asked", state="running", age=3600, title="Fix the login screen")  # not yet answered
         host_fakes.begin_turn(Path(self.db.get("sessions", "asked")["transcript"]), "Fix the login screen",
                               replied=False)
-        self.remote_chat("old", age=30 * 3600)
+        self.remote_chat("old", age=4 * 86400)
         self.remote_chat("restored", age=3600)
         self.remote_chat("in-app", age=3600, cwd=str(nested))
         start = time.time()  # when the project's server started again
         self.db.upsert("sessions", {"id": "restored", "last_start": start + 1})  # its server brought it back
         self.assertEqual(self.sessions.revive(), [])  # at startup a server's chats wait for their server
         self.assertEqual(self.sessions.revive(servers={str(other): start}), [])  # another folder's server
-        self.assertEqual(self.sessions.revive(servers={str(self.project): start - 31 * 3600}), [])  # ran them all
+        self.assertEqual(self.sessions.revive(servers={str(self.project): start - 5 * 86400}), [])  # ran them all
         self.assertEqual(host_fakes.calls(self.cfg, "session"), [])
         self.assertEqual(sorted(self.sessions.revive(servers={str(self.project): start})), ["asked", "busy", "chosen"])
         # The one its server brought back runs on there, and so does the one in a folder served on its own.
@@ -2069,7 +2070,7 @@ class SessionsTests(unittest.TestCase):
         # to the program that ended, so it fails, and no turn of its own began.
         self.db.upsert("prompts", {"id": "p-moved", "session": "continuing", "text": CONTINUE, "status": "sent",
                                    "created": time.time(), "sent": time.time(), "delivered": None})
-        self.last_active("aged", 30 * 3600)
+        self.last_active("aged", 4 * 86400)
         # /exit from the phone: Claude Code runs SessionEnd before its program goes, and the reaper reads it first.
         host_fakes.spool_hook(self.cfg, "exited", "SessionEnd", reason="prompt_input_exit")
         for sid in pids:
@@ -2090,7 +2091,7 @@ class SessionsTests(unittest.TestCase):
         self.assertEqual((self.prompts_to("continuing"), self.prompts_to("calm")), ([], []))
         continuing = self.db.rows("prompts", "session = 'continuing'", order="created")
         self.assertEqual([(p["id"], p["status"]) for p in continuing], [("p-moved", "failed")])
-        # The one ended with /exit stays ended, as does the one from 30 hours ago.
+        # The one ended with /exit stays ended, as does the one from four days ago.
         for sid in ("exited", "aged"):
             with self.subTest(sid=sid):
                 self.assertEqual((self.state(sid), len(self.launches(sid))), ("parked", 1))
@@ -2105,7 +2106,7 @@ class SessionsTests(unittest.TestCase):
             if sid == "waiting":
                 host_fakes.call_tool(transcript, "AskUserQuestion")
             host_fakes.spool_hook(self.cfg, sid, "UserPromptSubmit", prompt=prompt, permission_mode="auto")
-        self.last_active("aged", 30 * 3600)
+        self.last_active("aged", 4 * 86400)
         host_fakes.spool_hook(self.cfg, "exited", "SessionEnd", reason="prompt_input_exit")
         with self.assertLogs("relay.host", "INFO") as logged:
             self.ingest.poll()
@@ -2114,7 +2115,7 @@ class SessionsTests(unittest.TestCase):
             self.sessions.reap()
         said = "\n".join(logged.output)
         for line in ("ingest: exited ended (prompt_input_exit), so it rests as parked",
-                     "aged rests as parked: no prompt or reply in the last day",
+                     "aged rests as parked: no prompt or reply in three days",
                      "brought busy back under plan a", "brought asked back under plan a",
                      "busy carries its cut-off turn on after its program ended: Claude had begun to answer, so Relay "
                      "sends its continue message",

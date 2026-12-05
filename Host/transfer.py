@@ -9,9 +9,10 @@ journal row covers the whole transfer, and each step is written to it before it 
    each is confirmed gone by pid and start time;
 3. rc-settings.json is brought up to date, now that no server holds it, the current plan becomes the target, and the
    servers start under it;
-4. each chat with a prompt or a reply in the last day starts again with `claude --resume … --remote-control` in its
-   own window, under the target, once no other program has its conversation open: a moment is given for one
-   finishing, then it's left where it is. Any other stays on disk, at rest;
+4. each chat still open, with a prompt or a reply in the last three days (a chat window quieter than that is
+   closed: Sessions.close_idle), starts again with `claude --resume … --remote-control` in its own window, under the
+   target, once no other program has its conversation open: a moment is given for one finishing, then it's left where
+   it is. Any other stays on disk, at rest;
 5. each session that was mid-turn when Relay stopped its program gets the continue message once its turn was
    really running (Ruling 21): its window showed "esc to interrupt" just before the stop, or Claude had begun to
    answer its last prompt, both kept in the journal. Not a chat whose turn Charles stopped in Claude's apps, which
@@ -51,12 +52,11 @@ from Host.notices import chat_list, chat_name
 from Host.overlay import write_rc_settings
 from Host.plans import Plans, plural
 from Host.servers import Servers
-from Host.sessions import Sessions, carry_on, continue_id, kept_from_carrying, log_carry
+from Host.sessions import IDLE_CLOSE_SECONDS, Sessions, carry_on, continue_id, kept_from_carrying, log_carry
 from Host.transcripts import api_error, reply_began, turn_finished, turn_stopped, waits_for_charles
 
 log = logging.getLogger("relay.host")
 
-CARRY_SECONDS = 24 * 3600  # a chat with a prompt or a reply this recent is carried to the target
 RELEASE_WAIT = 10.0  # how long a move waits for another program to let go of a chat it carries
 
 
@@ -160,9 +160,9 @@ class Transfer:
                          "midTurn": self.sessions.turn_open(row),
                          # Already running on the target: nothing to move, unless everything starts again.
                          "stay": row.get("plan") == target and not relaunch, "remote": row.get("remote"),
-                         # Its program stops either way; it comes back on the target only with a prompt or a reply in
-                         # the last day.
-                         "carry": now - (row.get("last_activity") or 0) <= CARRY_SECONDS}
+                         # Its program stops either way; it comes back on the target while it's still open, with a
+                         # prompt or a reply in the last three days.
+                         "carry": now - (row.get("last_activity") or 0) <= IDLE_CLOSE_SECONDS}
                 self._read_wait(entry, row)
                 entries.append(entry)
             tid = "tr_" + uuid.uuid4().hex[:12]
@@ -300,7 +300,7 @@ class Transfer:
                 if entry.get("resumed") or entry.get("stay") or entry.get("failed"):
                     continue
                 if not entry.get("carry"):
-                    continue  # nothing from it in the last day: it stays on disk
+                    continue  # quiet for longer than a chat window stays open: it stays on disk
                 row = self.db.get("sessions", entry["id"])
                 if row.get("remote") != "server" and self.sessions.running(row):  # a server's chat stopped with it
                     if row.get("plan") != target:

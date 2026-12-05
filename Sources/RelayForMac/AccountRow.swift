@@ -169,8 +169,8 @@ struct AccountRow: View {
 
     private func switchHelp(_ offer: SwitchOffer) -> String {
         if case .unavailable(let reason) = offer { return reason }
-        return "Stops every chat and starts the folders again on \(plan.displayName). Chats from the last day carry on "
-            + "there, replies that were cut off included."
+        return "Stops every chat and starts the folders again on \(plan.displayName). Chats from the last three days "
+            + "carry on there, replies that were cut off included."
     }
 }
 

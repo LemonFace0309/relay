@@ -3,14 +3,15 @@
 Every session is a Remote Control chat. One a server started runs inside that server. Relay brings one back, after a
 move, a restart or by hand, with `claude --resume <id> --remote-control` in bypass, with the Remote Control settings,
 under the current plan, in a window of its own in Relay's tmux server, named after its ID. That window closes after
-three days without a prompt or a reply. When a chat's program ends without Charles ending it, in a crash or a
-restart of the mini, the chat comes back if it was live in the last day, and a turn it was cut off in carries on,
-once Claude had begun to answer it. Before any program starts for a chat, Relay confirms the last one is gone by its
-pid and start time, and that no other program has the conversation open, so one conversation never has two writers.
-A chat window whose Remote Control doesn't come on is stopped with the reason, and nothing is typed into one before
-it does, or while Claude Code is asking something there. Relay's continue message is pasted only into an idle chat,
-once, and counts as delivered when Claude Code's own UserPromptSubmit hook reports it; when that report doesn't come,
-the transcript is checked, and Charles is told rather than the message sent again.
+three days without a prompt or a reply. When a chat's program ends without Charles ending it, in a crash or a restart
+of the mini, the chat comes back while it's still open, with a prompt or a reply in the last three days, and a turn
+it was cut off in carries on, once Claude had begun to answer it. Before any program starts for a chat, Relay
+confirms the last one is gone by its pid and start time, and that no other program has the conversation open, so one
+conversation never has two writers. A chat window whose Remote Control doesn't come on is stopped with the reason,
+and nothing is typed into one before it does, or while Claude Code is asking something there. Relay's continue
+message is pasted only into an idle chat, once, and counts as delivered when Claude Code's own UserPromptSubmit hook
+reports it; when that report doesn't come, the transcript is checked, and Charles is told rather than the message
+sent again.
 """
 from __future__ import annotations
 
@@ -59,8 +60,7 @@ def resume_mode(approvals: str, recorded: Optional[str]) -> str:
     return recorded if recorded in ASKING_MODES else "manual"
 SETTLE_SECONDS = 1.0     # a session that just went idle gets this long before a paste (contract C1)
 CONFIRM_SECONDS = 20.0   # how long a pasted prompt waits for UserPromptSubmit before the transcript is checked
-IDLE_CLOSE_SECONDS = 3 * 86400  # a chat window with no prompt or reply for this long is closed
-REVIVE_SECONDS = 24 * 3600      # a Remote Control chat active this recently comes back when its program ends
+IDLE_CLOSE_SECONDS = 3 * 86400  # a chat with no prompt or reply for this long is closed, and nothing brings it back
 REVIVE_AGAIN_SECONDS = 5 * 60   # one that ends again this soon after coming back waits, so it can't loop
 REVIVE_GRACE = 90.0             # how long a server started again has to bring back its own chats before Relay does
 REVIVE_UNSERVED = 300.0         # how long a folder's chats wait for a server that serves before they come back
@@ -647,8 +647,9 @@ class Sessions:
 
     def _bring_back(self, row: dict, now: float) -> bool:
         """Start again, in a window of its own under the current plan, a Remote Control chat whose program ended
-        without Charles ending it, if it had a prompt or a reply in the last day. Otherwise it rests, and Charles
-        brings it back by hand (notices.by_hand). True once it has started.
+        without Charles ending it, while it's still open: with a prompt or a reply in the last three days, as a chat
+        window quieter than that is closed (close_idle). Otherwise it rests, and Charles brings it back by hand
+        (notices.by_hand). True once it has started.
 
         One cut off mid-turn gets the continue message, as after a move, once Claude had begun to answer: with no
         screen left to read, only an answer in the transcript shows the turn was running, and not stopped before
@@ -672,10 +673,10 @@ class Sessions:
         kept = bool(carry) and kept_from_carrying(row.get("state"), waits_for_charles(transcript))
         cut_off = bool(carry) and not kept
         active, revived = row.get("last_activity") or 0, row.get("revived")
-        if plan_id is None or self._transfer_unfinished() or now - active > REVIVE_SECONDS:
+        if plan_id is None or self._transfer_unfinished() or now - active > IDLE_CLOSE_SECONDS:
             self._rest(row, why="no plan is current" if plan_id is None else
                        "a move or a restart is under way, which carries what it moves" if self._transfer_unfinished()
-                       else "no prompt or reply in the last day")
+                       else "no prompt or reply in three days")
             return False
         if revived and now - revived < REVIVE_AGAIN_SECONDS:
             log.warning("%s ended again %.0f seconds after it came back, so it waits to be brought back by hand", sid,

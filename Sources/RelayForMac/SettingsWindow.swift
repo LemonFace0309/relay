@@ -679,7 +679,7 @@ private struct MacPane: View {
         guard approvals != (store.settings?.approvals ?? .bypass) else { return }
         let alert = NSAlert()
         alert.messageText = approvals == .ask ? "Ask before Claude runs commands?" : "Let Claude run commands without asking?"
-        alert.informativeText = "Relay starts every folder and chat on \(place) again with it. Chats from the last day carry on, replies under way included. Background work Claude is running stops."
+        alert.informativeText = "Relay starts every folder and chat on \(place) again with it. Chats from the last three days carry on, replies under way included. Background work Claude is running stops."
         alert.addButton(withTitle: "Start Again")
         alert.addButton(withTitle: "Cancel")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
