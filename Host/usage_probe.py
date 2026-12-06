@@ -1,13 +1,14 @@
 """Usage from `/usage`: Remote Control chats probably don't run Relay's status line, so each signed-in plan is asked
-for `/usage`, the active one every 5 minutes and the others every 15, by an idle interactive `claude` started in its
-own window (`usage-<plan>`) for that reading alone and closed once it's done: one that ran on kept showing the
-numbers it had fetched after the week was reset mid-way. The panel costs no model call. Its numbers are stored the
-way the status line's are (Host.ingest), with `limitedUntil` kept, and as the screen's own reading too: only it and a
-usage-limit failure make a plan full (Ruling 38). Each model's own week, "Current week (Fable)", is stored beside them
-in `models`, and makes nothing full. Nothing is typed into a window that isn't at Claude's own prompt but the Escape
-that answers the Claude in Chrome question as it starts, and only the panel drawn for this `/usage`, with the numbers
-it fetched, is a reading. The idle claude never turns Remote Control on, whatever the shared settings say, and as one
-starts every few minutes, it runs no hook and no MCP server, and what it saves of its session is removed.
+for `/usage`, the active one every 5 minutes and the others every 15, and any 3 minutes after one of its windows
+resets when that comes first, by an idle interactive `claude` started in its own window (`usage-<plan>`) for that
+reading alone and closed once it's done: one that ran on kept showing the numbers it had fetched after the week was
+reset mid-way. The panel costs no model call. Its numbers are stored the way the status line's are (Host.ingest),
+with `limitedUntil` kept, and as the screen's own reading too: only it and a usage-limit failure make a plan full
+(Ruling 38). Each model's own week, "Current week (Fable)", is stored beside them in `models`, and makes nothing
+full. Nothing is typed into a window that isn't at Claude's own prompt but the Escape that answers the Claude in
+Chrome question as it starts, and only the panel drawn for this `/usage`, with the numbers it fetched, is a reading.
+The idle claude never turns Remote Control on, whatever the shared settings say, and as one starts every few minutes,
+it runs no hook and no MCP server, and what it saves of its session is removed.
 """
 from __future__ import annotations
 
@@ -37,6 +38,11 @@ log = logging.getLogger("relay.host")
 # others. A reading takes about 4 seconds, most of it the claude starting (measured with 2.1.330, 29 November).
 ACTIVE_SECONDS = 300.0
 OTHERS_SECONDS = 900.0
+# A plan whose session, week or model's week resets before its next reading is read again this long after the reset,
+# as Relay for Mac shows nothing for a window that has reset until a reading shows the new one. The panel names a reset
+# to the minute, at times the minute before it (3:59pm for 4), and from 3 to 6 December the first reading after each of
+# five week resets, 224 to 714 seconds after it, showed the new week.
+AFTER_RESET = 180.0
 RETRY_SECONDS = 300.0   # a plan whose panel couldn't be read is asked again sooner
 PANEL_WAIT = 10.0       # the real panel takes several seconds to show its numbers after Enter
 START_WAIT = 20.0       # for a new claude to show its prompt
@@ -152,6 +158,14 @@ def _keep_weeks(usage: dict, old: dict, now: float) -> None:
     usage["models"] = dict(kept, **(usage.get("models") or {}))
 
 
+def next_reading(usage: dict, now: float, due: float) -> float:
+    """When a plan read at `now` is read next: at `due`, its own time, or AFTER_RESET after the first of its windows
+    (the session, the week, a model's own week) to reset before then. A window that has reset is unknown until a
+    reading shows its new numbers, and Relay for Mac shows nothing for it meanwhile."""
+    windows = [usage.get("fiveHour"), usage.get("sevenDay"), *(usage.get("models") or {}).values()]
+    return min([due] + [window["resetsAt"] + AFTER_RESET for window in windows if until_reset(window, now)])
+
+
 def reader_args(session: str) -> list:
     """The idle claude's arguments: its settings (SETTINGS), no MCP server, as /usage needs none and one starts every
     few minutes, no Claude in Chrome (--no-chrome: its "extension detected" startup dialog would fail a reading), and
@@ -173,8 +187,9 @@ class UsageProbe:
 
     def tick(self, now: Optional[float] = None) -> list:
         """Ask each signed-in plan whose time has come: the active one ACTIVE_SECONDS after its last reading, and at
-        once when it has just become the active one, as a move makes it; the others OTHERS_SECONDS after theirs. A
-        reading that fails is asked again RETRY_SECONDS later. Returns the plans whose numbers were read."""
+        once when it has just become the active one, as a move makes it; the others OTHERS_SECONDS after theirs; and
+        any plan AFTER_RESET after one of its windows resets, when that comes first (next_reading). A reading that
+        fails is asked again RETRY_SECONDS later. Returns the plans whose numbers were read."""
         now = time.time() if now is None else now
         active = self.plans.current()
         if active != self._active:
@@ -194,7 +209,8 @@ class UsageProbe:
                 self._due[plan_id] = now + RETRY_SECONDS
                 continue
             self._due[plan_id] = now + (ACTIVE_SECONDS if plan_id == active else OTHERS_SECONDS)
-            self._store(plan_id, usage, now)
+            self._store(plan_id, usage, now)  # with the weeks a panel without them leaves as they were (_keep_weeks)
+            self._due[plan_id] = next_reading(usage, now, self._due[plan_id])
             read.append(plan_id)
         return read
 

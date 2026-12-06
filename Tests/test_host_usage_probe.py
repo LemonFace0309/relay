@@ -159,6 +159,26 @@ class ParseTests(unittest.TestCase):
         self.assertIsNone(usage_probe.parse_usage("Loading…", 0.0))
 
 
+class ScheduleTests(unittest.TestCase):
+    def test_a_window_that_resets_before_the_next_reading_brings_it_forward(self):
+        # Relay for Mac shows nothing for a window that has reset since its reading, until a reading shows the new one:
+        # on 6 December a plan read at 3:53pm, whose week reset at 4, showed no week until its next reading at 4:08.
+        self.assertEqual(usage_probe.AFTER_RESET, 180.0)
+        usage = {"fiveHour": {"usedPercentage": 0.0, "resetsAt": None},
+                 "sevenDay": {"usedPercentage": 95.0, "resetsAt": 1360.0},
+                 "models": {"Fable": {"usedPercentage": 75.0, "resetsAt": 1360.0}}, "observedAt": 1000.0}
+        self.assertEqual(usage_probe.next_reading(usage, 1000.0, 1900.0), 1360.0 + usage_probe.AFTER_RESET)
+        # A reset after the reading that's due anyway changes nothing, nor does one that has passed, nor a window that
+        # never said when it resets.
+        self.assertEqual(usage_probe.next_reading(usage, 1000.0, 1300.0), 1300.0)
+        self.assertEqual(usage_probe.next_reading(usage, 1400.0, 2300.0), 2300.0)
+        # Any window's reset counts: the session's, and a model's own week.
+        session = dict(usage, fiveHour={"usedPercentage": 4.0, "resetsAt": 1200.0})
+        self.assertEqual(usage_probe.next_reading(session, 1000.0, 1900.0), 1200.0 + usage_probe.AFTER_RESET)
+        fable = dict(usage, sevenDay=None, models={"Fable": {"usedPercentage": 75.0, "resetsAt": 1100.0}})
+        self.assertEqual(usage_probe.next_reading(fable, 1000.0, 1900.0), 1100.0 + usage_probe.AFTER_RESET)
+
+
 @unittest.skipIf(shutil.which("tmux") is None, "tmux not installed")
 class ProbeTests(unittest.TestCase):
     def setUp(self):
@@ -219,6 +239,15 @@ class ProbeTests(unittest.TestCase):
         read = {t: self.probe.tick(self.now + t) for t in (5, 300, 305, 604, 605, 905, 1199, 1200)}
         self.assertEqual(read, {5: ["b"], 300: ["a"], 305: ["b"], 604: [], 605: ["b"], 905: ["b"], 1199: [],
                                 1200: ["a"]})
+
+    def test_a_plan_whose_week_resets_before_its_next_reading_is_read_three_minutes_after_the_reset(self):
+        # b, read at 1:50pm, isn't read again at 2:05 but three minutes after its week resets at 2.
+        before = datetime(2026, 11, 26, 13, 50, tzinfo=NEW_YORK).timestamp()
+        two = datetime(2026, 11, 26, 14, 0, tzinfo=NEW_YORK).timestamp()
+        self.assertEqual(self.probe.tick(before), ["a", "b"])
+        after = usage_probe.AFTER_RESET
+        read = {t: "b" in self.probe.tick(two + t) for t in (0, after - 1, after)}
+        self.assertEqual(read, {0: False, after - 1: False, after: True})
 
     def test_the_readers_claude_starts_with_no_hooks_no_mcp_server_and_a_session_of_its_own(self):
         # A claude starts every few minutes for a reading: nothing of the shared settings' hooks or MCP servers runs
