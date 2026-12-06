@@ -287,26 +287,21 @@ final class ClaudeApps {
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = context
         claudeIcon.draw(in: NSRect(x: 0, y: 0, width: side, height: side))
-        // Relay's cream disc and copper mark, as scripts/make-icon.swift draws them, lifted by a soft shadow.
+        // Relay's mark on its near-black ground, as the app icon has it, on a disc lifted by a soft shadow.
         let disc = NSRect(x: 628, y: 84, width: 324, height: 324)
         let shadow = NSShadow()
         shadow.shadowColor = NSColor.black.withAlphaComponent(0.3)
         shadow.shadowBlurRadius = 24
         shadow.shadowOffset = NSSize(width: 0, height: -8)
         shadow.set()
-        NSColor(srgbRed: 0.97, green: 0.955, blue: 0.93, alpha: 1).setFill()
+        RelayMark.groundColors.bottom.setFill()
         NSBezierPath(ovalIn: disc).fill()
         NSShadow().set()
-        let copper = NSColor(srgbRed: 0.70, green: 0.36, blue: 0.25, alpha: 1)
-        let configuration = NSImage.SymbolConfiguration(pointSize: 200, weight: .semibold)
-            .applying(NSImage.SymbolConfiguration(paletteColors: [copper]))
-        if let mark = NSImage(systemSymbolName: "arrow.triangle.swap", accessibilityDescription: nil)?
-            .withSymbolConfiguration(configuration) {
-            let scale = min(190 / mark.size.width, 190 / mark.size.height)
-            let size = NSSize(width: mark.size.width * scale, height: mark.size.height * scale)
-            mark.draw(in: NSRect(x: disc.midX - size.width / 2, y: disc.midY - size.height / 2,
-                                 width: size.width, height: size.height))
-        }
+        NSGradient(starting: RelayMark.groundColors.bottom, ending: RelayMark.groundColors.top)?
+            .draw(in: NSBezierPath(ovalIn: disc), angle: 90)
+        // The mark's box, centred on the disc: the R stands 160 pixels, half the disc.
+        let box = disc.insetBy(dx: (disc.width - 210) / 2, dy: (disc.height - 210) / 2)
+        RelayMark.draw(in: NSRect(x: box.minX + 210 * (0.5 - 0.503), y: box.minY, width: 210, height: 210), glow: 0.3)
         NSGraphicsContext.restoreGraphicsState()
         let image = NSImage(size: NSSize(width: side, height: side))
         image.addRepresentation(bitmap)

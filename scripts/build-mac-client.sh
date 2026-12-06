@@ -20,8 +20,10 @@ launcher_dir="$app_dir/Contents/Helpers/Claude · Relay.app"
 mkdir -p "$launcher_dir/Contents/MacOS"
 vtool -set-build-version macos 14.0 "$(xcrun --sdk macosx --show-sdk-version)" -replace \
     -output "$launcher_dir/Contents/MacOS/ClaudeRelay" "$binary_dir/ClaudeRelay"
-# Relay's mark, drawn by scripts/make-icon.swift.
-swift "$source_dir/scripts/make-icon.swift" "$icon_dir/icon.png"
+# Relay's mark, drawn by scripts/make-icon.swift with the app's own Sources/RelayForMac/RelayMark.swift.
+swiftc -parse-as-library -O -o "$icon_dir/make-icon" \
+    "$source_dir/scripts/make-icon.swift" "$source_dir/Sources/RelayForMac/RelayMark.swift"
+"$icon_dir/make-icon" "$icon_dir/icon.png"
 for size in 16 32 128 256 512; do
     sips -z "$size" "$size" "$icon_dir/icon.png" --out "$icon_dir/RelayForMac.iconset/icon_${size}x${size}.png" >/dev/null
     double_size=$((size * 2))
