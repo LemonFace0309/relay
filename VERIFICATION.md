@@ -79,6 +79,8 @@ On 5 December 2026 (EST), after the limit-continue deploy (e6960aa), a `launchct
 
 On 6 December 2026 (EST), after the read-after-reset deploy (c269782), a `launchctl kickstart` with rc-settings.json unchanged touched no chat, and every plan was read again within half a minute. That evening one plan's 5-hour window, read at 6:56pm with its reset at 7, was read again at 7:03, 186 seconds after the reset, where its next reading was due at 7:11. That afternoon, before the fix, the same plan's week had reset at 4 and was missing from its row until the next reading at 4:08.
 
+On 6 December 2026 (EST), the first move under the carry-all rule (f0eb516), sent through `POST /v1/transfer` a minute after the current plan's week ran out at 7:46pm: it stopped all 18 open chats and brought every one back under the other plan in 26 seconds, none failed. 14 of them had had no prompt or reply for more than a day, which a move before that rule would have left at rest; 9 of those were last active on 5 December, when `python3 -m Host resume` brought them back by hand. The two chats the weekly limit had cut mid-turn got the continue message 5 seconds after starting again, and each resumed the background agents the limit had stopped. The move's notice named the one whose background work it stopped.
+
 ## Seen on the MacBook
 
 On 29 November 2026, one `/usage` reading as the reader takes one, with Claude Code 2.1.330, the MacBook's own sign-in and a tmux server of its own: the prompt after 1.8 seconds, the panel 0.8 seconds after `/usage`, and 3.7 seconds from start to window closed. It saved no transcript of its session, and added one `/usage` line to the prompt history. `--no-session-persistence` refuses an interactive claude.
@@ -99,6 +101,6 @@ On 6 December 2026, a development run of Relay for Mac, a trial following a host
 - A release that background work holds waiting however long, asking after an hour with Restart now, and going only then or once the work ends; its notice naming each chat that continues in a new session and any whose work it stopped. The question staying on a Mac that connects days later, and Restart now answering only the question it was asked.
 - A settings restart that waits putting back the file the servers run on when one refuses a chat.
 - A folder whose server crashed waiting for the background work its chats run on before ending them.
-- A move, a restart and a crash bringing back every chat with a prompt or a reply in the last three days, not only the last day's.
+- A restart and a crash bringing back every chat with a prompt or a reply in the last three days, not only the last day's, as a move did on 6 December.
 - Relay for Mac, opened after a switch it missed while closed, opening the new account's Claude and quitting the old one's.
 - A chat window a usage limit stopped carried on by Relay 3 minutes after the reset, with Claude Code's own continue going first in the others, and one with a draft in its box waiting until the draft is gone.
