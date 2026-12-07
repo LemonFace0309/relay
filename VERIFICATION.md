@@ -77,6 +77,8 @@ On 5 December 2026 (EST), a move through `POST /v1/transfer` from a plan out of 
 
 On 5 December 2026 (EST), after the limit-continue deploy (e6960aa), a `launchctl kickstart` with rc-settings.json unchanged took over all seven servers and touched none of the 16 open chats, and sent no prompt. The new screen reading, run on the same captures as the code it replaced, found the prompt box in all 15 chat windows: in the 3 that list the chat's agents under the box, the old reading saw no box, and in one of them no running turn. The 3 boxes showing Claude Code's dim suggestion read as nothing typed. Every usage-limit stop in the mini's transcripts from the last three days, 54 of them, was read for the reset it names: the 5-hour limit, the week's and Fable's, with a date and without, and with "· out of usage credits" after it. A week's reset more than 6 hours away read as one left for Charles.
 
+On 6 December 2026 (EST), after the read-after-reset deploy (c269782), a `launchctl kickstart` with rc-settings.json unchanged touched no chat, and every plan was read again within half a minute. That evening one plan's 5-hour window, read at 6:56pm with its reset at 7, was read again at 7:03, 186 seconds after the reset, where its next reading was due at 7:11. That afternoon, before the fix, the same plan's week had reset at 4 and was missing from its row until the next reading at 4:08.
+
 ## Seen on the MacBook
 
 On 29 November 2026, one `/usage` reading as the reader takes one, with Claude Code 2.1.330, the MacBook's own sign-in and a tmux server of its own: the prompt after 1.8 seconds, the panel 0.8 seconds after `/usage`, and 3.7 seconds from start to window closed. It saved no transcript of its session, and added one `/usage` line to the prompt history. `--no-session-persistence` refuses an interactive claude.
@@ -100,4 +102,3 @@ On 6 December 2026, a development run of Relay for Mac, a trial following a host
 - A move, a restart and a crash bringing back every chat with a prompt or a reply in the last three days, not only the last day's.
 - Relay for Mac, opened after a switch it missed while closed, opening the new account's Claude and quitting the old one's.
 - A chat window a usage limit stopped carried on by Relay 3 minutes after the reset, with Claude Code's own continue going first in the others, and one with a draft in its box waiting until the draft is gone.
-- A plan read again 3 minutes after one of its windows resets, sooner than its next reading, so its row in Relay for Mac gets the new window back then: on 6 December (EST) one plan's week, read at 3:53pm, reset at 4 and was missing from its row until the next reading at 4:08.
