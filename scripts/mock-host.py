@@ -105,7 +105,7 @@ class Host:
         self.asked.append(self.emit("notice", {"level": "warn", "action": "restart", "text": (
             "Claude Code 2.1.340 is ready. Relay waits to install it until this work is done: pathlete: Apple Watch "
             "integration and History hold menu (background work). Restart now stops it: replies pick up where they "
-            "stopped, background work doesn't.")}))
+            "stopped, and Relay asks Claude to restart the background work where it can.")}))
 
     def emit(self, kind, data, t=None):
         with self.lock:

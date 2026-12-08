@@ -6,6 +6,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from Host import notices  # noqa: E402
+from Host.ingest import CONTINUE_BACKGROUND  # noqa: E402
 
 CHAT = {"id": "7f3c9a1e-5b2d-4c8e", "cwd": "/Users/someone/Developer/gleam", "title": "Fix the login screen"}
 NAME = "gleam: Fix the login screen"
@@ -64,11 +65,11 @@ class NoticesTests(unittest.TestCase):
         self.assertEqual(notices.restart_waits(busy, [], False, "2.1.340"), (
             "Claude Code 2.1.340 is ready. Relay waits to install it until this work is done: gleam: Fix the login "
             "screen (background work) and pathlete: Ship it (a reply). Restart now stops it: replies pick up where "
-            "they stopped, background work doesn't."))
+            "they stopped, and Relay asks Claude to restart the background work where it can."))
         self.assertEqual(notices.restart_waits(busy[:1], [], True, None), (
             "Relay Host's update needs every folder and chat to restart. Relay waits to restart until this work is "
             "done: gleam: Fix the login screen (background work). Restart now stops it: replies pick up where they "
-            "stopped, background work doesn't."))
+            "stopped, and Relay asks Claude to restart the background work where it can."))
         self.assertTrue(notices.restart_waits(busy, ["gleam", "relay"], True, "2.1.340").startswith(
             "New chats in gleam and relay fail until their servers restart, as Relay's settings file changed. Claude "
             "Code 2.1.340 goes in with it. Relay waits to restart until this work is done: "))
@@ -117,6 +118,21 @@ class NoticesTests(unittest.TestCase):
         self.assertEqual(notices.cut_short(CHAT, "move", lost=True), (
             f"Claude's reply in {NAME} was cut off by the move and didn't carry on: Relay's continue message didn't "
             "reach Claude Code. Ask Claude to continue if you still want it."))
+
+    def test_background_work_nobody_could_be_asked_to_restart_is_said_so(self):   # 2026-12-09
+        for stopped, lost, ended in ((None, False, "Claude Code ended there first"),
+                                     ("restart", False, "Relay restarted it first"),
+                                     ("move", False, "Relay moved it again first"),
+                                     (None, True, "its message didn't reach Claude Code")):
+            self.assertEqual(notices.cut_short(CHAT, "move", stopped, lost, background=True), (
+                f"The move stopped background work in {NAME}, and Relay couldn't ask Claude to restart it: {ended}. "
+                "Ask Claude there to start it again if you still want it."))
+        waiting = [{"id": "p-continue", "text": CONTINUE_BACKGROUND}]
+        lost_too = ", and its stopped background work won't be restarted"
+        self.assertEqual((notices.cut_turn(waiting), notices.cut_turn(waiting[0])), (lost_too, lost_too))
+        self.assertEqual(notices.not_at_prompt(CHAT, "prompt", background=True), (
+            f"Relay couldn't ask Claude to restart the background work in {NAME}: its window isn't at Claude's prompt. "
+            "See it with: python3 -m Host attach 7f3c9a1e"))
 
     def test_a_chat_that_waits_for_charles_ends_with_how_to_bring_it_back(self):
         self.assertEqual(notices.stopped_mid_turn(CHAT), (

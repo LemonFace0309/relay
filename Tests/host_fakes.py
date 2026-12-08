@@ -1252,18 +1252,59 @@ def run_in_background(transcript: Path, task: str, at: Optional[float] = None, a
          "toolUseResult": result}], at)
 
 
-def background_done(transcript: Path, task: str, status: str = "completed", how: str = "queued") -> None:
+def background_done(transcript: Path, task: str, status: str = "completed", how: str = "queued",
+                    result: str = "") -> None:
     """Claude Code's notification that background work has finished, as 2.1.330 records it: queued for Claude's next
     turn (a queue-operation), attached to a turn under way (a queued_command attachment), or as a turn of its own (a
-    user message). A resumed conversation gets one with status stopped for the work its last program left."""
+    user message). A resumed conversation gets one with status stopped for the work its last program left. Claude Code
+    writes the same notice again as Claude takes it up; one about a later end says something else, its `result`."""
     note = (f"<task-notification>\n<task-id>{task}</task-id>\n<tool-use-id>toolu_bg_{task}</tool-use-id>\n"
             f"<status>{status}</status>\n<summary>Background command \"Start the dev server\" {status}</summary>\n"
-            "</task-notification>")
+            + (f"<result>{result}</result>\n" if result else "") + "</task-notification>")
     line = {"queued": {"type": "queue-operation", "operation": "enqueue", "content": note},
             "attached": {"type": "attachment", "attachment": {"type": "queued_command", "prompt": note,
                                                               "commandMode": "task-notification"}},
             "turn": {"type": "user", "message": {"role": "user", "content": note}}}[how]
     _write_turn(transcript, [line])
+
+
+def agent_waiting(transcript: Path, task: str, at: Optional[float] = None) -> None:
+    """Claude Code's notification that a background agent has stopped while work of its own still runs, as 2.1.337
+    records it: its status says completed, and only its summary and note say the agent isn't done."""
+    note = (f"<task-notification>\n<task-id>{task}</task-id>\n<tool-use-id>toolu_bg_{task}</tool-use-id>\n"
+            "<status>completed</status>\n<summary>Agent \"Check the build\" is waiting on its own background work"
+            "</summary>\n<note>This agent stopped with background work of its own still running. It may resume on its "
+            "own when that work completes or reports, and the same task-id notifies again if it does; the result below "
+            "may be interim.</note>\n<result>Waiting for the render.</result>\n</task-notification>")
+    _write_turn(transcript, [{"type": "queue-operation", "operation": "enqueue", "content": note}], at)
+
+
+def resume_agent(transcript: Path, task: str, at: Optional[float] = None) -> None:
+    """Claude sending a finished background agent more to do, as 2.1.337 records it: its SendMessage call, and the
+    result that names the agent it set running again (resumedAgentId)."""
+    call = f"toolu_send_{task}"
+    _write_turn(transcript, [
+        {"type": "assistant", "message": {"role": "assistant", "model": "claude-opus-5-5", "content": [
+            {"type": "tool_use", "id": call, "name": "SendMessage", "input": {"to": task, "message": "Go on"}}]}},
+        {"type": "user", "message": {"role": "user", "content": [
+            {"tool_use_id": call, "type": "tool_result", "content": f"Resuming agent {task[:7]}", "is_error": False}]},
+         "toolUseResult": {"success": True, "message": f"Resuming agent {task[:7]}", "resumedAgentId": task}}], at)
+
+
+def start_monitor(transcript: Path, task: str, at: Optional[float] = None, seconds: int = 3600,
+                  persistent: bool = False) -> None:
+    """Claude starting a Monitor, as 2.1.337 records it: its call, and the result that names the task, how long it
+    watches, and whether it stays for as long as the program runs."""
+    call = f"toolu_bg_{task}"
+    _write_turn(transcript, [
+        {"type": "assistant", "message": {"role": "assistant", "model": "claude-opus-5-5", "content": [
+            {"type": "tool_use", "id": call, "name": "Monitor", "input": {
+                "command": "tail -f render.log", "description": "The render finishing",
+                "timeout_ms": seconds * 1000}}]}},
+        {"type": "user", "message": {"role": "user", "content": [
+            {"tool_use_id": call, "type": "tool_result", "content": f"Monitor started (task {task}).",
+             "is_error": False}]},
+         "toolUseResult": {"taskId": task, "timeoutMs": seconds * 1000, "persistent": persistent}}], at)
 
 
 def ordinary_turns(transcript: Path, size: int, at: Optional[float] = None) -> None:

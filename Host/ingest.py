@@ -31,10 +31,16 @@ log = logging.getLogger("relay.host")
 LIMIT_FALLBACK = 300.0  # how long a plan counts as limited after a rate_limit failure when no window shows why
 TITLE_CHARS = 60
 EFFORTS = ("low", "medium", "high", "xhigh", "max")  # the levels `claude --effort` takes
-# What Relay pastes to carry on a turn that a move, a restart or a crash cut off (Host.sessions). Ingest knows it so
-# that a prompt of Charles's own fails one still waiting (Ruling 19), and Relay's own is never taken for his.
+# What Relay pastes to carry on a turn that a move, a restart or a crash cut off (Host.sessions), and what it pastes
+# instead when a move or a restart stopped the chat's background work with it, mid-turn or not. Ingest knows both so
+# that a prompt of Charles's own fails one still waiting (Ruling 19), and Relay's own are never taken for his.
 CONTINUE = ("Continue from where the previous turn stopped. Read the saved conversation and existing tool results "
             "before repeating any action.")
+CONTINUE_BACKGROUND = ("Relay restarted this chat, which stopped the work it had running in the background. Check what "
+                       "that work already finished, start again only what's still needed, and continue from where you "
+                       "left off. Read the saved conversation and existing results before repeating any action. Relay "
+                       "sent this on its own: it doesn't answer or approve anything you were waiting for me to decide.")
+CONTINUES = (CONTINUE, CONTINUE_BACKGROUND)  # the only prompts Relay ever pastes
 
 
 def number(value) -> bool:
@@ -352,7 +358,7 @@ class Ingest:
         if fields:
             update_session(self.db, s["id"], **fields)
         if not self._stale(s, t):
-            if normalize(text) != normalize(CONTINUE):
+            if normalize(text) not in CONTINUES:
                 self._moved_on(s, t)
             set_state(self.db, s["id"], "running")
 
@@ -361,7 +367,8 @@ class Ingest:
         still waiting there fails, so a cut-off turn never carries on after he has moved on (Ruling 19)."""
         if t < (s.get("launched") or 0):
             return  # it reached the program before
-        for prompt in self.db.rows("prompts", "session = ? AND status = 'queued' AND text = ?", (s["id"], CONTINUE)):
+        for prompt in self.db.rows("prompts", "session = ? AND status = 'queued' AND text IN (?, ?)",
+                                   (s["id"], *CONTINUES)):
             self.db.upsert("prompts", {"id": prompt["id"], "status": "failed"})
             self.db.add_event(s["id"], "prompt.status", {"id": prompt["id"], "status": "failed"})
             log.info("ingest: %s got a prompt of Charles's own, so its continue message failed", s["id"])

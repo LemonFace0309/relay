@@ -579,7 +579,7 @@ class DaemonTests(unittest.TestCase):
             self.assertEqual(asked[1], {"level": "warn", "action": "restart", "text": (
                 "Claude Code 2.1.340 is ready. Relay waits to install it until this work is done: "
                 f"{self.cfg.projects_root.name}: Cut the reel (background work). Restart now stops it: replies pick up "
-                "where they stopped, background work doesn't.")})
+                "where they stopped, and Relay asks Claude to restart the background work where it can.")})
             relaunch.assert_not_called()
             self.app.restart_now()
             self.app.settle_restarts(now + 3 * daemon.RESTART_ASK)

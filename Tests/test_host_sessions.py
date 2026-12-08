@@ -24,7 +24,7 @@ from Host import HostError, processes, transcripts  # noqa: E402
 from Host.db import HostDB, set_state  # noqa: E402
 from Host.screen import chrome_asking, closing_notice, prompt_up  # noqa: E402
 from Host.folders import Folders  # noqa: E402
-from Host.ingest import Ingest  # noqa: E402
+from Host.ingest import CONTINUE_BACKGROUND, Ingest  # noqa: E402
 from Host.locks import exclusive  # noqa: E402
 from Host.plans import Plans  # noqa: E402
 from Host.sessions import (CONTINUE, DIALOG_HOLD, NOTICE_WINDOW, ENDED_WAIT, FIRST_THINK, HELD,  # noqa: E402
@@ -171,13 +171,71 @@ class TranscriptTests(unittest.TestCase):
         host_fakes.run_in_background(self.path, "a9c4e1f00d", at=now - 10, agent=True)
         host_fakes.background_done(self.path, "a71a32e2b6", how="attached")
         said = [transcripts.background_said(line) for line in _records(path, need_message=False)]
-        self.assertEqual([start[:2] for _, start in said if start],
+        self.assertEqual([start[:2] for _, start, _ in said if start],
                          [("bdtaoz5og", "shell"), ("a71a32e2b6", "agent"), ("a9c4e1f00d", "agent")])
-        self.assertAlmostEqual([start for _, start in said if start][0][2], now - 30, delta=0.01)  # Claude Code's time
-        self.assertEqual([finished for finished, _ in said if finished], [["a71a32e2b6"]])
+        self.assertAlmostEqual([start for _, start, _ in said if start][0][2], now - 30, delta=0.01)  # Claude's time
+        self.assertEqual([[task for task, _ in finished] for finished, _, _ in said if finished], [["a71a32e2b6"]])
         self.assertEqual(transcripts.background_running(said), [("bdtaoz5og", "shell"), ("a9c4e1f00d", "agent")])
         self.assertEqual(transcripts.background_running(said, since=now - 15), [("a9c4e1f00d", "agent")])
         self.assertEqual(background_work(path), ["bdtaoz5og", "a9c4e1f00d"])  # the same work, by its IDs
+
+    def test_an_agent_that_stopped_with_work_of_its_own_running_still_runs(self):   # 2026-12-09
+        # A move cut a chat's round of work without a word of it: the notification that its agent was waiting on its
+        # own background work says "completed", and Relay read the agent as finished.
+        path, now = str(self.path), time.time()
+        host_fakes.run_in_background(self.path, "a71a32e2b6", at=now - 60, agent=True)
+        host_fakes.agent_waiting(self.path, "a71a32e2b6", at=now - 30)
+        self.assertEqual(background_work(path), ["a71a32e2b6"])
+        host_fakes.background_done(self.path, "a71a32e2b6")
+        self.assertEqual(background_work(path), [])
+
+    def test_an_agent_left_waiting_half_a_day_has_ended(self):   # 2026-12-09
+        # Some never say more: an agent whose work was done while a wait of its own still ran. Every one that did
+        # report an end did so within 9 hours of saying it was waiting.
+        path, now = str(self.path), time.time()
+        host_fakes.run_in_background(self.path, "a-long", at=now - 13 * 3600, agent=True)
+        host_fakes.run_in_background(self.path, "a-lately", at=now - 13 * 3600, agent=True)
+        host_fakes.agent_waiting(self.path, "a-long", at=now - 12.5 * 3600)
+        host_fakes.agent_waiting(self.path, "a-lately", at=now - 11 * 3600)
+        self.assertEqual(background_work(path), ["a-lately"])
+        # And one read while it still counted stops counting once the time is up, though nothing more is written.
+        with mock.patch.object(transcripts.time, "time", return_value=now + 2 * 3600):
+            self.assertEqual(background_work(path), [])
+
+    def test_a_finished_agent_sent_more_to_do_runs_again(self):   # 2026-12-09
+        path, now = str(self.path), time.time()
+        host_fakes.run_in_background(self.path, "a71a32e2b6", at=now - 300, agent=True)
+        host_fakes.background_done(self.path, "a71a32e2b6")
+        host_fakes.resume_agent(self.path, "a71a32e2b6", at=now - 20)
+        self.assertEqual(background_work(path), ["a71a32e2b6"])
+        # The program that resumed it runs it, even when an earlier program started it first.
+        self.assertEqual(background_work(path, since=now - 100), ["a71a32e2b6"])
+        self.assertEqual(background_work(path, since=now - 10), [])
+        host_fakes.background_done(self.path, "a71a32e2b6", result="Checked the build again.")
+        self.assertEqual(background_work(path), [])
+
+    def test_a_notice_written_again_doesnt_end_a_resumed_agent(self):   # 2026-12-09 review
+        # Claude Code writes a queued notice again as Claude takes it up, which can come after Claude has already sent
+        # that agent more to do: so for 3 of 378 resumes on the mini.
+        path = str(self.path)
+        host_fakes.run_in_background(self.path, "a71a32e2b6", agent=True)
+        host_fakes.background_done(self.path, "a71a32e2b6")  # queued while Claude's turn ran
+        host_fakes.resume_agent(self.path, "a71a32e2b6")
+        host_fakes.background_done(self.path, "a71a32e2b6", how="attached")  # the same notice, taken up
+        self.assertEqual(background_work(path), ["a71a32e2b6"])
+        host_fakes.background_done(self.path, "a71a32e2b6", result="Checked the build again.")
+        self.assertEqual(background_work(path), [])
+
+    def test_a_monitor_watches_until_it_ends_or_its_time_is_up(self):   # 2026-12-09
+        path, now = str(self.path), time.time()
+        host_fakes.start_monitor(self.path, "bwatching1", at=now - 30, seconds=600)
+        host_fakes.start_monitor(self.path, "btimedout1", at=now - 900, seconds=600)  # no word of it since
+        host_fakes.start_monitor(self.path, "bforever01", at=now - 90000, seconds=600, persistent=True)
+        self.assertEqual(background_work(path), ["bwatching1", "bforever01"])
+        running = transcripts.Background(path).read()
+        self.assertEqual(running, [("bwatching1", "shell"), ("bforever01", "shell")])  # as a shell, for the watch
+        host_fakes.background_done(self.path, "bwatching1")
+        self.assertEqual(background_work(path), ["bforever01"])
 
     def test_a_line_reads_as_the_object_it_holds_from_text_or_bytes(self):   # watch: subagents
         self.assertEqual(transcripts.record('{"type": "user"}'), {"type": "user"})
@@ -1928,6 +1986,28 @@ class SessionsTests(unittest.TestCase):
         # Nor does the transcript, which holds the first, count it as his.
         self.wait_prompt("p-second", "delivered")
         self.assertEqual(self.prompts_to("continuing"), [CONTINUE, CONTINUE])
+
+    def test_the_message_about_stopped_background_work_is_relays_own_too(self):   # 2026-12-09
+        # Startup keeps one still waiting, Charles's own prompt fails it, and Relay's paste of it isn't his.
+        self.sessions.settle = 30.0  # each window has only just gone idle, so nothing is pasted yet
+        for sid in ("hooked", "written", "waiting"):
+            self.window_chat(sid)
+            self.sessions.queue_continue(sid, f"p-{sid}", CONTINUE_BACKGROUND)
+        self.assertEqual(self.sessions.fail_leftovers(), [])
+        host_fakes.spool_hook(self.cfg, "hooked", "UserPromptSubmit", prompt="Never mind, fix the signup screen")
+        self.ingest.poll()
+        host_fakes.begin_turn(Path(self.db.get("sessions", "written")["transcript"]),
+                              "Never mind, fix the signup screen", replied=False)
+        self.sessions.settle = 0.2
+        host_fakes.wait_until(lambda: (self.sessions.deliver(), self.db.get("prompts", "p-waiting")["status"])[1]
+                              == "sent", message="the message was never pasted")
+        self.assertEqual([self.prompt_states(p)[-1] for p in ("p-hooked", "p-written")], ["failed", "failed"])
+        self.sessions.queue_continue("waiting", "p-second", CONTINUE_BACKGROUND)
+        host_fakes.wait_until(lambda: (self.ingest.poll(), self.db.get("prompts", "p-waiting")["status"])[1]
+                              == "delivered", message="the message's hook never came")
+        self.assertEqual(self.db.get("prompts", "p-second")["status"], "queued")
+        self.wait_prompt("p-second", "delivered")
+        self.assertEqual(self.prompts_to("waiting"), [CONTINUE_BACKGROUND, CONTINUE_BACKGROUND])
 
     def test_revive_brings_back_only_chats_still_open(self):   # Review Focus 5
         pids = {sid: self.window_chat(sid) for sid in ("fresh", "quiet", "aged", "kept", "ended")}

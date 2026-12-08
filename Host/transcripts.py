@@ -40,6 +40,12 @@ RECONNECT = "run /remote-control to reconnect"  # how 2.1.330 ends a disconnect 
 NOTIFIED = re.compile(r"<task-notification>.*?</task-notification>", re.S)
 TASK_ID = re.compile(r"<task-id>([^<\s]+)</task-id>")
 TASK_DONE = re.compile(r"<status>(?:completed|failed|killed|stopped)</status>")
+# Its notification that an agent stopped with work of its own still running says "completed" too: only the summary
+# says the agent isn't done (2.1.337). Looked for ahead of <result>, which holds the agent's own words.
+WAITING = re.compile(r"<summary>(?:(?!</summary>).)*is waiting on its own background work</summary>", re.S)
+# How long such an agent counts as running with nothing more said. On the mini, every one that did report an end did
+# so within 9 hours (59 of them), and the rest, 17, never said more (9 December 2026).
+WAITING_SECONDS = 12 * 3600
 ASKS = ("AskUserQuestion", "ExitPlanMode")  # the tools whose call waits for Charles's answer, in any mode
 # The tags Claude Code wraps around what it adds to a conversation that nobody asked, as 4,495 of its transcripts hold
 # them: its reminders and caveats, a command's name, arguments and output, a shell command's input and output, a
@@ -52,18 +58,19 @@ WRAPPERS = ("system-reminder", "local-command-caveat", "local-command-stdout", "
 # One of them and what it holds, to its end tag, or to the end of a text cut short.
 WRAPPED = re.compile(r"<(" + "|".join(WRAPPERS) + r")(?:\s[^>]*)?>.*?(?:</\1>|\Z)", re.S)
 NOTE = re.compile(r"\[[^\]\n]*\]")  # a note of Claude Code's own in brackets: "[This turn ended before it finished.]"
-# What a line holds when it says anything of background work (background_said): the key of a call's result that
-# names a task it started in the background, quoted, as JSON writes every key, a notification that one finished, or
-# TaskStop's result, which is all that says a task it stopped ended (2.1.335 sends no notification for it). A line
-# without any of them isn't parsed for it (Background). The quotes make the search a third faster, and a text that
-# only mentions a key doesn't match.
 # When the usage limit that ended a turn resets, as Claude Code 2.1.3xx says it in its record of the error: a time in
 # the zone it names ("resets 9am (America/New_York)", "resets 4:10am (Asia/Shanghai)"), and further out than a day,
 # a date first ("resets Nov 6 at 5am (America/Toronto)"). A spend limit names no reset.
 RESETS = re.compile(r"\bresets (?:(?P<month>[A-Za-z]{3}) (?P<day>\d{1,2})(?:, (?P<year>\d{4}))?(?: at|,) )?"
                     r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s?(?P<half>[ap])m \((?P<zone>[^()\s]+)\)", re.I)
 MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
-BACKGROUND_NAMES = (b'"backgroundTaskId"', b'"isAsync"', b"task-notification", b"Successfully stopped task")
+# What a line holds when it says anything of background work (background_said): the key of a call's result that
+# names a task it started or set running in the background, quoted, as JSON writes every key, a notification about
+# one, or TaskStop's result, which is all that says a task it stopped ended (2.1.335 sends no notification for it). A
+# line without any of them isn't parsed for it (Background). The quotes make the search a third faster, and a text
+# that only mentions a key doesn't match.
+BACKGROUND_NAMES = (b'"backgroundTaskId"', b'"isAsync"', b'"resumedAgentId"', b'"persistent"', b"task-notification",
+                    b"Successfully stopped task")
 STOPPED = "Successfully stopped task: "  # how TaskStop's result begins, in its message, once it stopped one
 READ_CHUNK = 4 * 1024 * 1024  # how much of a transcript Background reads at a time
 READERS = 64  # the transcripts whose readers background_work keeps, the one asked about longest ago going first
@@ -357,16 +364,16 @@ def _when(line: dict) -> Optional[float]:
     return parse_iso(line.get("timestamp"))
 
 
-def asked_since(path: Optional[str], since: float, ignore: Optional[str] = None) -> bool:
+def asked_since(path: Optional[str], since: float, ignore=()) -> bool:
     """Whether the transcript records something asked at or after `since`, by Claude Code's own time for the line,
-    other than `ignore`: a prompt typed into a program that started then, say. A line with no time can't be placed,
-    so it doesn't count."""
-    left_out = normalize(ignore) if ignore is not None else None
+    other than `ignore`, a prompt or a few: a prompt typed into a program that started then, say. A line with no time
+    can't be placed, so it doesn't count."""
+    left_out = {normalize(text) for text in ((ignore,) if isinstance(ignore, str) else ignore or ())}
     for line in _user_lines(path):
         when = _when(line)
         if when is None or when < since or _turn_mark(line) != "asked":
             continue
-        if left_out is None or normalize(strip_wrapper(_text_of(line["message"].get("content")))) != left_out:
+        if normalize(strip_wrapper(_text_of(line["message"].get("content")))) not in left_out:
             return True
     return False
 
@@ -505,36 +512,59 @@ def _notes(line: dict) -> Iterator[str]:
 
 
 def _started_in_background(line: dict) -> Optional[tuple]:
-    """The background task a tool call's result started, as Claude Code records it, and its kind: a shell run in the
-    background, or moved there once it ran long (toolUseResult.backgroundTaskId), or an agent started in the
-    background (isAsync, its agentId). (its ID, "shell" or "agent"). Never the result's words: a file Claude read, a
-    search or a diff can hold them, Relay's own code among them, and every such result 2.1.314 to 2.1.330 wrote
-    carries these fields."""
+    """The background task a tool call's result started or set running again, as Claude Code records it: a shell run
+    in the background, or moved there once it ran long (toolUseResult.backgroundTaskId), an agent started in the
+    background (isAsync, its agentId) or sent more to do once it had finished (resumedAgentId), or a Monitor (taskId
+    and persistent), counted as a shell. (its ID, "shell" or "agent", how many seconds it can last at most, or None).
+    Never the result's words: a file Claude read, a search or a diff can hold them, Relay's own code among them, and
+    every such result 2.1.314 to 2.1.337 wrote carries these fields."""
     result = line.get("toolUseResult")
-    if isinstance(result, dict):
-        shell = result.get("backgroundTaskId")
-        task = shell or (result.get("agentId") if result.get("isAsync") else None)
-        if isinstance(task, str) and task:
-            return task, "shell" if shell else "agent"
+    if not isinstance(result, dict):
+        return None
+    shell, seconds = result.get("backgroundTaskId"), None
+    task = shell or (result.get("agentId") if result.get("isAsync") else None) or result.get("resumedAgentId")
+    if not task and "persistent" in result:  # a Monitor, which ends at its timeout unless it's persistent
+        task = shell = result.get("taskId")
+        limit = result.get("timeoutMs")
+        if not result["persistent"] and isinstance(limit, (int, float)):
+            seconds = limit / 1000
+    if isinstance(task, str) and task:
+        return task, "shell" if shell else "agent", seconds
     return None
 
 
 def background_said(line: dict) -> tuple:
-    """What one record of a transcript says of the chat's background work: the IDs of the tasks Claude Code's
-    notifications in it say have finished, or its TaskStop result says it stopped (_stopped), and the task its tool
-    result started, as (its ID, "shell" or "agent", Claude Code's time for the record), or None. Background keeps
-    these as it reads a transcript a line at a time, and background_running folds them."""
-    finished = [task for text in _notes(line) if "<task-notification>" in text for note in NOTIFIED.findall(text)
-                if TASK_DONE.search(note) for task in TASK_ID.findall(note)]
+    """What one record of a transcript says of the chat's background work, as (finished, started, waiting). The tasks
+    Claude Code's notifications in it say have finished, each as (its ID, what marks the notice), and the one its
+    TaskStop result says it stopped (_stopped), as (its ID, None). The task its tool result started or set running
+    again (_started_in_background), as (its ID, "shell" or "agent", Claude Code's time for the record, when it stops
+    counting with nothing more said, or None), or None. And the agents a notification says are waiting on work of
+    their own, each as (its ID, when it stops counting, what marks the notice). Claude Code writes a notice again as
+    Claude takes it up, word for word, so the mark tells a copy from another notice. Background keeps these as it reads
+    a transcript a line at a time, and background_running folds them."""
+    finished, waiting = [], []
+    for text in _notes(line):
+        if "<task-notification>" not in text:
+            continue
+        for note in NOTIFIED.findall(text):
+            head = note.split("<result>", 1)[0]
+            if WAITING.search(head):
+                when = _when(line)
+                until = when + WAITING_SECONDS if when else None
+                waiting += [(task, until, hash(note)) for task in TASK_ID.findall(head)]
+            elif TASK_DONE.search(note):
+                finished += [(task, hash(note)) for task in TASK_ID.findall(note)]
     started = None
     if line.get("type") == "user" and isinstance(line.get("message"), dict):
-        task = _started_in_background(line)
-        if task:
-            started = (*task, _when(line))
+        found = _started_in_background(line)
+        if found:
+            task, kind, seconds = found
+            when = _when(line)
+            started = (task, kind, when, when + seconds if when and seconds is not None else None)
         stopped = _stopped(line)
         if stopped:
-            finished.append(stopped)
-    return finished, started
+            finished.append((stopped, None))
+    return finished, started, waiting
 
 
 def _stopped(line: dict) -> Optional[str]:
@@ -550,23 +580,45 @@ def _stopped(line: dict) -> Optional[str]:
 
 def background_running(said, since: float = 0.0) -> list:
     """The background work still running, from what a transcript's records said of it, oldest first
-    (background_said): each task started at or after `since`, by Claude Code's time for the record that names it,
-    that no notification has said has finished. (its ID, "shell" or "agent") each. Claude Code's times are to the
-    millisecond, so a second's grace places work started the moment its program did; a record with no time can't be
-    placed, so with `since` it doesn't count."""
-    started, finished = {}, set()
-    for done, start in said:
-        finished.update(done)
+    (background_said): each task started or set running at or after `since`, by Claude Code's time for the record that
+    names it, that nothing since has said has finished and whose time isn't up. (its ID, "shell" or "agent") each.
+    Claude Code's times are to the millisecond, so a second's grace places work started the moment its program did; a
+    record with no time can't be placed, so with `since` it doesn't count."""
+    return _in_time(_unfinished(said, since))
+
+
+def _unfinished(said, since: float) -> list:
+    """(its ID, "shell" or "agent", when it stops counting with nothing more said, or None) for each task the records
+    leave running, oldest first. The latest word on a task is the one that counts, and a notice's copy says nothing
+    new: one written after Claude sent its agent more to do would end it."""
+    running, finished, seen = {}, set(), set()
+    for done, start, waiting in said:
+        for task, notice in done:
+            if notice is None or (task, notice) not in seen:
+                finished.add(task)
+                seen.add((task, notice))
         if start is not None:
-            task, kind, when = start
+            task, kind, when, until = start
             if not since or (when or 0) >= since - 1.0:
-                started.setdefault(task, kind)
-    return [(task, kind) for task, kind in started.items() if task not in finished]
+                finished.discard(task)
+                running[task] = (kind, until)
+        for task, until, notice in waiting:
+            if (task, notice) not in seen and task in running:
+                finished.discard(task)
+                running[task] = (running[task][0], until)
+            seen.add((task, notice))
+    return [(task, kind, until) for task, (kind, until) in running.items() if task not in finished]
+
+
+def _in_time(unfinished: list) -> list:
+    """(its ID, "shell" or "agent") for each of _unfinished's tasks whose time isn't up."""
+    now = time.time()
+    return [(task, kind) for task, kind, until in unfinished if until is None or now < until]
 
 
 class Background:
     """The background work a chat's program runs, as its transcript says: each task started at or after `since`, by
-    Claude Code's time for the record that names it, that no notification has said has finished (background_running),
+    Claude Code's time for the record that names it, that nothing has said has finished (background_running),
     wherever in the transcript it is. A long chat's transcript runs to a hundred MB, so it isn't parsed afresh each
     time it's asked about: the first read takes it from the top, and each after only what was written since, and only
     a line that names background work at all (BACKGROUND_NAMES) is parsed. Claude Code's times don't say where a
@@ -585,7 +637,7 @@ class Background:
         self._end = 0        # where its last line starts: every line before it has been read
         self._partial = b""  # that line, as far as it's written
         self._said = []      # what each line read said of background work (background_said), of those that said any
-        self._running = []
+        self._unfinished = []  # what those leave running (_unfinished): which still count depends on the time
 
     def read(self, strict: bool = False) -> list:
         """The background work still running, oldest first: (its ID, "shell" or "agent") each. Nothing while the
@@ -603,13 +655,13 @@ class Background:
                             self._end, self._partial, self._said = 0, b"", []
                         self._take(stream, found.st_size)
                         last = _said(self._partial) if _names_background(self._partial) else None
-                        self._running = background_running(self._said + [last] if last else self._said, self.since)
+                        self._unfinished = _unfinished(self._said + [last] if last else self._said, self.since)
                         self._seen = seen
             except OSError as error:
-                self._seen, self._end, self._partial, self._said, self._running = None, 0, b"", [], []
+                self._seen, self._end, self._partial, self._said, self._unfinished = None, 0, b"", [], []
                 if strict and not isinstance(error, FileNotFoundError):
                     raise
-            return list(self._running)
+            return _in_time(self._unfinished)
 
     def _take(self, stream, size: int) -> None:
         """Read on to `size`, READ_CHUNK at a time: what each line that ends says of background work, kept; the last,
@@ -647,7 +699,7 @@ def _said(raw: bytes) -> Optional[tuple]:
     read as a record."""
     line = record(raw)
     said = background_said(line) if line is not None else None
-    return said if said and (said[0] or said[1]) else None
+    return said if said and any(said) else None
 
 
 def _said_in(data: bytes, start: int, end: int) -> list:
@@ -667,12 +719,12 @@ def _said_in(data: bytes, start: int, end: int) -> list:
 
 def background_work(path: Optional[str], since: float = 0.0, strict: bool = False) -> list:
     """The background work Claude started in the chat, at or after `since` by Claude Code's time for the result that
-    names it, that Claude Code hasn't said has finished, wherever in its transcript it started: a shell, or an agent
-    (Background). It runs in the chat's program, so a stop cuts it. Claude Code tells Claude when each finishes, with
-    a task-notification naming it and its status (2.1.314, 2.1.330), and a conversation resumed after its program
-    ended is told so of the work that program left. Their IDs, oldest first. The transcript's reader is kept, so
-    asking again reads only what was written since; asking with another `since`, as for a program started again,
-    reads it from the top. Any thread may ask."""
+    names it, that Claude Code hasn't said has finished, wherever in its transcript it started: a shell or a Monitor,
+    or an agent (Background). It runs in the chat's program, so a stop cuts it. Claude Code tells Claude when each
+    finishes, with a task-notification naming it and its status (2.1.314, 2.1.330), and a conversation resumed after
+    its program ended is told so of the work that program left. Their IDs, oldest first. The transcript's reader is
+    kept, so asking again reads only what was written since; asking with another `since`, as for a program started
+    again, reads it from the top. Any thread may ask."""
     if not path:
         return []
     with _readers_lock:

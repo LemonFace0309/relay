@@ -21,7 +21,7 @@ from Host import HostError, daemon, hook, overlay, processes, servers, transcrip
 from Host import sessions as host_sessions  # noqa: E402
 from Host.db import HostDB, LIVE_STATES, set_state  # noqa: E402
 from Host.folders import Folders  # noqa: E402
-from Host.ingest import Ingest  # noqa: E402
+from Host.ingest import CONTINUE_BACKGROUND, Ingest  # noqa: E402
 from Host.plans import Plans, claude_command  # noqa: E402
 from Host.servers import Servers  # noqa: E402
 from Host.sessions import CONTINUE, Sessions, exclusive  # noqa: E402
@@ -508,8 +508,9 @@ class TransferTests(unittest.TestCase):
                       "is told", said)
         self.assertNotIn("waiting for Charles", said)
 
-    def test_a_move_names_each_chat_whose_background_work_it_stopped(self):   # G5
-        # Moves are Charles's call, so one isn't refused for it: it says what it cut, as a move cut a real chat's shell.
+    def test_a_move_asks_claude_to_restart_the_background_work_it_stopped(self):   # G5, 2026-12-09
+        # A chat's turn had ended while its agents ran. The move stopped them, nothing was sent, and the chat sat
+        # there idle. Relay now asks each such chat to restart what's still needed, and leaves the rest alone.
         folder = self.serve("gleam")
         for sid, prompt in (("building", "Fix the build"), ("serving", "Run the dev server"), ("done", "Lint it")):
             self.adopt(sid, folder, time.time() - 60, ("UserPromptSubmit", {"prompt": prompt}))
@@ -519,8 +520,83 @@ class TransferTests(unittest.TestCase):
         host_fakes.background_done(self.transcript("done"), "b-done")
         self.pump()
         self.assertEqual(sorted(self.transfer.run("b")["moved"]), ["building", "done", "serving"])
-        self.assertEqual(self.host_notices(), [  # each by name, as the brief asks (review, Minor 2)
-            "Moved to Plan B and stopped background work in gleam: Fix the build and gleam: Run the dev server"])
+        asked = [("building", CONTINUE_BACKGROUND), ("serving", CONTINUE_BACKGROUND)]
+        self.wait(lambda: sorted(self.prompts()) == asked, "the stopped work was never asked for again")
+        said = [e["data"] for e in self.events("notice") if e["session"] is None]
+        self.assertEqual(said, [{"level": "info", "text": (
+            "Moved to Plan B · asking gleam: Fix the build and gleam: Run the dev server to restart the background "
+            "work the move stopped")}])
+        for _ in range(10):  # once each
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual(sorted(self.prompts()), asked)
+
+    def test_a_move_only_names_background_work_it_may_not_ask_to_restart(self):   # 2026-12-09
+        # Relay sends nothing to a chat Charles stopped, to one waiting for his answer, or to one an error other than
+        # a usage limit ended: the notice names their stopped work. One cut off mid-turn carries on, and is told what
+        # stopped with it.
+        folder = self.serve("gleam")
+        chats = (("busy", "Cut the reel", ()), ("stopped", "Delete the old migrations", ()),
+                 ("asking", "Pick a name", ()), ("failed", "Ship it", (("StopFailure", {"error": "server_error"}),)))
+        for sid, prompt, after in chats:
+            self.adopt(sid, folder, time.time() - 60, ("UserPromptSubmit", {"prompt": prompt}), *after)
+            host_fakes.run_in_background(self.transcript(sid), f"a-{sid}", agent=True)
+        host_fakes.stop_turn(self.transcript("stopped"), "Delete the old migrations")
+        host_fakes.call_tool(self.transcript("asking"), "AskUserQuestion")
+        host_fakes.fail_turn(self.transcript("failed"), "server_error", "API Error: Connection dropped")
+        self.assertEqual(sorted(self.transfer.run("b")["moved"]), ["asking", "busy", "failed", "stopped"])
+        self.wait(lambda: self.prompts() == [("busy", CONTINUE_BACKGROUND)], "the cut-off turn never carried on")
+        self.wait(lambda: {self.state(sid) for sid, _, _ in chats[1:]} == {"idle"}, "the chats never came back")
+        for _ in range(10):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual(self.prompts(), [("busy", CONTINUE_BACKGROUND)])
+        notices = [e["data"] for e in self.events("notice") if e["session"] is None]
+        self.assertEqual(notices[1:], [{"level": "warn", "text": (
+            "Moved to Plan B and stopped background work in gleam: Delete the old migrations, gleam: Pick a name and "
+            "gleam: Ship it · asking gleam: Cut the reel to restart the background work the move stopped")}])
+        self.assertIn("gleam: Pick a name while Claude was waiting for you", notices[0]["text"])
+
+    def test_a_chat_that_waits_or_failed_with_work_running_is_sent_nothing(self):   # 2026-12-09 review
+        # No hook says a turn that a background notice began, so a chat can be waiting for Charles, or have ended in an
+        # error, while its hooks say idle: its work is named, never asked for.
+        folder = self.serve("gleam")
+        for sid, prompt in (("asking", "Pick a name"), ("failed", "Ship it")):
+            self.adopt(sid, folder, time.time() - 60, ("UserPromptSubmit", {"prompt": prompt}))
+            host_fakes.finish_turn(self.transcript(sid), "Started both")
+            spool_chat_hook(self.cfg, sid, "Stop")
+            host_fakes.run_in_background(self.transcript(sid), f"a-{sid}", agent=True)
+            host_fakes.run_in_background(self.transcript(sid), f"b-{sid}")
+            host_fakes.background_done(self.transcript(sid), f"b-{sid}", how="turn")
+        host_fakes.call_tool(self.transcript("asking"), "AskUserQuestion")
+        host_fakes.fail_turn(self.transcript("failed"), "server_error", "API Error: Connection dropped")
+        self.pump()
+        self.assertEqual({self.state(sid) for sid in ("asking", "failed")}, {"idle"})
+        self.assertEqual(sorted(self.transfer.run("b")["moved"]), ["asking", "failed"])
+        self.wait(lambda: {self.state(sid) for sid in ("asking", "failed")} == {"idle"}, "the chats never came back")
+        for _ in range(10):
+            self.pump()
+            time.sleep(0.05)
+        self.assertEqual((self.prompts(), self.db.rows("prompts")), ([], []))
+        self.assertEqual(self.host_notices(), [
+            "Relay moved gleam: Pick a name while Claude was waiting for you, so it didn't carry on. Reply to Claude "
+            "there if you still want it to go on.",
+            "Moved to Plan B and stopped background work in gleam: Pick a name and gleam: Ship it"])
+
+    def test_a_chat_stopped_before_it_could_be_asked_says_its_work_wasnt_restarted(self):   # 2026-12-09
+        self.sessions.settle = 30.0  # nothing is pasted into a window this new
+        folder = self.serve("gleam")
+        self.adopt("building", folder, time.time() - 60, ("UserPromptSubmit", {"prompt": "Fix the build"}))
+        host_fakes.finish_turn(self.transcript("building"), "Started it")
+        spool_chat_hook(self.cfg, "building", "Stop")
+        host_fakes.run_in_background(self.transcript("building"), "b-building")
+        self.pump()
+        self.assertEqual(self.transfer.run("b")["moved"], ["building"])
+        self.wait(lambda: self.state("building") == "idle", "the moved chat never started")
+        self.assertTrue(self.sessions.stop("building"))
+        self.assertEqual(self.host_notices()[-1], (
+            "The move stopped background work in gleam: Fix the build, and Relay couldn't ask Claude to restart it: "
+            "Relay stopped it first. Ask Claude there to start it again if you still want it."))
 
     def test_a_moves_journal_counts_agents_started_before_the_transcripts_last_4_mb(self):   # restart-background
         # Each chat's journal entry says whether a stop cut background work, read before its program stops: a
@@ -546,7 +622,7 @@ class TransferTests(unittest.TestCase):
         self.assertEqual({entry["id"]: entry.get("background") for entry in journal["sessions"]},
                          {"reels": True, "windowed": True})
         (notice,) = self.host_notices()
-        self.assertTrue(notice.startswith("Moved to Plan B and stopped background work in "), notice)
+        self.assertTrue(notice.startswith("Moved to Plan B · asking "), notice)
         self.assertIn("gleam: Plan the reels", notice)
         self.assertIn("gleam: Check the cuts", notice)
 
@@ -1791,8 +1867,8 @@ class DaemonMoveTests(unittest.TestCase):
         self.assertEqual((asked["level"], asked["action"]), ("warn", "restart"))
         self.assertEqual(done, {"level": "warn", "text": (
             "Restarted Claude Code 2.1.340 on Plan A. relay: Fix the bug continues in a new session with the same name, "
-            "and Claude shows the old one as archived. The restart stopped background work in relay: Fix the bug. Ask "
-            "Claude there to start it again if you still want it.")})
+            "and Claude shows the old one as archived. The restart stopped background work in relay: Fix the bug, so "
+            "Relay is asking Claude there to restart it.")})
 
     def test_a_mini_restart_brings_back_the_chats_from_the_last_day(self):   # Review Focus 5
         pids = self.chats()

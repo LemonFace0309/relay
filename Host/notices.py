@@ -4,6 +4,7 @@ chat's row and what happened to it, which Host.sessions stores (HostDB.notice)."
 from __future__ import annotations
 
 from Host import access
+from Host.ingest import CONTINUE_BACKGROUND
 from Host.titles import custom_title, readable_title
 
 import os
@@ -42,9 +43,14 @@ def _sentence(text: str) -> str:
 
 
 def cut_turn(continuing: object) -> str:
-    """What a notice adds when a continue message waited for the chat (`continuing`): its cut-off turn won't carry
-    on."""
-    return ", and its cut-off turn won't carry on" if continuing else ""
+    """What a notice adds when a continue message waited for the chat (`continuing`, its prompt or the prompts): its
+    cut-off turn won't carry on, or the background work a stop cut won't be restarted."""
+    if not continuing:
+        return ""
+    prompts = continuing if isinstance(continuing, list) else [continuing]
+    if any(prompt.get("text") == CONTINUE_BACKGROUND for prompt in prompts):
+        return ", and its stopped background work won't be restarted"
+    return ", and its cut-off turn won't carry on"
 
 
 def _lead(name: str, cause: str) -> str:
@@ -69,10 +75,22 @@ def kept(row: dict, cause: str) -> str:
             "still want it to go on.")
 
 
-def cut_short(row: dict, cut: str, stopped: Optional[str] = None, lost: bool = False) -> str:
+def cut_short(row: dict, cut: str, stopped: Optional[str] = None, lost: bool = False,
+              background: bool = False) -> str:
     """A cut-off turn didn't carry on (Sessions._cut_short): the program its continue message waited for ended first,
     on its own, or as Relay stopped it (`stopped`: "move", "restart" or "stop"), or the message was `lost` on its way
-    to Claude Code. `cut` is what cut the turn off: "move", "restart", or "end" for a program that ended on its own."""
+    to Claude Code. `cut` is what cut the turn off: "move", "restart", or "end" for a program that ended on its own.
+    With `background`, the message was the one asking Claude to restart the background work a move or a restart
+    stopped (CONTINUE_BACKGROUND)."""
+    if background:
+        if lost:
+            ended = "its message didn't reach Claude Code"
+        elif stopped is None:
+            ended = "Claude Code ended there first"
+        else:
+            ended = f"Relay {_DID[stopped]} it" + (" again" if stopped == cut else "") + " first"
+        return (f"The {cut} stopped background work in {chat_name(row)}, and Relay couldn't ask Claude to restart it: "
+                f"{ended}. Ask Claude there to start it again if you still want it.")
     if lost:
         ended = "Relay's continue message didn't reach Claude Code"
     elif stopped is None:
@@ -126,13 +144,15 @@ def start_failed(row: dict, continuing: object) -> str:
             f"{by_hand('resume', row['id'])}")
 
 
-def not_at_prompt(row: dict, why: str) -> str:
+def not_at_prompt(row: dict, why: str, background: bool = False) -> str:
     """A chat window that wasn't at Claude's prompt in time for its continue message (Sessions._hold): the question
-    Claude Code asks there, by its title, or "prompt" for anything else."""
+    Claude Code asks there, by its title, or "prompt" for anything else. With `background`, the message was the one
+    about the background work a stop cut (CONTINUE_BACKGROUND)."""
     state = (f'Claude Code is asking "{why}" in its window' if why != "prompt"
              else "its window isn't at Claude's prompt")
-    return (f"Relay didn't carry on the cut-off turn in {chat_name(row)}: {state}. See it with: "
-            f"{by_hand('attach', row['id'])}")
+    missed = (f"couldn't ask Claude to restart the background work in {chat_name(row)}" if background
+              else f"didn't carry on the cut-off turn in {chat_name(row)}")
+    return f"Relay {missed}: {state}. See it with: {by_hand('attach', row['id'])}"
 
 
 def remote_failed(row: dict, continuing: object, said: str) -> str:
@@ -147,7 +167,8 @@ def remote_failed(row: dict, continuing: object, said: str) -> str:
 # What a stop of a chat's program would cut, as Sessions.under_way says it, in a notice's words.
 _RUNS = {"turn": "a reply", "background": "background work"}
 # What Restart now does to what runs, as the notice that offers it says (restart_waits).
-_RESTART_NOW = "Restart now stops it: replies pick up where they stopped, background work doesn't."
+_RESTART_NOW = ("Restart now stops it: replies pick up where they stopped, and Relay asks Claude to restart the "
+                "background work where it can.")
 
 
 def restart_waits(busy: list, refusing: list, settings: bool, version: Optional[str]) -> str:

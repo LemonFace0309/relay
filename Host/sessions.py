@@ -32,7 +32,7 @@ from Host import HostError, notices, processes
 from Host.config import HostConfig
 from Host.db import HostDB, LIVE_SQL, LIVE_STATES, MID_TURN, rest_state, set_state
 from Host.folders import Folders, folder_of
-from Host.ingest import CONTINUE
+from Host.ingest import CONTINUE, CONTINUE_BACKGROUND, CONTINUES
 from Host.titles import custom_title, readable_title
 from Host.locks import exclusive
 from Host.overlay import approvals, write_rc_settings
@@ -258,7 +258,7 @@ class Sessions:
         """The chat's continue messages in these statuses: those still to go in (PENDING), or only those queued."""
         listed = ", ".join(f"'{status}'" for status in statuses)
         status = f"status = {listed}" if len(statuses) == 1 else f"status IN ({listed})"
-        return self.db.rows("prompts", f"session = ? AND {status} AND text = ?", (sid, CONTINUE), order=order)
+        return self.db.rows("prompts", f"session = ? AND {status} AND text IN (?, ?)", (sid, *CONTINUES), order=order)
 
     @staticmethod
     def claude_id(row: dict) -> str:
@@ -922,15 +922,15 @@ class Sessions:
 
     # Prompts
 
-    def queue_continue(self, session: str, prompt_id: str) -> dict:
-        """Queue the continue message for deliver to paste, the one prompt Relay ever pastes. The same ID again
-        returns it as it is, so a journal finished twice queues it once (continue_id)."""
+    def queue_continue(self, session: str, prompt_id: str, text: str = CONTINUE) -> dict:
+        """Queue a continue message for deliver to paste, the only kind of prompt Relay ever pastes (CONTINUES). The
+        same ID again returns it as it is, so a journal finished twice queues it once (continue_id)."""
         with self.db.transaction():
             existing = self.db.get("prompts", prompt_id)
             if existing is not None:
                 return {"id": prompt_id, "status": existing["status"]}
             self.require(session)
-            self.db.upsert("prompts", {"id": prompt_id, "session": session, "text": CONTINUE, "status": "queued",
+            self.db.upsert("prompts", {"id": prompt_id, "session": session, "text": text, "status": "queued",
                                        "created": time.time(), "sent": None, "delivered": None})
             self.db.add_event(session, "prompt.status", {"id": prompt_id, "status": "queued"})
         return {"id": prompt_id, "status": "queued"}
@@ -939,7 +939,7 @@ class Sessions:
         return bool(self.db.rows("transfers", "finished IS NULL"))
 
     def deliver(self) -> list:
-        """Paste the oldest queued continue message of each idle session: the only prompt Relay pastes, as a prompt the
+        """Paste the oldest queued continue message of each idle session: the only prompts Relay pastes, as one the
         removed chat window queued fails at startup (fail_leftovers). A session at rest waits to be brought back by
         hand first. Skipped while a transfer runs: its continue messages send once their sessions are back. One is
         never pasted after a prompt of Charles's own (_moved_on). With no prompt queued or sent, which is nearly always,
@@ -953,8 +953,8 @@ class Sessions:
                 return sent
             self._confirm_sent(time.time())
             waiting = self.db.conn().execute(
-                "SELECT session FROM prompts WHERE status = 'queued' AND text = ? GROUP BY session "
-                "ORDER BY MIN(created)", (CONTINUE,)).fetchall()
+                "SELECT session FROM prompts WHERE status = 'queued' AND text IN (?, ?) GROUP BY session "
+                "ORDER BY MIN(created)", CONTINUES).fetchall()
             for (sid,) in waiting:
                 row = self.db.get("sessions", sid)
                 if row is None or row.get("archived"):
@@ -1097,11 +1097,12 @@ class Sessions:
         return stop["prompt"]
 
     def fail_leftovers(self) -> list:
-        """Fail each prompt still queued or sent that isn't Relay's continue message: one the removed chat window
-        queued, which Charles typed on a screen that no longer exists. Pasted days later, at a resume or a move, it
-        would be work at a time he didn't choose. Run at startup. The prompts that failed."""
+        """Fail each prompt still queued or sent that isn't one of Relay's continue messages: one the removed chat
+        window queued, which Charles typed on a screen that no longer exists. Pasted days later, at a resume or a move,
+        it would be work at a time he didn't choose. Run at startup. The prompts that failed."""
         with self.db.transaction():
-            left = self.db.rows("prompts", "status IN ('queued', 'sent') AND (text IS NULL OR text != ?)", (CONTINUE,))
+            left = self.db.rows("prompts", "status IN ('queued', 'sent') AND (text IS NULL OR text NOT IN (?, ?))",
+                                CONTINUES)
             for prompt in left:
                 self._mark(prompt, "failed")
         if left:
@@ -1115,7 +1116,7 @@ class Sessions:
         the paste. No cut turn runs in a window started again, so that one is his, or Claude Code's own. Relay's own
         continue message isn't his."""
         waiting = self.continues(row["id"], ("queued",))
-        if waiting and (running or asked_since(row.get("transcript"), row.get("launched") or 0, ignore=CONTINUE)):
+        if waiting and (running or asked_since(row.get("transcript"), row.get("launched") or 0, ignore=CONTINUES)):
             log.info("%s has %s, so its continue message failed", row["id"],
                      "a turn under way in its window" if running else "a prompt of Charles's own in its transcript")
             for prompt in waiting:
@@ -1147,7 +1148,8 @@ class Sessions:
         for prompt in held:
             self._mark(prompt, "failed")
         log.warning("%s isn't at Claude's prompt (%s), so its continue message failed", sid, why)
-        self.db.notice(notices.not_at_prompt(row, why))
+        background = any(prompt["text"] == CONTINUE_BACKGROUND for prompt in held)
+        self.db.notice(notices.not_at_prompt(row, why, background))
 
     def _remote_on(self, row: dict) -> bool:
         """Whether the chat window's Remote Control has come on since Relay started it, which it then notes (clearing
@@ -1284,7 +1286,7 @@ class Sessions:
                 self._mark(prompt, "delivered")
                 continue
             self._mark(prompt, "failed")
-            if prompt["text"] == CONTINUE:
+            if prompt["text"] in CONTINUES:
                 self._cut_short(session, prompt, lost=True)
 
     def settle_sent(self, sid: str, tell: bool = True, stopped: Optional[str] = None) -> Optional[dict]:
@@ -1305,11 +1307,12 @@ class Sessions:
         return failed
 
     def _cut_short(self, row: dict, prompt: dict, stopped: Optional[str] = None, lost: bool = False) -> None:
-        """Tell Charles that a cut-off turn didn't carry on: the program its continue message waited for ended first,
-        on its own, or as Relay stopped it, which `stopped` says why ("move", "restart" or "stop"), or the message was
-        `lost` on its way to Claude Code. No second one is sent, as he may have moved on in that chat (Ruling 18); he
-        can ask Claude himself."""
-        self.db.notice(notices.cut_short(row, self._cut_by(prompt), stopped, lost))
+        """Tell Charles that a cut-off turn didn't carry on, or that Claude wasn't asked to restart the background work
+        a stop cut: the program its continue message waited for ended first, on its own, or as Relay stopped it, which
+        `stopped` says why ("move", "restart" or "stop"), or the message was `lost` on its way to Claude Code. No second
+        one is sent, as he may have moved on in that chat (Ruling 18); he can ask Claude himself."""
+        self.db.notice(notices.cut_short(row, self._cut_by(prompt), stopped, lost,
+                                         background=prompt["text"] == CONTINUE_BACKGROUND))
 
     def _cut_by(self, prompt: dict) -> str:
         """What cut off the turn a continue message was for: "move" or "restart" for one a transfer queued (its ID is

@@ -13,9 +13,12 @@ journal row covers the whole transfer, and each step is written to it before it 
    closed: Sessions.close_idle), starts again with `claude --resume … --remote-control` in its own window, under the
    target, once no other program has its conversation open: a moment is given for one finishing, then it's left where
    it is. Any other stays on disk, at rest;
-5. each session that was mid-turn when Relay stopped its program gets the continue message once its turn was
-   really running (Ruling 21): its window showed "esc to interrupt" just before the stop, or Claude had begun to
-   answer its last prompt, both kept in the journal. Not a chat whose turn Charles stopped in Claude's apps, which
+5. each session whose program ran background work gets a message asking Claude to restart what's still needed
+   (CONTINUE_BACKGROUND), as that work died with the program, whether or not a turn was under way. And each session
+   that was mid-turn when Relay stopped its program gets a continue message once its turn was really running
+   (Ruling 21): its window showed "esc to interrupt" just before the stop, or Claude had begun to answer its last
+   prompt, both kept in the journal. A session gets one message at most, and where the rules below keep a cut-off
+   turn from carrying on, none. Not a chat whose turn Charles stopped in Claude's apps, which
    its transcript says (Sessions.turn_open) with a mark older than the moment Relay began stopping its program,
    also kept: a mark from that stop, or from the program after it, isn't his. A turn stopped with a local Escape
    before Claude's first reply leaves no mark (a stop from Claude's apps does leave one), so one that shows neither
@@ -46,7 +49,7 @@ import uuid
 from Host import HostError
 from Host.config import HostConfig
 from Host.db import HostDB, LIVE_STATES, rest_state, set_state
-from Host.ingest import full_windows, is_limited, limit_ends, number
+from Host.ingest import CONTINUE, CONTINUE_BACKGROUND, full_windows, is_limited, limit_ends, number
 from Host.locks import exclusive
 from Host.notices import chat_list, chat_name
 from Host.overlay import write_rc_settings
@@ -314,7 +317,8 @@ class Transfer:
                         entry["failed"] = held
                         self._save(tid, data)
                         continue
-                    if entry.get("midTurn") and "replied" not in entry:  # its old program is gone: what it wrote
+                    # Its old program is gone: what it wrote, for one the stop cut something off in.
+                    if (entry.get("midTurn") or entry.get("background")) and "replied" not in entry:
                         entry["replied"] = reply_began(row.get("transcript"))
                         entry["apiError"] = api_error(row.get("transcript"))
                         self._read_wait(entry, row, stopped=True)
@@ -329,37 +333,55 @@ class Transfer:
                 self._save(tid, data)
 
             self._save(tid, data, "continuing")
+            cause = "restart" if relaunch else "move"
             for entry in entries:
-                if not (entry.get("resumed") and entry.get("midTurn")):
+                # Only a chat the stop cut something off in: a turn under way, or work running in the background.
+                if not (entry.get("resumed") and (entry.get("midTurn") or entry.get("background"))):
                     continue
                 row = self.db.get("sessions", entry["id"]) or {"id": entry["id"]}  # a notice names it at least
+                transcript = row.get("transcript")
                 # Charles stopped it after the journal was written and before Relay stopped it, or its turn ended
-                # before its program did: it stays as it is. A stop mark that stop, or the program after it, wrote
-                # isn't his; a turn's own records of ending count whenever they came (turn_finished).
-                stopping = entry.get("stoppingAt", data.get("stoppingAt"))
-                if turn_stopped(row.get("transcript"), stopping) or turn_finished(row.get("transcript")):
+                # before its program did: no turn of his is open. A stop mark that stop, or the program after it,
+                # wrote isn't his; a turn's own records of ending count whenever they came (turn_finished).
+                stopped = turn_stopped(transcript, entry.get("stoppingAt", data.get("stoppingAt")))
+                if entry.get("midTurn") and (stopped or turn_finished(transcript)):
                     entry["midTurn"] = False
                     self._save(tid, data)
-                    continue
-                transcript = row.get("transcript")
-                carry = carry_on(entry["errored"] if "errored" in entry else entry.get("state") == "error",
-                                 entry["apiError"] if "apiError" in entry else api_error(transcript),
-                                 bool(entry.get("underWay")),
-                                 entry["replied"] if "replied" in entry else reply_began(transcript),
-                                 bool(entry.get("idle")))
+                if stopped or entry.get("told"):
+                    continue  # nothing is sent to a chat whose last turn he stopped, nor to one kept back before
+                if not (entry.get("midTurn") or entry.get("background")):
+                    continue  # its turn was over, and nothing ran on in the background
+                error = entry["apiError"] if "apiError" in entry else api_error(transcript)
+                if entry.get("midTurn"):
+                    carry = carry_on(entry["errored"] if "errored" in entry else entry.get("state") == "error", error,
+                                     bool(entry.get("underWay")),
+                                     entry["replied"] if "replied" in entry else reply_began(transcript),
+                                     bool(entry.get("idle")))
+                else:  # only its background work stopped: one an error ended is left as it is, but for a usage limit
+                    carry = True if error in (None, "rate_limit") else None
                 kept = kept_from_carrying(entry.get("state"),
                                           entry["asking"] if "asking" in entry else waits_for_charles(transcript))
-                log_carry(entry["id"], "restart" if relaunch else "move", carry, bool(carry) and kept)
-                if carry and not kept:
-                    self.sessions.queue_continue(entry["id"], continue_id(tid, entry["id"]))
-                elif carry is not None and not entry.get("told"):
-                    with self.db.transaction():  # told once, however often the journal is finished
-                        if carry:
-                            self.sessions.tell_kept(row, "restart" if relaunch else "move")
-                        else:
-                            self.sessions.tell_unanswered(row, "restart" if relaunch else "move")
-                        entry["told"] = True
-                        self._save(tid, data)
+                if entry.get("midTurn"):
+                    log_carry(entry["id"], cause, carry, bool(carry) and kept)
+                else:
+                    log.info("%s's background work stopped with the %s: %s", entry["id"], cause,
+                             "an API error had ended its last turn, so nothing is sent" if not carry else
+                             "Claude waits for Charles, who's told" if kept else "Relay asks Claude to restart it")
+                if not carry or kept:
+                    if carry is not None and not entry.get("told"):
+                        with self.db.transaction():  # told once, however often the journal is finished
+                            if carry:
+                                self.sessions.tell_kept(row, cause)
+                            else:
+                                self.sessions.tell_unanswered(row, cause)
+                            entry["told"] = True
+                            self._save(tid, data)
+                    continue
+                self.sessions.queue_continue(entry["id"], continue_id(tid, entry["id"]),
+                                             CONTINUE_BACKGROUND if entry.get("background") else CONTINUE)
+                if entry.get("background"):
+                    entry["restarting"] = True  # the notice says Relay is asking, not that its work stopped
+                    self._save(tid, data)
 
             self._save(tid, data, "announcing")
             for entry in entries:
@@ -379,7 +401,7 @@ class Transfer:
                     text = self._notice(source, target, entries, relaunch, data.get("reason"), data.get("version"))
                     # A warning stays until Charles dismisses it: one that says work stopped, or that chats moved to
                     # new sessions, must not leave the panel before he reads it, as an info notice does in seconds.
-                    lasting = failed or self._cut(entries) or (relaunch and self._new_sessions(entries))
+                    lasting = failed or self._left(entries) or (relaunch and self._new_sessions(entries))
                     self.db.notice(text, "warn" if lasting else "info")
                     data["announced"] = True
                 if failed and not relaunch:  # a move was cut short by the plan it went to
@@ -392,11 +414,12 @@ class Transfer:
 
     @staticmethod
     def _read_wait(entry: dict, row: dict, stopped: bool = False) -> None:
-        """Note in a mid-turn chat's entry whether its transcript shows the turn waiting for Charles
-        (Sessions.kept_from_carrying): as the move begins, just before its program stops, and once it's gone. Once
+        """Note, in the entry of a chat mid-turn or with background work, whether its transcript shows Claude waiting
+        for Charles (Sessions.kept_from_carrying): as the move begins, just before its program stops, and once it's
+        gone. A turn a background notice began runs no hook, so a chat whose hooks say idle can be waiting too. Once
         it's gone (`stopped`), what was read before counts too: a stop can refuse the question the turn waited on, as
         Claude Code does a tool call it interrupts, and the transcript then no longer shows the wait."""
-        if not entry.get("midTurn"):
+        if not (entry.get("midTurn") or entry.get("background")):
             return
         entry["asking"] = waits_for_charles(row.get("transcript")) or (stopped and bool(entry.get("asking")))
 
@@ -422,6 +445,11 @@ class Transfer:
         """The entries whose chat's background work the stop cut: it died with the program, and doesn't come back."""
         return [e for e in entries if e.get("background") and e.get("stopped")]
 
+    @classmethod
+    def _left(cls, entries: list) -> list:
+        """The entries of _cut that Relay doesn't ask Claude to restart, so their work stays stopped."""
+        return [e for e in cls._cut(entries) if not e.get("restarting")]
+
     @staticmethod
     def _new_sessions(entries: list) -> list:
         """The entries of a server's chats that came back in windows of their own: each is a new session in Claude's
@@ -434,7 +462,8 @@ class Transfer:
 
     def _notice(self, source: Optional[str], target: str, entries: list, relaunch: bool = False,
                 reason: Optional[str] = None, version: Optional[str] = None) -> str:
-        cut = self._cut(entries)
+        restarting = [e for e in self._cut(entries) if e.get("restarting")]  # Relay asks Claude there to restart it
+        left = self._left(entries)
         if relaunch:  # "Restarted Claude Code 2.1.340 on Work.", naming the release it went to when there's one
             text, verb = f"Restarted Claude Code {version + ' ' if version else ''}on {self._label(target)}", "restart"
             if reason == "settings":
@@ -447,13 +476,20 @@ class Transfer:
                          f"{'a new session' if one else 'new sessions'} with the same "
                          f"{'name' if one else 'names'}, and Claude shows the old {'one' if one else 'ones'} as "
                          "archived.")
-            if cut:  # only when Charles chose Restart now, or a settings change he asked for
-                text += (f" The restart stopped background work in {self._names(cut)}. Ask Claude there to start it "
-                         "again if you still want it.")
+            # Work is cut only when Charles chose Restart now, or by a settings change he asked for.
+            if restarting:
+                text += (f" The restart stopped background work in {self._names(restarting)}, so Relay is asking "
+                         "Claude there to restart it.")
+            if left:
+                also = "also " if restarting else ""
+                text += (f" The restart {also}stopped background work in {self._names(left)}. Ask Claude there to "
+                         "start it again if you still want it.")
         else:
             text, verb = f"Moved to {self._label(target)}", "move"
-            if cut:  # a move's Charles's call, so it isn't refused for this, and it names each chat whose work it cut
-                text += " and stopped background work in " + self._names(cut)
+            if left:  # a move's Charles's call, so it isn't refused for this, and it names each chat whose work it cut
+                text += " and stopped background work in " + self._names(left)
+            if restarting:
+                text += f" · asking {self._names(restarting)} to restart the background work the move stopped"
         if not relaunch:
             reset = self._reset(source)
             if reset:
