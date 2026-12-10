@@ -37,6 +37,13 @@ def process_exists(pid):
 _NAMED = mock.patch("Host.access.machine", return_value={"name": "the mini", "model": "Mac mini"})
 
 
+# What a folder says while the registration of its last server, ended unseen, runs out (Servers._exited): not an error.
+WAITING = "Waiting for the old Remote Control registration to expire (about 3 minutes)."
+# What Claude Code 2.1.332 prints, and exits 69, when Claude's service still holds that registration.
+REFUSED = ("Error: This folder is already served by a terminal `claude remote-control` on this device. Stop it "
+           "first.\nPane is dead (status 69, Sat Nov 28 22:11:05 2026)")
+
+
 def setUpModule():
     _NAMED.start()
 
@@ -351,8 +358,7 @@ class ServersTests(unittest.TestCase):
         # After kill -9 of a server, 2.1.332 refused every start for about three minutes as "already served by a
         # terminal claude remote-control on this device", though nothing on the mini served the folder: Claude's
         # service still had the dead server's registration, and served the folder again once it expired.
-        registered = ("pathlete's last server is still registered with Claude, so Relay serves it again within a few "
-                      "minutes.")
+        registered = WAITING
         self.servers.start_all("a")
         self.wait(lambda: self.state("pathlete") == "serving")
         host_fakes.set_mode(self.cfg, rc_served_by_terminal=["pathlete"])
@@ -377,14 +383,99 @@ class ServersTests(unittest.TestCase):
         self.servers.start_all("a")
         self.wait(lambda: self.state("pathlete") == "serving")
         folder, record = self.folders.get("pathlete"), self.servers._records["pathlete"]
-        refused = ("Error: This folder is already served by a terminal `claude remote-control` on this device. Stop it "
-                   "first.\nPane is dead (status 69, Sat Nov 28 22:11:05 2026)")
         now = time.time()
         with mock.patch.object(self.servers, "_holder", return_value=None):
-            self.servers._exited(folder, record, refused, now, [])
+            self.servers._exited(folder, record, REFUSED, now, [])
             self.assertEqual(self.state("pathlete"), "starting")
             for later in (60, 300, servers.REGISTERED_FOR + 1):
-                self.servers._exited(folder, record, refused, now + later, [])
+                self.servers._exited(folder, record, REFUSED, now + later, [])
+        self.assertEqual((self.state("pathlete"), self.detail("pathlete")),
+                         ("error", "Remote Control exited with status 69. Relay will start it again."))
+
+    def new_host(self):
+        """A host that starts afresh: it remembers nothing of the servers before it but what the store keeps."""
+        return Servers(self.db, self.cfg, self.tmux, self.plans, self.folders)
+
+    def after_a_restart(self):
+        """A server serves, and then everything on the mini goes at once, the host with it, so no one stopped the
+        server: Claude's service still holds its registration (REFUSED to any start for about three minutes). The
+        host that starts afterwards, which is what this gives."""
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        (server,) = host_fakes.calls(self.cfg, "rc-server")
+        Tmux(socket=self.cfg.socket, binary=self.cfg.tmux_bin).kill_server()
+        host_fakes.wait_until(lambda: not process_exists(server["pid"]))
+        host_fakes.set_mode(self.cfg, rc_served_by_terminal=["pathlete"])
+        self.tmux.ensure_server()
+        return self.new_host()
+
+    def refused_at_start(self, host):
+        """The host starts its servers, and the folder's is refused: the time Relay saw that."""
+        self.servers = host
+        host.start_all("a")
+        host_fakes.wait_until(lambda: self.tmux.pane_dead(self.window("pathlete")))
+        now = time.time()
+        host.check(now=now)
+        return now
+
+    def test_a_host_that_starts_after_the_mini_restarted_waits_out_the_old_registration(self):   # 2026-12-10
+        # The mini restarted and every server was killed unseen: the host's first servers exit 69 at once, and four
+        # folders showed "Error" for three minutes, though nothing was wrong that Relay could mend but wait.
+        now = self.refused_at_start(self.after_a_restart())
+        self.assertEqual((self.state("pathlete"), self.detail("pathlete")), ("starting", WAITING))
+        # It's tried again every 20 seconds, not after 1, 5, 30 and 120, so it serves within seconds of the expiry.
+        for attempt in range(2, 6):
+            starts = len(host_fakes.calls(self.cfg, "rc-start"))
+            self.servers.check(now=now + 19)
+            self.assertEqual(len(host_fakes.calls(self.cfg, "rc-start")), starts, f"attempt {attempt} came early")
+            now += 21
+            self.servers.check(now=now)
+            host_fakes.wait_until(lambda: len(host_fakes.calls(self.cfg, "rc-start")) == starts + 1)
+            host_fakes.wait_until(lambda: self.tmux.pane_dead(self.window("pathlete")))
+            self.servers.check(now=now)
+            self.assertEqual((self.state("pathlete"), self.detail("pathlete")), ("starting", WAITING))
+        host_fakes.set_mode(self.cfg)  # the registration expires
+        self.servers.check(now=now + 21)
+        self.wait(lambda: self.state("pathlete") == "serving")
+
+    def test_a_host_that_starts_again_before_the_old_registration_expired_still_waits(self):   # 2026-12-10 09:01:18
+        # The first host after the restart went down within seconds and started again: what its servers were refused
+        # for is still the registration of the servers before the restart.
+        self.refused_at_start(self.after_a_restart())
+        self.refused_at_start(self.new_host())
+        self.assertEqual((self.state("pathlete"), self.detail("pathlete")), ("starting", WAITING))
+
+    def test_a_refusal_after_relay_stopped_the_server_is_an_error_not_a_registration(self):
+        # Stopped by Relay, the server gave its registration up: a refusal now is some other terminal's.
+        self.servers.start_all("a")
+        self.wait(lambda: self.state("pathlete") == "serving")
+        self.assertEqual(self.servers.stop_all(), [])
+        host_fakes.set_mode(self.cfg, rc_served_by_terminal=["pathlete"])
+        self.refused_at_start(self.new_host())
+        self.assertEqual((self.state("pathlete"), self.detail("pathlete")),
+                         ("error", "Remote Control exited with status 69. Relay will start it again."))
+
+    def test_after_a_restart_only_a_refusal_as_served_by_a_terminal_waits_for_a_registration(self):
+        self.refused_at_start(self.after_a_restart())
+        folder, record, now = self.folders.get("pathlete"), self.servers._records["pathlete"], time.time()
+        with mock.patch.object(self.servers, "_holder", return_value=None):
+            # Any other exit is a failure Relay can't mend by waiting.
+            self.servers._exited(folder, record, "Pane is dead (status 1, Sat Nov 28 22:11:05 2026)", now, [])
+            self.assertEqual((self.state("pathlete"), self.detail("pathlete")),
+                             ("error", "Remote Control exited with status 1. Relay will start it again."))
+            # The Claude app on the mini serving the folder is the user's to turn off, whatever the restart.
+            self.servers._exited(folder, record, "This folder is already served by the Claude app.\n"
+                                 "Pane is dead (status 69, Sat Nov 28 22:11:05 2026)", now, [])
+            self.assertEqual(self.state("pathlete"), "blocked")
+            self.assertIn("The Claude app on the mini serves pathlete.", self.detail("pathlete"))
+
+    def test_a_registration_that_outlasts_five_minutes_is_an_error(self):
+        self.refused_at_start(self.after_a_restart())
+        folder, record, now = self.folders.get("pathlete"), self.servers._records["pathlete"], time.time()
+        with mock.patch.object(self.servers, "_holder", return_value=None):
+            self.servers._exited(folder, record, REFUSED, now + 240, [])
+            self.assertEqual(self.state("pathlete"), "starting")  # the service keeps it about three minutes
+            self.servers._exited(folder, record, REFUSED, now + 360, [])
         self.assertEqual((self.state("pathlete"), self.detail("pathlete")),
                          ("error", "Remote Control exited with status 69. Relay will start it again."))
 

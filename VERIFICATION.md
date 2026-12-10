@@ -38,6 +38,7 @@ From 29 November 2026, with Claude Code 2.1.332 and three plans:
 - Charles's phone, in a chat started in Auto: `ls` and a file write ran with no permission prompt, and Claude's question reached the phone. A chat started on claude.ai in Manual ran Bash with no prompt too.
 - That folder's server stopped gently mid-turn (`kill -TERM`): the chat came back by itself within 2 minutes, and Claude carried its turn on once.
 - A server killed with `kill -9` was refused a restart while Claude still had it registered, said so in host.log, and served again 3 minutes later.
+- On 10 December 2026 (EST) the mini restarted, and four of eight folders' servers exited 69 for about 3 minutes while the old registrations ran out: Relay for Mac showed each as "Error · Remote Control exited with status 69", and Relay tried again after 1, 5, 30 and 120 seconds. They served by themselves at 9:04, 3 minutes in.
 - A deploy took over all five running servers without restarting them. The token for a screen on the mini is in `host/local-token` (mode 0600), and the API answers it. Every plan's usage carries readings from Claude's own `/usage` screen.
 - Relay for Mac on the mini connected with that token, with no pairing, and opens at login. Both Macs' apps were connected at once while a switch from a panel moved every chat to the other plan, in 3.8 seconds with none failed.
 - `python3 -m Host watch`, from the mini's Desktop launcher, run in a 204 × 54 terminal with the real records:

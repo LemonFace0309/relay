@@ -136,6 +136,18 @@ private func folder(_ state: String, url: String? = nil, detail: String? = nil) 
             == "Folder not found: ~/Developer/humanpost")
 }
 
+@Test func aFolderWaitingForAnOldRegistrationIsStartingWithTheHostsWordsNotAWarning() {
+    // After a restart of the mini Claude's service still holds each old server's registration for about 3 minutes, and
+    // Relay Host says so in the starting state: the row shows the spinner and the words, and is no warning.
+    let waiting = "Waiting for the old Remote Control registration to expire (about 3 minutes)."
+    let status = folder("starting", detail: waiting).status
+    #expect(status == FolderStatus(tone: .starting, label: "Starting…", note: waiting))
+    #expect(status?.warns == false)
+    // Refused so for longer than that, it's the host's error, which warns.
+    let refused = folder("error", detail: "Remote Control exited with status 69. Relay will start it again.").status
+    #expect(refused?.warns == true)
+}
+
 @Test func aServingFolderSaysNothingAndAnyOtherSaysHowItIs() {
     #expect(folder("serving").status == nil)
     #expect(folder("serving", detail: "Serving since 9:02 AM.").status == nil)

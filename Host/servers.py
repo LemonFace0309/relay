@@ -34,9 +34,17 @@ STOP_GRACE = 45.0  # a stopping server gives its chats 30 s to end, then archive
 END_WAIT = 5.0     # after the grace, for what's left to go on SIGTERM, then on SIGKILL
 STABLE = 60.0  # a server that has served this long before it exits starts the backoff again
 # How long after a folder's server died unseen a start refused as served by a terminal, with no such server on the mini,
-# is the dead server's registration with Claude's service, which 2.1.332 kept about three minutes after a kill -9.
-REGISTERED_FOR = 10 * 60.0
+# is the dead server's registration with Claude's service, which 2.1.332 kept about three minutes after a kill -9: the
+# mini's restart is one, and the host's first start after it counts as the moment it died (UNSTOPPED). Refused so for
+# longer than this, something else is wrong, and the folder is in error.
+REGISTERED_FOR = 5 * 60.0
+REGISTERED_RETRY = 20.0  # while it lasts, a start is tried this often, so the folder serves within seconds of its end
+REGISTERED = "Waiting for the old Remote Control registration to expire (about 3 minutes)."
 DOWN = "server_down:"  # the setting, per folder, for when it lost its server
+# The setting, per folder, true from when its server starts, or Relay takes it over, until Relay stops it (_finish): one
+# that's true when the host starts with no server running has ended unseen, as in a restart of the mini, and left its
+# registration with Claude's service behind.
+UNSTOPPED = "server_unstopped:"
 LEFT = "server_left:"  # and, beside it, what its servers that ended unseen ran, as Relay last saw it: {pid: start}
 # In the arguments of each chat a server starts, whatever binary runs it: 2.1.330 starts them with `--print --sdk-url
 # <url> --session-id <id>` (hunt 1B §6), where neither the binary's path nor the local conversation ID need appear.
@@ -378,6 +386,7 @@ class Servers:
                 log.warning("what an earlier server for %s left running wouldn't end", name)
                 return False
             self.db.set_setting(DOWN + name, None)  # stopped by hand, not lost
+            self.db.set_setting(UNSTOPPED + name, None)  # and it let go of its registration
             if self._records.pop(name, None) is not None:
                 self._change(name, self._stopped(name), time.time())
         return True
@@ -525,12 +534,15 @@ class Servers:
             self._set(folder, record, "error", "", f"Folder not found: {folder['path']}", now, changed)
         elif self.tmux.alive(window):
             self._note_start(name, record, _started(self.tmux.pane_pid(window)))
+            self._unstopped(name)
             record.update(taken_over=True, pane=None)
             log.info("took over the server already running for %s", name)
             self._set(folder, record, "starting", "", "", now, changed)
         else:
             self._lost(name, record)  # its window has gone, and its server with it
             self._died(record, now)
+            if record["state"] is None and self.db.setting(UNSTOPPED + name):
+                record["died"] = now  # at this host's first look: the server before it ended unseen, as in a restart
             self._down(name, record, now)
             try:
                 self.plans.trust(Path(self.plans.require(self.plan_id)["config"]), folder["path"])
@@ -546,6 +558,7 @@ class Servers:
                 self._later(record, now)
                 return
             log.info("started the server for %s under plan %s", name, self.plan_id)
+            self._unstopped(name)
             record.update(answered=False, next=None, taken_over=False, refusals=0, refusing=None, pane=None)
             self._set(folder, record, "starting", "", "", now, changed)
 
@@ -635,11 +648,10 @@ class Servers:
                 return
             if record["died"] is not None and now - record["died"] < REGISTERED_FOR:
                 record["served_since"] = None  # it died once: a refusal now isn't a death that starts the wait again
-                self._later(record, now)
+                record["next"] = now + REGISTERED_RETRY  # not the backoff: this is a wait, not a failure
                 log.info("%s: nothing on the mini serves %s, so its last server is still registered with Claude, and "
-                         "Relay tries again in %s", exited, name, plural(record["next"] - now, "second"))
-                self._set(folder, record, "starting", "", f"{name}'s last server is still registered with Claude, so "
-                          "Relay serves it again within a few minutes.", now, changed)
+                         "Relay tries again in %s", exited, name, plural(REGISTERED_RETRY, "second"))
+                self._set(folder, record, "starting", "", REGISTERED, now, changed)
                 return
         code = f" with status {status.group(1)}" if status else ""
         detail = f"Remote Control exited{code}. Relay will start it again."
@@ -713,6 +725,11 @@ class Servers:
         if record["down_since"] is None:
             record["down_since"] = now
             self.db.set_setting(DOWN + name, now)
+
+    def _unstopped(self, name: str) -> None:
+        """Note that a server runs for the folder, which Relay hasn't stopped (UNSTOPPED)."""
+        if not self.db.setting(UNSTOPPED + name):
+            self.db.set_setting(UNSTOPPED + name, True)
 
     def _up(self, name: str, record: dict) -> None:
         if record["down_since"] is not None:
