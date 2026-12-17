@@ -4,7 +4,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from Host.screen import asking, chrome_asking, closing_notice, prompt_up, turn_under_way, typed_in_box  # noqa: E402
+from Host.screen import (ACCOUNT_ASK, COPY_ASK, account_question, asking, chosen, chrome_asking,  # noqa: E402
+                         closing_notice, escape_closes, prompt_up, turn_under_way, typed_in_box)
 
 RULE = "\u2500" * 60
 BYPASS = "  \u23f5\u23f5 bypass permissions on (shift+tab to cycle)"
@@ -210,6 +211,67 @@ class ScreenTests(unittest.TestCase):
                       screen("Press Esc to close it, it said.", RULE, "\u276f ", RULE, BYPASS, "  Esc to close"), ""):
             with self.subTest(shown=shown):
                 self.assertFalse(closing_notice(shown))
+
+
+class AccountQuestionTests(unittest.TestCase):
+    # What Claude Code 2.1.350 draws, captured on the mini on 16 December 2026 (its account's address made a stand-in),
+    # in place of the prompt box, as a chat that another account owns is resumed: under the conversation so far.
+    HISTORY = ("\u276f Run ping -c 20 127.0.0.1 in the shell and wait for it to finish, then reply with just: done.",
+               "  No result recorded for 1 call", "  \u23bf  $ ping -c 20 127.0.0.1",
+               "  \u23bf  Interrupted \u00b7 What should Claude do instead?")
+    TOP = "\u2594" * 200
+
+    def question(self, chosen_at):
+        options = ("Exit Claude Code", "Change login", "Copy to charles@example.com and continue")
+        return screen(*self.HISTORY, self.TOP, "  This session belongs to another account",
+                      "  Started as    another account", "  Logged in as  charles@example.com",
+                      *(("  \u276f " if i == chosen_at else "    ") + option for i, option in enumerate(options)),
+                      "  enter to confirm \u00b7 esc to exit")
+
+    def confirm(self, chosen_at):
+        return screen(*self.HISTORY, self.TOP, "  Copy this session to charles@example.com?",
+                      "  Continuing this conversation in a new account shares its history, including the files "
+                      "that Claude read, with that account.",
+                      *(("  \u276f " if i == chosen_at else "    ") + option
+                        for i, option in enumerate(("Continue", "Go Back"))),
+                      "  enter to confirm \u00b7 esc to cancel")
+
+    def test_claude_codes_question_about_another_accounts_chat_is_known_with_its_choice(self):
+        for at, option in enumerate(("Exit Claude Code", "Change login", "Copy to charles@example.com and continue")):
+            with self.subTest(option=option):
+                shown = self.question(at)
+                self.assertEqual(account_question(shown), ACCOUNT_ASK)
+                self.assertEqual(asking(shown), ACCOUNT_ASK)  # so a continue message waits, and says why
+                self.assertEqual(chosen(shown, ACCOUNT_ASK), option)
+                self.assertFalse(prompt_up(shown, footer=None))
+                self.assertFalse(escape_closes(shown))  # its Escape exits Claude Code: never pressed
+        for at, option in enumerate(("Continue", "Go Back")):
+            with self.subTest(option=option):
+                shown = self.confirm(at)
+                self.assertEqual(account_question(shown), COPY_ASK)
+                self.assertEqual(asking(shown), COPY_ASK)
+                self.assertEqual(chosen(shown, COPY_ASK), option)
+                self.assertFalse(escape_closes(shown))
+
+    def test_a_reply_quoting_the_question_is_no_question(self):
+        quoted = screen("\u23fa It says: This session belongs to another account. Copy this session to it?", RULE,
+                        "\u276f Exit Claude Code", RULE, BYPASS)
+        copied = screen(*self.HISTORY, "\u2237 Copied to charles@example.com. The original stays with the account that "
+                        "started it.", RULE, "\u276f ", RULE, "  \u23f5\u23f5 auto mode on (shift+tab to cycle)")
+        for shown in (quoted, copied, screen(*self.HISTORY), ""):
+            with self.subTest(shown=shown):
+                self.assertIsNone(account_question(shown))
+        self.assertTrue(prompt_up(copied, footer=None))
+        self.assertIsNone(chosen(screen(*self.HISTORY), ACCOUNT_ASK))
+
+    def test_a_question_without_copy_is_still_the_question(self):
+        # Claude Code leaves Copy out for a conversation an organization keeps from being copied: still the question,
+        # which Relay must know so it neither waits nor presses anything there.
+        shown = screen(self.TOP, "  This session belongs to another account", "  Started as    another account",
+                       "  Logged in as  charles@example.com", "  \u276f Exit Claude Code", "    Change login",
+                       "  enter to confirm \u00b7 esc to exit")
+        self.assertEqual(account_question(shown), ACCOUNT_ASK)
+        self.assertEqual(chosen(shown, ACCOUNT_ASK), "Exit Claude Code")
 
 
 if __name__ == "__main__":

@@ -121,6 +121,7 @@ class HostApp:
         reads them once its API is up (serve_forever), the plans' sign-ins."""
         ensure_local(self.db, self.cfg)  # a screen on this Mac connects with it once the API is up
         self.tmux.ensure_server()
+        self.sessions.clear_copies()  # one a host that died mid-copy left would hold its chat's conversation open
         self.folders.seed()
         self.updater.adopt()      # the pinned Claude Code, in Relay's own folder, before anything is launched
         write_hook(self.cfg)      # and the hook every chat runs: this Relay's, though rc-settings.json may not change

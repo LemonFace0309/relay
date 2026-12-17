@@ -8,10 +8,12 @@ of the mini, the chat comes back while it's still open, with a prompt or a reply
 it was cut off in carries on, once Claude had begun to answer it. Before any program starts for a chat, Relay
 confirms the last one is gone by its pid and start time, and that no other program has the conversation open, so one
 conversation never has two writers. A chat window whose Remote Control doesn't come on is stopped with the reason,
-and nothing is typed into one before it does, or while Claude Code is asking something there. Relay's continue
-message is pasted only into an idle chat, once, and counts as delivered when Claude Code's own UserPromptSubmit hook
-reports it; when that report doesn't come, the transcript is checked, and Charles is told rather than the message
-sent again. A chat window a usage limit stopped gets it too, once the limit has reset (continue_after_limits).
+and nothing is typed into one before it does, or while Claude Code is asking something there. A chat that starts under
+an account that doesn't own it is copied to that account first, and carries on in the copy (Host.accounts). Relay's
+continue message is pasted only into an idle chat, once, and counts as delivered when Claude Code's own
+UserPromptSubmit hook reports it; when that report doesn't come, the transcript is checked, and Charles is told rather
+than the message sent again. A chat window a usage limit stopped gets it too, once the limit has reset
+(continue_after_limits).
 """
 from __future__ import annotations
 
@@ -28,7 +30,7 @@ from typing import Iterator, Optional
 import uuid
 
 from Contracts.tmux_session import TmuxError
-from Host import HostError, notices, processes
+from Host import HostError, accounts, notices, processes
 from Host.config import HostConfig
 from Host.db import HostDB, LIVE_SQL, LIVE_STATES, MID_TURN, rest_state, set_state
 from Host.folders import Folders, folder_of
@@ -85,6 +87,7 @@ MOVING = "A move, or a restart of Claude Code, is under way. Try again once it's
 NO_TRANSCRIPT = "Relay can't find this conversation's transcript, so it couldn't bring it back."
 PENDING = ("queued", "sent")  # a continue message not yet delivered, nor failed
 RC_WAIT = 60.0  # how long a chat window has to show Remote Control active before it's stopped as unreachable
+COPY_WAIT = 60.0  # how long Claude Code has to copy a chat to the account it starts under, over every try (accounts)
 # Claude Code shows a closing notice (Host.screen closing_notice) as a program starts and for about 60 seconds after, so
 # only a window that started this recently is looked at (close_notices): a long-running chat can't show one, and a
 # pass over every window would spawn tmux for each, all the time.
@@ -230,6 +233,7 @@ class Sessions:
         self.settle = SETTLE_SECONDS
         self.confirm_seconds = CONFIRM_SECONDS
         self.rc_wait = RC_WAIT
+        self.copy_wait = COPY_WAIT
         self.dialog_hold = DIALOG_HOLD
         # Chats whose window wouldn't give way to the program that took them up, which Charles has been told of.
         self._unyielded: set = set()
@@ -410,8 +414,10 @@ class Sessions:
         plan_dir = Path(self.plans.require(plan_id)["config"])
         self.tmux.ensure_server()  # refused for a command over SSH while Relay Host hasn't started it, before anything
         self.plans.trust(plan_dir, row["cwd"])
+        name = chat_name(row)  # its own, read before a copy, which Claude Code names after the chat's first prompt
+        row = self._carry_over(row, plan_id, plan_dir)
         args = chat_args(self.claude_id(row), self.cfg.rc_settings, effort=row.get("effort"),
-                         name=chat_name(row), mode=resume_mode(approvals(self.cfg), row.get("permission_mode")))
+                         name=name, mode=resume_mode(approvals(self.cfg), row.get("permission_mode")))
         if not self.cfg.rc_settings.exists():
             write_rc_settings(self.cfg)
         argv = claude_command(self.cfg, plan_dir, args, extra_env={"RELAY_SESSION": sid})
@@ -433,6 +439,36 @@ class Sessions:
         except processes.Unlisted:
             started = None  # unknown: the program counts as running while its pid runs (_recorded_runs)
         self.db.upsert("sessions", {"id": sid, "pid": pid, "pid_start": started})
+
+    def _carry_over(self, row: dict, plan_id: str, plan_dir: Path) -> dict:
+        """The chat's row, its conversation copied to the plan's account first when that account doesn't own it, as
+        Claude Code 2.1.339 asks (Host.accounts): its transcript is then the copy's, which it carries on in, and the
+        original stays with the account it ran on. HostError when Claude Code didn't make the copy: the chat doesn't
+        start, rather than wait behind Claude Code's question, where neither Charles nor Claude's apps can reach it."""
+        needed = accounts.copy_needed(row.get("transcript"), plan_dir, moved=row.get("plan") != plan_id)
+        if needed is False:
+            return row
+        sid, conversation = row["id"], self.claude_id(row)
+        label = self.plans.require(plan_id).get("label") or f"Plan {plan_id}"
+        command = lambda copy: claude_command(self.cfg, plan_dir, accounts.copy_args(conversation, copy))
+        try:
+            copy = accounts.make_copy(self.tmux, accounts.window(sid), command, plan_dir, Path(row["cwd"]),
+                                      self.copy_wait, expected=needed is True)
+        except accounts.Stuck as error:
+            log.warning("copying %s to %s's account: %s", sid, label, error)
+            raise HostError("Its old program is still running.", 409) from error
+        except (accounts.CopyFailed, TmuxError, OSError) as error:
+            log.warning("Claude Code didn't copy %s to %s's account: %s", sid, label, error)
+            raise HostError(f"Claude Code didn't copy it to {label}'s account: {error}", 502) from error
+        finally:
+            self._relist()  # a program started and ended: what a pass listed doesn't know it
+        if copy is None:
+            log.info("%s wasn't asked about on %s, whose account owns it already, so it isn't copied", sid, label)
+            return row
+        self.db.upsert("sessions", {"id": sid, "transcript": accounts.transcript_in(plan_dir, copy)})
+        log.info("%s belonged to another account, so Claude Code copied it to %s's, where it carries on as %s; the "
+                 "original stays with the account it ran on", sid, label, copy)
+        return self.require(sid)
 
     def running(self, row: dict) -> bool:
         """Whether a program runs for the session: its window's, or the one Relay recorded (same pid and start). A
@@ -1186,10 +1222,12 @@ class Sessions:
                 self._close_notice(row)
                 if reached is None or now - max(row["rc_pending"], reached) < self.rc_wait:
                     continue
-                # What Claude Code last said of this run's Remote Control: in its transcript, else on its screen.
+                # What Claude Code last said of this run's Remote Control: in its transcript, else on its screen, or
+                # the question it asks there in place of Claude's prompt box.
+                screen = self.tmux.capture(sid, lines=0)
                 said = (remote_said(row.get("transcript"), row["rc_pending"])[-1:] or [next(
-                    (line.strip() for line in reversed(self.tmux.capture(sid, lines=0).splitlines())
-                     if "Remote Control" in line or "/remote-control" in line), "")])[0]
+                    (line.strip() for line in reversed(screen.splitlines())
+                     if "Remote Control" in line or "/remote-control" in line), "")])[0] or asking(screen) or ""
                 log.warning("Remote Control didn't start for %s within %.0f seconds: %s", sid, self.rc_wait,
                             said or "nothing said")
                 continuing = self.continues(sid)
@@ -1217,6 +1255,18 @@ class Sessions:
         self._enabled[sid] = launched
         log.info("%s asked to enable Remote Control for its account, so Relay answered y", sid)
         self.tmux.answer_yes(sid)
+
+    def clear_copies(self) -> list:
+        """Close each window a copy to another account left running (Host.accounts), as a host that died mid-copy
+        does, whose program would keep its chat's conversation open: at the host's start, and not while another of
+        Relay's processes, a resume by hand say, may be making one. The windows that wouldn't close."""
+        with exclusive(self.cfg, blocking=False) as held:
+            if not held:
+                return []
+            stuck = accounts.clear(self.tmux)
+        if stuck:
+            log.warning("the copies left running in %s wouldn't stop", ", ".join(stuck))
+        return stuck
 
     def close_notices(self) -> list:
         """Each chat window Relay runs that started within NOTICE_WINDOW, whatever its Remote Control or its queue,

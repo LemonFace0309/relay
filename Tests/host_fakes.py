@@ -69,7 +69,24 @@ The fake never contacts a service. Every run appends {kind, argv, env, cwd, pid}
   again, as a release that forgot the answer would). The chat's question is modelled, as Relay's release check
   assumes it: nobody has seen a real chat ask it yet. A session started with --name keeps the name in its
   transcript, as a custom-title record, and draws it in its prompt box's top rule, as 2.1.332 does; resumed, it draws
-  the name its transcript holds.
+  the name its transcript holds. --settings is a file or a JSON string. With --fork-session and --session-id, a resumed
+  one carries on as a fork of that ID: its transcript a copy of the original's, with a derived-from record; without
+  --remote-control, it draws its box at start, where any other session without it draws nothing.
+- {"account_question": true} is Claude Code 2.1.339 and later: each session records who owns it in its transcript, a
+  session-owner record naming the account signed in (<plan>/.claude.json's oauthAccount, else the plan folder's
+  name), and a resumed one whose transcript names another owner first asks "This session belongs to another account"
+  in its box's place, with Remote Control off, as 2.1.350 draws it on the mini: Exit Claude Code (chosen at first;
+  Enter or Escape exits, logging account-exit or account-escape), Change login (account-change-login: a sign-in
+  screen that stays) and Copy to <email> and continue, which asks "Copy this session to <email>?" with Continue and Go
+  Back (chosen at first; Escape goes back too). ↑ and ↓ move the choice, stopping at either end, and anything else is
+  dropped (account-input). Continue copies the conversation to the --session-id with --fork-session, else a new ID,
+  owned by the account signed in (account-copied), runs SessionEnd "resume" and SessionStart "fork", and carries on
+  there with no Remote Control, as 2.1.350 does. A fork of a conversation the account owns is made at once.
+  {"account_question": "never"} records owners and never asks, as a release that dropped the question would,
+  {"account_question": "no_copy"} asks with no Copy to choose, {"account_question": "copy_first"} lists Copy first,
+  above Exit Claude Code, which is still chosen at first, {"account_question": "no_confirm"} copies on Copy's Enter,
+  with no second question, and {"account_question": "late"} shows the box and waits for a message to ask, which
+  nothing of Relay's sends, as 2.1.350 now and then does; "late_once" does so in a plan's first program only.
 - `remote-control` is a Remote Control server for the folder it runs in: it logs rc-start with the hash of its
   --settings file, asks to enable Remote Control until <plan>/rc-enabled exists, then logs rc-server, prints the Ready
   screen (the Connected one with {"rc_connected": true}, only after a wait with {"rc_ready_after": seconds}, never
@@ -121,7 +138,7 @@ from Host.config import HostConfig  # noqa: E402
 from Host.sessions import Sessions  # noqa: E402
 
 FAKE_CLAUDE = r'''#!/usr/bin/python3
-import json, os, re, select, signal, subprocess, sys, time
+import json, os, re, select, signal, subprocess, sys, time, uuid
 HERE = %(here)r
 LOG = os.path.join(HERE, "claude-calls.jsonl")
 MODE = os.path.join(HERE, "fake-mode.json")
@@ -416,11 +433,14 @@ if "--resume" not in args and ("--session-id" not in args or "--strict-mcp-confi
     sys.exit(0)
 
 # A session.
-settings = json.load(open(args[args.index("--settings") + 1]))
+given = args[args.index("--settings") + 1] if "--settings" in args else "{}"
+settings = json.loads(given) if given.lstrip().startswith("{") else json.load(open(given))
 resume = "--resume" in args
 session = args[args.index("--resume" if resume else "--session-id") + 1]
-transcript = os.path.join(config, "projects", "fake-project", session + ".jsonl")
+PROJECT = os.path.join(config, "projects", "fake-project")
+transcript = os.path.join(PROJECT, session + ".jsonl")
 os.makedirs(os.path.dirname(transcript), exist_ok=True)
+FORK = args[args.index("--session-id") + 1] if resume and "--fork-session" in args and "--session-id" in args else None
 
 
 def now_iso():
@@ -486,6 +506,82 @@ else:
             title = record.get("customTitle") or None
 if resume and mode().get("mark_on_resume"):  # Claude Code's own note on a transcript cut in a tool call
     mark("[Request interrupted by user for tool use]")
+
+
+def signed_in():
+    """The account signed in, as Claude Code keeps it in .claude.json, else the plan folder's name, and its email."""
+    account, email = os.path.basename(config), "charles@example.com"
+    try:
+        with open(os.path.join(config, ".claude.json")) as f:
+            found = (json.load(f).get("oauthAccount") or {}).get("accountUuid")
+        account = found if isinstance(found, str) else account
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        with open(os.path.join(config, "fake-auth.json")) as f:
+            email = json.load(f).get("email") or email
+    except (OSError, ValueError, AttributeError):
+        pass
+    return account, email
+
+
+def last_owner(path):
+    found = None
+    try:
+        lines = open(path).read().splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(record, dict) and record.get("type") == "session-owner":
+            found = record.get("accountUuid")
+    return found
+
+
+def own():
+    """Record who owns the session, as 2.1.339 does."""
+    with open(transcript, "a") as f:
+        f.write(json.dumps({"type": "session-owner", "accountUuid": ACCOUNT, "via": "login", "sessionId": session})
+                + "\n")
+
+
+def fork_to(copy):
+    """Carry on as a copy of the conversation: its records but the owner's and Remote Control's, then where it came
+    from, as 2.1.350 writes a fork."""
+    global session, transcript
+    kept = [line for line in open(transcript).read().splitlines(True)
+            if '"session-owner"' not in line and '"bridge_status"' not in line]
+    path = os.path.join(PROJECT, copy + ".jsonl")
+    with open(path, "w") as f:
+        f.writelines(kept)
+        f.write(json.dumps({"type": "derived-from", "sessions": [{"id": session, "via": "fork"}],
+                            "sessionId": copy}) + "\n")
+    session, transcript = copy, path
+
+
+ACCOUNT, EMAIL = signed_in()
+QUESTION = started.get("account_question")
+OWNER = last_owner(transcript) if resume else None
+ASKED = resume and QUESTION not in (None, False, "never") and OWNER not in (None, ACCOUNT)
+CHOICES = ["Exit Claude Code", "Change login"] + ([] if QUESTION == "no_copy" else
+                                                    ["Copy to " + EMAIL + " and continue"])
+if QUESTION == "copy_first":
+    CHOICES = CHOICES[2:] + CHOICES[:2]
+FIRST = CHOICES.index("Exit Claude Code")  # chosen at first
+LATE_MARK = os.path.join(config, "asked-late")
+LATE = ASKED and (QUESTION == "late" or QUESTION == "late_once" and not os.path.exists(LATE_MARK))
+if LATE and QUESTION == "late_once":
+    open(LATE_MARK, "w").close()
+account_choice = FIRST if ASKED and not LATE else None  # the option chosen in the question, while it asks
+copy_choice = None  # and in the question Copy asks next: 0 Continue, 1 Go Back
+if not ASKED:
+    if FORK:
+        fork_to(FORK)  # as Claude Code forks a conversation the account owns: at once
+    if QUESTION:
+        own()
 import tty
 tty.setraw(0)  # before SessionStart: setraw flushes pending input, which would eat a prompt sent after it
 os.write(1, b"\x1b[?2004h")  # bracketed paste, as Claude Code asks for
@@ -556,7 +652,7 @@ def show(text):
 def redraw(typed="", under_way=False):
     """The prompt box again, below what's on the screen, as a turn starts or ends in a chat window."""
     if "--remote-control" in args and not dialog and not asking_permission and not noticed \
-            and not started.get("no_prompt_box"):
+            and not started.get("no_prompt_box") and account_choice is None and copy_choice is None:
         os.write(1, box(typed, under_way).encode())
 
 
@@ -573,11 +669,85 @@ def remote_control_on():
     show(ACTIVE + "\r\n" + lines + started.get("say", ""))
 
 
+def draw_question():
+    """Claude Code's question about the account, or Copy's, in the box's place, as 2.1.350 draws them."""
+    if copy_choice is not None:
+        lines = ["Copy this session to " + EMAIL + "?",
+                 "Continuing this conversation in a new account shares its history, including the files that Claude "
+                 "read, with that account."]
+        options, picked, ending = ["Continue", "Go Back"], copy_choice, "enter to confirm \u00b7 esc to cancel"
+    else:
+        lines = ["This session belongs to another account", "Started as    another account",
+                 "Logged in as  " + EMAIL]
+        options, picked, ending = CHOICES, account_choice, "enter to confirm \u00b7 esc to exit"
+    lines += [("\u276f " if i == picked else "  ") + option for i, option in enumerate(options)] + [ending]
+    os.write(1, ("\x1b[2J\x1b[H" + "\u2594" * 60 + "\r\n" + "".join("  " + line + "\r\n" for line in lines)).encode())
+
+
+def copied_over():
+    """Continue: the conversation is copied to the account signed in, and goes on there, with no Remote Control."""
+    global account_choice, copy_choice
+    original = session
+    hook("SessionEnd", reason="resume")
+    fork_to(FORK or str(uuid.uuid4()))
+    own()
+    log("account-copied", copy=session, original=original)
+    hook("SessionStart", source="fork", model="claude-fake-1")
+    account_choice = copy_choice = None
+    os.write(1, b"\x1b[2J\x1b[H")
+    show("Copied to " + EMAIL + ". The original stays with the account that started it.\r\n")
+
+
+def answer_question(key):
+    """A key while the question about the account asks: what it does to the question."""
+    global account_choice, copy_choice
+    if key in ("up", "down"):
+        step = -1 if key == "up" else 1
+        if copy_choice is not None:
+            copy_choice = min(1, max(0, copy_choice + step))
+        else:
+            account_choice = min(len(CHOICES) - 1, max(0, account_choice + step))
+        draw_question()
+    elif key == "escape" and copy_choice is not None:
+        copy_choice = None
+        draw_question()
+    elif key == "escape":
+        log("account-escape")
+        sys.exit(0)
+    elif key == "enter" and copy_choice is not None:
+        if copy_choice == 0:
+            copied_over()
+        else:
+            copy_choice, account_choice = None, FIRST
+            draw_question()
+    elif key == "enter" and CHOICES[account_choice] == "Exit Claude Code":
+        log("account-exit")
+        os.write(1, ("\x1b[2J\x1b[HResume this session with:\r\nclaude --resume " + session + "\r\n").encode())
+        sys.exit(0)
+    elif key == "enter" and CHOICES[account_choice] == "Change login":
+        log("account-change-login")
+        account_choice = None
+        os.write(1, b"\x1b[2J\x1b[H  Login\r\n  Paste code here if prompted\r\n  > \r\n  esc to cancel\r\n")
+    elif key == "enter" and QUESTION == "no_confirm":
+        copied_over()
+    elif key == "enter":
+        copy_choice = 1
+        draw_question()
+    else:
+        log("account-input")
+
+
 ENABLED = os.path.join(config, "rc-enabled")  # as the server marks an account whose Remote Control is enabled
 asks = started.get("chat_asks_enable")  # true, or "always": an enabled account is asked again too
 enabling = "--remote-control" in args and bool(asks) and (asks == "always" or not os.path.exists(ENABLED))
 statusline(replied=False)
-if "--remote-control" in args:
+if account_choice is not None:  # in the box's place, before Remote Control, until it's answered
+    os.write(1, b"\x1b[?1049h")
+    draw_question()
+elif "--fork-session" in args and "--remote-control" not in args:  # the program Relay copies a chat with
+    os.write(1, b"\x1b[?1049h")
+    show("")
+elif "--remote-control" in args:
     os.write(1, b"\x1b[?1049h")  # the alternate screen, as Claude Code's own: it keeps no history
     if dialog:
         os.write(1, "Resume this conversation?\r\n  \u276f 1. Resume\r\n    2. Start a new conversation\r\n".encode())
@@ -597,7 +767,8 @@ if "--remote-control" in args:
         late.start()
     else:
         remote_control_on()
-hook("SessionStart", source="resume" if resume else "startup", model="claude-fake-1")
+hook("SessionStart", source=("fork" if FORK and session == FORK else "resume") if resume else "startup",
+     model="claude-fake-1")
 draft, buf, turns, turn = b"", b"", 0, None  # turn: the one under way
 answer, replied_at = b"", 0.0  # what's typed to the Enable question; when the last reply came
 if started.get("turn_on_start"):  # a turn of its own, as a background task's notification starts one: no hook says so
@@ -783,6 +954,19 @@ while True:
         continue
     buf += chunk
     while buf:
+        if account_choice is not None or copy_choice is not None:  # it takes every key
+            if buf.startswith(b"\x1b[A") or buf.startswith(b"\x1b[B"):
+                key, buf = "up" if buf[2:3] == b"A" else "down", buf[3:]
+            elif buf.startswith(b"\x1b["):
+                key, buf = "other", b""  # a paste, or another key's sequence: dropped whole
+            elif buf.startswith(b"\x1b"):
+                key, buf = "escape", buf[1:]
+            elif buf[:1] in (b"\r", b"\n"):
+                key, buf = "enter", buf[1:]
+            else:
+                key, buf = "other", buf[1:]
+            answer_question(key)
+            continue
         if noticed:  # it takes every key: Escape closes it, an Enter would pick its first option, a paste is lost
             if buf.startswith(b"\x1b[") or buf.startswith(b"\x1b") and len(buf) > 1:
                 log("notice-input")
@@ -968,6 +1152,20 @@ def sign_in(cfg: HostConfig, plan_id: str, email: str = "charles@example.com", *
                 loginExpiresAt="2026-12-18T19:35:26.664Z")
     auth.update(extra)
     (plan_dir / "fake-auth.json").write_text(json.dumps(auth))
+
+
+def own_account(cfg: HostConfig, plan_id: str, account: str, org: Optional[str] = None) -> None:
+    """The account signed in in the plan's folder, as Claude Code keeps it in .claude.json's oauthAccount, which the
+    fake records as each session's owner and Relay reads (Host.accounts.account_of)."""
+    config = cfg.plan_dir(plan_id) / ".claude.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        data = json.loads(config.read_text())
+    except (OSError, ValueError):
+        data = {}
+    data["oauthAccount"] = {"accountUuid": account, "organizationUuid": org or "org-" + account,
+                            "emailAddress": f"{account}@example.com"}
+    config.write_text(json.dumps(data))
 
 
 def full_until(resets_at: float) -> dict:

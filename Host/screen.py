@@ -17,6 +17,16 @@ MODE_SIGNS = ("\u23f5\u23f5", "\u23f8")
 # Questions Claude Code can ask in a resumed window, each known by its title and the options it draws below it. They
 # take any key: Relay's Enter would answer one.
 QUESTIONS = {"Resume this conversation?": ("Resume", "Start a new conversation")}
+# What Claude Code 2.1.339 and later asks in the box's place before it carries on a conversation another account owns
+# (Host.accounts), and asks again once Copy is chosen, each option on a line of its own under the title and the one
+# chosen marked ❯: "Exit Claude Code" at first, which Enter and Escape would both do, and "Go Back" in the second
+# (2.1.350, the mini). Only Host.accounts answers them, and only with Copy and Continue.
+ACCOUNT_ASK = "This session belongs to another account"
+COPY_ASK = "Copy this session to"  # "Copy this session to <account>?"
+# Each known by its title and the options it always has: Copy isn't one, as Claude Code leaves it out for a conversation
+# an organization keeps from being copied.
+ACCOUNT_QUESTIONS = {ACCOUNT_ASK: ("Exit Claude Code", "Change login"), COPY_ASK: ("Continue", "Go Back")}
+ACCOUNT_REACH = 12  # lines under the title an option can be on: the second's sentence wraps in a narrowed window
 # What a claude starting with the Claude in Chrome extension installed asks in place of its prompt (2.1.332), whose
 # Escape keeps browser tools off, as they were. Only the usage reader answers it (Host.usage_probe): it isn't among
 # the QUESTIONS, so a chat window's screen is read as before. Its words run to more lines than a QUESTION's in a
@@ -126,8 +136,32 @@ def asking(screen: str) -> Optional[str]:
     for title, options in QUESTIONS.items():
         if _shows(lines, title, options, reach=7):
             return title
+    question = account_question(screen)
+    if question is not None:
+        return question
     shown = [line for line in lines if line]
     return ENABLE_ASK if shown and shown[-1].endswith(ENABLE_ASK) else None
+
+
+def account_question(screen: str) -> Optional[str]:
+    """Which of Claude Code's questions about a conversation another account owns is on the screen (ACCOUNT_QUESTIONS):
+    COPY_ASK once Copy was chosen, else ACCOUNT_ASK, each known by its title with its own options below it, or None. A
+    reply that only quotes a title isn't one."""
+    lines = [line.strip() for line in screen.splitlines()]
+    for title in (COPY_ASK, ACCOUNT_ASK):
+        if _shows(lines, title, ACCOUNT_QUESTIONS[title], reach=ACCOUNT_REACH):
+            return title
+    return None
+
+
+def chosen(screen: str, title: str) -> Optional[str]:
+    """The option a question in the box's place has chosen, in its own words, without the ❯ that marks it: the first
+    line so marked under the last line that holds the question's title. None when the screen shows no such line."""
+    lines = [line.strip() for line in screen.splitlines()]
+    at = max((i for i, line in enumerate(lines) if title in line), default=None)
+    if at is None:
+        return None
+    return next((line[1:].strip() for line in lines[at + 1:at + 1 + ACCOUNT_REACH] if line.startswith("\u276f")), None)
 
 
 def chrome_asking(screen: str) -> bool:

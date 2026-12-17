@@ -20,10 +20,12 @@ on, under the current plan, with Haiku, in the check folder (cfg.check_root). Th
    any mode, where a plan to approve needs plan mode and a plan first, and one matcher leaves both out. Claude not
    calling it when told to says nothing of the release, so the check can be tried again.
 3. move, only when another plan has room by the test a move by hand uses (Plans.no_room): once the chat's program has
-   ended, the chat resumes under that plan as Relay moves one, with --remote-control and the name its transcript
-   keeps, answering the "Enable Remote Control? (y/n)" an account asks before its first Remote Control, as Relay's
-   servers answer it. Its transcript records Remote Control as active again, and it still knows the code word, with
-   nothing in the check project's memory to learn it from.
+   ended, the chat resumes under that plan as Relay moves one. When that plan's account doesn't own it, Claude Code
+   copies it there first, asked as Relay asks it (Host.accounts), and it resumes from the copy; a release that asks
+   something else there, or doesn't make the copy, fails. It resumes with --remote-control and the name its
+   transcript keeps, answering the "Enable Remote Control? (y/n)" an account asks before its first Remote Control, as
+   Relay's servers answer it. Its transcript records Remote Control as active again, and it still knows the code word,
+   with nothing in the check project's memory to learn it from.
 4. usage: /usage in an idle claude, typed as the usage probe types it, reads every window the chat's status line
    reported or /usage shows, each with its reset time.
 
@@ -40,10 +42,11 @@ check's own beside the one its chats run in (check-hooks): ingest never reads th
 and what the hooks report, the code word among it, is nowhere under the folder a chat could search for it. Each runs in
 a window named check-*,
 stopped and closed, its programs gone, as soon as its step is over, and in any case before run returns. The chat's
-transcript is then deleted, and the check project's memory with it, so no "Relay release check" chat stays in the
-resume lists and the code word stays in no memory. One check runs at a time, and each starts by ending whatever a
-check that died left; clear() does only that, for the daemon's start, and never raises. It takes neither Servers.lock
-nor the exclusive lock: it runs on a thread of its own while the daemon goes on.
+transcript is then deleted, its copy's too, with the folders Claude Code keeps beside them and the check project's
+memory, so no "Relay release check" chat stays in the resume lists and the code word stays in no memory. One check
+runs at a time, and each starts by ending whatever a check that died left; clear() does only that, for the daemon's
+start, and never raises. It takes neither Servers.lock nor the exclusive lock: it runs on a thread of its own while the
+daemon goes on.
 """
 from __future__ import annotations
 
@@ -61,7 +64,7 @@ from typing import NamedTuple, Optional
 import uuid
 
 from Contracts.tmux_session import TmuxError
-from Host import HostError, processes
+from Host import HostError, accounts, processes
 from Host.config import HostConfig
 from Host.ingest import normalize, number, strip_wrapper, usage_from
 from Host.locks import file_lock
@@ -93,6 +96,7 @@ MANUAL = "manual"  # the mode the check's first chat runs in, which asks before 
 EFFORT = "low"  # Relay starts each chat again with the effort it last ran at (chat_args): so does the check its own
 PREFIX = "check-"
 SERVER, CHAT, MOVED, IDLE = "check-server", "check-chat", "check-move", "check-usage"
+COPY = "check-copy"  # the window the moved chat is copied to the other plan's account in (Host.accounts)
 IN_MANUAL = "check-manual"  # the window of the chat started in Manual
 SETTLE = 1.0        # once Claude's prompt box shows or comes back, for its input to be ready (contract C1)
 POLL = 0.1
@@ -423,18 +427,22 @@ class ReleaseCheck:
         return None
 
     def _move(self, run: _Run, deadline: float) -> Optional[str]:
-        """The chat comes back under the other plan. Its program ended with the step before, as each step's windows
-        close, so the conversation never has two."""
+        """The chat comes back under the other plan, from a copy Claude Code makes there first when that plan's account
+        doesn't own it, as Relay moves one (Sessions._launch). Its program ended with the step before, as each step's
+        windows close, so the conversation never has two."""
         where = run.other.get("label") or run.other["id"]
         self._forget_memory(run.plan, run.chat)  # what it may have kept of the word in the chat step
-        launched = self._open(run, MOVED, run.other, chat_args(run.chat, self.settings, effort=EFFORT, model=MODEL))
+        failed, chat = self._copy(run, where, deadline)
+        if failed:
+            return failed
+        launched = self._open(run, MOVED, run.other, chat_args(chat, self.settings, effort=EFFORT, model=MODEL))
         failed = self._ready(MOVED, deadline, f"The chat resumed under {where}", enable=True)
         if failed:
             return failed
-        path = self._until(lambda: self._active(run.other, run.chat, launched), deadline)
+        path = self._until(lambda: self._active(run.other, chat, launched), deadline)
         if not path:
             return (f"The chat resumed under {where} didn't record Remote Control as active within "
-                    f"{self._limit()}." + self._recorded(run.other, run.chat, launched))
+                    f"{self._limit()}." + self._recorded(run.other, chat, launched))
         if not self._type(MOVED, RECALL, deadline):
             return f"Claude's prompt box wasn't up for the resumed chat's prompt within {self._limit()}."
 
@@ -450,6 +458,29 @@ class ReleaseCheck:
             return (f"The chat resumed under {where} didn't remember this conversation's code word. It said: "
                     f"{texts[-1][:200]}")
         return None
+
+    def _copy(self, run: _Run, where: str, deadline: float) -> tuple:
+        """What didn't happen as Claude Code copied the chat to the other plan's account, which doesn't own it, or None,
+        and the conversation the move resumes: the copy, or the chat itself when the account owns it already, or
+        Claude Code didn't ask (Host.accounts)."""
+        plan_dir = Path(run.other["config"])
+        needed = accounts.copy_needed(self._transcript(run.plan, run.chat), plan_dir, moved=True)
+        if needed is False:
+            return None, run.chat
+        self.plans.trust(plan_dir, self.cfg.check_root)
+
+        def command(copy: str) -> list:
+            with open(self.chats, "a") as record:  # first, so a check that dies still knows to delete its transcript
+                record.write(copy + "\n")
+            return claude_command(self.cfg, plan_dir, accounts.copy_args(run.chat, copy), binary=run.binary)
+        try:
+            copy = accounts.make_copy(self.tmux, COPY, command, plan_dir, self.cfg.check_root,
+                                      max(0.0, deadline - time.monotonic()), expected=needed is True)
+        except accounts.CopyFailed as error:
+            return f"Claude Code didn't copy the chat to {where}'s account: {error}", None
+        except accounts.Stuck as error:
+            raise _Unstoppable(str(error)) from error
+        return None, copy or run.chat
 
     def _usage(self, run: _Run, deadline: float) -> Optional[str]:
         self._open(run, IDLE, run.plan, reader_args(str(uuid.uuid4())))  # as the usage probe starts its claude
@@ -625,6 +656,7 @@ class ReleaseCheck:
                         os.unlink(path)
                     except FileNotFoundError:
                         pass  # the plans share one projects folder
+                    shutil.rmtree(Path(path).with_suffix(""), ignore_errors=True)  # what Claude Code keeps beside it
                     shutil.rmtree(Path(path).parent / "memory", ignore_errors=True)  # the check project's
         self.chats.unlink(missing_ok=True)
 

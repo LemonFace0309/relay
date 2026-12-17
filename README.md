@@ -13,7 +13,7 @@ Relay keeps your Claude Code chats running on a Mac that stays on, with all your
 
 You pay for more than one Claude plan, or use a team's seats, and you keep hitting the limit on one while the others sit idle. Moving to another means signing out, signing back in and finding the chat you were in. And Claude Code on a laptop stops when the lid closes.
 
-Relay moves the work to a Mac that stays on, where each account signs in once and stays signed in. The menu bar shows how much of each account is left. When one runs low, one click moves every chat to another account, history and all, and a reply that was cut off carries on by itself.
+Relay moves the work to a Mac that stays on, where each account signs in once and stays signed in. The menu bar shows how much of each account is left. When one runs low, one click moves every chat to another account, where Claude remembers the whole conversation, and a reply that was cut off carries on by itself.
 
 ## How it works
 
@@ -91,6 +91,7 @@ Worth knowing before you switch:
 - Background work that Claude started in a chat, such as a shell or an agent, stops with the switch. The notice names those chats.
 - Claude's prompt cache doesn't carry across accounts, so each chat's next reply costs a little more than usual.
 - A chat shows in the Claude apps of the account it runs on, so after a switch your chats are under the new account. [A Claude app for each account](#a-claude-app-for-each-account) makes that one click on a Mac.
+- Since Claude Code 2.1.339, a chat can only move to another account as a copy: Claude Code asks first, and Relay answers Copy for you. Claude remembers the whole conversation, but Claude's apps show only what comes after the switch, and the original stays with the old account.
 
 ### When an account hits its limit
 
